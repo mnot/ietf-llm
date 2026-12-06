@@ -321,44 +321,72 @@ docker build -t ietf-llm .
 - **Torch-free.** It installs `.[s3]` and not `local-embeddings`, so embeddings come from a remote
   `openai-embed/...` endpoint ([Model backends](models.md)). CI builds the image and fails if
   `torch` or `sentence_transformers` is installed.
-- **Non-root.** It runs as `ietf-llm` (uid and gid `10001`). Writable state is under
-  `/var/lib/ietf-llm`: the corpus cache (`cache/`), global config (`config/`) and the cloud
-  backend's scratch directory (`scratch/`), set through `IETF_LLM_CACHE_DIR`,
-  `IETF_LLM_CONFIG_DIR` and `IETF_LLM_SCRATCH_DIR`. Mount a volume there to keep it across
-  restarts. CI runs the image with a read-only root filesystem and only `/var/lib/ietf-llm`,
-  `/home/ietf-llm` and `/tmp` writable.
+- **Non-root.** It runs as `ietf-llm`, set numerically (`USER 10001:10001`) so a policy such as
+  Kubernetes `runAsNonRoot` can verify it. Writable state is under `/var/lib/ietf-llm`: the corpus
+  cache (`cache/`), global config (`config/`) and the cloud backend's scratch directory
+  (`scratch/`), set through `IETF_LLM_CACHE_DIR`, `IETF_LLM_CONFIG_DIR` and
+  `IETF_LLM_SCRATCH_DIR`. A serving replica needs only that directory writable, so it runs with a
+  read-only root filesystem. Mount a volume there to keep it across restarts; a bind mount of a
+  host directory has to be owned by `10001:10001` (`chown 10001:10001`), because the mount hides
+  the ownership set in the image. CI also gives the container `/tmp` and `/home/ietf-llm`
+  tmpfs mounts; the minimum for the gather job without them has not been tested.
 - **Serving by default.** The entrypoint is `ietf-llm-mcp`, with `IETF_LLM_MCP_TRANSPORT=http`,
   `IETF_LLM_MCP_PORT=8000` and `IETF_LLM_LOG_FORMAT=json`. It also sets `IETF_LLM_MCP_HOST=0.0.0.0`,
   because a loopback bind is unreachable from outside the container; boot logs the non-loopback
   warning described under [Deployment contract](#deployment-contract). Override any of them in the
   environment.
-- **Health check.** `HEALTHCHECK` polls `GET /health` on `IETF_LLM_MCP_PORT` from inside the
-  container, so it needs no `curl`, and a `503` fails it. An orchestrator doing its own probes can
-  use the same path on the container's port.
+- **Health check.** `HEALTHCHECK` polls `GET /health` from inside the container, on
+  `IETF_LLM_MCP_PORT` and at `IETF_LLM_MCP_HOST` (a wildcard bind is probed on loopback), so it
+  needs no `curl`, and a `503` fails it. An orchestrator doing its own probes can use the same path
+  on the container's port.
 - **Gather uses the same image.** Override the entrypoint to run the scheduled job
   ([below](#process-roles)).
 
-You supply the embedding endpoint and the store. For a serving replica on the cloud backend:
+You supply the embedding endpoint and the store; the embedding variables are not optional for
+real use. Without them the image starts and reports healthy, but it has no torch for the default
+local model, so every tool that embeds a query fails at request time. For a serving replica on the
+cloud backend:
 
 ```bash
-docker run --rm -p 8000:8000 \
-  -e IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5 \
-  -e IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1 \
-  -e IETF_LLM_EMBED_TOKEN=... \
+docker run --rm -p 127.0.0.1:8000:8000 \
+  --env-file ietf-llm.env \
   -e IETF_LLM_STORE_BACKEND=cloud \
   -e IETF_LLM_STORE_URL=s3://your-bucket/ietf-llm \
-  -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
   ietf-llm
 ```
+
+where `ietf-llm.env` (readable by you only) holds the settings that include secrets:
+
+```
+IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5
+IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1
+IETF_LLM_EMBED_TOKEN=...
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+```
+
+A value given as `-e NAME=value` lands in your shell history and the process list, and
+`docker inspect` shows it. An env file avoids the first two, and an instance or task role avoids
+holding AWS keys at all (the standard credential chain, as in [Storage](storage.md)); in an
+orchestrator, use its secret mechanism. The `127.0.0.1` in `-p` keeps the unauthenticated port off
+the host's other interfaces, which Docker would otherwise publish through the host firewall; the
+proxy reaches the container over a private network instead
+([Exposure](#exposure)).
 
 Without the store variables it runs on the local backend with an empty cache and answers `/health`
 with `200` and `index_probe: no-corpora`, which is what CI checks.
 
 ### Requirements
 
-- **Outbound HTTPS** from the serving replicas to the embedding endpoint and the bucket, and from
-  the gather job to those plus the upstreams it gathers from (the Datatracker, the IETF mail
-  archive and GitHub).
+- **Outbound access.** Serving replicas need HTTPS to the embedding endpoint and the bucket. The
+  gather job needs those, and, going by the hosts the gather code names, also:
+  - `imap.ietf.org` on TCP 993 (IMAPS), which the mailing-list sync uses, not HTTPS;
+  - HTTPS to `datatracker.ietf.org`, `mailarchive.ietf.org`, `www.ietf.org` (charters and draft
+    text) and `www.rfc-editor.org` (RFC text);
+  - HTTPS to `api.github.com` and `github.com` (the meeting-transcripts repository is cloned over
+    HTTPS);
+  - HTTPS to `rfc.fyi` (the RFC index) and `seed-store.mnot.net` (the RFC full-text corpus, see
+    [below](#process-roles)).
 - **An S3-compatible bucket that supports conditional writes** (`If-Match` / `If-None-Match`), with
   the permissions listed under [What you provision](storage.md#what-you-provision).
 - **An instance that stays warm.** A replica materialises a corpus's published version into scratch
@@ -377,27 +405,38 @@ marker, so it needs read access plus `s3:PutObject` on `corpora/*/access`, or
 Replicas share no state, so run as many as you need.
 
 **A scheduled gather job** publishes new corpus versions. It runs the same image with the CLI as
-the entrypoint, and needs write access to the bucket, the same embedding settings and outbound
-access to the upstreams:
+the entrypoint, and needs write access to the bucket, the same embedding settings and the outbound
+access listed under [Requirements](#requirements). Keep its data directory on a volume:
 
 ```bash
 docker run --rm --entrypoint ietf-llm \
-  -e IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5 \
-  -e IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1 \
-  -e IETF_LLM_EMBED_TOKEN=... \
+  --env-file ietf-llm.env \
   -e IETF_LLM_STORE_BACKEND=cloud \
   -e IETF_LLM_STORE_URL=s3://your-bucket/ietf-llm \
-  -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
+  -v ietf-llm-gather:/var/lib/ietf-llm \
   ietf-llm --all --used-within 30
 ```
+
+**Housekeeping downloads the RFC full-text corpus.** Every CLI gather, `--all` included, runs
+housekeeping when it finishes, and that fetches the RFC full-text corpus from the seed store if the
+installed copy is missing or out of date: about 285 MB to download and 650 MB on disk
+([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)). The cloud backend does not
+skip it, and the job does not publish it to the bucket, so a container with a throwaway data
+directory repeats the download on every run, at some cost to the seed store. The volume above
+keeps the copy between runs (the check is throttled to once an hour), so size it for that data
+plus the scratch space for the corpora gathered. Setting `IETF_LLM_SEED_ENABLED=off` makes
+housekeeping return before the download, though what else a gather loses without the seed store
+is untested. Whether the job should skip the step on the cloud backend is open; see
+[#373](https://github.com/mnot/ietf-llm/issues/373).
 
 `--used-within` refreshes only the corpora a client has read recently, so the rest go stale instead
 of costing upstream traffic ([keeping a set
 fresh](gathering.md#keeping-a-set-of-corpora-fresh)). Each corpus is gathered under its lease and a
 fleet gather slot, so overlapping runs are safe: a corpus another host holds is skipped. The job
-exits non-zero if any corpus fails. Set `GITHUB_TOKEN` to avoid the anonymous GitHub rate limit
-([Gathering](gathering.md)). Add a corpus the store has not seen with `ietf-llm <name>`, run the
-same way.
+exits non-zero if any corpus fails. Set `GITHUB_TOKEN` (in the env file) to avoid the anonymous
+GitHub rate limit ([Gathering](gathering.md)). Add a corpus the store has not seen with
+`ietf-llm <name>`, run the same way. On an empty store `--all` finds nothing to gather and exits
+`1`, so a schedule created before the first corpus will report failure.
 
 ### Exposure
 

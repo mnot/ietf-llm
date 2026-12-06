@@ -55,7 +55,7 @@ image:
 .PHONY: image-check
 image-check: image
 	@docker run --rm --entrypoint python $(IMAGE) -c \
-		'import importlib.util as u, sys; bad = [m for m in ("torch", "sentence_transformers") if u.find_spec(m)]; sys.exit("installed: " + ", ".join(bad) if bad else 0)'
+		'import importlib.util as u, sys; bad = [m for m in ("torch", "sentence_transformers", "llm_sentence_transformers") if u.find_spec(m)]; sys.exit("installed: " + ", ".join(bad) if bad else 0)'
 	@set -eu; ok=0; \
 	cid=$$(docker run -d --read-only --tmpfs /tmp \
 		--tmpfs /home/ietf-llm:uid=10001,gid=10001 \

@@ -39,12 +39,15 @@ ENV PATH=/opt/venv/bin:$PATH \
     IETF_LLM_CONFIG_DIR=/var/lib/ietf-llm/config \
     IETF_LLM_SCRATCH_DIR=/var/lib/ietf-llm/scratch
 
-USER ietf-llm
+# Numeric, so an admission policy that requires a non-root user (for example
+# Kubernetes `runAsNonRoot`) can verify it without being told the ID again.
+USER 10001:10001
 WORKDIR /home/ietf-llm
 EXPOSE 8000
 
 # stdlib only (the slim image has no curl). A 503 raises, which fails the check.
+# A wildcard bind is probed on loopback; any other bind address is probed as is.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ['IETF_LLM_MCP_PORT'], timeout=4)"]
+    CMD ["python", "-c", "import os, urllib.request as u; h = os.environ.get('IETF_LLM_MCP_HOST', ''); h = '127.0.0.1' if h in ('', '0.0.0.0') else '[::1]' if h == '::' else '[%s]' % h if ':' in h else h; u.urlopen('http://%s:%s/health' % (h, os.environ.get('IETF_LLM_MCP_PORT', '8000')), timeout=4)"]
 
 ENTRYPOINT ["ietf-llm-mcp"]
