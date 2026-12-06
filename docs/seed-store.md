@@ -154,7 +154,9 @@ than what is local:
 A snapshot without a usable index is used only when there is no local copy, never to re-seed. A
 re-seed replaces the corpus tree wholesale, which would discard the index this machine built, and its
 saving is re-embedding many periods at once, which it can't give here. `--refresh-base` logs that
-it isn't re-seeding.
+it isn't re-seeding. "No local copy" means no `last-gathered` and no index file (`embeddings.db`,
+its sidecars or `topics.json`) in the corpus directory or the index directory: a first gather
+stopped by a rate limit keeps the vectors it embedded, and a seed would otherwise throw them away.
 
 The install verifies `bundle_sha256` and swaps the tree into `~/.cache/ietf-llm/<corpus>/`
 atomically (a failed swap restores the prior corpus). With `IETF_LLM_INDEX_DIR` set, the index files
@@ -166,13 +168,22 @@ failure all fall through to a normal cold gather.
 On the cloud backend the seed applies only to a corpus with no published version, and only as a
 cold install; the gather then publishes as usual. A corpus that has a published version never
 consults the seed store. The same opt-outs apply (`--no-seed`, `IETF_LLM_SEED_ENABLED=off`,
-`IETF_LLM_SEED_URL=off`), as does `--clear-cache`.
+`IETF_LLM_SEED_URL=off`), as does `--clear-cache`. If the store can't say whether a version is
+published, the corpus counts as published: that gather runs cold, publishes, and the corpus never
+seeds afterwards. The lookup goes through the store's short resolve cache (`IETF_LLM_RESOLVE_TTL`,
+10 s by default), so a version published in the last few seconds can be missed; the gather lease
+limits that to one redundant seed.
 
 **What the first gather after a seed does.** The seed carries `files/` and the manifests
 (`documents.json`, `materials.json`, `last-gathered`, `github/`), so those stages fetch only what
 changed since the snapshot. It does not carry `imap-cache/`, so the first gather re-reads each
 mailing list's window from the IETF IMAP server and rebuilds the thread files from it; that holds
 for a compatible seed as well. Nothing before the embedding stage reads the index.
+
+A corpus seeded without its index is not readable until its first index build finishes: read tools
+refuse while that gather runs, as they do for any first gather. If the embedding stage can't build
+an index (an unset `IETF_LLM_EMBED_BASE_URL`, say) the gather fails rather than finishing, so the
+cloud backend doesn't publish a version with text and no index; `--no-embed` skips the check.
 
 `ietf-llm --init` does the housekeeping on a machine that never gathers (a read-only MCP deployment,
 or a first run), including installing the RFC corpus.

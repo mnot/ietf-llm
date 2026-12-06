@@ -661,6 +661,36 @@ def test_first_gather_guard_allows_regather_and_idle(
     assert mcp.common._first_gather_guard("wg") is None
 
 
+def test_first_gather_guard_refuses_a_seeded_corpus_with_no_index(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A seed without its index installs a `last-gathered`, so the corpus looks
+    # gathered, yet nothing is searchable until the first index build finishes.
+    from ietf_llm import freshness
+    from ietf_llm.gather import runner as gather_runner
+
+    freshness.record_gather("wg")
+    monkeypatch.setattr(
+        gather_runner, "local_inflight",
+        lambda wg: {"corpus": wg, "state": "running", "stage_index": 20,
+                    "stage_total": 22, "stage": "embedding index"},
+    )
+    # Seeded with its index, or not seeded at all: served (re-gather).
+    assert mcp.common._first_gather_guard("wg") is None
+    freshness.record_seed_source("wg", url="u", version="v",
+                                 gathered="2026-07-01T00:00:00Z")
+    assert mcp.common._first_gather_guard("wg") is None
+    # Seeded without it, and no index yet: refused, naming the stage.
+    freshness.record_seed_source("wg", url="u", version="v",
+                                 gathered="2026-07-01T00:00:00Z", index_seeded=False)
+    msg = mcp.common._first_gather_guard("wg")
+    assert msg is not None
+    assert "without its index" in msg and "20/22" in msg
+    # Once the index exists the same corpus is an ordinary re-gather.
+    monkeypatch.setattr(mcp.common, "probe_index", lambda wg: True)
+    assert mcp.common._first_gather_guard("wg") is None
+
+
 def test_first_gather_guard_runs_inside_the_version_pin(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

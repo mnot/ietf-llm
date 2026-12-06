@@ -31,12 +31,25 @@ from ..embeddings import (
     generate_topics,
     has_topics,
     index_reads_from_workspace,
+    probe_index,
     topics_stale,
 )
-from ..freshness import GatheredAt, local_last_gathered, parse_iso, record_gather
+from ..freshness import (
+    GatheredAt,
+    local_last_gathered,
+    local_seed_source,
+    parse_iso,
+    record_gather,
+)
 from ..log import LogLevel, Verbosity, log
 from ..months import DEFAULT_MONTHS, NEW_DRAFTS_UNBOUNDED, resolve_months
-from ..paths import get_cache_dir, get_wg_file_cache_dir, is_synthetic_wg
+from ..paths import (
+    INDEX_FILE_NAMES,
+    get_cache_dir,
+    get_index_dir,
+    get_wg_file_cache_dir,
+    is_synthetic_wg,
+)
 from ..people import build_registry, write_people_digest
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
@@ -465,13 +478,53 @@ def _log_seeded(
 def _has_published_version(wg: str) -> bool:
     """Whether the configured store already has a published version of `wg`.
     A store that can't answer counts as yes: the seed store is used only when
-    we know there is nothing published to start from."""
+    we know there is nothing published to start from, so a transient error
+    makes that gather run cold (and publish, after which the corpus never
+    seeds). The lookup goes through the store's short resolve cache, so a
+    version published in the last few seconds can be missed; the gather lease
+    keeps that to one redundant seed."""
     from ..store.corpus import get_corpus_store  # noqa: PLC0415
 
     try:
         return get_corpus_store().resolve_current(wg) is not None
     except Exception:  # noqa: BLE001
         return True
+
+
+def _local_index_present(wg: str) -> bool:
+    """Whether this host already holds any index file for `wg`, in the corpus
+    dir or the index dir. A first gather stopped by a rate limit leaves a
+    partial index and no `last-gathered`, so "no local copy" has to look at the
+    index itself."""
+    dirs = {
+        os.path.join(get_cache_dir(), wg),
+        os.path.join(get_index_dir(), wg),
+    }
+    return any(
+        os.path.exists(os.path.join(directory, name))
+        for directory in dirs
+        for name in INDEX_FILE_NAMES
+    )
+
+
+def _require_seeded_index(wg: str) -> None:
+    """Fail the gather if a corpus seeded without its index has none after the
+    embed stage. `build_index` returns quietly when the model can't be loaded
+    (a remote endpoint with no `IETF_LLM_EMBED_BASE_URL`, say), and the gather
+    would otherwise finish, and on the cloud backend publish, a version with
+    text and no index."""
+    src = local_seed_source(wg)
+    if not src or src.get("index_seeded", True):
+        return
+    with index_reads_from_workspace():
+        if probe_index(wg):
+            return
+    raise RuntimeError(
+        f"{wg}: the corpus was seeded without its index and the embedding "
+        "stage did not build one (see the embedding errors above); not "
+        "finishing the gather without it. Check the embedding model "
+        "configuration, or use --no-embed to skip the index."
+    )
 
 
 def _maybe_seed(  # noqa: PLR0911
@@ -533,7 +586,15 @@ def _maybe_seed(  # noqa: PLR0911
     # what's actually there regardless of the ambient IETF_LLM_STORE_BACKEND.
     prior = local_last_gathered(args.wg)
     reason = _seed_decision(args, entry, prior, with_index=with_index)
-    if reason is None or (on_cloud and reason != "cold"):
+    held_index = not with_index and _local_index_present(args.wg)
+    if reason is None or (on_cloud and reason != "cold") or held_index:
+        if held_index and reason == "cold":
+            log(
+                f"{args.wg}: not seeding: this host already has index files for "
+                "it, which a seed without its index would discard.",
+                verbosity,
+                level=LogLevel.STATUS,
+            )
         if args.refresh_base and not with_index and prior is not None:
             log(
                 f"{args.wg}: not re-seeding: the snapshot's index uses a "
@@ -1011,6 +1072,7 @@ def _gather_stages(  # noqa: PLR0915
             verbose=verbosity,
             detail=tracker.detail,
         )
+        _require_seeded_index(args.wg)
         # Topic map: cluster the index into themes for `overview` (and centroid
         # routing). Write-side (a `topics.json` sidecar beside the index that
         # rides publish), and best-effort — a failure here must not fail an

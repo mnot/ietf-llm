@@ -574,3 +574,54 @@ def test_cloud_first_gather_honours_seed_opt_outs(
         args.clear_cache = True
     main_mod._maybe_seed(args, True, Verbosity.QUIET)
     assert not (Path(get_cache_dir()) / "httpbis").exists()
+
+
+def test_cloud_leftover_workspace_is_never_reseeded(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No published version, but a leftover workspace that did finish a gather
+    # (`last-gathered` set), and a snapshot the client could use whole: only a
+    # cold install applies on cloud, so neither --refresh-base nor an old
+    # workspace re-seeds over it.
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args, _store
+
+    seed_url = _store(tmp_path / "seedhome")  # default model: full-index compatible
+    marker = Path(get_cache_dir()) / "httpbis" / "files" / "LOCAL"
+    marker.write_text("x")
+    (Path(get_cache_dir()) / "httpbis" / "last-gathered").write_text(
+        "2020-01-01T00:00:00Z"
+    )
+    monkeypatch.setenv("IETF_LLM_SEED_URL", seed_url)
+    installs: list[str] = []
+    monkeypatch.setattr(
+        "ietf_llm.seed.fetch.install", lambda *a, **k: installs.append("x")
+    )
+    for refresh in (False, True):
+        args = _seed_args("httpbis", refresh_base=refresh)
+        main_mod._maybe_seed(args, True, Verbosity.QUIET)
+    assert installs == []
+    assert marker.exists()
+
+
+def test_cloud_store_error_counts_as_published(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A control plane that can't answer must not be read as "nothing published":
+    # seeding then would replace what a published version may already hold.
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args
+
+    _seed_store_snapshot(tmp_path, monkeypatch)
+    installs: list[str] = []
+    monkeypatch.setattr(
+        "ietf_llm.seed.fetch.install", lambda *a, **k: installs.append("x")
+    )
+
+    class _Broken:
+        def resolve_current(self, corpus: str) -> str:
+            raise OSError("control plane unreachable")
+
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: _Broken())
+    main_mod._maybe_seed(_seed_args("httpbis"), True, Verbosity.QUIET)
+    assert installs == []

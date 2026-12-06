@@ -26,6 +26,7 @@ def test_banner_local_says_files_change_in_place(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "local")
+    monkeypatch.setattr(mcp.common, "probe_index", lambda wg: True)
     _running(monkeypatch)
     note = mcp.common._inflight_refresh_note("wg")
     assert note is not None
@@ -36,6 +37,18 @@ def test_banner_local_says_files_change_in_place(
     assert "previous index" in note
     assert 'gather_status(corpus="wg")' in note
     assert "previous* gather" not in note  # the cloud claim must not leak here
+
+
+def test_banner_local_does_not_claim_a_previous_index_when_there_is_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "local")
+    monkeypatch.setattr(mcp.common, "probe_index", lambda wg: False)
+    _running(monkeypatch)
+    note = mcp.common._inflight_refresh_note("wg")
+    assert note is not None
+    assert "previous index" not in note
+    assert "no search index" in note
 
 
 def test_banner_cloud_keeps_previous_version_wording(

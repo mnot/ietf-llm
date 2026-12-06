@@ -12,6 +12,8 @@ import sqlite3
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from ietf_llm import embeddings, freshness
 from ietf_llm.embeddings.chunking import CHUNKER_VERSION
 from ietf_llm.embeddings.search import build_index
@@ -317,7 +319,7 @@ def test_files_only_seed_failed_swap_changes_nothing(
     os.makedirs(corpus)
     open(os.path.join(corpus, "GOOD"), "w").close()
     (index_root / "httpbis").mkdir(parents=True)
-    (index_root / "httpbis" / "embeddings.db").write_text("OLD")
+    (index_root / "httpbis" / "keep.txt").write_text("OLD")
     monkeypatch.setenv("IETF_LLM_SEED_URL", store)
     from ietf_llm.seed import fetch
     real_rename = os.rename
@@ -332,7 +334,7 @@ def test_files_only_seed_failed_swap_changes_nothing(
     _maybe_seed(_seed_args("httpbis"), on_cloud=False, verbosity=Verbosity.STATUS)
     assert "cannot install" in capsys.readouterr().err  # it failed at the swap
     assert os.listdir(corpus) == ["GOOD"]
-    assert (index_root / "httpbis" / "embeddings.db").read_text() == "OLD"
+    assert (index_root / "httpbis" / "keep.txt").read_text() == "OLD"
     assert freshness.local_seed_source("httpbis") is None
 
 
@@ -404,3 +406,89 @@ def test_maybe_seed_soft_fails_on_bad_bundle(isolated_home, tmp_path, monkeypatc
     # Must not raise, and must not leave a corpus dir.
     _maybe_seed(_seed_args("httpbis"), on_cloud=False, verbosity=Verbosity.QUIET)
     assert not os.path.exists(os.path.join(get_cache_dir(), "httpbis"))
+
+
+def _leftover_gather(corpus, where):
+    """A first gather that a rate limit stopped: some text and the vectors
+    embedded so far (`where` names a file `INDEX_FILE_NAMES` knows), with no
+    `last-gathered`."""
+    os.makedirs(os.path.join(corpus, "files"), exist_ok=True)
+    open(os.path.join(corpus, "files", "partial.txt"), "w").write("x")
+    open(where, "w").write("PARTIAL")
+    assert freshness.local_last_gathered("httpbis") is None
+
+
+@pytest.mark.parametrize("member", ["embeddings.db", "topics.json"])
+@pytest.mark.parametrize("split", [False, True])
+def test_files_only_seed_not_used_over_a_partial_index(
+        isolated_home, tmp_path, monkeypatch, split, member):
+    # "No local copy" must look at the index, not only `last-gathered`: a first
+    # gather stopped at the embed stage keeps what it embedded and records
+    # nothing, and the seed's tree swap would delete it.
+    store = _store(tmp_path, model=_REMOTE)
+    corpus = os.path.join(get_cache_dir(), "httpbis")
+    shutil.rmtree(corpus)
+    shutil.rmtree(os.path.join(get_index_dir(), "httpbis"), ignore_errors=True)
+    index_dir = corpus
+    if split:
+        index_dir = str(tmp_path / "index" / "httpbis")
+        os.makedirs(index_dir)
+        monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "index"))
+    os.makedirs(corpus, exist_ok=True)
+    _leftover_gather(corpus, os.path.join(index_dir, member))
+    monkeypatch.setenv("IETF_LLM_SEED_URL", store)
+    _maybe_seed(_seed_args("httpbis"), on_cloud=False, verbosity=Verbosity.QUIET)
+    assert open(os.path.join(index_dir, member)).read() == "PARTIAL"
+    assert os.path.isfile(os.path.join(corpus, "files", "partial.txt"))
+    assert not os.path.exists(os.path.join(corpus, "files", "charter.txt"))
+    assert freshness.local_seed_source("httpbis") is None
+
+
+def test_files_only_seed_not_used_over_a_cloud_workspace_with_a_partial_index(
+        isolated_home, tmp_path, monkeypatch):
+    # Same guard, on the cloud path (no published version, leftover workspace).
+    from ietf_llm.gather import sequencer
+    store = _store(tmp_path, model=_REMOTE)
+    corpus = os.path.join(get_cache_dir(), "httpbis")
+    shutil.rmtree(corpus)
+    os.makedirs(corpus)
+    _leftover_gather(corpus, os.path.join(corpus, "embeddings.db"))
+    monkeypatch.setattr(sequencer, "_has_published_version", lambda wg: False)
+    monkeypatch.setenv("IETF_LLM_SEED_URL", store)
+    _maybe_seed(_seed_args("httpbis"), on_cloud=True, verbosity=Verbosity.QUIET)
+    assert open(os.path.join(corpus, "embeddings.db")).read() == "PARTIAL"
+
+
+# --- a seeded corpus must not finish without an index ----------------------- #
+
+
+def test_build_index_without_a_model_returns_quietly(isolated_home, monkeypatch):
+    # The failure mode `_require_seeded_index` guards: an unconfigured remote
+    # endpoint is logged, not raised, so the embed stage "succeeds" with no index.
+    monkeypatch.delenv("IETF_LLM_EMBED_BASE_URL", raising=False)
+    cache = get_wg_file_cache_dir("httpbis")
+    assert build_index("httpbis", cache, model_name=_REMOTE,
+                       verbose=Verbosity.QUIET) is False
+    assert not os.path.exists(_db_path("httpbis"))
+
+
+def test_require_seeded_index(isolated_home):
+    from ietf_llm.gather.sequencer import _require_seeded_index
+    # Not seeded, or seeded with its index: nothing to enforce.
+    _require_seeded_index("httpbis")
+    freshness.record_seed_source("httpbis", url="u", version="v",
+                                 gathered="2026-07-01T00:00:00Z")
+    _require_seeded_index("httpbis")
+    # Seeded without one, and still none: fail.
+    freshness.record_seed_source("httpbis", url="u", version="v",
+                                 gathered="2026-07-01T00:00:00Z", index_seeded=False)
+    with pytest.raises(RuntimeError, match="without its index"):
+        _require_seeded_index("httpbis")
+    # Once an index exists the same provenance passes.
+    embeddings._MODEL_CACHE["stub"] = _StubModel()
+    os.makedirs(os.path.join(get_cache_dir(), "httpbis", "files", "drafts"))
+    open(os.path.join(get_cache_dir(), "httpbis", "files", "drafts", "d.txt"),
+         "w").write("body\n")
+    build_index("httpbis", get_wg_file_cache_dir("httpbis"), model_name="stub",
+                verbose=Verbosity.QUIET)
+    _require_seeded_index("httpbis")

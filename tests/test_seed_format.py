@@ -166,6 +166,20 @@ def test_extract_skips_named_members_only(tmp_path):
         assert not os.path.exists(os.path.join(dest, name))
 
 
+def test_extract_skip_matches_a_normalised_member_name(tmp_path):
+    import tarfile
+    src = tmp_path / "f"
+    src.write_text("x")
+    bundle = str(tmp_path / "b.tar.gz")
+    with tarfile.open(bundle, "w:gz") as tar:
+        tar.add(str(src), arcname="./embeddings.db", recursive=False)
+        tar.add(str(src), arcname="files/keep.txt", recursive=False)
+    dest = str(tmp_path / "out")
+    fmt.extract_bundle(bundle, dest, skip=fmt.INDEX_FILES)
+    assert not os.path.exists(os.path.join(dest, "embeddings.db"))
+    assert os.path.isfile(os.path.join(dest, "files", "keep.txt"))
+
+
 def test_verify_sha256_detects_tamper(tmp_path):
     corpus, index = _seed_corpus(str(tmp_path))
     bundle = os.path.join(str(tmp_path), "b.tar.gz")

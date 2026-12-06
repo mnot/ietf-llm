@@ -518,7 +518,7 @@ def extract_bundle(
             if member.isdir():
                 os.makedirs(target, exist_ok=True)
                 continue
-            if member.name in skip:
+            if os.path.normpath(member.name) in skip:
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
             source = tar.extractfile(member)
