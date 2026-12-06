@@ -156,13 +156,13 @@ def test_config_round_trips_per_scope() -> None:
     cp = _cp()
     assert cp.get_config("tls", "gather") is None
     cp.set_config("tls", "gather", '{"mailing_list": ["tls"]}')
-    cp.set_config("tls", "export", '{"dest": "nblm"}')
+    cp.set_config("tls", "export", '{"dest": "x"}')
     assert cp.get_config("tls", "gather") == '{"mailing_list": ["tls"]}'
-    assert cp.get_config("tls", "export") == '{"dest": "nblm"}'
+    assert cp.get_config("tls", "export") == '{"dest": "x"}'
     # Scopes are independent keys.
     cp.set_config("tls", "gather", "{}")
     assert cp.get_config("tls", "gather") == "{}"
-    assert cp.get_config("tls", "export") == '{"dest": "nblm"}'
+    assert cp.get_config("tls", "export") == '{"dest": "x"}'
 
 
 def test_clear_config_removes_all_scopes() -> None:

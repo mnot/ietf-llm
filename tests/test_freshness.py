@@ -385,7 +385,7 @@ def test_seed_source_none_when_store_has_no_current_version(
 # --- local_* readers bypass the seam entirely ------------------------------
 #
 # Callers that only ever write/read the local gather workspace (the CLI's
-# `--list`, `export.py`'s staleness check, `seed.fetch`/`seed.publish`) must
+# `--list`, `seed.fetch`/`seed.publish`) must
 # see what's on local disk even when the ambient `IETF_LLM_STORE_BACKEND`
 # selects cloud -- a store that would resolve to different, or no, state.
 

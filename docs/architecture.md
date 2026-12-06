@@ -37,8 +37,8 @@ store, and are linked where they apply.
 ## Overview
 
 `ietf-llm` maintains a local, LLM-queryable corpus of an IETF effort's public record: a Working
-Group, a mailing list, a set of drafts. One CLI gathers and indexes. Three consumers read what was
-gathered: a semantic search CLI, an MCP server, and a NotebookLM exporter.
+Group, a mailing list, a set of drafts. One CLI gathers and indexes. Two consumers read what was
+gathered: a semantic search CLI and an MCP server.
 
 The cache is the single source of truth. Gather is its only writer; any number of readers read just
 the cache and never need gather to know about them.
@@ -50,7 +50,6 @@ the cache and never need gather to know about them.
 | `ietf-llm` | gather / refresh a corpus, build digests, build the embedding index | network | cache |
 | `ietf-llm-search` | semantic search over the cache | cache | stdout |
 | `ietf-llm-mcp` | expose the cache to MCP clients (Claude, Codex, etc.) | cache | stdio / HTTP (MCP) |
-| `ietf-llm-export` | mirror to a local directory, or push to NotebookLM Enterprise | cache | local dir / NotebookLM |
 
 Flags are in the [reference](reference.md). `ietf-llm --list` prints the cached corpora and
 `ietf-llm --completion <shell>` prints a tab-completion script.
@@ -108,8 +107,8 @@ per-corpus `embeddings.db` files, e.g. on tmpfs); see [storage.md](storage.md).
 │   │   ├── issues/<repo-slug>/<N>.md     # one GitHub issue each
 │   │   ├── pulls/<repo-slug>/<N>.md      # one GitHub pull request each
 │   │   ├── ballots/<draft-name>.md       # IESG ballot positions per draft
-│   │   ├── github/<repo-slug>.json       # raw archive (internal; not exported)
-│   │   └── raw/                          # not indexed; grep / NotebookLM only
+│   │   ├── github/<repo-slug>.json       # raw archive (internal)
+│   │   └── raw/                          # not indexed; grep only
 │   │       ├── mail-archive-<YYYY>.txt
 │   │       └── github-<repo-slug>.txt
 │   ├── embeddings.db                     # per-corpus semantic index
@@ -145,7 +144,7 @@ with `_` are machinery and are excluded from `list_corpora` and `ietf-llm --list
   Anything outside `<wg>/files/` is intermediate state owned by gather.
 - **Mailing lists** are kept as `threads/`, one file per reconstructed thread (from `In-Reply-To` /
   `References`, quoted runs collapsed, headers in UTC), which is what the tools read, and as
-  `raw/mail-archive-<YYYY>.txt`, a flat year dump kept for NotebookLM. The dump is not indexed, and
+  `raw/mail-archive-<YYYY>.txt`, a flat year dump kept for grep. The dump is not indexed, and
   `grep_corpus` skips it unless asked. A thread's date is its first message.
 - **GitHub issues and PRs** are sibling trees built from the repo's published `archive.json` (REST
   API as fallback). `pulls/` is written but **not embedded**, so `search_corpus`, `read_topic` and
@@ -180,21 +179,18 @@ with `_` are machinery and are excluded from `list_corpora` and `ietf-llm --list
   tells a client how far back a corpus reaches (`coverage.py`). The window bounds mail and meetings
   only; GitHub issues and drafts are not windowed.
 - **`gather-metrics.json`** records the last run's upstream HTTP requests, bytes and per-host
-  breakdown. It is neither indexed nor exported.
+  breakdown. It is not indexed.
 
 ## Config layout
 
 ```
 ~/.config/ietf-llm/
 ├── config.json              # global service settings
-├── client_secrets.json      # GCP OAuth (NotebookLM only)
-├── token.json               # cached OAuth token
 └── <wg>/
-    ├── gather.json          # persisted ietf-llm flags
-    └── export.json          # persisted ietf-llm-export flags
+    └── gather.json          # persisted ietf-llm flags
 ```
 
-Per-corpus flags persist in `gather.json` and `export.json`, so a bare `ietf-llm <wg>` re-runs
+Per-corpus flags persist in `gather.json`, so a bare `ietf-llm <wg>` re-runs
 with the same sources; `--clear-config` wipes the corpus's directory. `--draft` and
 `--mailing-list` values are validated before they are persisted, so a typo does not stick.
 `config.json` holds tool-wide settings that are not properties of a corpus (embedding model,
@@ -212,15 +208,14 @@ stays on the filesystem and environment.
    minutes repo ─┤   (gather)     │   embeddings.db              │
    (drafts, …)  ─┘                └──────────────┬──────────────┘
                                                  │
-                ┌────────────────────────────────┼──────────────────────────┐
-                ▼                                ▼                          ▼
-        ietf-llm-search               ietf-llm-mcp                 ietf-llm-export
-        (CLI, stdout)                 (MCP: stdio / HTTP)          (local dir / NotebookLM)
+                                     ┌───────────┴───────────┐
+                                     ▼                       ▼
+                              ietf-llm-search          ietf-llm-mcp
+                               (CLI, stdout)        (MCP: stdio / HTTP)
 ```
 
 Re-running gather is idempotent: it fetches what is missing, re-fetches what changed, regenerates
-digests and updates the index incrementally. There is no `--update` flag. `ietf-llm-export` always
-writes a complete export; for NotebookLM, create a new notebook on each update.
+digests and updates the index incrementally. There is no `--update` flag.
 
 What a change needs from operators depends on which side it touches. Changes to how tools render
 are reader-side and take effect at once. Changes to what gather writes (thread files, digests,
@@ -485,7 +480,7 @@ embedding backend is available. `IETF_LLM_GROUPS_MIN_SCORE` sets the charter-sim
 
 ```
 ietf_llm/
-├── cli/            # console scripts: main (ietf-llm), search, export, list, completion, skill_install
+├── cli/            # console scripts: main (ietf-llm), search, list, completion, skill_install
 ├── gather/         # sequencer (per-corpus stages), lifecycle (lease/seed/publish/status),
 │   │               # runner + pipeline + child (in-session gather), cli (parser), stages, plan
 │   └── sources/    # one module per thing gathered or mirrored (charter, drafts, meetings, mbox,
@@ -508,8 +503,7 @@ ietf_llm/
 ├── access_stamp.py # coarse read-access stamp behind --used-within
 ├── freshness.py    # last-gathered sentinels, staleness, the gather gate
 ├── regexscan.py    # bounded regex scan child for grep_corpus
-├── export.py, notebooklm.py   # mirror / NotebookLM export
-├── serve_metrics.py           # Prometheus registry for GET /metrics
+├── serve_metrics.py # Prometheus registry for GET /metrics
 └── data/           # mcp-instructions.md (routing brain), vendored IETF skills
 ```
 

@@ -6,10 +6,7 @@ Populates ~/.cache/ietf-llm/<wg>/ with the charter, drafts, meeting
 materials, transcripts, mailing list, and GitHub issues for a Working
 Group, then (optionally) builds an embedding index and LLM-summarised
 digest files. The cache is the canonical source of truth — the MCP
-server, `ietf-llm-search`, and `ietf-llm-export` all read from it.
-
-For local-folder mirroring or NotebookLM Enterprise upload, see
-`ietf-llm-export`.
+server and `ietf-llm-search` both read from it.
 """
 
 from __future__ import annotations

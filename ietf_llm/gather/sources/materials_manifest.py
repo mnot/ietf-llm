@@ -9,7 +9,7 @@ unchanged ones every gather.
 
 The manifest is machinery, not corpus: it lives at
 `~/.cache/ietf-llm/<wg>/materials.json` (beside the embeddings DB and
-the last-gathered sentinel), so it is neither indexed nor exported.
+the last-gathered sentinel), so it is not indexed.
 It maps `<doc-name> → <rev>`, e.g. `{"minutes-125-httpbis": "01"}`, plus
 `format:<code>/<kind> → <layout version>` stamps recording which layout each
 minutes / agenda aggregate was written in, so a layout change regenerates

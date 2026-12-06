@@ -729,8 +729,8 @@ def sync_mailing_list(
     `.eml` under `imap-cache/<wg>/` regardless of subdir.
 
     Returns the list of `raw/mail-archive-<year>.txt` files written.
-    Year dumps are merged across all lists — they're for human grep
-    / NotebookLM upload, not for indexed retrieval. When `suppress_raw`
+    Year dumps are merged across all lists — they're for human grep,
+    not for indexed retrieval. When `suppress_raw`
     is set those merged dumps are skipped entirely (the per-list IMAP
     `.eml` cache, which is the real efficiency token and the source the
     thread reconstruction reads, is always written); returns []
@@ -821,7 +821,7 @@ def sync_mailing_list(
     # Keyed on new mail, not other staleness: narrowing --months keeps wider
     # dumps, re-adding a previously gathered list does not restore it, and a
     # future rendering change does not rebuild existing dumps. These dumps are
-    # export-only; new mail or manually removing raw/ triggers a rebuild.
+    # grep-only; new mail or manually removing raw/ triggers a rebuild.
     existing_dumps = glob.glob(os.path.join(raw_dir(dest_folder), "mail-archive-*.txt"))
     if existing_dumps and _cached_eml_count(wg_name, list_names) == n_before:
         log(

@@ -701,11 +701,11 @@ def _eligible_files(cache_dir: str, wg: str) -> List[str]:
     Walks the WG cache recursively. Skips:
       - `digests/` (those are the catalogue surface, not indexed)
       - `github/` (raw archive JSON)
-      - `raw/` (legacy text dumps kept for NotebookLM; `grep_corpus` skips
+      - `raw/` (legacy text dumps; `grep_corpus` skips
         them too by default, since `threads/` holds the same messages —
         see `mcp/grep.py`)
       - `pulls/` (per-PR files). Written, catalogued in `digests/pulls.md`,
-        readable, greppable, exported — but not embedded. Measured on
+        readable, greppable — but not embedded. Measured on
         httpwg/http-extensions, indexing them costs +31% chunks (29,062 →
         38,215, ~131 MB → ~172 MB) and no content filter separates that
         cost from the value: filtering to PRs that declare `closes #N`

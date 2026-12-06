@@ -985,8 +985,8 @@ def _gather_stages(  # noqa: PLR0915
                 level=LogLevel.PROGRESS,
             )
 
-    # Record successful gather so freshness checks (export warning,
-    # MCP staleness banner) know when to nag. Best-effort; never fatal.
+    # Record successful gather so freshness checks (the MCP
+    # staleness banner) know when to nag. Best-effort; never fatal.
     record_gather(args.wg)
     http_metrics.persist(wg_cache_dir)  # baseline for cross-run comparison
 
@@ -994,9 +994,4 @@ def _gather_stages(  # noqa: PLR0915
         print("-" * 40, file=sys.stderr)
         print(http_metrics.current().summary_line(), file=sys.stderr)
         print(f"Cache populated at {cache_dir}.", file=sys.stderr)
-        print(
-            f"To export: `ietf-llm-export {args.wg} --destination <dir>` "
-            "(or --create <GCP_PROJECT>).",
-            file=sys.stderr,
-        )
     return GatherOutcome.GATHERED

@@ -64,7 +64,7 @@ Set `IETF_LLM_STORE_BACKEND=cloud`. One bucket holds each corpus's versioned con
 An in-session `start_gather` and the CLI (`ietf-llm <corpus>`, `--all`) run the same lifecycle: take
 the corpus's lease and a fleet gather slot, seed a local workspace from the published version,
 restore the accelerator caches, gather, publish a new version, persist the caches. The local cache
-on a cloud host is scratch; only what is published reaches readers. Per-WG gather and export config
+on a cloud host is scratch; only what is published reaches readers. Per-WG gather config
 is kept in the bucket, so hosts need not share `IETF_LLM_CONFIG_DIR`; global config (`config.json`)
 stays file/env-bound on each host.
 

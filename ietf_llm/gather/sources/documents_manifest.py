@@ -18,7 +18,7 @@ so readers don't need a network call:
 Like `materials.json`, this is machinery, not corpus: it lives in the
 corpus *root* — `~/.cache/ietf-llm/<wg>/documents.json`, beside the
 embeddings DB and the last-gathered sentinel rather than under `files/` —
-so it is neither indexed nor exported. It maps
+so it is not indexed. It maps
 `<draft-name> → {"expires": <iso|"">, "state": <slug|None>}`, e.g.
 `{"draft-ietf-httpbis-no-vary-search": {"expires": "2026-11-14T05:41:13Z",
 "state": "active"}}`.

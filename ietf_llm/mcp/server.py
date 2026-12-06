@@ -268,8 +268,8 @@ def _installed_mcp_version() -> Optional[str]:
 
 #: Extras, keyed by a distribution only that extra installs. `--force` drops
 #: extras, so a hint omitting them downgrades the install it means to repair.
-#: Only unambiguous markers: `google-auth` / `boto3` (notebooklm, s3) are
-#: common transitive deps, so their presence would not imply the extra.
+#: Only unambiguous markers: `boto3` (s3) is a common
+#: transitive dep, so its presence would not imply the extra.
 _EXTRA_MARKERS = (("local-embeddings", "llm-sentence-transformers"),)
 
 
