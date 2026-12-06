@@ -103,3 +103,20 @@ ietf-llm --all --used-within 30
 On the cloud backend the RFC, group and catalog housekeeping runs at the end of every `--all`,
 including one that exits early because there is nothing to gather. The local backend skips it in
 that case, so `ietf-llm --all` on a machine with no corpora doesn't start a 285 MB download.
+
+## Stopping a gather
+
+Ctrl-C and SIGTERM stop `ietf-llm` the same way. The run unwinds, releases the corpus lease, the
+fleet slot and any singleton lease it holds (the RFC full-text install takes one), marks the gather
+`failed` in its status record and exits. Nothing is published from a stopped gather, so the previous
+version stays current. Ctrl-C exits with status 130 and SIGTERM with 143 (128 plus the signal
+number), which is what a shell or scheduler reports. On the local backend there are no leases to
+release, and the handler behaves the same.
+
+SIGTERM is what `docker stop`, Kubernetes and most job schedulers send when a job reaches its
+deadline or a deployment rolls. The release is a few requests to the bucket, so a runtime's grace
+period (10 seconds by default for `docker stop`, 30 for a Kubernetes pod) is normally enough. A
+second signal of either kind while that cleanup runs ends the process at once, with whatever is
+still unreleased left to lapse. SIGKILL, power loss and the kernel's out-of-memory kill can't be
+caught, so they leave the leases to lapse as well: after an hour on the cloud backend, when
+`gather_status` shows the gather as `interrupted` ([storage.md](storage.md#failures-and-recovery)).

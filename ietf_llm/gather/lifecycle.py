@@ -242,9 +242,11 @@ def held_gather(
     Takes the lease first (raising `GatherBusy` if another gatherer holds it),
     starts a heartbeat renewing it, then blocks until a fleet slot is free —
     calling `on_wait` once if it has to wait — and releases both on exit,
-    however the block ends. The MCP runner does the same dance but spread over
-    enqueue, worker and a shared heartbeat (`runner`); this is the synchronous
-    form for a single in-process gather. Yields the `LeaseWatch` the heartbeat
+    however the block ends, short of a kill the process cannot catch (SIGKILL;
+    the CLI entry point turns SIGTERM into an interrupt, `log.graceful_termination`).
+    The MCP runner does the same dance but spread over enqueue, worker and a
+    shared heartbeat (`runner`); this is the synchronous form for a single
+    in-process gather. Yields the `LeaseWatch` the heartbeat
     feeds, so the caller can stop when the lease is lost."""
     if not store.acquire_lease(corpus, owner, LEASE_TTL):
         raise GatherBusy(corpus)

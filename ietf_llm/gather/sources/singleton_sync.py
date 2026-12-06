@@ -229,8 +229,10 @@ class Held:
 @contextmanager
 def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
     """Hold singleton `name`'s lease, renewed while the block runs, and release
-    it when the block ends, by error or interrupt as well. A process killed
-    outright releases nothing; the lease expires after `LEASE_TTL`.
+    it when the block ends, by error or interrupt as well. The `ietf-llm` entry
+    point turns SIGTERM into an interrupt (`log.graceful_termination`), so a
+    stopped job releases it too. A process killed outright (SIGKILL, power loss)
+    releases nothing; the lease expires after `LEASE_TTL`.
 
     Yields None when another host holds it, and when the backend keeps no
     singletons in the store (the local one).
