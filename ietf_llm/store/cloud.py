@@ -229,9 +229,28 @@ class CloudCorpusStore(CorpusStore):
         # a newer version simply replaces it. See `_version_files`.
         self._manifests: Dict[str, Tuple[str, FrozenSet[str]]] = {}
         self._manifests_lock = threading.Lock()
+        # The last corpus listing and its monotonic expiry; see `list_corpora`.
+        self._corpora: Optional[Tuple[List[str], float]] = None
+        self._corpora_gen = 0
+        self._corpora_lock = threading.Lock()
 
     def list_corpora(self) -> List[str]:
-        return self._control.list_corpora()
+        # Cached for the resolve TTL: a new corpus shows within that bound, as a
+        # new version does, and a publish here drops the entry so the publisher
+        # sees its own first publish at once. Failures are never cached, and a
+        # listing that overlapped a publish is not cached either: it may predate
+        # the flip.
+        if self._resolve_ttl <= 0:
+            return self._control.list_corpora()
+        with self._corpora_lock:
+            cached, gen = self._corpora, self._corpora_gen
+        if cached is not None and cached[1] > time.monotonic():
+            return list(cached[0])
+        names = self._control.list_corpora()
+        with self._corpora_lock:
+            if gen == self._corpora_gen:
+                self._corpora = (names, time.monotonic() + self._resolve_ttl)
+        return list(names)
 
     def resolve_current(self, corpus: str) -> Optional[str]:
         # A short-TTL cache so a burst of reads coalesces to one control-plane
@@ -851,6 +870,9 @@ class CloudCorpusStore(CorpusStore):
         # immediately, without waiting out the resolve TTL. Other replicas /
         # processes pick it up within the TTL.
         self._cache_version(corpus, version)
+        with self._corpora_lock:
+            self._corpora = None
+            self._corpora_gen += 1
         # Reap superseded version blobs (and any failed-publish orphans), keeping
         # current + previous. Best-effort: the publish has already succeeded, so a
         # reap failure must never surface as a publish failure (mirrors

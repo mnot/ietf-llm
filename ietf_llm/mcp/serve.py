@@ -26,8 +26,9 @@ from ..paths import get_index_dir
 from .common import _gather_enabled, _list_wgs, _log_verbosity
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
-#: each load balancer and scraper; on the cloud backend each sweep is an S3
-#: LIST plus a read per corpus, so the sweep is shared rather than repeated.
+#: each load balancer and scraper; on the cloud backend an uncached sweep is an S3
+#: LIST (see `CloudCorpusStore.list_corpora`), so the sweep is shared rather than
+#: repeated.
 _SWEEP_TTL = 5.0
 
 #: How long a failed sweep is remembered. Without it every probe queued behind a

@@ -121,7 +121,7 @@ fleet/routing/ , fleet/gather-cache/ , fleet/catalog/    shared across corpora
 | `IETF_LLM_STORE_URL` | `s3://bucket/prefix` | cloud |
 | `IETF_LLM_STORE_ENDPOINT_URL` | endpoint for a non-AWS service; unset = AWS | non-AWS |
 | `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into | cloud |
-| `IETF_LLM_RESOLVE_TTL` | seconds a replica caches the current-version lookup and per-WG config; `0` disables (default `10`) | — |
+| `IETF_LLM_RESOLVE_TTL` | seconds a replica caches the current-version lookup, the corpus list and per-WG config; `0` disables (default `10`) | — |
 | `IETF_LLM_RETAIN_VERSIONS` | published versions kept when reaping (default `2`, floor `1`) | — |
 | `IETF_LLM_S3_CONCURRENCY` | parallel object operations and boto3 pool size (default `16`) | — |
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | gathers running at once, per host and fleet-wide (default `3`) | — |
@@ -133,8 +133,16 @@ environment wins. The endpoint and credentials are environment-only.
 The HTTP serve path validates all this at boot and refuses to start if `cloud` is under-configured
 ([mcp-server.md](mcp-server.md#boot-time-config-validation)).
 
-A replica sees a new version within `IETF_LLM_RESOLVE_TTL` seconds of a publish; `0` gives immediate
-visibility at the cost of a control-plane read per request.
+A replica sees a new version, or a newly published corpus, within `IETF_LLM_RESOLVE_TTL` seconds of
+a publish; `0` gives immediate visibility of new versions and corpora at the cost of a
+control-plane read per request.
+
+Listing the corpora costs one delimiter LIST of `corpora/` plus a GET of `pointer` for each corpus
+the process hasn't yet seen with one, and again once an hour so a pointer removed by hand stops
+being listed (that recheck doesn't depend on the TTL). A listing that returned only pointer keys
+would have to page through every version blob, since S3 can't filter by key suffix and a version is
+hundreds of objects. See [object-store operations per probe](mcp-server.md#health-and-metrics) for
+what that costs on a metered bucket.
 
 ### Read-path access recording
 

@@ -153,3 +153,39 @@ def test_put_maps_precondition_to_the_right_header(bucket: S3Bucket) -> None:
     assert cap.calls[0].get("IfNoneMatch") == "*" and "IfMatch" not in cap.calls[0]
     assert cap.calls[1].get("IfMatch") == '"abc"' and "IfNoneMatch" not in cap.calls[1]
     assert "IfNoneMatch" not in cap.calls[2] and "IfMatch" not in cap.calls[2]
+
+
+def test_list_corpora_over_s3_ignores_lookalike_keys(bucket: S3Bucket) -> None:
+    """Only `corpora/<name>/pointer` makes a corpus, however the other keys in
+    the bucket are shaped. Checked against the old one-GET-per-child rule."""
+    from ietf_llm.store.control import KvControlPlane
+
+    kv = S3KvStore(bucket)
+    published = [
+        "corpora/httpbis/pointer",
+        "corpora/tl/pointer",
+        "corpora/pointer/pointer",  # a corpus named `pointer`
+        "corpora/_hidden/pointer",
+    ]
+    decoys = [
+        "corpora/tls/lease",  # lease, status and orphans only
+        "corpora/tls/status",
+        "corpora/tls/versions/v1/files/a.md",
+        "corpora/quic/versions/v1/pointer",  # a pointer file inside a version
+        "corpora/tlsx/lease",  # a longer name sharing a prefix with `tl`
+        "corpora/pointer-x/lease",
+        "corpora/stray",  # an object directly at the corpora/ level
+        "fleet/slots",
+    ]
+    for key in published + decoys:
+        kv.put(key, b"v1")
+    expected = sorted(
+        name
+        for name in kv.list_children("corpora/")
+        if kv.get(f"corpora/{name}/pointer") is not None
+    )
+    assert expected == ["_hidden", "httpbis", "pointer", "tl"]
+    control = KvControlPlane(kv)
+    assert control.list_corpora() == expected
+    # And warm, from the memo, with the same answer.
+    assert control.list_corpora() == expected
