@@ -41,4 +41,37 @@ vendor-skills-check:
 	fi; \
 	exit $$code
 
+# Build the reference container image (see Dockerfile and docs/mcp-server.md).
+IMAGE ?= ietf-llm:ci
+
+.PHONY: image
+image:
+	docker build -t $(IMAGE) .
+
+# Build the image, then check the properties a deployer relies on: no torch or
+# sentence-transformers installed; and, from a read-only root filesystem with
+# only the data directory and /tmp writable, a local-store empty-cache server
+# that reports healthy and answers /health with 200 and `no-corpora`.
+.PHONY: image-check
+image-check: image
+	@docker run --rm --entrypoint python $(IMAGE) -c \
+		'import importlib.util as u, sys; bad = [m for m in ("torch", "sentence_transformers") if u.find_spec(m)]; sys.exit("installed: " + ", ".join(bad) if bad else 0)'
+	@set -eu; ok=0; \
+	cid=$$(docker run -d --read-only --tmpfs /tmp \
+		--tmpfs /home/ietf-llm:uid=10001,gid=10001 \
+		--tmpfs /var/lib/ietf-llm:uid=10001,gid=10001 \
+		--health-interval=2s \
+		-e IETF_LLM_EMBED_MODEL=openai-embed/probe \
+		-e IETF_LLM_EMBED_BASE_URL=https://example.invalid/v1 $(IMAGE)); \
+	trap 'if [ $$ok -ne 1 ]; then docker logs $$cid; fi; docker rm -f $$cid >/dev/null' EXIT; \
+	for i in $$(seq 1 60); do \
+		[ "$$(docker inspect -f '{{.State.Health.Status}}' $$cid)" = healthy ] && break; \
+		sleep 1; \
+	done; \
+	[ "$$(docker inspect -f '{{.State.Health.Status}}' $$cid)" = healthy ] \
+		|| { echo "image-check: container never became healthy"; exit 1; }; \
+	docker exec $$cid python -c \
+		'import json, urllib.request as u; r = u.urlopen("http://127.0.0.1:8000/health", timeout=3); b = json.load(r); assert r.status == 200 and b["index_probe"] == "no-corpora", b; print("image-check: ok", b)'; \
+	ok=1
+
 include Makefile.pyproject

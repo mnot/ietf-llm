@@ -22,6 +22,13 @@ For local use the server speaks stdio and needs none of this; see
 - [Cache freshness and degraded mode](#cache-freshness-and-degraded-mode)
 - [In-session gather](#in-session-gather)
 - [Tool annotations](#tool-annotations)
+- [Reference deployment](#reference-deployment)
+  - [The image](#the-image)
+  - [Requirements](#requirements)
+  - [Process roles](#process-roles)
+  - [Exposure](#exposure)
+  - [Connecting from Claude](#connecting-from-claude)
+  - [Interim: RFC and group data on the cloud backend](#interim-rfc-and-group-data-on-the-cloud-backend)
 - [Troubleshooting](#troubleshooting)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -55,7 +62,7 @@ scrape.
 ## Before you start
 
 - **Install torch-free:** `pipx install ietf-llm`, plus the `s3` extra for the cloud store backend
-  (`pipx install 'ietf-llm[s3]'`).
+  (`pipx install 'ietf-llm[s3]'`), or build the [reference image](#reference-deployment).
 - **Embeddings** are remote; see [Model backends](models.md). Only the tools named under
   [degraded mode](#cache-freshness-and-degraded-mode) embed their query.
 - **Storage:** a single replica reads a local or mounted cache; a fleet uses the cloud store
@@ -298,6 +305,136 @@ are not read-only, and neither is marked destructive. `openWorldHint` follows th
 `list_corpora`, `overview` and `get_rfc_info` are open-world where in-session gather is enabled and
 closed-world on a read-only replica, so with gather off no tool reports itself open-world. The
 hints are advisory; the read-only boundary is enforced by what is registered, not by them.
+
+## Reference deployment
+
+The `Dockerfile` at the root of the repository builds an image for this server. It is
+platform-neutral: it assumes nothing about where it runs, and you own the platform, the proxy and
+the schedule. This section says what the image gives you and what you provide around it.
+
+### The image
+
+```bash
+docker build -t ietf-llm .
+```
+
+- **Torch-free.** It installs `.[s3]` and not `local-embeddings`, so embeddings come from a remote
+  `openai-embed/...` endpoint ([Model backends](models.md)). CI builds the image and fails if
+  `torch` or `sentence_transformers` is installed.
+- **Non-root.** It runs as `ietf-llm` (uid and gid `10001`). Writable state is under
+  `/var/lib/ietf-llm`: the corpus cache (`cache/`), global config (`config/`) and the cloud
+  backend's scratch directory (`scratch/`), set through `IETF_LLM_CACHE_DIR`,
+  `IETF_LLM_CONFIG_DIR` and `IETF_LLM_SCRATCH_DIR`. Mount a volume there to keep it across
+  restarts. CI runs the image with a read-only root filesystem and only `/var/lib/ietf-llm`,
+  `/home/ietf-llm` and `/tmp` writable.
+- **Serving by default.** The entrypoint is `ietf-llm-mcp`, with `IETF_LLM_MCP_TRANSPORT=http`,
+  `IETF_LLM_MCP_PORT=8000` and `IETF_LLM_LOG_FORMAT=json`. It also sets `IETF_LLM_MCP_HOST=0.0.0.0`,
+  because a loopback bind is unreachable from outside the container; boot logs the non-loopback
+  warning described under [Deployment contract](#deployment-contract). Override any of them in the
+  environment.
+- **Health check.** `HEALTHCHECK` polls `GET /health` on `IETF_LLM_MCP_PORT` from inside the
+  container, so it needs no `curl`, and a `503` fails it. An orchestrator doing its own probes can
+  use the same path on the container's port.
+- **Gather uses the same image.** Override the entrypoint to run the scheduled job
+  ([below](#process-roles)).
+
+You supply the embedding endpoint and the store. For a serving replica on the cloud backend:
+
+```bash
+docker run --rm -p 8000:8000 \
+  -e IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5 \
+  -e IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1 \
+  -e IETF_LLM_EMBED_TOKEN=... \
+  -e IETF_LLM_STORE_BACKEND=cloud \
+  -e IETF_LLM_STORE_URL=s3://your-bucket/ietf-llm \
+  -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
+  ietf-llm
+```
+
+Without the store variables it runs on the local backend with an empty cache and answers `/health`
+with `200` and `index_probe: no-corpora`, which is what CI checks.
+
+### Requirements
+
+- **Outbound HTTPS** from the serving replicas to the embedding endpoint and the bucket, and from
+  the gather job to those plus the upstreams it gathers from (the Datatracker, the IETF mail
+  archive and GitHub).
+- **An S3-compatible bucket that supports conditional writes** (`If-Match` / `If-None-Match`), with
+  the permissions listed under [What you provision](storage.md#what-you-provision).
+- **An instance that stays warm.** A replica materialises a corpus's published version into scratch
+  when it first serves it, so the first call after a cold start pays for that. A platform that
+  scales to zero pays it on every wake, and drops any in-session gather that had not yet published
+  ([In-session gather](#in-session-gather)).
+- **Scratch sized for the corpora served:** about twice their combined size, and RAM if it is on
+  tmpfs ([Storage](storage.md#what-you-provision), [Sizing the container](#sizing-the-container)).
+
+### Process roles
+
+**Serving replicas** run the default entrypoint with in-session gather off, which is the default on
+HTTP; leave `IETF_LLM_ENABLE_GATHER` unset. A replica reads the bucket and writes only the access
+marker, so it needs read access plus `s3:PutObject` on `corpora/*/access`, or
+`IETF_LLM_RECORD_ACCESS=off` ([Read-path access recording](storage.md#read-path-access-recording)).
+Replicas share no state, so run as many as you need.
+
+**A scheduled gather job** publishes new corpus versions. It runs the same image with the CLI as
+the entrypoint, and needs write access to the bucket, the same embedding settings and outbound
+access to the upstreams:
+
+```bash
+docker run --rm --entrypoint ietf-llm \
+  -e IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5 \
+  -e IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1 \
+  -e IETF_LLM_EMBED_TOKEN=... \
+  -e IETF_LLM_STORE_BACKEND=cloud \
+  -e IETF_LLM_STORE_URL=s3://your-bucket/ietf-llm \
+  -e AWS_ACCESS_KEY_ID=... -e AWS_SECRET_ACCESS_KEY=... \
+  ietf-llm --all --used-within 30
+```
+
+`--used-within` refreshes only the corpora a client has read recently, so the rest go stale instead
+of costing upstream traffic ([keeping a set
+fresh](gathering.md#keeping-a-set-of-corpora-fresh)). Each corpus is gathered under its lease and a
+fleet gather slot, so overlapping runs are safe: a corpus another host holds is skipped. The job
+exits non-zero if any corpus fails. Set `GITHUB_TOKEN` to avoid the anonymous GitHub rate limit
+([Gathering](gathering.md)). Add a corpus the store has not seen with `ietf-llm <name>`, run the
+same way.
+
+### Exposure
+
+Put a proxy in front, as under [Deployment contract](#deployment-contract). It terminates TLS on
+443 and owns identity, rate limiting and quota.
+
+- **Route `/mcp` only.** `/health` and `/metrics` are unauthenticated and share the MCP port, so
+  keep them off the public hostname: probe and scrape them on the container's own port from inside
+  the network.
+- **Pass the `Mcp-Method` and `Mcp-Name` request headers through**
+  ([Configuration reference](#configuration-reference)).
+- **Set `IETF_LLM_MCP_ALLOWED_HOSTS`** to the public hostname if nothing in front validates `Host`.
+
+### Connecting from Claude
+
+A custom connector in claude.ai makes its requests from Anthropic's cloud, not from the user's
+device, so the server needs a public HTTPS URL on the default port (443). A connector can use no
+authentication, a fixed request header, or OAuth; this server implements none of them, so the proxy
+in front does. Anthropic documents the details in
+[Custom connectors](https://support.claude.com/en/articles/11175166-custom-connectors) and
+[Authentication](https://www.claude.com/docs/connectors/building/authentication). Which plans and
+clients can use custom connectors, and any limits on them, are Anthropic's to state and change;
+check those pages rather than this one.
+
+### Interim: RFC and group data on the cloud backend
+
+The RFC tools, the group tools and the effort catalog read plain files under the cache directory,
+not the bucket, and a replica never creates them
+([#373](https://github.com/mnot/ietf-llm/issues/373) tracks moving them into the store). Until that
+lands, a cloud replica has none of that data unless you place it in `IETF_LLM_CACHE_DIR` yourself,
+and `find_efforts` can label a published corpus "not gathered".
+
+To provide it, run `ietf-llm --init` against a local-backend cache (the group mirror's refresh is
+skipped on the cloud backend), then bake that directory into your image or mount it at
+`IETF_LLM_CACHE_DIR` on each replica. It is about 285 MB to download and 650 MB on disk
+([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)), it goes stale until you repeat
+it, and the live revalidation in `get_rfc_info` is off on HTTP.
 
 ## Troubleshooting
 

@@ -8,7 +8,7 @@ For an introduction to ietf-llm, see the [main README](../README.md).
   into the local cache.
 - **[Running the MCP server locally](mcp-local.md)** — over stdio, for local agents. *Start here*
 - **[Running the MCP server over HTTP](mcp-server.md)** — serve many concurrent clients from one
-  process.
+  process, including a [reference container image](mcp-server.md#reference-deployment).
 - **[Search from the CLI](search-cli.md)** — semantic search over the cache with `ietf-llm-search`.
 
 ## Reference and configuration
