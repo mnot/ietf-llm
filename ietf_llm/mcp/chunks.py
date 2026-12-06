@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
 from ..freshness import gather_enabled
 from ..paths import digest_kind_from_relpath
+from .annotations import offline_read
 from .common import (
     _DIGEST_KINDS,
     MAX_CHUNK_RANGE,
@@ -428,7 +429,7 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Read chunk"))
     async def get_chunk_text(
         corpus: str,
         file: str,
@@ -451,7 +452,7 @@ def register(server: "MCPServer") -> None:
             tool_get_chunk, corpus, file, chunk_idx, end_chunk_idx=end_chunk_idx
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Read chunks"))
     async def get_chunks_batch(
         corpus: str,
         requests: List[Dict[str, Any]],
@@ -469,7 +470,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_get_chunks_batch, corpus, requests)
 
-    @server.tool()
+    @server.tool(**offline_read("Resolve URL to corpus content"))
     async def get_by_url(corpus: str, url: str) -> str:
         """Resolve a citation URL to its cached content in a corpus.
 
@@ -502,7 +503,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_get_by_url, corpus, url)
 
-    @server.tool()
+    @server.tool(**offline_read("Read file section"))
     async def read_file_section(
         corpus: str,
         file: str,

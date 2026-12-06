@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ..freshness import gather_suggestion
 from ..gather.sources.citations import normalize_draft_name
 from ..paths import digest_path
+from .annotations import offline_read
 from .common import _files_dir, _offload, _requires_corpus, _with_freshness
 
 if TYPE_CHECKING:
@@ -232,7 +233,7 @@ def tool_find_message_citations(
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Find draft citations"))
     async def find_citations(corpus: str, draft_name: str) -> str:
         """Find every mailing-list thread, GitHub issue or pull request in
         an IETF/IRTF effort that cites a given Internet-Draft.
@@ -257,7 +258,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_find_citations, corpus, draft_name)
 
-    @server.tool()
+    @server.tool(**offline_read("Find message citations"))
     async def find_message_citations(
         corpus: str, file: str, chunk_idx: Optional[int] = None
     ) -> str:

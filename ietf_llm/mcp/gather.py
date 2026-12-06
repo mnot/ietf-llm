@@ -11,6 +11,7 @@ from ..months import months_request_caution, months_request_error
 from ..paths import valid_corpus_name
 from ..redact import redact_record
 from . import debug_log
+from .annotations import cache_write, live_read, offline_read
 from .common import (
     _corpus_exists,
     _gather_elapsed,
@@ -411,7 +412,11 @@ def tool_suggest_github_repos(corpus: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(
+        **cache_write(
+            "Start gather", destructive=False, idempotent=True, open_world=True
+        )
+    )
     async def start_gather(  # noqa: PLR0913, PLR0917
         corpus: str,
         mailing_list: Optional[List[str]] = None,
@@ -571,7 +576,7 @@ def register(server: "MCPServer") -> None:
             wait,
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Gather status"))
     async def gather_status(
         corpus: Optional[str] = None, wait: Optional[float] = None
     ) -> str:
@@ -629,7 +634,11 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_gather_status, corpus, wait)
 
-    @server.tool()
+    @server.tool(
+        **cache_write(
+            "Stop gather", destructive=False, idempotent=True, open_world=False
+        )
+    )
     async def stop_gather(corpus: str, token: str) -> str:
         """Stop an in-flight gather started with `start_gather`.
 
@@ -656,7 +665,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_stop_gather, corpus, token)
 
-    @server.tool()
+    @server.tool(**live_read("Suggest GitHub repos"))
     async def suggest_github_repos(corpus: str) -> str:
         """Discover which GitHub repos a Working Group's gather should
         track, before calling `start_gather`.
@@ -684,7 +693,7 @@ def register(server: "MCPServer") -> None:
 
 
 def register_session_log(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Session telemetry log"))
     async def get_session_log(
         limit: int = 200, since_seconds: Optional[float] = None
     ) -> str:

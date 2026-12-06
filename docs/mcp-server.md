@@ -21,6 +21,7 @@ For local use the server speaks stdio and needs none of this; see
 - [Sizing the container](#sizing-the-container)
 - [Cache freshness and degraded mode](#cache-freshness-and-degraded-mode)
 - [In-session gather](#in-session-gather)
+- [Tool annotations](#tool-annotations)
 - [Troubleshooting](#troubleshooting)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -260,6 +261,14 @@ idle window beyond the longest gather, or renew it from the controlling runtime 
 shows `gathers_inflight` above 0, routing the renewal to the replica that owns the gather. A deploy
 or crash still loses unpublished work, and a first full gather of a corpus is unprotected even then:
 nothing is published to seed from and the accelerator caches are not yet persisted.
+
+## Tool annotations
+
+Every tool advertises a `title` and the four standard hints. Only `start_gather` and `stop_gather`
+are not read-only, and neither is marked destructive. `openWorldHint` follows the gather gate:
+`list_corpora`, `overview` and `get_rfc_info` are open-world where in-session gather is enabled and
+closed-world on a read-only replica, so with gather off no tool reports itself open-world. The
+hints are advisory; the read-only boundary is enforced by what is registered, not by them.
 
 ## Troubleshooting
 

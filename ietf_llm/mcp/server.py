@@ -332,6 +332,46 @@ def _mcpserver_import_error(exc: ImportError) -> str:
     return "\n".join(lines)
 
 
+def _register_tools(server: Any) -> None:
+    """Register every tool the running configuration exposes.
+
+    Split out of `main()` so a test can build the real tool set, with the
+    same gates, without starting a transport."""
+    # --- register the read-only, always-on tools ---
+    corpus.register(server)
+    rfcs.register(server)
+    groups.register(server)
+    rfc_text.register(server)
+    norms.register(server)
+    citations.register(server)
+    digest.register(server)
+    search.register(server)
+    grep.register(server)
+    topic.register(server)
+    chunks.register(server)
+    drafts.register(server)
+    meetings.register(server)
+
+    # `get_session_log` is only registered when telemetry is enabled
+    # (IETF_LLM_DEBUG_LOG=1). With logging off the tool wouldn't have
+    # anything useful to return, so we leave it out of the advertised
+    # tool list entirely rather than ship a no-op tool.
+    if debug_log.is_enabled():
+        gather.register_session_log(server)
+
+    # `start_gather` / `gather_status` write to the cache and reach the
+    # network — the one break from this server's read-only / no-network
+    # contract — so they are registered only when gather is enabled. That
+    # defaults on for local stdio and off for the shared HTTP replica;
+    # IETF_LLM_ENABLE_GATHER overrides either way. `meeting_schedule` and
+    # `draft_status` / `review_record` reach Datatracker live, so they ride
+    # the same gate.
+    if _gather_enabled():
+        gather.register(server)
+        meetings.register_live(server)
+        drafts.register_live(server)
+
+
 @graceful_keyboard_interrupt
 def main() -> None:
     try:
@@ -383,39 +423,7 @@ def main() -> None:
         subscriptions=False,
     )
 
-    # --- register the read-only, always-on tools ---
-    corpus.register(server)
-    rfcs.register(server)
-    groups.register(server)
-    rfc_text.register(server)
-    norms.register(server)
-    citations.register(server)
-    digest.register(server)
-    search.register(server)
-    grep.register(server)
-    topic.register(server)
-    chunks.register(server)
-    drafts.register(server)
-    meetings.register(server)
-
-    # `get_session_log` is only registered when telemetry is enabled
-    # (IETF_LLM_DEBUG_LOG=1). With logging off the tool wouldn't have
-    # anything useful to return, so we leave it out of the advertised
-    # tool list entirely rather than ship a no-op tool.
-    if debug_log.is_enabled():
-        gather.register_session_log(server)
-
-    # `start_gather` / `gather_status` write to the cache and reach the
-    # network — the one break from this server's read-only / no-network
-    # contract — so they are registered only when gather is enabled. That
-    # defaults on for local stdio and off for the shared HTTP replica;
-    # IETF_LLM_ENABLE_GATHER overrides either way. `meeting_schedule` and
-    # `draft_status` / `review_record` reach Datatracker live, so they ride
-    # the same gate.
-    if _gather_enabled():
-        gather.register(server)
-        meetings.register_live(server)
-        drafts.register_live(server)
+    _register_tools(server)
 
     _prewarm_embedding_model_async()
     if transport == "http":

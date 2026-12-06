@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, List, Optional
 
 from ..digest.query import query_digest, unsupported_filter_message
+from .annotations import offline_read
 from .common import (
     _digest_path,
     _invalid_date_message,
@@ -159,7 +160,7 @@ def _append_issue_bodies(wg: str, filtered_markdown: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Read digest"))
     async def read_digest(  # noqa: PLR0913, PLR0917
         corpus: str,
         kind: str = "index",

@@ -39,6 +39,7 @@ from ..embeddings.storage import (
 )
 from ..singletons.rfc_rank import rank_documents
 from ..singletons.rfcs import rfc_num_to_name
+from .annotations import offline_read
 from .common import LooseStr, _offload, float_section_note, loose_str
 
 if TYPE_CHECKING:
@@ -431,7 +432,7 @@ def tool_get_rfc_section(number: str, section: Optional[str] = None) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Search RFC text"))
     async def search_rfc_text(
         query: str,
         rfc: Optional[LooseStr] = None,
@@ -492,7 +493,7 @@ def register(server: "MCPServer") -> None:
             snippet_chars,
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Read RFC section"))
     async def get_rfc_section(rfc: LooseStr, section: Optional[LooseStr] = None) -> str:
         """Read one section of an RFC from the local text corpus, offline.
 

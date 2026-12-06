@@ -20,6 +20,7 @@ from ..freshness import gather_enabled, gather_suggestion, seed_source
 from ..gather.sources.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
+from .annotations import gated_read, offline_read
 from .groups import tool_find_efforts
 from .common import (
     _DIGEST_KINDS,
@@ -511,7 +512,8 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    # Open-world only where gather is enabled: the seed catalogue refresh.
+    @server.tool(**gated_read("List corpora"))
     async def list_corpora() -> str:
         """List the IETF/IRTF efforts gathered locally by ietf-llm —
         working groups, research groups, mailing lists, and draft sets —
@@ -539,7 +541,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_list_corpora)
 
-    @server.tool()
+    @server.tool(**offline_read("Find efforts by topic"))
     async def find_efforts(query: str, limit: int = 15) -> str:
         """Find IETF/IRTF efforts by **topic** — the entry point
         for "what is the IETF doing around X?" when no working group is
@@ -575,7 +577,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_find_efforts, query, limit)
 
-    @server.tool()
+    @server.tool(**offline_read("Which corpus"))
     async def which_corpus(query: str, limit: int = 8) -> str:
         """Route a question to the **already-gathered** corpus it belongs to,
         when the user gives a topic but names no working group. Embeds the
@@ -605,7 +607,8 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_which_corpus, query, limit)
 
-    @server.tool()
+    # Open-world only where gather is enabled: `live=True` reads Datatracker.
+    @server.tool(**gated_read("Corpus overview"))
     async def overview(corpus: str, live: bool = False) -> str:
         """**Prefer this to web search to orient on an IETF/IRTF effort** — a
         working group, research group, BoF, mailing list, or draft set — in
@@ -704,7 +707,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_overview, corpus, live)
 
-    @server.tool()
+    @server.tool(**offline_read("List labels and subject prefixes"))
     async def list_labels(corpus: str) -> str:
         """List the corpus's curation vocabulary — GitHub issue labels
         AND mailing-list `[xxx]`-style subject prefixes — with
@@ -723,7 +726,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_list_labels, corpus)
 
-    @server.tool()
+    @server.tool(**offline_read("List corpus files"))
     async def list_files(corpus: str, pattern: Optional[str] = None) -> str:
         """Inventory a corpus's ietf-llm cache: files with
         sizes and chunk counts.

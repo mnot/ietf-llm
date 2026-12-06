@@ -17,6 +17,7 @@ from ..paths import (
     transcripts_dir,
     valid_corpus_name,
 )
+from .annotations import live_read, offline_read
 from .common import (
     LooseStr,
     _files_dir,
@@ -306,7 +307,7 @@ def _render_meeting_sessions(corpus: str, meeting: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("List meetings"))
     async def list_meetings(corpus: str) -> str:
         """List a corpus's gathered meetings — each meeting code with its date
         and which artifacts are present (minutes, agenda, transcripts, polls).
@@ -315,7 +316,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_list_meetings, corpus)
 
-    @server.tool()
+    @server.tool(**offline_read("Read meeting minutes"))
     async def read_minutes(corpus: str, meeting: LooseStr = "") -> str:
         """Read the gathered minutes for one meeting, plus any recorded poll
         tallies. Offline, from the cache; the authoritative record of what a
@@ -332,7 +333,7 @@ def register(server: "MCPServer") -> None:
 
 
 def register_live(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**live_read("Meeting schedule"))
     async def meeting_schedule(corpus: str, meeting: LooseStr = "") -> str:
         """A group's **live** meeting schedule from Datatracker — its session
         logistics at an IETF meeting (building an agenda is the obvious

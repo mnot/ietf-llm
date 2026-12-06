@@ -19,7 +19,8 @@ dependencies = [
     "requests",
     "beautifulsoup4",
     "pypdf",
-    # `override` (typing.override is 3.12+; we support 3.10).
+    # `override` (typing.override is 3.12+; we support 3.10), and
+    # `TypedDict(closed=True)` (PEP 728, 4.11+; `mcp>=2` already requires 4.13).
     "typing_extensions",
     # Pure-Python git client used to sync the meeting-transcripts data repo,
     # so gather needs no `git` binary and isn't subject to the GitHub REST
