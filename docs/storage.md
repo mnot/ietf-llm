@@ -217,7 +217,9 @@ corpus, and its local cache directory is never consulted for them.
   wiped scratch has lost the host-local stamp that throttles the check, so `rfcs` takes its lease
   before the download and re-reads the published build once it holds it. A host that loses the race
   skips the download and returns; one that wins holds the lease, renewed, through the download and
-  the publish, and releases it however the run ends.
+  the publish. It releases the lease on a normal exit, on an error and on Ctrl-C. A host killed
+  outright (SIGKILL, power loss, and SIGTERM until the CLI handles it) leaves the lease to expire
+  after one hour (`LEASE_TTL`), and other hosts skip the download until then.
 - **Long refreshes.** The lease is renewed while a refresh runs. On cloud a forced `--init` fetches
   the whole group-charter backlog in one run (about 900 requests when there is no seed);
   housekeeping inside a gather fetches one batch per daily refresh.

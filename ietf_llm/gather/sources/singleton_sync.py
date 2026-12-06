@@ -229,8 +229,11 @@ class Held:
 @contextmanager
 def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
     """Hold singleton `name`'s lease, renewed while the block runs, and release
-    it on every way out. Yields None when another host holds it, and when the
-    backend keeps no singletons in the store (the local one).
+    it when the block ends, by error or interrupt as well. A process killed
+    outright releases nothing; the lease expires after `LEASE_TTL`.
+
+    Yields None when another host holds it, and when the backend keeps no
+    singletons in the store (the local one).
 
     For work that must not start until the lease is held, such as a download
     that only one host in the fleet should make. The published version is
