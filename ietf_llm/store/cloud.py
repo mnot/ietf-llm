@@ -900,9 +900,10 @@ class CloudCorpusStore(CorpusStore):
         # immediately, without waiting out the resolve TTL. Other replicas /
         # processes pick it up within the TTL.
         self._cache_version(corpus, version)
-        with self._corpora_lock:
-            self._corpora = None
-            self._corpora_gen += 1
+        if not is_singleton(corpus):  # a singleton is never in the listing
+            with self._corpora_lock:
+                self._corpora = None
+                self._corpora_gen += 1
         # Reap superseded version blobs (and any failed-publish orphans), keeping
         # current + previous. Best-effort: the publish has already succeeded, so a
         # reap failure must never surface as a publish failure (mirrors

@@ -460,6 +460,23 @@ def test_singletons_are_not_listed_as_corpora(cloud: Cloud) -> None:
     assert key_prefix("tls") == "corpora/tls"
 
 
+def test_a_singleton_publish_leaves_the_corpus_listing_cache_alone(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _publish_corpus(cloud, "httpbis")
+    assert cloud.store.list_corpora() == ["httpbis"]
+    lists: List[str] = []
+    real = cloud.kv.list_children
+    monkeypatch.setattr(
+        cloud.kv, "list_children", lambda prefix: (lists.append(prefix), real(prefix))[1]
+    )
+    _gather_catalog(monkeypatch)
+    assert cloud.store.resolve_current(singleton.CATALOG)
+    assert cloud.store.list_corpora() == ["httpbis"]
+    # With the cache on, the singleton publish did not force another LIST.
+    assert len(lists) == (0 if cloud.ttl else 1)
+
+
 # --- the writer's refresh protocol -------------------------------------------
 
 
