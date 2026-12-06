@@ -16,6 +16,7 @@ from ..embeddings.search import search as _search
 from ..log import LogLevel, log
 from ..singletons import groups as mirror
 from ..singletons.catalog import render_efforts
+from .annotations import offline_read
 from .common import _offload
 
 if TYPE_CHECKING:
@@ -180,7 +181,7 @@ def tool_find_efforts(query: str, limit: int = 15) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Group info"))
     async def get_group_info(acronym: str, include_charter: bool = True) -> str:
         """Everything the IETF/IRTF record holds about **one chartered group**,
         active or concluded: type, state, area, current charter text,
@@ -201,7 +202,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(mirror.render_group, acronym, include_charter)
 
-    @server.tool()
+    @server.tool(**offline_read("Search groups"))
     async def search_groups(
         query: str,
         area: Optional[str] = None,
@@ -235,7 +236,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_search_groups, query, area, state, kind, limit)
 
-    @server.tool()
+    @server.tool(**offline_read("List milestones"))
     async def list_milestones(
         group: Optional[str] = None,
         area: Optional[str] = None,
@@ -274,7 +275,7 @@ def register(server: "MCPServer") -> None:
             limit=limit,
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Group timeline"))
     async def group_timeline(acronym: str, year: Optional[int] = None) -> str:
         """Dated history of **one chartered group**: state changes (chartered,
         concluded), charter revisions and IESG approvals, milestones added,

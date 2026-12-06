@@ -16,6 +16,7 @@ from ..people.positions import (
     render_tally,
     tally_thread,
 )
+from .annotations import offline_read
 from .common import (
     _append_participation_nudge,
     _files_dir,
@@ -589,7 +590,7 @@ def tool_tally_positions(wg: str, file: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Find replies"))
     async def find_replies(
         corpus: str,
         file: str,
@@ -625,7 +626,7 @@ def register(server: "MCPServer") -> None:
             tool_find_replies, corpus, file, chunk_idx, max_messages=max_messages
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Tally positions"))
     async def tally_positions(corpus: str, file: str) -> str:
         """Surface the procedural backbone of ONE mailing-list thread,
         GitHub issue or pull request of an IETF/IRTF effort. Its high-value output is the
@@ -677,7 +678,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_tally_positions, corpus, file)
 
-    @server.tool()
+    @server.tool(**offline_read("Read topic"))
     async def read_topic(
         corpus: str,
         query: str,

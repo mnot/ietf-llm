@@ -13,6 +13,7 @@ from ..gather.sources.citations import normalize_draft_name
 from ..gather.sources.documents_manifest import load_documents_manifest
 from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, pulls_dir
 from ..store.blobs import parallel_each
+from .annotations import live_read, offline_read
 from .common import (
     LooseStr,
     _files_dir,
@@ -647,7 +648,7 @@ def tool_draft_status(name: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Draft authors"))
     async def draft_authors(name: str) -> str:
         """The authors/editors of a draft, with contact emails — for a
         call-for-presenters or to reach a draft's owners.
@@ -666,7 +667,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_draft_authors, name)
 
-    @server.tool()
+    @server.tool(**offline_read("List drafts"))
     async def list_drafts(corpus: str, state: str = "") -> str:
         """List a corpus's drafts with their lifecycle state, offline from the
         cache: which are active, expired, became RFCs, were replaced, or
@@ -680,7 +681,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_list_drafts, corpus, state)
 
-    @server.tool()
+    @server.tool(**offline_read("Read draft"))
     async def get_draft(
         name: str,
         section: Optional[LooseStr] = None,
@@ -721,7 +722,7 @@ def register(server: "MCPServer") -> None:
             tool_get_draft, name, loose_str(section), start_line, max_lines
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Read issue or pull request"))
     async def get_issue(
         corpus: str,
         number: LooseStr,
@@ -940,7 +941,7 @@ def tool_review_record(name: str) -> str:
 
 
 def register_live(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**live_read("Draft status"))
     async def draft_status(name: str) -> str:
         """**First call for where an IETF draft actually stands** — prefer
         it to web search for any "what state is draft-… in / how far along is
@@ -969,7 +970,7 @@ def register_live(server: "MCPServer") -> None:
         """
         return await _offload(tool_draft_status, name)
 
-    @server.tool()
+    @server.tool(**live_read("Review record"))
     async def review_record(name: str) -> str:
         """**Who has reviewed which revision of a draft** — every directorate
         review and IESG ballot position, each with the revision it was cast

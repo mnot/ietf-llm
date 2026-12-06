@@ -493,7 +493,8 @@ ietf_llm/
 ├── digest/         # digest builders, overview, filtered digest reads, optional summariser
 ├── embeddings/     # chunking, sqlite index storage, model loading, search, topic map
 ├── mcp/            # ietf-llm-mcp: server.py (construction, registration), common.py (shared
-│                   # scaffolding), serve.py (HTTP), stdio.py, one module per tool domain
+│                   # scaffolding), annotations.py (tool behaviour hints), serve.py (HTTP),
+│                   # stdio.py, one module per tool domain
 ├── store/          # CorpusStore + local/cloud backends, KvStore (compare-and-swap), blobs, S3
 ├── config/         # per-corpus config (fs and cloud ConfigStore) and service/deployment settings
 ├── corpus/         # corpus identity (kind/status), canonicalisation, which_corpus routing
@@ -531,7 +532,11 @@ real corpora.
   `ietf_llm/mcp/<domain>.py`, registered in that module's `register()`. Document the routing in
   `data/mcp-instructions.md`. A tool that writes or reaches the network must sit behind the gather
   gate (a `register_live()` hook that `main()` calls only when the gate is open), run its work
-  off-thread, and be imported lazily so the read-only serve path stays clean.
+  off-thread, and be imported lazily so the read-only serve path stays clean. It also needs a title
+  and behaviour hints: pass `offline_read`, `live_read` or `cache_write` from `mcp/annotations.py`
+  to `@server.tool(...)`, and add the tool to the expected table in
+  `tests/test_tool_annotations.py`. A tool marked read-only must really be read-only (best-effort
+  bookkeeping aside; `mcp/annotations.py` says which writes don't count).
 - **New chunker** → `embeddings/chunking.py`, dispatched in `_chunk_file()`.
 - **New persisted flag** → add it to the right scope's `scalars` or `lists` tuple in the
   `config.merge()` call.

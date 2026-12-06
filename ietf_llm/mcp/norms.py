@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib import resources
 from typing import TYPE_CHECKING
 
+from .annotations import offline_read
 from .common import _offload, _strip_frontmatter
 
 if TYPE_CHECKING:
@@ -54,7 +55,7 @@ def tool_read_participation_norms() -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("IETF interpretation norms"))
     async def read_ietf_interpretation_norms() -> str:
         """Return the interpretive norms for reading an IETF corpus:
         how consensus works (chair-declared, not vote-counted), how
@@ -75,7 +76,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_read_interpretation_norms)
 
-    @server.tool()
+    @server.tool(**offline_read("IETF participation norms"))
     async def read_ietf_participation_norms() -> str:
         """**Mandatory before drafting any contribution** — before you
         write a single line of a mailing-list message, a reply in a thread, a GitHub

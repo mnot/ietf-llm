@@ -10,6 +10,7 @@ from ..embeddings import IndexUnreadable, index_model, probe_index, related, sea
 from ..freshness import gather_enabled, staleness_warning, unknown_corpus_message
 from ..log import Verbosity
 from ..paths import readable_corpus_name
+from .annotations import offline_read
 from .common import (
     _corpus_exists,
     _grounding_frame,
@@ -700,7 +701,7 @@ def _collapse_draft_versions(hits: List[Any]) -> "Tuple[List[Any], int]":
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Search corpus"))
     async def search_corpus(  # noqa: PLR0913, PLR0917
         corpus: str,
         query: str,
@@ -829,7 +830,7 @@ def register(server: "MCPServer") -> None:
             diversify=diversify,
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Find related"))
     async def find_related(  # noqa: PLR0913, PLR0917
         corpus: str,
         file: str,
@@ -896,7 +897,7 @@ def register(server: "MCPServer") -> None:
             collapse_versions=collapse_versions,
         )
 
-    @server.tool()
+    @server.tool(**offline_read("Search corpora"))
     async def search_corpora(  # noqa: PLR0913, PLR0917
         corpora: List[str],
         query: str,

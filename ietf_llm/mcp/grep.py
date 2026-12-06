@@ -42,6 +42,7 @@ from ..regexscan import (
     scan_files,
     split_lines,
 )
+from .annotations import offline_read
 from .common import (
     _append_participation_nudge,
     _files_dir,
@@ -673,7 +674,7 @@ def _grep_gathered(  # noqa: PLR0911
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
+    @server.tool(**offline_read("Grep corpus"))
     async def grep_corpus(
         corpus: str,
         pattern: str,
