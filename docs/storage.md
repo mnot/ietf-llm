@@ -108,8 +108,9 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
 
 - **A bucket with conditional writes** (`If-Match` / `If-None-Match`): AWS S3, Cloudflare R2 or
   MinIO, as `IETF_LLM_STORE_URL=s3://bucket/prefix`. The lease and pointer depend on conditional
-  writes, so confirm your target supports them. A lost race is recognised as `412` or `409`; whether
-  R2 and MinIO report one of those is unconfirmed.
+  writes, so confirm your target supports them. A lost race is recognised as `412` or `409`. R2 has
+  been checked with `scripts/r2_conditional_write_check.py` (create-only, compare-and-swap and
+  concurrent writers, with `412` for each lost race); MinIO has not.
 - **The `s3` extra** (`pipx install 'ietf-llm[s3]'`). For a non-AWS service set
   `IETF_LLM_STORE_ENDPOINT_URL`.
 - **Credentials** from the standard AWS environment or instance-role chain.
