@@ -14,28 +14,42 @@ describe the read-only boundary in `CLAUDE.md`; they don't enforce it.
 Decisions, recorded once here so a reader of a tool doesn't have to wonder:
 
 - **Bookkeeping writes don't make a tool a writer.** Reads stamp
-  `last-accessed` (`access_stamp`), cache live lookups in `.live-cache.json`,
-  refresh `_seed/index.json`, write `_debug/` telemetry, and may upgrade an
-  index schema in place. None of these changes anything a caller asked about
-  or could observe through the tools, and each is best-effort, so
-  `readOnlyHint` stays true for the tools that do them.
+  `last-accessed` (`access_stamp`, which decides what the `--used-within`
+  refresh re-gathers), cache live lookups in `.live-cache.json`, refresh
+  `_seed/index.json`, refresh the `_rfc/` mirror on a stale `get_rfc_info`
+  miss, write `_debug/` telemetry, and may upgrade an index schema in place.
+  Some of these are observable: after that mirror refresh a later
+  `search_rfc_index` can return an RFC it did not before. But each only
+  refreshes mirrored public data or a usage stamp, which the next gather
+  would produce anyway, none changes anything the caller asked about, and
+  each is best-effort. `readOnlyHint` stays true for the tools that do them.
 - **Mixed offline/networked tools are open-world.** `list_corpora` (seed
   catalogue refresh), `overview` (`live=True`) and `get_rfc_info` (a stale
   miss revalidates the RFC mirror) reach the network only behind
   `freshness.gather_enabled`, and only sometimes. A hint is static per tool,
   so they carry the superset: `openWorldHint=True`.
-- **A configured embedding endpoint isn't "open world".** With a remote
+- **Embedding backends don't make search tools open-world.** With a remote
   `openai-embed/` model the query text goes to the one endpoint the operator
-  configured. Nothing outside the corpus enters the result, so the search
-  tools stay `openWorldHint=False`.
+  configured, and nothing outside the corpus enters the result. With the
+  `local-embeddings` extra installed, a cold model cache downloads weights
+  from Hugging Face on first use, so these tools are not strictly offline.
+  Both are model plumbing rather than an open set of external entities, so
+  the search tools stay `openWorldHint=False`.
 - **`start_gather` and `stop_gather` are not destructive.** A gather rewrites
   cache content derived from public sources and never touches anything the
-  user authored; the next gather rebuilds it. Stopping one discards only the
-  in-flight, unpublished work (on the cloud backend the corpus keeps its
-  published version; on the local backend files already written stay), and
-  only the client holding the stop token can do it. A client that treated
-  either as destructive would prompt on every gather, against the stated
-  "gather freely" posture of a local server. Both are `idempotentHint=True`:
+  user authored. It is not purely additive: under `new_drafts` it prunes
+  drafts that have left the rolling window, and mail older than the search
+  window can't be re-fetched, so "the next gather rebuilds it" is not always
+  true. But `GatherSpec` has no `clear_cache`, so `start_gather` can't reach
+  the one operation that deletes the stored mail, and the IMAP persist never
+  replaces a chunk with fewer messages. The draft prune is the main deletion a
+  gather does (it also drops ballot files that a successful fetch shows have
+  no activity). Stopping a gather discards only in-flight, unpublished work
+  (on the cloud backend the corpus keeps its published version; on the local
+  backend files already written stay), and only the client holding the stop
+  token can do it. A client that treated either as destructive would prompt
+  on every gather, against the stated "gather freely" posture of a local
+  server. Both are `idempotentHint=True`:
   repeating the call with the same arguments joins or no-ops on the gather
   already running, or finds it already stopped.
 """
@@ -70,8 +84,10 @@ def offline_read(title: str) -> ToolHints:
 def live_read(title: str) -> ToolHints:
     """Reads, but reaches an upstream service in at least some calls.
 
-    Sits behind `freshness.gather_enabled`, so the read-only HTTP replica
-    never registers or exercises the live path."""
+    The tools registered only when gather is enabled (`gather.register`,
+    `register_live`) never appear on the read-only HTTP replica. `list_corpora`,
+    `overview` and `get_rfc_info` are always registered; they check
+    `gather_enabled()` per call and stay offline there."""
     return {
         "title": title,
         "annotations": ToolAnnotations(

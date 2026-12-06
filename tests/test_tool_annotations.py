@@ -44,7 +44,7 @@ ALWAYS_ON: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
     "which_corpus": ("Which corpus", _OFFLINE_READ),
     # `live=True` reads Datatracker.
     "overview": ("Corpus overview", _LIVE_READ),
-    "list_labels": ("List GitHub labels", _OFFLINE_READ),
+    "list_labels": ("List labels and subject prefixes", _OFFLINE_READ),
     "list_files": ("List corpus files", _OFFLINE_READ),
     "get_group_info": ("Group info", _OFFLINE_READ),
     "search_groups": ("Search groups", _OFFLINE_READ),

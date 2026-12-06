@@ -707,7 +707,7 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_overview, corpus, live)
 
-    @server.tool(**offline_read("List GitHub labels"))
+    @server.tool(**offline_read("List labels and subject prefixes"))
     async def list_labels(corpus: str) -> str:
         """List the corpus's curation vocabulary — GitHub issue labels
         AND mailing-list `[xxx]`-style subject prefixes — with

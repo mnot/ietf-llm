@@ -530,10 +530,11 @@ real corpora.
 - **New digest** → a builder under `digest/`, called from `generate_digests()`.
 - **New MCP tool** → a pure `tool_*` function and a thin `@server.tool()` wrapper in the matching
   `ietf_llm/mcp/<domain>.py`, registered in that module's `register()`. Document the routing in
-  `data/mcp-instructions.md`. A tool that writes or reaches the network must sit behind the gather
-  gate (a `register_live()` hook that `main()` calls only when the gate is open), run its work
-  off-thread, and be imported lazily so the read-only serve path stays clean. It also needs a title
-  and behaviour hints: pass `offline_read`, `live_read` or `cache_write` from `mcp/annotations.py`
+  `data/mcp-instructions.md`. A tool that writes or always reaches the network must sit behind the gather
+  gate (`gather.register()` or a `register_live()` hook, which `_register_tools()` calls only when
+  the gate is open); one that is only sometimes networked checks `gather_enabled()` per call. Either
+  way it runs its work off-thread, and be imported lazily so the read-only serve path stays clean.
+  It also needs a title and behaviour hints: pass `offline_read`, `live_read` or `cache_write` from `mcp/annotations.py`
   to `@server.tool(...)`, and add the tool to the expected table in
   `tests/test_tool_annotations.py`. A tool marked read-only must really be read-only (best-effort
   bookkeeping aside; `mcp/annotations.py` says which writes don't count).
