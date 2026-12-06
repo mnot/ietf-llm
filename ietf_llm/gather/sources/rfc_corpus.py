@@ -28,6 +28,11 @@ margin is purely a bandwidth guard — ~270 MiB for a month's worth of new
 RFCs is not worth it, two months' worth is. The local copy therefore runs a
 month or two behind, which every RFC tool discloses in its output.
 
+**On the cloud backend** the installed index is published to the store as the
+`rfcs` singleton, which is where every replica reads it. The published build id
+is what "installed" means there: a host with wiped scratch compares the store's
+build against the seed store's instead of downloading ~285 MB to find out.
+
 Best-effort throughout: any failure logs and leaves what is already
 installed, exactly like the metadata mirror beside it.
 """
@@ -43,7 +48,10 @@ from typing import Optional
 from ...config import service as service_config
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_index_dir
+from ...store import singleton
+from ...store.singleton import RFC_TEXT
 from ...tls import certificate_hint
+from . import singleton_sync
 
 #: The corpus name the RFC series installs under. Defined here rather than
 #: imported from `mcp` so the gather path does not pull the MCP surface in.
@@ -111,6 +119,19 @@ def local_build() -> Optional[str]:
         return None
     finally:
         conn.close()
+
+
+def installed_build() -> Optional[str]:
+    """The upstream build id readers see, or None if there is none: the
+    published version's where the store holds singletons, else the local index's.
+
+    A published version with no build recorded counts as none, so the next
+    install replaces it with one that names its build."""
+    if singleton.holds_singletons():
+        check = singleton.checked(RFC_TEXT)
+        build = check.info.get("build") if check is not None else None
+        return str(build) if build else None
+    return local_build()
 
 
 def _parse_build(build: str) -> Optional[datetime]:
@@ -181,7 +202,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
             "IETF_LLM_SEED_URL overrides it)"
         )
     if _checked_recently(interval):
-        if local_build():
+        if installed_build():
             return None  # current and throttled — nothing to report
         # Named with the stamp, because the case that reaches here with no
         # corpus is a stamp mtime in the future (clock skew, a restored
@@ -216,9 +237,17 @@ def ensure_rfc_corpus(  # noqa: PLR0911
 
     if margin_days is None:
         margin_days = _seed_stale_jump_margin().total_seconds() / 86400.0
-    have = local_build()
+    have = installed_build()
     if not _should_install(have, entry.version, margin_days):
         return None  # already current, or the store is behind us
+
+    if singleton.holds_singletons():
+        # A good copy already on this host means an earlier publish failed (the
+        # published build is what said "stale"): publish it rather than
+        # download 285 MB again on every run until the publish succeeds.
+        local = local_build()
+        if local is not None and not _should_install(local, entry.version, margin_days):
+            return _publish_local(local, verbosity)
 
     try:
         seed_fetch.install(seed_url, entry)
@@ -236,4 +265,19 @@ def ensure_rfc_corpus(  # noqa: PLR0911
         verbosity,
         level=LogLevel.STATUS,
     )
+    if singleton.holds_singletons():
+        return _publish_local(entry.version, verbosity)
     return None
+
+
+def _publish_local(build: str, verbosity: Verbosity) -> Optional[str]:
+    """Publish the index on this host as the fleet's, recording `build`. Returns
+    why it could not be, if it could not."""
+    if singleton_sync.publish_index(
+        RFC_TEXT, os.path.dirname(_db_path()), verbosity, {"build": build}
+    ):
+        return None
+    return (
+        "it is installed on this host but could not be published to the "
+        "store, so no replica can read it (see the log above)"
+    )

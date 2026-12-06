@@ -92,8 +92,17 @@ corpora/<name>/config/<scope>             per-WG config
 corpora/<name>/versions/<version>/...     immutable content + manifest.json
 corpora/<name>/gather-cache/...           per-corpus gather caches
 fleet/slots                               gather-slot semaphore   (compare-and-swap)
-fleet/routing/ , fleet/gather-cache/ , fleet/catalog/    shared across corpora
+fleet/routing/ , fleet/gather-cache/      shared across corpora
+fleet/singletons/<name>/pointer           current version of an RFC, group or catalog singleton
+fleet/singletons/<name>/lease             that singleton's refresh lease
+fleet/singletons/<name>/checked           when the singleton was last confirmed current
+fleet/singletons/<name>/versions/<v>/...  immutable content + manifest.json
 ```
+
+`<name>` is `_rfc` (RFC metadata), `_catalog` (the effort catalog), `_groups` (the chartered-group
+mirror) or `rfcs` (the RFC full-text index). They are versioned and published exactly like a corpus
+(same fenced flip, same retention), under `fleet/singletons/` so they never appear in
+`list_corpora`. See [RFC, group and catalog data](#rfc-group-and-catalog-data).
 
 ### What you provision
 
@@ -109,7 +118,14 @@ fleet/routing/ , fleet/gather-cache/ , fleet/catalog/    shared across corpora
   `s3:prefix` = `prefix/*` if the role shares the bucket). R2 and MinIO need the equivalents.
 - **Scratch** in `IETF_LLM_SCRATCH_DIR`, where a replica materialises the versions it serves
   (superseded ones are reaped). Size it for about twice the combined size of the corpora a replica
-  reads, since it briefly holds the old and new version of each; on tmpfs it is RAM.
+  reads, since it briefly holds the old and new version of each; on tmpfs it is RAM. The RFC
+  full-text index is about 650 MB on its own, so a replica that serves `search_rfc_text` needs
+  about 1.3 GB more for it, and the first read of it (`search_rfc_text`, `get_rfc_section`,
+  `grep_corpus` on `rfcs`) downloads the whole index. Concurrent first reads in one process share
+  that one download; separate processes on one host each make their own. Objects stream between
+  the bucket and disk (multipart for large ones), so the download and the publish need no heap
+  proportional to the index. `get_rfc_info` does not trigger the download: it points at
+  `get_rfc_section` from the version's manifest alone.
 - **No bucket lifecycle rule.** Each publish deletes older versions after the flip (keeping the
   current one plus `IETF_LLM_RETAIN_VERSIONS - 1`) and any failed-publish orphans. Don't add an
   age-based expiry rule: it would delete the blobs of a current version that hasn't been
@@ -160,15 +176,72 @@ If the serve fleet's role is read-only, either allow `s3:PutObject` on `…/corp
 
 The bucket also holds the caches that stop a scale-to-zero host re-fetching from rate-limited
 upstreams once its scratch is wiped: the datatracker ETag cache (a tar per corpus), the shared GitHub
-and datatracker identity maps, the `find_efforts` effort catalog, and the cached mailing-list mail
+and datatracker identity maps, and the cached mailing-list mail
 (including mail archived from any UIDVALIDITY epoch the server has since replaced). A gather
 restores them first and uploads them afterwards; nothing is configured, and `--clear-cache` deletes
 the stored copies too.
 
 A failed sync costs a cold rebuild, except for stored mailing-list mail
-([below](#failures-and-recovery)). The chartered-group mirror (`_groups/`) isn't synced: on cloud
-its refresh is skipped, `get_group_info` and `search_groups` report "not gathered yet", and
-`find_efforts` uses the active-only catalog.
+([below](#failures-and-recovery)). The RFC, group and catalog mirrors keep their ETag sidecars in
+their published versions instead, so they need no separate cache.
+
+### RFC, group and catalog data
+
+`search_rfc_index`, `get_rfc_info`, `search_rfc_text`, `get_rfc_section`, `grep_corpus` on `rfcs`,
+`get_group_info`, `search_groups`, `list_milestones`, `group_timeline` and `find_efforts` read four
+fleet singletons. On the cloud backend a replica resolves each one through the store, like a
+corpus, and its local cache directory is never consulted for them.
+
+- **Who publishes.** Whoever runs `ietf-llm --init`, or the housekeeping at the end of any CLI
+  gather (`ietf-llm <corpus>`, `--all`). The in-session `start_gather` does not run housekeeping,
+  so a deployment whose only writer is `start_gather` never publishes them: `ietf-llm --all` or
+  `--init` on a write host is the expected publisher. Each refresh takes the
+  singleton's lease, restores the published version into the host's workspace (so ETags and the
+  incremental state survive a wiped host), runs the usual refresh, and publishes a new version only
+  if a file's content changed.
+- **Fleet-wide throttle.** The `checked` key records when the singleton was last confirmed current.
+  A host whose scratch was wiped sees every file as new, so the usual mtime check would refresh on
+  every run; the housekeeping reads `checked` instead and leaves a singleton alone inside its TTL
+  (24 hours for `_rfc`, `_catalog` and `_groups`). `--init` skips the check for `_groups` and the
+  RFC text only: it calls the `_rfc` and `_catalog` refreshes as a gather does, so inside the TTL
+  it leaves them alone. The check is read again after the lease is taken, since another host may
+  have refreshed in between. A refresh that finds nothing new only updates `checked`.
+- **A failing upstream.** A refresh that confirms nothing (the fetch failed, or it changed no
+  mtime) records `attempted` in `checked`, and no host tries again for an hour unless forced.
+  The writers' own failure stamps are host-local and do not survive a wiped host.
+- **Long refreshes.** The lease is renewed while a refresh runs. On cloud a forced `--init` fetches
+  the whole group-charter backlog in one run (about 900 requests when there is no seed);
+  housekeeping inside a gather fetches one batch per daily refresh.
+- **What a version holds.** `_rfc`: `rfcs.json`, `refs.json`, `tags.json` and their ETag sidecars.
+  The publisher's `text/` and `upstream/` trees are not uploaded. `_groups`: the `files/` tree plus
+  the charter `embeddings.db`, without the host-local pacing stamps in `files/state/` and the
+  per-refresh `last-gathered` stamp (neither makes a version). `files/state/index-pending` is
+  published, so a host that restores a version with charters changed and no index built knows an
+  index pass is owed. `rfcs`: the
+  `embeddings.db` alone, published by `--init` once the seed install succeeds; its `checked`
+  record carries the installed build.
+- **Read path.** A read pins one version of each singleton it uses for the whole call, so a publish
+  cannot mix two versions in one answer, and the scratch reaper keeps a pinned version. A replica
+  sees a publish within `IETF_LLM_RESOLVE_TTL` seconds. Nothing on the read path writes to the
+  bucket (beyond the access marker); in particular `get_rfc_info` does not revalidate a stale miss
+  on the cloud backend, and says how old the mirror is instead.
+- **Embedding model.** A search embeds its query with the model recorded in the index. The `rfcs`
+  index from the seed store records a `sentence-transformers/` model, which needs the
+  `local-embeddings` extra (and torch); a torch-free replica cannot load it. There
+  `search_rfc_text` answers that it is unavailable, naming the model, rather than "no hits"; the
+  tools that do not embed (`grep_corpus` on `rfcs`, `get_rfc_section`, `search_rfc_index`) still
+  work. `search_groups` and `find_efforts` fall back to keyword ranking and say why, when a
+  seed-built `_groups` index is in the same position; a writer on a remote embedding model
+  re-embeds `_groups` itself and is unaffected. Serving `search_rfc_text` from a torch-free
+  replica needs a query-model override (a remote endpoint serving the same weights), which is
+  not implemented.
+- **Not published yet.** A singleton with no published version reports "not available" and says it
+  has not been published to this deployment's store, which is distinct from a search that found
+  nothing. `find_efforts` falls back from `_groups` to `_catalog`, and `search_groups` to keyword
+  ranking, as they do locally.
+- **Upgrading.** The store holds none of these until a publish runs. After upgrading a running
+  fleet, run `ietf-llm --init` (or any gather) on a write host; until then these tools report "not
+  available".
 
 ### Failures and recovery
 

@@ -63,8 +63,11 @@ scrape.
 - **Gather on a write node** (`ietf-llm <name>`, with a writable `IETF_LLM_CACHE_DIR`); the server
   only reads, unless [in-session gather](#in-session-gather) is enabled.
 - **Run `ietf-llm --init` on the write side** ([what it fetches](gathering.md)) to install the
-  data the RFC tools need into the `IETF_LLM_CACHE_DIR` the server reads. It needs a writable
-  cache, so run it before the mount is sealed or against the cache you then publish.
+  data the RFC and chartered-group tools need into the `IETF_LLM_CACHE_DIR` the server reads. It
+  needs a writable cache, so run it before the mount is sealed or against the cache you then
+  publish. On the cloud store backend it publishes that data to the bucket once, from a write host,
+  and replicas serve it from there with an empty cache directory; until it has run they report the
+  RFC, group and effort tools as "not available" ([Storage](storage.md#rfc-group-and-catalog-data)).
 
 ## Deployment contract
 
@@ -223,7 +226,13 @@ Measure resident size with your corpora loaded, then add:
 - **In-session gather.** Each running gather is a child process at lowered scheduling priority
   (`IETF_LLM_GATHER_NICE`, default `10`); allow for `IETF_LLM_GATHER_MAX_INFLIGHT` of them.
 - **RFC data.** About 650 MB on disk once installed ([Gathering](gathering.md)); an RFC-series
-  `grep_corpus` scan reads about 400 MB of it.
+  `grep_corpus` scan reads about 400 MB of it. On the cloud backend a replica downloads the index
+  into its scratch on first use (streamed to disk; concurrent first reads in a process share one
+  download) and briefly holds two copies when a new one is published, so budget about 1.3 GB of
+  scratch for it. `get_rfc_info` does not trigger the download. The seed index's embedding model
+  needs the `local-embeddings` extra: a torch-free replica cannot embed `search_rfc_text` queries,
+  and says so; `grep_corpus` on `rfcs` and `get_rfc_section` are unaffected
+  ([Storage](storage.md#rfc-group-and-catalog-data)).
 
 ## Cache freshness and degraded mode
 
@@ -237,7 +246,7 @@ replica picks the change up without a restart. The cloud store backend does the 
 visibility steps for you, fleet-wide.
 
 When the embedding endpoint is down, `search_corpus`, `search_corpora`, `read_topic`,
-`search_rfc_text` and `which_corpus` return no results or say the query could not be embedded;
+`search_rfc_text` and `which_corpus` return no results or say the query could not be embedded (an index whose model the server cannot load is reported as such);
 `search_groups` and `find_efforts` fall back to keyword ranking. Tools that read files or stored
 data keep working, and `grep_corpus` reads files rather than the index, so exact-string search
 survives.

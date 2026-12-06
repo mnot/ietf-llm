@@ -13,7 +13,7 @@ Two entry points write that mirror:
     invisibly, and refreshes all three files.
   - `revalidate_index` — the read path, for a `get_rfc_info` miss against a
     mirror too old to trust. Gated on `gather_enabled`, throttled, bounded,
-    and `rfcs.json` only. See its docstring.
+    and `rfcs.json` only, and off on the cloud backend. See its docstring.
 
 `ensure_rfc_index` is cheap to call:
 
@@ -49,8 +49,10 @@ import requests
 
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
+from ...config import service as service_config
 from ...singletons.rfcs import RFC_FILES, RFC_TTL_SECONDS, rfc_index_dir
-from . import _mirror
+from ...store.singleton import RFC_META
+from . import _mirror, singleton_sync
 
 RFC_DATA_BASE = "https://rfc.fyi/var"
 
@@ -80,7 +82,21 @@ _IN_FLIGHT = False
 def ensure_rfc_index(
     verbosity: Verbosity = Verbosity.STATUS, force: bool = False
 ) -> None:
-    """Refresh the local RFC index mirror if stale. Never raises."""
+    """Refresh the local RFC index mirror if stale. Never raises.
+
+    On the cloud backend the refresh is published to the store, where the
+    fleet's readers find it (`singleton_sync`)."""
+    singleton_sync.run(
+        RFC_META,
+        lambda: _refresh_all(verbosity, force),
+        workspace=rfc_index_dir(),
+        ttl=RFC_TTL_SECONDS,
+        verbosity=verbosity,
+        force=force,
+    )
+
+
+def _refresh_all(verbosity: Verbosity, force: bool) -> None:
     target_dir = rfc_index_dir()
     try:
         os.makedirs(target_dir, exist_ok=True)
@@ -102,6 +118,9 @@ def revalidate_index() -> None:
     This is the sanctioned networked-read exception (`gather_enabled` —
     as with the seed catalog and the live Datatracker lookups), so a
     read-only HTTP replica never fetches and keeps its offline boundary.
+    It does nothing at all on the cloud backend, even with the gate open: the
+    mirror readers use is the published version, which a read must not write,
+    so a stale miss there is reported as stale.
 
     Deliberately *not* stale-while-revalidate, unlike the seed catalog: a
     stale catalog is still a useful catalog, but here staleness is exactly
@@ -125,7 +144,10 @@ def revalidate_index() -> None:
     """
     from ...freshness import gather_enabled  # noqa: PLC0415
 
-    if not gather_enabled():
+    # On the cloud backend a write here lands in this host's scratch, which no
+    # reader looks at, so there is nothing a revalidation could persist. The
+    # gather host's housekeeping refreshes and publishes the mirror instead.
+    if not gather_enabled() or service_config.store_backend() == "cloud":
         return
     target_dir = rfc_index_dir()
     # Before claiming an attempt: marking one would makedirs the mirror into

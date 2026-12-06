@@ -29,6 +29,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..config import service as service_config
+from ..embeddings.search import index_model, index_model_unavailable
 from ..embeddings.search import search as _search
 from ..embeddings.storage import (
     META_SOURCE_BUILD,
@@ -39,6 +41,7 @@ from ..embeddings.storage import (
 )
 from ..singletons.rfc_rank import rank_documents
 from ..singletons.rfcs import rfc_num_to_name
+from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
 from .annotations import offline_read
 from .common import LooseStr, _offload, float_section_note, loose_str
 
@@ -148,6 +151,35 @@ def _citations_of(number: str) -> int:
 
 def _number_of(file: str) -> str:
     return file[3:-4] if file.startswith("rfc") and file.endswith(".txt") else file
+
+
+def model_unavailable(model_id: str) -> str:
+    """The reply when the index exists but this server cannot embed a query for
+    it: an outage of the semantic search, not an empty result."""
+    return (
+        "`search_rfc_text` is unavailable on this server, so no search was run "
+        '(this is not a "no hits" result). The RFC full-text index was built '
+        f"with the embedding model `{model_id}`, which this server cannot load; "
+        "queries must be embedded with the same model. "
+        '`grep_corpus(corpus="rfcs")` (exact phrases) and `get_rfc_section` '
+        "do not embed and still work, as does `search_rfc_index`."
+    )
+
+
+def not_available(what: str) -> str:
+    """The reply when the RFC full-text corpus is absent altogether, as distinct
+    from a query it has no answer to. Says how it gets here on this backend."""
+    if service_config.store_backend() == "cloud":
+        how = (
+            "it has not been published to this deployment's store; whoever "
+            "runs the gathers publishes it with `ietf-llm --init`"
+        )
+    else:
+        how = "it is not installed on this server; `ietf-llm --init` installs it"
+    return (
+        f"The RFC full-text corpus is not available, so {what} cannot run: {how}. "
+        "`search_rfc_index` searches titles and keywords either way."
+    )
 
 
 def provenance_line() -> str:
@@ -315,6 +347,7 @@ def _render_results(
     return out, shown, skipped
 
 
+@pins_singletons(RFC_TEXT, RFC_META)
 def tool_search_rfc_text(
     query: str,
     rfc: Optional[str] = None,
@@ -345,13 +378,12 @@ def tool_search_rfc_text(
         diversify=False,
     )
     if not hits:
-        return (
-            f"No hits for {query!r} in the RFC series text.\n\n"
-            "If the RFC full-text corpus is not installed on this server, "
-            "semantic search over RFC text is unavailable here — run "
-            "`ietf-llm --init` to install it. `search_rfc_index` searches "
-            "titles and keywords either way."
-        )
+        if index_model(RFC_CORPUS) is None:
+            return not_available("semantic search over RFC text")
+        unloadable = index_model_unavailable(RFC_CORPUS)
+        if unloadable is not None:
+            return model_unavailable(unloadable)
+        return f"No hits for {query!r} in the RFC series text."
 
     ranked = rank_documents(
         query,
@@ -393,14 +425,16 @@ def tool_search_rfc_text(
     return "\n".join(out)
 
 
+@pins_singletons(RFC_TEXT, RFC_META)
 def tool_get_rfc_section(number: str, section: Optional[str] = None) -> str:
     rows = _outline(number)
     if not rows:
+        if index_model(RFC_CORPUS) is None:
+            return not_available("reading RFC sections")
         return (
-            f"No indexed text for RFC {number}. Either the RFC-series text "
-            "corpus is not installed on this server — `ietf-llm --init` "
-            "installs it — or that RFC is not in it (a very old RFC may "
-            "carry no section headings at all)."
+            f"No indexed text for RFC {number}: that RFC is not in the "
+            "RFC-series text corpus (a very old RFC may carry no section "
+            "headings at all)."
         )
     if not section:
         return _render_outline(number, rows)
@@ -468,6 +502,10 @@ def register(server: "MCPServer") -> None:
 
         `rfc` narrows to a single document, which turns this into
         search-within-this-RFC — useful when the document is large.
+
+        A reply that says this search is **unavailable** (the index was built
+        with an embedding model this server cannot load) ran no search: it is
+        not "no hits", and `grep_corpus` and `get_rfc_section` still work.
 
         Result size is clamped: `limit` to 50 RFCs, `sections_per_rfc` to 10
         and `snippet_chars` to 2000; the reply says when one was clamped.

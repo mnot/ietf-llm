@@ -156,14 +156,21 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
     stream, what it obsoletes and updates and what obsoletes or updates it,
     its normative and informative references, how many RFCs cite it.
     **Never the document text** — that is `get_rfc_section`. It is also the
-    authority on whether an RFC exists, since it revalidates its mirror
-    before reporting a miss.
+    authority on whether an RFC exists, since a local server revalidates its
+    mirror before reporting a miss. A cloud deployment does not (a read there
+    cannot write the shared mirror): a miss past the mirror's TTL says how old
+    the mirror is, and is unconfirmed, not a finding that the RFC is unpublished.
   All four name an RFC with **`rfc`** — `get_rfc_section(rfc="8615",
   section="3")`, `get_rfc_info(rfc="9110")`, `search_rfc_text(query, rfc=…)`.
   (`number` elsewhere in this server is a GitHub issue / PR number, which is a
   different thing.)
-  Authority: `get_rfc_info` refreshes its index before reporting one missing, so
-  never conclude an RFC is unpublished from a `search_rfc_index` miss alone.
+  Authority: a local `get_rfc_info` refreshes its index before reporting one
+  missing, so never conclude an RFC is unpublished from a `search_rfc_index`
+  miss alone; on a cloud deployment treat a stale-mirror miss as unconfirmed.
+  If `search_rfc_text` answers that it is **unavailable** (the index was built
+  with an embedding model this server cannot load), that is an outage of the
+  semantic search, not "no hits": use `grep_corpus(corpus="rfcs")` for exact
+  wording and `get_rfc_section` once you have a citation.
   **Obsoleted RFCs are in the text corpus and are marked** — check the
   marker before citing anything as current. **By URL:** `get_by_url`.
 - **Norms (mandatory before acting — see the gate above):**

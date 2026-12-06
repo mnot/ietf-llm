@@ -22,7 +22,6 @@ from typing import List, Optional
 
 import pytest
 
-from ietf_llm.singletons.catalog import catalog_index_dir
 from ietf_llm.store.corpus import GatherCacheRestoreError, LocalCorpusStore
 from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.blobs import FileBlobStore
@@ -552,31 +551,6 @@ def test_datatracker_github_merge_keeps_index_and_none_misses():
     assert merged["_index"] == {"a": "/p/1", "b": "/p/2"}
     assert merged["a"]["name"] == "A"  # remote-only per-login survives
     assert merged["b"] is None  # None miss preserved
-
-
-# --- catalog: shared fleet directory singleton ----------------------------
-
-
-def test_catalog_dir_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    _cache_dir(monkeypatch, tmp_path / "warm")
-    cat = catalog_index_dir()  # <warm>/_catalog
-    os.makedirs(cat, exist_ok=True)
-    (Path(cat) / "catalog.json").write_text('[{"acronym": "tls"}]')
-    (Path(cat) / "raw-active.json").write_text('{"objects": []}')
-    (Path(cat) / "raw-active.json.etag").write_text('"abc"')
-    cache_sync.persist(kv, "tls")
-
-    # Every catalog file landed under the shared fleet prefix (last-writer-wins).
-    assert kv.get("fleet/catalog/catalog.json") is not None
-    assert kv.get("fleet/catalog/raw-active.json.etag") is not None
-
-    # Cold host: empty cache dir, no _catalog -> hydrate restores the tree.
-    _cache_dir(monkeypatch, tmp_path / "cold")
-    cache_sync.hydrate(kv, "tls")
-    restored = Path(catalog_index_dir())
-    assert (restored / "catalog.json").read_text() == '[{"acronym": "tls"}]'
-    assert (restored / "raw-active.json.etag").read_text() == '"abc"'
 
 
 # --- best-effort: failures never propagate --------------------------------

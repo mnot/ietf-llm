@@ -53,7 +53,7 @@ def _init_report(rfc_corpus_reason: Optional[str] = None) -> None:
     unreachable store and a store missing the entry all end in the same
     "not installed", and only the step that declined knows which.
     """
-    from ..gather.sources.rfc_corpus import local_build  # noqa: PLC0415
+    from ..gather.sources.rfc_corpus import installed_build  # noqa: PLC0415
     from ..singletons import catalog as catalog_reader  # noqa: PLC0415
     from ..singletons import groups as group_reader  # noqa: PLC0415
     from ..singletons.rfcs import _load as load_rfcs  # noqa: PLC0415
@@ -64,7 +64,7 @@ def _init_report(rfc_corpus_reason: Optional[str] = None) -> None:
         if rfcs
         else "RFC metadata:  not available"
     )
-    build = local_build()
+    build = installed_build()
     if build:
         print(f"RFC full text: installed, build {build}")
     else:

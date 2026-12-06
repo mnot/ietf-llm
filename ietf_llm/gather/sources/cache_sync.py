@@ -32,15 +32,6 @@ already guarantees a single writer:
     different-corpus gathers can run at once, so persist does a bounded
     compare-and-swap merge: lossless, and cheap because contention is rare and
     the maps are append-mostly.
-  - `_catalog/` — the `find_efforts` effort catalog (the Datatracker group
-    collection — the same rate-limited upstream as the ETag store). A
-    **shared fleet singleton** mirrored once per gather; every gather writes
-    identical content, so last-writer-wins is correct — no CAS, no merge. A
-    directory of a few files (raw source slices + the derived `catalog.json`,
-    each with its `.etag` sidecar), so it round-trips as a key per file under one
-    fleet prefix; the restored sidecars let the next gather revalidate (304)
-    rather than re-fetch. (`_rfc/` — the same shape but a non-rate-limited CDN
-    mirror — is deferred; see issue #82.)
   - `imap-cache/<corpus>/<list>/` — the raw `.eml` mail. Thread reconstruction
     re-reads *every* cached message and deletes thread files it doesn't
     regenerate, so a fresh host needs the whole archive back, not just what is
@@ -81,7 +72,6 @@ import zlib
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ...paths import get_cache_dir
-from ...singletons.catalog import catalog_index_dir
 from ...store.corpus import GatherCacheRestoreError
 from ...store.kv import ABSENT, KvStore
 from . import (
@@ -117,9 +107,6 @@ _EPOCH_DIR = re.compile(rf"^{re.escape(mbox.EPOCH_DIR_PREFIX)}(\d+)$")
 _GITHUB_USERS_KEY = "fleet/gather-cache/github-users.json"
 _DATATRACKER_GITHUB_KEY = "fleet/gather-cache/datatracker-github.json"
 _DATATRACKER_PEOPLE_KEY = "fleet/gather-cache/datatracker-people.json"
-#: Shared fleet prefix for the effort-catalog directory — one key per file,
-#: last-writer-wins (every gather mirrors identical upstream content).
-_CATALOG_PREFIX = "fleet/catalog/"
 
 #: Bounded retries for the shared-map compare-and-swap (mirrors `store.control`).
 _CAS_RETRIES = 8
@@ -141,7 +128,6 @@ def hydrate(kv: KvStore, corpus: str) -> List[str]:
     _restore(kv, _GITHUB_USERS_KEY, github_users.cache_path())
     _restore(kv, _DATATRACKER_GITHUB_KEY, datatracker_github.cache_path())
     _restore(kv, _DATATRACKER_PEOPLE_KEY, datatracker_people.cache_path())
-    _restore_tree(kv, _CATALOG_PREFIX, catalog_index_dir())
     problems: List[str] = []
     fatal = _restore_imap(kv, corpus, problems)
     if fatal:
@@ -168,7 +154,6 @@ def persist(kv: KvStore, corpus: str) -> List[str]:
         datatracker_people.cache_path(),
         datatracker_people.merge_cache,
     )
-    _persist_tree(kv, _CATALOG_PREFIX, catalog_index_dir())
     problems: List[str] = []
     _persist_imap(kv, corpus, problems)
     return problems
@@ -179,7 +164,7 @@ def clear(kv: KvStore, corpus: str) -> None:
     and all the IMAP mail, archives included. Unlike hydrate and persist this
     raises on a store error, since the caller asked for the state to be gone and
     a half-done clear would let the next hydrate bring it back. Per-corpus keys
-    only: the shared identity maps and the catalog are other corpora's too."""
+    only: the shared identity maps are other corpora's too."""
     kv.delete(_HTTP_CACHE_KEY.format(corpus=corpus))
     kv.delete(_LEGACY_HTTP_CACHE_KEY.format(corpus=corpus))
     prefix = _IMAP_PREFIX.format(corpus=corpus)
@@ -370,18 +355,6 @@ def _persist_http_cache(kv: KvStore, corpus: str) -> None:
         pass
 
 
-def _put_plain(kv: KvStore, key: str, path: str) -> None:
-    """Upload local `path` unconditionally. CAS-free because the caller holds the
-    per-corpus gather lease, so it is the only writer of this key."""
-    try:
-        data = _read(path)
-        if data is None:
-            return
-        kv.put(key, data)
-    except Exception:  # noqa: BLE001
-        pass
-
-
 def _cas_merge(kv: KvStore, key: str, path: str, merge: MergeFn) -> None:
     """Merge local `path` into the stored blob under compare-and-swap, retrying a
     bounded number of times. Lossless: a writer that loses the race re-reads,
@@ -404,43 +377,6 @@ def _cas_merge(kv: KvStore, key: str, path: str, merge: MergeFn) -> None:
                 return
     except Exception:  # noqa: BLE001
         pass
-
-
-# --- directory tree (fleet singleton, last-writer-wins) -------------------
-
-
-def _restore_tree(kv: KvStore, prefix: str, local_dir: str) -> None:
-    """Restore every file stored under `prefix` into `local_dir` (one key per
-    file). Enumerated from the store, so the filename set isn't hardcoded; the
-    restored `.etag` sidecars let the next gather revalidate rather than
-    re-fetch. Best-effort per file — one failure never skips the rest."""
-    try:
-        names = kv.list_children(prefix)
-    except Exception:  # noqa: BLE001
-        return
-    for name in names:
-        _restore(kv, prefix + name, os.path.join(local_dir, name))
-
-
-def _persist_tree(kv: KvStore, prefix: str, local_dir: str) -> None:
-    """Upload every regular file in `local_dir` to `prefix` unconditionally
-    (last-writer-wins: every gather mirrors identical upstream content, so no CAS
-    is needed). Skips atomic-write `.tmp` leftovers.
-
-    Additive only — it never deletes store keys. A file dropped from the local
-    tree upstream therefore lingers under `prefix` and keeps being re-hydrated.
-    Acceptable because the catalog's filename set is stable (the source slices and
-    the derived `catalog.json`); revisit with a prune step if that set churns."""
-    try:
-        names = os.listdir(local_dir)
-    except OSError:
-        return
-    for name in names:
-        if name.endswith(".tmp"):
-            continue
-        path = os.path.join(local_dir, name)
-        if os.path.isfile(path):
-            _put_plain(kv, prefix + name, path)
 
 
 # --- IMAP mail cache (per corpus, chunked) --------------------------------

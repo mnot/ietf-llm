@@ -11,11 +11,12 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from ..embeddings.search import index_model
+from ..embeddings.search import index_model, index_model_unavailable
 from ..embeddings.search import search as _search
 from ..log import LogLevel, log
 from ..singletons import groups as mirror
 from ..singletons.catalog import render_efforts
+from ..store.singleton import CATALOG, GROUPS, pins_singletons
 from .annotations import offline_read
 from .common import _offload
 
@@ -62,6 +63,18 @@ _STATE_SLUGS = {
 
 def index_installed() -> bool:
     return index_model(mirror.GROUPS_CORPUS) is not None
+
+
+def _fallback_note() -> str:
+    """Why the keyword ranking is standing in for the charter search, when the
+    index is there but this server cannot embed a query for it."""
+    model_id = index_model_unavailable(mirror.GROUPS_CORPUS)
+    if model_id is None:
+        return ""
+    return (
+        f"_Keyword match only: the charter index was built with `{model_id}`, "
+        "which this server cannot load, so no semantic search was run._"
+    )
 
 
 def _area_label(area: Optional[str]) -> Optional[str]:
@@ -128,6 +141,7 @@ def semantic_ranking(
     return scores
 
 
+@pins_singletons(GROUPS)
 def tool_search_groups(
     query: str,
     area: Optional[str] = None,
@@ -150,7 +164,7 @@ def tool_search_groups(
         ]
     else:
         ranked = mirror.keyword_search(query, state=state, area=area, kind=kind)
-        note = (
+        note = _fallback_note() or (
             "_Keyword match over names and descriptions: the charter index is "
             "not installed here, or nothing in it was close._"
             if not index_installed()
@@ -175,9 +189,43 @@ def tool_search_groups(
     return "\n".join(lines)
 
 
+@pins_singletons(GROUPS, CATALOG)
 def tool_find_efforts(query: str, limit: int = 15) -> str:
     semantic = list(semantic_ranking(query, window=_FIND_WINDOW))
-    return render_efforts(query, limit, semantic=semantic)
+    out = render_efforts(query, limit, semantic=semantic)
+    note = "" if semantic else _fallback_note()
+    return f"{out}\n\n{note}" if note else out
+
+
+@pins_singletons(GROUPS)
+def tool_get_group_info(acronym: str, include_charter: bool = True) -> str:
+    return mirror.render_group(acronym, include_charter)
+
+
+@pins_singletons(GROUPS)
+def tool_list_milestones(
+    group: Optional[str],
+    area: Optional[str],
+    status: str,
+    due_before: Optional[str],
+    due_after: Optional[str],
+    include_closed_groups: bool,
+    limit: int,
+) -> str:
+    return mirror.render_milestones(
+        group=group,
+        area=area,
+        status=status,
+        due_before=due_before,
+        due_after=due_after,
+        include_closed_groups=include_closed_groups,
+        limit=limit,
+    )
+
+
+@pins_singletons(GROUPS)
+def tool_group_timeline(acronym: str, year: Optional[int] = None) -> str:
+    return mirror.render_timeline(acronym, year)
 
 
 def register(server: "MCPServer") -> None:
@@ -200,7 +248,7 @@ def register(server: "MCPServer") -> None:
 
         `include_charter=False` omits the charter body for a compact summary.
         """
-        return await _offload(mirror.render_group, acronym, include_charter)
+        return await _offload(tool_get_group_info, acronym, include_charter)
 
     @server.tool(**offline_read("Search groups"))
     async def search_groups(
@@ -265,7 +313,7 @@ def register(server: "MCPServer") -> None:
         not evidence a group is stalled. Dropped milestones are never shown.
         """
         return await _offload(
-            mirror.render_milestones,
+            tool_list_milestones,
             group=group,
             area=area,
             status=status,
@@ -288,7 +336,7 @@ def register(server: "MCPServer") -> None:
         For a group you have gathered, `read_digest` has a fuller timeline
         built from its own mail, drafts and meetings.
         """
-        return await _offload(mirror.render_timeline, acronym, year)
+        return await _offload(tool_group_timeline, acronym, year)
 
 
 __all__: List[str] = ["register", "semantic_ranking", "tool_find_efforts"]

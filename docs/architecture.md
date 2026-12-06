@@ -121,9 +121,9 @@ per-corpus `embeddings.db` files, e.g. on tmpfs); see [storage.md](storage.md).
 │   └── gather-metrics.json               # last run's upstream HTTP load
 ├── imap-cache/<wg>/<list>/<uid>.eml      # raw fetched mail
 ├── transcripts-repo/                     # shallow clone of ietf-minutes-data
-├── _rfc/                                 # RFC-series index (singleton)
-├── _catalog/                             # active-effort catalog (singleton)
-├── _groups/                              # chartered-group mirror (singleton, laid out like a corpus)
+├── _rfc/                                 # RFC-series index (singleton; local backend, or a cloud writer's workspace)
+├── _catalog/                             # active-effort catalog (singleton; same)
+├── _groups/                              # chartered-group mirror (singleton, laid out like a corpus; same)
 ├── _seed/index.json                      # mirror of the seed store's catalog
 ├── _debug/                               # IETF_LLM_DEBUG_LOG telemetry
 ├── .http-cache/_shared/                  # shared ETag store for conditional GETs
@@ -135,6 +135,10 @@ per-corpus `embeddings.db` files, e.g. on tmpfs); see [storage.md](storage.md).
 The RFC full-text corpus `rfcs` is an `embeddings.db` under the index dir with no `files/`; it is
 installed from the seed store, not gathered (see [seed-store.md](seed-store.md)). Names starting
 with `_` are machinery and are excluded from `list_corpora` and `ietf-llm --list`.
+
+On the cloud backend these four (`_rfc`, `_catalog`, `_groups`, `rfcs`) are store citizens: each is
+published as a versioned singleton and read through the store, and the directories above are only
+a writer's workspace ([below](#singletons-on-the-cloud-backend)).
 
 ### Who writes what
 
@@ -418,7 +422,11 @@ A narrower break from the no-network rule, behind the same gate as in-session ga
   the mirror is past its TTL) triggers one live revalidation of `rfcs.json` (throttled and
   single-flighted); hits and in-TTL misses stay offline. When the gate is off or the fetch fails,
   the answer says the mirror is stale instead of a bare "not found". Only existence is refreshed;
-  the reference graph can lag a brand-new RFC.
+  the reference graph can lag a brand-new RFC. On the cloud backend the revalidation is skipped
+  even with the gate open: the mirror readers use is a published version, a read must not write
+  the bucket, and a copy refreshed into a replica's scratch would be invisible to every other
+  replica. The stale miss is reported as such, with the mirror's age, and the gather host's
+  housekeeping is what brings it up to date.
 
 The seed catalog refresh in `list_corpora` is the other networked read behind this gate.
 
@@ -471,10 +479,53 @@ embedding backend is available. `IETF_LLM_GROUPS_MIN_SCORE` sets the charter-sim
   refresh is not retried for an hour.
 - **Seeding.** `_groups` is an ordinary member of the main seed store. A machine installs the
   snapshot only when it has no mirror yet, then refreshes itself ([seed-store.md](seed-store.md)).
-- **Cloud.** Not supported yet: the refresh is skipped on the cloud backend, the tools report
-  "not gathered yet", and `find_efforts` falls back to the active-only `_catalog/`.
+- **Cloud.** Published to the store like the other singletons ([below](#singletons-on-the-cloud-backend)).
+  Until a version is published the tools report "not available", and `find_efforts` falls back to
+  the active-only `_catalog/`. The charter backlog drains one batch per daily refresh there,
+  since a refresh that is within the fleet-wide TTL does not run.
 - **Boundary.** Read tools never write it. It is written by the gather tail housekeeping,
-  `--init`, and the seed publisher, and is write-side: nothing is visible until a refresh has run.
+  `--init`, and the seed publisher, and is write-side: nothing is visible until a refresh has run
+  (on the cloud backend, until it has published).
+
+### Singletons on the cloud backend
+
+`store/singleton.py` names the four fleet singletons and what a version of each holds. They reuse
+the corpus machinery: `control.key_prefix` maps a singleton to `fleet/singletons/<name>/` instead
+of `corpora/<name>/`, which leaves everything else (pointer, lease, versions, manifest, fenced
+flip, retention, pins, the scratch reaper) as it is. A reader asks the store for the singleton's
+directory (`local_corpus_dir` for the JSON and charter files, `local_index_dir` for an
+`embeddings.db`) and the resolve cache, the staging code and `VersionVanished` retry apply
+unchanged. A tool that reads several singletons pins each for the whole call (`pins_singletons`),
+so one answer never mixes two versions and the reaper keeps what a call is reading.
+
+Four properties of the refresh keep the fleet from fighting over a singleton:
+
+- **The check is re-read under the lease.** A host reads the freshness record before it queues
+  for the lease, and another host may have published in between. After acquiring it, the host
+  re-reads the published version past the resolve cache and re-applies the TTL, then restores
+  that version into its workspace, so the refresh builds on it rather than on the host's own state.
+- **A failure is throttled fleet-wide.** A refresh that confirms nothing (the upstream failed, or
+  returned nothing newer) records an `attempted` time in the `checked` record; no host retries
+  inside `ATTEMPT_BACKOFF` (an hour) unless forced. The writers' own backoff stamps are
+  host-local and do not travel.
+- **Bookkeeping is not content.** The digest that decides whether to publish covers published
+  files only, so the per-refresh `last-gathered` stamp (and the other host-local pacing stamps)
+  never makes a version. `index-pending` does travel: a host that finds charters changed and no
+  index built leaves it for the next host to act on.
+- **The lease is renewed while a refresh runs**, so a forced charter drain (`--init` fetches the
+  whole backlog on cloud) that outlasts the lease TTL still holds it when it publishes.
+
+The writers do not change, so a refresh still works on the directories it always did. On the cloud
+backend `gather/sources/singleton_sync.py` wraps each refresh: a fleet-wide freshness check from the
+`checked` record (not file mtimes, which mean nothing on a host with wiped scratch), the
+singleton's lease, a restore of the published version into the workspace with each file's mtime set
+to the check time (so the writer's own TTL and ETag logic see what the fleet saw), the refresh, and
+a publish when a file's content digest changed. The `rfcs` index is the exception: it is installed
+whole from the seed store, so `ensure_rfc_corpus` publishes it after a successful install and
+records the build with the check. `_rfc` and `rfcs` carry only what readers use; the publisher's
+text and upstream trees stay on the host that built them.
+
+Publishing is write-side: a deployed fleet serves none of these until a publish has run. Only the CLI housekeeping publishes; the in-session `start_gather` child never reaches it, so `ietf-llm --all` or `--init` on a write host is the expected publisher.
 
 ## Package map
 

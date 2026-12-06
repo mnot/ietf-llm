@@ -864,6 +864,9 @@ class _RecordingStore:
         self.resolved.append(corpus)
         return None
 
+    def singleton_staged(self, name: str) -> bool:  # noqa: ARG002
+        return True  # like the local backend
+
 
 def _install_store(
     monkeypatch: pytest.MonkeyPatch, corpora: List[str]

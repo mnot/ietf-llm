@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import os
 import threading
 import time
@@ -456,14 +457,14 @@ def test_publish_tolerates_wal_shm_vanishing_from_the_default_layout(
     wal = ws / "embeddings.db-wal"
     wal.write_bytes(b"WAL")
 
-    real_open = open
+    real_open = shutil.copyfile
 
     def _flaky_open(path: Any, *args: Any, **kwargs: Any) -> Any:
         if path == str(wal):
             raise FileNotFoundError(path)
         return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("ietf_llm.store.cloud.open", _flaky_open, raising=False)
+    monkeypatch.setattr("ietf_llm.store.blobs.shutil.copyfile", _flaky_open)
     store.publish("tls", str(ws), version="v1")
 
     manifest = json.loads(
@@ -489,14 +490,14 @@ def test_publish_still_raises_when_real_content_vanishes(
     doomed = ws / "files" / "y.md"
     doomed.write_text("f2")
 
-    real_open = open
+    real_open = shutil.copyfile
 
     def _flaky_open(path: Any, *args: Any, **kwargs: Any) -> Any:
         if path == str(doomed):
             raise FileNotFoundError(path)
         return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("ietf_llm.store.cloud.open", _flaky_open, raising=False)
+    monkeypatch.setattr("ietf_llm.store.blobs.shutil.copyfile", _flaky_open)
     with pytest.raises(FileNotFoundError):
         store.publish("tls", str(ws), version="v1")
 
@@ -516,14 +517,14 @@ def test_publish_still_raises_for_a_namesake_with_no_sibling_db(
     doomed = ws / "files" / "attachments" / "embeddings.db-wal"
     doomed.write_text("not actually sqlite")
 
-    real_open = open
+    real_open = shutil.copyfile
 
     def _flaky_open(path: Any, *args: Any, **kwargs: Any) -> Any:
         if path == str(doomed):
             raise FileNotFoundError(path)
         return real_open(path, *args, **kwargs)
 
-    monkeypatch.setattr("ietf_llm.store.cloud.open", _flaky_open, raising=False)
+    monkeypatch.setattr("ietf_llm.store.blobs.shutil.copyfile", _flaky_open)
     with pytest.raises(FileNotFoundError):
         store.publish("tls", str(ws), version="v1")
 

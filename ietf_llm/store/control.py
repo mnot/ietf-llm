@@ -10,6 +10,8 @@ Layout (keys in the shared object store; see `docs/storage.md`):
     corpora/<name>/access           last read-path access time (last-writer-wins)
     corpora/<name>/config/<scope>   per-WG config JSON      (last-writer-wins)
     fleet/slots                     cross-corpora gather semaphore (compare-and-swap)
+    fleet/singletons/<name>/...     the same per-corpus keys, for a fleet singleton
+                                    (see `store.singleton`), plus `checked`
 
 The `access` key is the one control-plane key the *read* fleet writes (an
 ISO timestamp, stamped coarsely off the read path so a refresh cron can skip
@@ -32,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..paths import checked_corpus
 from .kv import ABSENT, ANY, KvStore, Record
+from .singleton import is_singleton
 
 _CORPORA = "corpora/"
 _SLOTS_KEY = "fleet/slots"
@@ -52,28 +55,39 @@ class LeaseConflict(RuntimeError):
     (that is `False`), so callers treat it as a store error, not a lost lease."""
 
 
+def key_prefix(corpus: str) -> str:
+    """The key prefix that owns `corpus`'s control keys and version content:
+    `corpora/<name>`, or `fleet/singletons/<name>` for a fleet singleton."""
+    name = checked_corpus(corpus)
+    return f"fleet/singletons/{name}" if is_singleton(name) else f"corpora/{name}"
+
+
 def _pointer_key(corpus: str) -> str:
-    return f"corpora/{checked_corpus(corpus)}/pointer"
+    return f"{key_prefix(corpus)}/pointer"
 
 
 def _lease_key(corpus: str) -> str:
-    return f"corpora/{checked_corpus(corpus)}/lease"
+    return f"{key_prefix(corpus)}/lease"
 
 
 def _status_key(corpus: str) -> str:
-    return f"corpora/{checked_corpus(corpus)}/status"
+    return f"{key_prefix(corpus)}/status"
 
 
 def _access_key(corpus: str) -> str:
-    return f"corpora/{checked_corpus(corpus)}/access"
+    return f"{key_prefix(corpus)}/access"
+
+
+def _checked_key(corpus: str) -> str:
+    return f"{key_prefix(corpus)}/checked"
 
 
 def _config_prefix(corpus: str) -> str:
-    return f"corpora/{checked_corpus(corpus)}/config/"
+    return f"{key_prefix(corpus)}/config/"
 
 
-def _config_key(corpus: str, scope: str) -> str:
-    return f"corpora/{checked_corpus(corpus)}/config/{scope}"
+def _config_key(corpus: str, config_scope: str) -> str:
+    return f"{key_prefix(corpus)}/config/{config_scope}"
 
 
 def _loads(record: Record) -> Tuple[Any, str]:
@@ -344,6 +358,15 @@ class KvControlPlane:
 
     def get_access(self, corpus: str) -> Optional[str]:
         record = self._kv.get(_access_key(corpus))
+        return record[0].decode("utf-8") if record else None
+
+    # --- singleton freshness (fleet-visible, last-writer-wins) -------------
+
+    def set_checked(self, name: str, payload: str) -> None:
+        self._kv.put(_checked_key(name), payload.encode("utf-8"))
+
+    def get_checked(self, name: str) -> Optional[str]:
+        record = self._kv.get(_checked_key(name))
         return record[0].decode("utf-8") if record else None
 
     # --- per-WG config (fleet-visible, last-writer-wins) -------------------

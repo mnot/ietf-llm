@@ -11,6 +11,7 @@ from ..log import LogLevel, log
 from ..paths import DIR_DRAFTS
 from ..store.blobs import parallel_each
 from ..store.corpus import get_corpus_store
+from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
 from ..singletons.rfcs import (
     is_stale_miss,
     render_rfc,
@@ -125,16 +126,39 @@ def _rfc_text_available(number: str) -> bool:
     """Whether the RFC full-text corpus holds this RFC.
 
     A cheap existence probe, not a read: the note only needs to know which
-    call to recommend.
+    call to recommend. Where the index is a published version that this host
+    has not downloaded (about 650 MB), a metadata lookup must not be what
+    triggers it, so the note then goes by the version's manifest: the index
+    holds the whole series, and `get_rfc_section` reports an RFC newer than its
+    snapshot when asked.
     """
     from ..embeddings.storage import section_outline  # noqa: PLC0415
 
     from .rfc_text import RFC_CORPUS, _rfc_file  # noqa: PLC0415
 
     file = _rfc_file(number)
-    return bool(file) and bool(section_outline(RFC_CORPUS, str(file)))
+    if not file:
+        return False
+    store = get_corpus_store()
+    if not store.singleton_staged(RFC_CORPUS):
+        return _index_published(RFC_CORPUS)
+    return bool(section_outline(RFC_CORPUS, str(file)))
 
 
+def _index_published(name: str) -> bool:
+    """Whether singleton `name` has a published index, from the manifest alone.
+    A store failure reads as "not reachable from here", as `_corpus_has` does."""
+    try:
+        return serve_metrics.timed_store(
+            "singleton_has_file",
+            lambda: get_corpus_store().singleton_has_file(name, "embeddings.db"),
+        )
+    except Exception as err:  # noqa: BLE001
+        log(f"singleton_has_file({name!r}) failed: {err!r}", level=LogLevel.WARN)
+        return False
+
+
+@pins_singletons(RFC_META, RFC_TEXT)
 def _render_rfc_live(number: str) -> str:
     """`render_rfc`, but don't report a miss the mirror is merely too old to
     know about (the RFC9846 case: published after the last gather), and stamp
@@ -142,7 +166,8 @@ def _render_rfc_live(number: str) -> str:
 
     A hit — and a miss inside the TTL — is answered offline, so the common
     path never touches the network. Only a stale miss spends a bounded live
-    revalidation, under the gather gate: on a read-only replica, or when the
+    revalidation, under the gather gate: on a read-only replica, on the cloud
+    backend (where there is nowhere a read could persist it), or when the
     fetch is throttled or fails, `render_rfc` still reports the stale miss
     honestly rather than as a bare negative.
     """
@@ -156,6 +181,18 @@ def _render_rfc_live(number: str) -> str:
     if not rendered.startswith("## "):
         return rendered
     return f"{rendered}\n{_body_note(number)}"
+
+
+@pins_singletons(RFC_META)
+def _search_rfc_index(
+    query: str,
+    status: Optional[str],
+    stream: Optional[str],
+    level: Optional[str],
+    group: Optional[str],
+    limit: int,
+) -> str:
+    return render_search(query, status, stream, level, group, limit)
 
 
 def register(server: "MCPServer") -> None:
@@ -191,7 +228,7 @@ def register(server: "MCPServer") -> None:
         reference graph.
         """
         return await _offload(
-            render_search, loose_str(query), status, stream, level, group, limit
+            _search_rfc_index, loose_str(query), status, stream, level, group, limit
         )
 
     # Open-world only where gather is enabled: a stale miss revalidates the mirror.
@@ -218,8 +255,10 @@ def register(server: "MCPServer") -> None:
         existence: no gathered corpus on this server holds the body, but the
         RFC text itself is published.
 
-        Reads a local mirror of the RFC series. If the number is missing
-        and that mirror is stale, it is refreshed live before answering,
-        so a just-published RFC still resolves.
+        Reads a local mirror of the RFC series (on a cloud deployment, the
+        copy the gather host published). If the number is missing and that
+        mirror is stale, a local server refreshes it live before answering,
+        so a just-published RFC still resolves; a cloud deployment instead
+        says how old the mirror is.
         """
         return await _offload(_render_rfc_live, loose_str(rfc))

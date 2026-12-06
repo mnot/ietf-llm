@@ -112,3 +112,21 @@ def test_get_absent_raises_file_not_found(tmp_path: Path) -> None:
     store = FileBlobStore(str(tmp_path / "bucket"))
     with pytest.raises(FileNotFoundError):
         store.get("tls/v1/ghost.md")
+
+
+def test_put_file_and_get_file_round_trip(tmp_path: Path) -> None:
+    store = FileBlobStore(str(tmp_path / "bucket"))
+    src = tmp_path / "src.bin"
+    src.write_bytes(b"payload")
+    store.put_file("a/b.bin", str(src))
+    assert store.get("a/b.bin") == b"payload"
+    assert not (tmp_path / "bucket" / "a" / "b.bin.tmp").exists()
+    dest = tmp_path / "dest.bin"
+    store.get_file("a/b.bin", str(dest))
+    assert dest.read_bytes() == b"payload"
+
+
+def test_put_file_of_a_missing_file_raises(tmp_path: Path) -> None:
+    store = FileBlobStore(str(tmp_path / "bucket"))
+    with pytest.raises(FileNotFoundError):
+        store.put_file("a.bin", str(tmp_path / "nope"))
