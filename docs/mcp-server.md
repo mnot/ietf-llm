@@ -74,8 +74,9 @@ scrape.
   needs a writable cache, so run it before the mount is sealed or against the cache you then
   publish. On the cloud store backend a scheduled `ietf-llm --all` from a write host publishes that
   data to the bucket, even on its first run with nothing yet gathered, and replicas serve it from
-  there with an empty cache directory; `--init` does the same at once. Until one has run they report
-  the RFC, group and effort tools as "not available" ([Storage](storage.md#rfc-group-and-catalog-data)).
+  there with an empty cache directory; `--init` does the same at once. Until one has run they
+  report the RFC, group and effort tools as "not available"
+  ([Storage](storage.md#rfc-group-and-catalog-data)).
 
 ## Deployment contract
 
@@ -485,8 +486,8 @@ check those pages rather than this one.
 On the cloud backend the RFC tools, the group tools and `find_efforts` read singletons that the
 gather job publishes to the bucket, and a replica serves them with an empty cache directory;
 [Storage](storage.md#rfc-group-and-catalog-data) has the details. Until the job's first run (or
-`ietf-llm --init`) has published them, those tools report "not available", which is different from a search
-that found nothing.
+`ietf-llm --init`) has published them, those tools report "not available", which is different from
+a search that found nothing.
 
 The image is torch-free, and the `rfcs` index from the seed store records a local
 `sentence-transformers/` embedding model. A replica built from this image therefore cannot embed
