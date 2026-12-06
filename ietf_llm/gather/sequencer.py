@@ -405,14 +405,25 @@ def _seed_covers_config(args: argparse.Namespace, entry: Any) -> bool:
     return not (args.draft or args.mailing_list)
 
 
-def _seed_decision(
-    args: argparse.Namespace, entry: Any, prior: Optional[Any]
+def _seed_decision(  # noqa: PLR0911
+    args: argparse.Namespace,
+    entry: Any,
+    prior: Optional[Any],
+    *,
+    with_index: bool = True,
 ) -> Optional[str]:
     """Which base to use: 'cold' (no local copy), 'refresh' (--refresh-base),
     'stale' (local older than a compatible snapshot), or None (keep local and
-    gather incrementally)."""
+    gather incrementally).
+
+    Without the snapshot's index (`with_index` False) only 'cold' applies. A
+    re-seed replaces the corpus tree wholesale, which would discard the index
+    this host built, and the stale-jump's saving is re-embedding many periods
+    at once (issue #187), which a snapshot with no usable index cannot give."""
     if prior is None:
         return "cold"
+    if not with_index:
+        return None
     if args.refresh_base:
         return "refresh"
     seed_time = parse_iso(entry.gathered)
@@ -436,6 +447,7 @@ def _log_seeded(
     prior: Optional[Any],
     reason: str,
     verbosity: Verbosity,
+    files_only: str = "",
 ) -> None:
     if reason == "cold":
         msg = f"{wg}: seeding from {url} (snapshot {entry.gathered})"
@@ -445,7 +457,21 @@ def _log_seeded(
             f"{wg}: re-seeding from {url} (snapshot {entry.gathered}, "
             f"replacing base gathered {prev})"
         )
+    if files_only:
+        msg += f" without its index ({files_only}); the index is built here"
     log(msg, verbosity, level=LogLevel.STATUS)
+
+
+def _has_published_version(wg: str) -> bool:
+    """Whether the configured store already has a published version of `wg`.
+    A store that can't answer counts as yes: the seed store is used only when
+    we know there is nothing published to start from."""
+    from ..store.corpus import get_corpus_store  # noqa: PLC0415
+
+    try:
+        return get_corpus_store().resolve_current(wg) is not None
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _maybe_seed(  # noqa: PLR0911
@@ -458,12 +484,18 @@ def _maybe_seed(  # noqa: PLR0911
     when the store offers a fresher, compatible base than what is local
     (issue #182).
 
+    A snapshot whose embedding model or chunker differs from this client's is
+    still used for its text and incremental-gather manifests; only the index
+    is left out and built here. Only the schema version rules a snapshot out.
+
     Opt-out and best-effort: a no-op unless a seed store is configured
     (IETF_LLM_SEED_URL) and enabled (`seeding_enabled` — the persistent
-    --no-seed/--seed toggle; also off for --clear-cache and the cloud backend,
-    which has its own seeding). Any failure logs and falls through to a normal
-    gather, so the seed store only ever accelerates."""
-    if on_cloud or not service_config.seeding_enabled() or args.clear_cache:
+    --no-seed/--seed toggle; also off for --clear-cache). On the cloud backend
+    it applies only to a corpus with no published version, which has nothing
+    else to start from; a gather of a published one starts from that version
+    (`lifecycle.prepare_workspace`). Any failure logs and falls through to a
+    normal gather, so the seed store only ever accelerates."""
+    if not service_config.seeding_enabled() or args.clear_cache:
         return
     # Lazy for the same reason as the block below: the seed consumer is
     # gather-path only.
@@ -471,6 +503,8 @@ def _maybe_seed(  # noqa: PLR0911
 
     seed_url = seed_generation.store_url()
     if not seed_url:
+        return
+    if on_cloud and _has_published_version(args.wg):
         return
     # Lazy: the seed consumer is gather-path only.
     from ..seed import fetch as seed_fetch  # noqa: PLC0415
@@ -483,7 +517,7 @@ def _maybe_seed(  # noqa: PLR0911
     if entry is None:
         return  # not covered — stay quiet and gather cold
     client_compat = _client_compat(args)
-    if not index.compat.matches(client_compat):
+    if not index.compat.files_usable_by(client_compat):
         log(
             f"{args.wg}: seed store is a different embedding generation "
             f"({index.compat.describe_mismatch(client_compat)}); "
@@ -492,15 +526,25 @@ def _maybe_seed(  # noqa: PLR0911
             level=LogLevel.STATUS,
         )
         return
+    with_index = index.compat.matches(client_compat)
+    mismatch = "" if with_index else index.compat.describe_mismatch(client_compat)
     # local_last_gathered, not last_gathered: this decides whether to seed
     # the local gather workspace this run is about to write, so it must read
     # what's actually there regardless of the ambient IETF_LLM_STORE_BACKEND.
     prior = local_last_gathered(args.wg)
-    reason = _seed_decision(args, entry, prior)
-    if reason is None:
+    reason = _seed_decision(args, entry, prior, with_index=with_index)
+    if reason is None or (on_cloud and reason != "cold"):
+        if args.refresh_base and not with_index and prior is not None:
+            log(
+                f"{args.wg}: not re-seeding: the snapshot's index uses a "
+                f"different embedding model ({mismatch}), and a re-seed would "
+                "discard this host's index.",
+                verbosity,
+                level=LogLevel.STATUS,
+            )
         return
     try:
-        seed_fetch.install(seed_url, entry)
+        seed_fetch.install(seed_url, entry, with_index=with_index)
     except (seed_fetch.SeedFetchError, seed_fmt.SeedFormatError) as err:
         log(
             f"{args.wg}: seed failed ({err}); gathering without a seed.",
@@ -508,12 +552,18 @@ def _maybe_seed(  # noqa: PLR0911
             level=LogLevel.STATUS,
         )
         return
-    _log_seeded(args.wg, seed_url, entry, prior, reason, verbosity)
+    _log_seeded(args.wg, seed_url, entry, prior, reason, verbosity, mismatch)
     if note_fn is not None:
         verb = "seeded" if reason == "cold" else "re-seeded"
-        note_fn(
-            f"{verb} from the seed store {seed_url} (snapshot {entry.gathered}); "
+        scope = "" if with_index else " without its index"
+        tail = (
             "the stages below only freshen the delta"
+            if with_index
+            else "the stages below freshen the delta and build the index"
+        )
+        note_fn(
+            f"{verb} from the seed store {seed_url} (snapshot "
+            f"{entry.gathered}){scope}; {tail}"
         )
 
 

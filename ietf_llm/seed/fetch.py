@@ -132,7 +132,7 @@ def load_manifest(seed_url: str, entry: fmt.IndexEntry) -> fmt.Manifest:
 # --------------------------------------------------------------------------- #
 
 
-def install(seed_url: str, entry: fmt.IndexEntry) -> str:
+def install(seed_url: str, entry: fmt.IndexEntry, *, with_index: bool = True) -> str:
     """Download, verify, and install the bundle for `entry` into the local cache,
     atomically. Returns the installed version.
 
@@ -140,7 +140,13 @@ def install(seed_url: str, entry: fmt.IndexEntry) -> str:
     the same path); a killed install never leaves a torn tree. `imap-cache/` and
     config live outside the corpus dir and are untouched. Raises `SeedFetchError`
     / `SeedFormatError` on any failure — the caller (gather) soft-fails to a cold
-    gather."""
+    gather.
+
+    `with_index=False` installs the text and incremental-gather manifests but
+    not the `INDEX_FILES`, for a client whose embedding model differs from the
+    one the index was built with. The tree swap still replaces the corpus dir
+    wholesale, so it discards any local index there: callers use it only where
+    there is none to lose. The bundle is downloaded whole either way."""
     corpus = entry.name
     manifest = load_manifest(seed_url, entry)
     # Stage under the cache dir (not the system temp, which is often tmpfs on a
@@ -153,9 +159,11 @@ def install(seed_url: str, entry: fmt.IndexEntry) -> str:
         _download(_child(seed_url, manifest.bundle), bundle_path)
         fmt.verify_sha256(bundle_path, manifest.bundle_sha256)
         staging = os.path.join(tmp, "tree")
-        fmt.extract_bundle(bundle_path, staging)
+        fmt.extract_bundle(
+            bundle_path, staging, skip=frozenset() if with_index else fmt.INDEX_FILES
+        )
         _install_tree(corpus, staging)
-    _write_seed_source(corpus, seed_url, manifest)
+    _write_seed_source(corpus, seed_url, manifest, with_index=with_index)
     return manifest.version
 
 
@@ -206,12 +214,18 @@ def _install_tree(corpus: str, staging: str) -> None:
             shutil.rmtree(index_tmp, ignore_errors=True)
 
 
-def _write_seed_source(corpus: str, seed_url: str, manifest: fmt.Manifest) -> None:
+def _write_seed_source(
+    corpus: str, seed_url: str, manifest: fmt.Manifest, *, with_index: bool
+) -> None:
     """Stamp the provenance sentinel (best-effort). It lives in `freshness` (a
     read-safe leaf) so the read tools can surface it without importing this
     gather-path module."""
     freshness.record_seed_source(
-        corpus, url=seed_url, version=manifest.version, gathered=manifest.gathered
+        corpus,
+        url=seed_url,
+        version=manifest.version,
+        gathered=manifest.gathered,
+        index_seeded=with_index,
     )
 
 

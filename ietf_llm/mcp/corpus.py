@@ -67,12 +67,15 @@ def _corpus_sources(wg: str) -> str:
 
 def _seed_marker(wg: str) -> str:
     """A compact `seeded <date>` provenance suffix for `list_corpora`, or '' if
-    the corpus was not reconstituted from the seed store (issue #182)."""
+    the corpus was not reconstituted from the seed store (issue #182). `, files
+    only` marks a seed that did not carry the index. A record from before the
+    field existed always did."""
     src = seed_source(wg)
     if not src:
         return ""
     date = str(src.get("gathered") or "")[:10]
-    return f"seeded {date}" if date else "seeded"
+    marker = f"seeded {date}" if date else "seeded"
+    return marker if src.get("index_seeded", True) else f"{marker}, files only"
 
 
 def _available_to_seed(local: List[str]) -> str:
@@ -150,7 +153,9 @@ def tool_list_corpora() -> str:
         "`list`, GitHub `issues`, `drafts`, `RFCs`, `minutes` are present — "
         "so you can tell what each corpus actually holds. A trailing `· seeded "
         "<date>` marks a corpus that was reconstituted from the public seed "
-        "store (a prebuilt snapshot) and then freshened locally. Call "
+        "store (a prebuilt snapshot) and then freshened locally; `, files "
+        "only` means the snapshot's text was used but its index was built "
+        "locally, because the embedding model differs. Call "
         "`overview` for the gather window and the exact repos.\n\n"
         + "\n".join(lines)
         + available

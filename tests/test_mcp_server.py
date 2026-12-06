@@ -194,6 +194,17 @@ def test_list_corpora_marks_seeded(isolated_home: Path) -> None:
         gathered="2026-07-01T00:00:00Z")
     out = mcp.corpus.tool_list_corpora()
     assert "seeded 2026-07-01" in out
+    assert "files only" not in out.split("`overview`", 1)[1]
+
+
+def test_list_corpora_marks_files_only_seed(isolated_home: Path) -> None:
+    from ietf_llm import freshness
+    write_cache_file(isolated_home, "httpbis", "x.txt")
+    freshness.record_seed_source(
+        "httpbis", url="https://seed/", version="v1",
+        gathered="2026-07-01T00:00:00Z", index_seeded=False)
+    out = mcp.corpus.tool_list_corpora()
+    assert "seeded 2026-07-01, files only" in out
 
 
 def test_list_corpora_states_session_facts(

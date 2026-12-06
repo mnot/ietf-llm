@@ -279,7 +279,8 @@ count as activity and the container cannot keep itself awake, so the deployment 
 idle window beyond the longest gather, or renew it from the controlling runtime while `/health`
 shows `gathers_inflight` above 0, routing the renewal to the replica that owns the gather. A deploy
 or crash still loses unpublished work, and a first full gather of a corpus is unprotected even then:
-nothing is published to seed from and the accelerator caches are not yet persisted.
+nothing is published to seed from (apart from the public [seed store](seed-store.md), when it covers
+the corpus) and the accelerator caches are not yet persisted.
 
 ## Tool annotations
 
