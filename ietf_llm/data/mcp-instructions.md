@@ -60,7 +60,9 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   the public seed store it is reconstituted from a prebuilt snapshot and only the
   delta is freshened, so don't tell the user to expect a long cold fetch —
   `gather_status` notes when a corpus was seeded (an uncovered corpus is the
-  slower cold case). Poll `gather_status` (with the short `wait` shown in **This
+  slower cold case). If this server's embedding model differs from the
+  snapshot's, only the text is seeded and the index is built here, which takes
+  longer. Poll `gather_status` (with the short `wait` shown in **This
   session** — which may be `0`, i.e. return immediately), relay the percent / ETA
   to the user between polls, and read once it's `done`. Don't tight-loop, and
   don't wait via a long `bash sleep` (a tool call left outstanding much beyond

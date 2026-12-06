@@ -359,21 +359,27 @@ def local_last_accessed(wg: str) -> Optional[datetime]:
 
 
 #: Provenance sentinel written when a corpus is (re-)seeded from the seed store
-#: (issue #182): a small JSON record `{url, version, gathered, fetched}`. Kept
-#: here — a read-safe leaf — so the read tools (`list_corpora`) can surface "this
-#: corpus was seeded" without importing the gather-path seed consumer.
+#: (issue #182): a small JSON record `{url, version, gathered, fetched,
+#: index_seeded}`. Kept here — a read-safe leaf — so the read tools
+#: (`list_corpora`) can surface "this corpus was seeded" without importing the
+#: gather-path seed consumer.
 _SEED_SOURCE_SENTINEL = "seed-source"
 
 
-def record_seed_source(wg: str, *, url: str, version: str, gathered: str) -> None:
+def record_seed_source(
+    wg: str, *, url: str, version: str, gathered: str, index_seeded: bool = True
+) -> None:
     """Stamp `wg`'s seed provenance (best-effort). `gathered` is the snapshot's
-    gather time; `fetched` is stamped now."""
+    gather time; `fetched` is stamped now. `index_seeded` is False when only the
+    text and manifests were taken (the embedding model differed), so the index
+    is one this host built."""
     path = _sentinel_path(wg, _SEED_SOURCE_SENTINEL)
     payload = {
         "url": url,
         "version": version,
         "gathered": gathered,
         "fetched": iso_now(),
+        "index_seeded": index_seeded,
     }
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)

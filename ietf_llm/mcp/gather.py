@@ -242,14 +242,17 @@ def _format_start_result(result: Dict[str, Any], corpus: str) -> str:
         )
     first = not _corpus_exists(corpus)
     timing = (
-        "a first gather is quick if the corpus is covered by the public seed "
-        "store (it's reconstituted from a prebuilt snapshot, then freshened), or "
-        "several minutes if not (a cold fetch)"
+        "a first gather is quicker if the corpus is covered by the public seed "
+        "store (its text is reconstituted from a prebuilt snapshot, then "
+        "freshened), but if this server's embedding model differs from the "
+        "snapshot's the index is built here from scratch, which can take "
+        "several minutes; an uncovered corpus is a cold fetch of several minutes"
         if first
         else "re-gathers are usually quick — only new material is fetched"
     )
     user_note = (
-        " If it isn't seeded this is a one-time cold fetch of a few minutes; "
+        " If it isn't seeded this is a one-time cold fetch of a few minutes, and "
+        "a seed without its index still has to build the index; "
         "`gather_status` notes whether the corpus was seeded, so watch it and "
         "offer to check back once it reports `done` rather than waiting silently."
         if first

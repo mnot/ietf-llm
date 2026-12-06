@@ -33,7 +33,7 @@ import sqlite3
 import tarfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
 from ..atomicio import TMP_SUFFIX
 from ..paths import INDEX_FILE_NAMES
@@ -92,6 +92,15 @@ class CompatTuple:
         if self.vector_dim is None or other.vector_dim is None:
             return True
         return self.vector_dim == other.vector_dim
+
+    def files_usable_by(self, other: "CompatTuple") -> bool:
+        """True if `other` can use the bundle's text and incremental-gather
+        manifests even when `matches` is False. Only `schema_version` rules a
+        client out: model, chunker and dimension describe the index files
+        alone (`INDEX_FILES`), and the rest of the bundle does not depend on
+        them. A schema bump selects a different store generation, so a real
+        client never sees a differing one; this is the guard if it does."""
+        return self.schema_version == other.schema_version
 
     def describe_mismatch(self, other: "CompatTuple") -> str:
         """Human summary of which field(s) make `other` incompatible with this
@@ -478,10 +487,14 @@ def verify_sha256(path: str, expected: str) -> None:
         )
 
 
-def extract_bundle(bundle_path: str, dest_dir: str) -> None:
+def extract_bundle(
+    bundle_path: str, dest_dir: str, skip: AbstractSet[str] = frozenset()
+) -> None:
     """Extract a seed bundle into `dest_dir`, refusing any member that would
     escape it or is not a regular file/dir (no symlinks, hardlinks, or device
-    nodes — a seed bundle only ever carries corpus files).
+    nodes — a seed bundle only ever carries corpus files). Members whose
+    archive name is in `skip` are validated like the rest but not written, so
+    a files-only install never puts an index on disk.
 
     Written to be safe on Python 3.10–3.14 without relying on the 3.12+
     extraction `filter`, so the guard is explicit here."""
@@ -504,6 +517,8 @@ def extract_bundle(bundle_path: str, dest_dir: str) -> None:
             # honours a symlink/device member (already rejected above).
             if member.isdir():
                 os.makedirs(target, exist_ok=True)
+                continue
+            if os.path.normpath(member.name) in skip:
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
             source = tar.extractfile(member)

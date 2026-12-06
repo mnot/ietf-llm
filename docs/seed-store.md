@@ -6,8 +6,9 @@ the snapshot. Back to the [docs index](README.md).
 
 Seeding is **on by default** for local gathers: a covered corpus seeds from
 `https://seed-store.mnot.net/` unless disabled (`--no-seed`, `IETF_LLM_SEED_URL=off`). If the host
-isn't serving, the gather falls back to a cold gather. The cloud backend doesn't use the seed store;
-its gathers start from the corpus's published version.
+isn't serving, the gather falls back to a cold gather. On the cloud backend the first gather of a
+corpus with no published version seeds the same way, then publishes the result as its first version;
+every later gather starts from the corpus's published version.
 
 ## What is published
 
@@ -60,11 +61,22 @@ matching subdirectory of the directory you give it.
 `bundle_bytes`.
 
 **Compatibility rule.** The tuple `(schema_version, embedding_model, chunker_version, vector_dim)`
-is read from the producer's `embeddings.db`. A client uses a snapshot only if all four match its own,
-so a store holds one model: the default local model, which covers most clients (clients using a
-remote embedding model gather cold). The publisher refuses a member on a different model rather than
-write an inconsistent index. A schema bump starts a new generation, so republish every member
-after one.
+is read from the producer's `embeddings.db`. A client uses the whole snapshot, index included, only
+if all four match its own, so a store holds one model: the default local model. The publisher
+refuses a member on a different model rather than write an inconsistent index. A schema bump starts a
+new generation, so republish every member after one.
+
+Only the index depends on the model, chunker and dimension. When any of those differ (a client using
+a remote embedding model, say), the client installs the bundle's `files/` and incremental-gather
+manifests and leaves out the index files: `embeddings.db`, its WAL and SHM sidecars, and
+`topics.json`, whose centroids are in the model's vector space. The gather then builds the index
+from the seeded text with the client's own model. A schema difference rules the bundle out entirely.
+The client's dimension is unknown until it embeds, so the check doesn't use it.
+
+The trade is that the first index build embeds every chunk, which a compatible client gets for free.
+What the client saves is the upstream fetching the manifests make incremental (drafts, meeting
+materials, GitHub); mailing lists are re-read either way (see below). The bundle is downloaded whole,
+index included, and the index is discarded.
 
 ## Publishing a seed store
 
@@ -132,16 +144,46 @@ Seeding is a network and write step, so it happens on the **gather path only**; 
 and `ietf-llm-search` stay offline. A gather uses the seed whenever it is a fresher, compatible base
 than what is local:
 
-- **No local copy:** seed.
+- **No local copy:** seed. If the snapshot's index doesn't match your embedding model, seed without
+  it (see the compatibility rule above).
 - **Local more than 60 days behind the snapshot** (`IETF_LLM_SEED_STALE_DAYS`), and the snapshot
   covers the request (window not narrowed; no extra `--draft`, `--mailing-list` or generative
   sources): re-seed, then freshen. A corpus less stale than that gathers incrementally.
 - **Otherwise:** gather incrementally.
 
+A snapshot without a usable index is used only when there is no local copy, never to re-seed. A
+re-seed replaces the corpus tree wholesale, which would discard the index this machine built, and its
+saving is re-embedding many periods at once, which it can't give here. `--refresh-base` logs that
+it isn't re-seeding. "No local copy" means no `last-gathered` and no index file (`embeddings.db`,
+its sidecars or `topics.json`) in the corpus directory or the index directory: a first gather
+stopped by a rate limit keeps the vectors it embedded, and a seed would otherwise throw them away.
+
 The install verifies `bundle_sha256` and swaps the tree into `~/.cache/ietf-llm/<corpus>/`
-atomically (a failed swap restores the prior corpus). The follow-on gather freshens the delta and
-reconciles to your persisted config. Seeding only moves a corpus forward. Not covered, tuple
-mismatch, disabled, offline and verify failure all fall through to a normal cold gather.
+atomically (a failed swap restores the prior corpus). With `IETF_LLM_INDEX_DIR` set, the index files
+swap in first and are unwound if the corpus swap fails; a files-only install has no index files, so
+it is a single swap. The follow-on gather freshens the delta and reconciles to your persisted config.
+Seeding only moves a corpus forward. Not covered, schema mismatch, disabled, offline and verify
+failure all fall through to a normal cold gather.
+
+On the cloud backend the seed applies only to a corpus with no published version, and only as a
+cold install; the gather then publishes as usual. A corpus that has a published version never
+consults the seed store. The same opt-outs apply (`--no-seed`, `IETF_LLM_SEED_ENABLED=off`,
+`IETF_LLM_SEED_URL=off`), as does `--clear-cache`. If the store can't say whether a version is
+published, the corpus counts as published: that gather runs cold, publishes, and the corpus never
+seeds afterwards. The lookup goes through the store's short resolve cache (`IETF_LLM_RESOLVE_TTL`,
+10 s by default), so a version published in the last few seconds can be missed; the gather lease
+limits that to one redundant seed.
+
+**What the first gather after a seed does.** The seed carries `files/` and the manifests
+(`documents.json`, `materials.json`, `last-gathered`, `github/`), so those stages fetch only what
+changed since the snapshot. It does not carry `imap-cache/`, so the first gather re-reads each
+mailing list's window from the IETF IMAP server and rebuilds the thread files from it; that holds
+for a compatible seed as well. Nothing before the embedding stage reads the index.
+
+A corpus seeded without its index is not readable until its first index build finishes: read tools
+refuse while that gather runs, as they do for any first gather. If the embedding stage can't build
+an index (an unset `IETF_LLM_EMBED_BASE_URL`, say) the gather fails rather than finishing, so the
+cloud backend doesn't publish a version with text and no index; `--no-embed` skips the check.
 
 `ietf-llm --init` does the housekeeping on a machine that never gathers (a read-only MCP deployment,
 or a first run), including installing the RFC corpus.
@@ -156,12 +198,14 @@ or a first run), including installing the RFC corpus.
 - `IETF_LLM_SEED_URL=` empty or `off`, or `seed_url: ""`, disables by URL; any other value points at
   your own mirror.
 - `--refresh-base` re-seeds even when the local copy isn't stale; freshening then re-fetches any
-  wider window or extra sources.
+  wider window or extra sources. It doesn't apply to a snapshot whose index doesn't match your model.
 
-**Visibility.** `gather_status` notes when a run seeded, and `list_corpora` marks a seeded corpus
-`· seeded <date>`. It also lists the store's un-gathered corpora ("available to fast-start"). On a
-local stdio server that catalog is cached in `_seed/index.json` and revalidated in the background at
-most hourly (blocking only on the first fetch); the read-only HTTP replica never fetches it.
+**Visibility.** `gather_status` notes when a run seeded (and whether it left the index out), and
+`list_corpora` marks a seeded corpus `· seeded <date>`, with `, files only` when the index was built
+locally (`seed-source` records this as `index_seeded`). `list_corpora` also lists the store's
+un-gathered corpora ("available to fast-start"). On a local stdio server that catalog is cached in
+`_seed/index.json` and revalidated in the background at most hourly (blocking only on the first
+fetch); the read-only HTTP replica never fetches it.
 
 ## Special members
 

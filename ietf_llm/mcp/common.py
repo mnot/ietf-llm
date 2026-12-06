@@ -24,6 +24,7 @@ from ..freshness import (
     freshness_line,
     gather_enabled,
     gather_suggestion,
+    seed_source,
     unknown_corpus_message,
 )
 from ..log import LogLevel, Verbosity, log
@@ -334,7 +335,9 @@ def _first_gather_guard(wg: str) -> Optional[str]:
     that reads like a real answer. Refuse, naming the stage, rather than return
     it. A re-gather (a completed version exists — `store.gathered_at` is set) is
     not guarded here: it is served with the in-flight caveat from
-    `_inflight_refresh_note`.
+    `_inflight_refresh_note`. The exception is a corpus seeded without its
+    index: it has a `last-gathered` but nothing to search until its first
+    index build finishes, so it is refused like a first gather.
 
     Uses `CorpusStore.gathered_at`, not `freshness.last_gathered`: the latter
     answers "is a version already staged on *this* replica's scratch", which a
@@ -347,7 +350,7 @@ def _first_gather_guard(wg: str) -> Optional[str]:
     from ..gather import runner as gather_runner  # noqa: PLC0415
 
     status = gather_runner.local_inflight(wg)
-    if not status or get_corpus_store().gathered_at(wg) is not None:
+    if not status:
         return None
     phrase = _stage_phrase(status) or "starting"
     total = status.get("stage_total")
@@ -355,6 +358,19 @@ def _first_gather_guard(wg: str) -> Optional[str]:
     left = f", {total - idx} stage(s) left" if total and idx else ""
     elapsed = _gather_elapsed(status)
     so_far = f", {elapsed} so far" if elapsed else ""
+    if get_corpus_store().gathered_at(wg) is not None:
+        # A seed without its index installs a `last-gathered`, so the corpus
+        # looks previously gathered, but there is no index to fall back on
+        # until the first build finishes.
+        if not _index_pending_after_seed(wg):
+            return None
+        return (
+            f"'{wg}' was seeded from the public seed store without its index, "
+            f"and the index is still being built ({phrase}{left}{so_far}); the "
+            "corpus is not queryable yet. Tell the user and offer to check "
+            f"back once it reports `done`. Call {_gather_status_call(wg)} and "
+            "retry once it reports `done`."
+        )
     return (
         f"First gather of '{wg}' is still in progress ({phrase}{left}{so_far}); "
         "the corpus is not queryable yet — its search index and digests are built "
@@ -363,6 +379,13 @@ def _first_gather_guard(wg: str) -> Optional[str]:
         f"`done`, rather than waiting silently. Call {_gather_status_call(wg)} "
         "and retry once it reports `done`."
     )
+
+
+def _index_pending_after_seed(wg: str) -> bool:
+    """True for a corpus seeded without its index whose own index does not
+    exist yet (the first build is still running, or never finished)."""
+    src = seed_source(wg)
+    return bool(src) and src.get("index_seeded", True) is False and not probe_index(wg)
 
 
 def _index_rebuilding_note(wg: str) -> Optional[str]:
@@ -473,11 +496,16 @@ def _inflight_refresh_note(wg: str) -> Optional[str]:
     where = _banner_stage(status)
     poll = f'poll `gather_status(corpus="{wg}")`'
     if _store_is_local():
+        search = (
+            "search uses the previous index until it is swapped"
+            if probe_index(wg)
+            else "there is no search index until this run builds one"
+        )
         return (
             f"⚠ A refresh is running now ({where}) — any gather date shown is "
             "the previous gather's, files are updated in place (counts and file "
-            "lists can change between calls), and search uses the previous index "
-            f"until it is swapped ({poll} for `done`)."
+            f"lists can change between calls), and {search} "
+            f"({poll} for `done`)."
         )
     return (
         f"⚠ A refresh is running now ({where}) — the snapshot above is the "

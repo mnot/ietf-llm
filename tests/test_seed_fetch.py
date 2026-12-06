@@ -84,6 +84,28 @@ def test_roundtrip_install(isolated_home, tmp_path):
     assert src["version"] == entry.version and src["url"] == store
 
 
+def test_install_without_index(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    idx = _publish_store(store)
+    import shutil
+    shutil.rmtree(os.path.join(get_cache_dir(), "httpbis"))
+    fetch.install(store, idx.entry("httpbis"), with_index=False)
+    corpus = os.path.join(get_cache_dir(), "httpbis")
+    assert os.path.isfile(os.path.join(corpus, "files", "charter.txt"))
+    assert os.path.isfile(os.path.join(corpus, "documents.json"))
+    assert freshness.last_gathered("httpbis") is not None
+    for name in fmt.INDEX_FILES:
+        assert not os.path.exists(os.path.join(corpus, name))
+    assert fetch.seed_source("httpbis")["index_seeded"] is False
+
+
+def test_install_with_index_records_it(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    idx = _publish_store(store)
+    fetch.install(store, idx.entry("httpbis"))
+    assert fetch.seed_source("httpbis")["index_seeded"] is True
+
+
 def test_install_via_file_url(isolated_home, tmp_path):
     store = str(tmp_path / "store")
     idx = _publish_store(store)

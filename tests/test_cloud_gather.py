@@ -477,3 +477,151 @@ def test_a_skipped_gather_publishes_nothing(
     assert any("nothing published" in note for note in status["notes"])
     assert get_corpus_store().resolve_current("tls") == version
     assert len(get_corpus_store()._list_versions("tls")) == 1
+
+
+# --- first gather seeds from the public seed store (issue #374) ------------
+
+
+def _seed_store_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish an `httpbis` snapshot built with a remote embedding model (so the
+    index is not usable by the default client), wipe it from the local cache,
+    and point the client at it."""
+    from test_seed_gather import _REMOTE, _store
+
+    seed_url = _store(tmp_path / "seedhome", model=_REMOTE)
+    shutil.rmtree(Path(get_cache_dir()) / "httpbis")
+    monkeypatch.setenv("IETF_LLM_SEED_URL", seed_url)
+
+
+def _gather_seeding(corpus: str = "httpbis") -> GatherOutcome:
+    """One CLI-style cloud gather whose pipeline is just the seed step."""
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args
+
+    def run(progress: object, note: object) -> GatherOutcome:
+        main_mod._maybe_seed(_seed_args(corpus), True, Verbosity.QUIET, note)  # type: ignore[arg-type]
+        return GatherOutcome.GATHERED
+
+    return lifecycle.gather_and_publish(
+        get_corpus_store(), corpus, run, spec={"corpus": corpus},
+        verbosity=Verbosity.QUIET,
+    )
+
+
+def test_cloud_first_gather_seeds_then_publishes(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_store_snapshot(tmp_path, monkeypatch)
+    assert get_corpus_store().resolve_current("httpbis") is None
+
+    assert _gather_seeding() is GatherOutcome.GATHERED
+
+    store = get_corpus_store()
+    assert store.resolve_current("httpbis") is not None
+    files = store.local_cache_dir("httpbis")
+    assert files is not None
+    assert (Path(files) / "charter.txt").read_text() == "charter httpbis"
+    root = Path(store.local_corpus_dir("httpbis") or "")
+    assert (root / "documents.json").is_file()
+    assert (root / "last-gathered").is_file()
+    # The snapshot's index was built with another model and is not published.
+    assert not (root / "embeddings.db").exists()
+    assert not (root / "topics.json").exists()
+    assert (root / "seed-source").is_file()
+
+
+def test_cloud_later_gather_starts_from_the_published_version(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args
+
+    _seed_store_snapshot(tmp_path, monkeypatch)
+    _gather_seeding()
+    installs: list[str] = []
+    monkeypatch.setattr(
+        "ietf_llm.seed.fetch.install", lambda *a, **k: installs.append("x")
+    )
+
+    # A second gather: the workspace comes from the published version.
+    monkeypatch.setenv("IETF_LLM_GATHER_MIN_INTERVAL", "0")
+    assert _gather_seeding() is GatherOutcome.GATHERED
+    assert installs == []
+
+    # A host whose workspace is empty (the version failed to seed) must still
+    # not reach for the seed store: the published version is the base.
+    shutil.rmtree(Path(get_cache_dir()) / "httpbis")
+    main_mod._maybe_seed(_seed_args("httpbis"), True, Verbosity.QUIET)
+    assert installs == []
+    assert not (Path(get_cache_dir()) / "httpbis").exists()
+
+
+@pytest.mark.parametrize("how", ["no-seed", "url-off", "clear-cache"])
+def test_cloud_first_gather_honours_seed_opt_outs(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    from ietf_llm.config import service
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args
+
+    _seed_store_snapshot(tmp_path, monkeypatch)
+    args = _seed_args("httpbis")
+    if how == "no-seed":
+        service.set_seeding_enabled(False)
+    elif how == "url-off":
+        monkeypatch.setenv("IETF_LLM_SEED_URL", "off")
+    else:
+        args.clear_cache = True
+    main_mod._maybe_seed(args, True, Verbosity.QUIET)
+    assert not (Path(get_cache_dir()) / "httpbis").exists()
+
+
+def test_cloud_leftover_workspace_is_never_reseeded(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No published version, but a leftover workspace that did finish a gather
+    # (`last-gathered` set), and a snapshot the client could use whole: only a
+    # cold install applies on cloud, so neither --refresh-base nor an old
+    # workspace re-seeds over it.
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args, _store
+
+    seed_url = _store(tmp_path / "seedhome")  # default model: full-index compatible
+    marker = Path(get_cache_dir()) / "httpbis" / "files" / "LOCAL"
+    marker.write_text("x")
+    (Path(get_cache_dir()) / "httpbis" / "last-gathered").write_text(
+        "2020-01-01T00:00:00Z"
+    )
+    monkeypatch.setenv("IETF_LLM_SEED_URL", seed_url)
+    installs: list[str] = []
+    monkeypatch.setattr(
+        "ietf_llm.seed.fetch.install", lambda *a, **k: installs.append("x")
+    )
+    for refresh in (False, True):
+        args = _seed_args("httpbis", refresh_base=refresh)
+        main_mod._maybe_seed(args, True, Verbosity.QUIET)
+    assert installs == []
+    assert marker.exists()
+
+
+def test_cloud_store_error_counts_as_published(
+    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A control plane that can't answer must not be read as "nothing published":
+    # seeding then would replace what a published version may already hold.
+    from ietf_llm.log import Verbosity
+    from test_seed_gather import _seed_args
+
+    _seed_store_snapshot(tmp_path, monkeypatch)
+    installs: list[str] = []
+    monkeypatch.setattr(
+        "ietf_llm.seed.fetch.install", lambda *a, **k: installs.append("x")
+    )
+
+    class _Broken:
+        def resolve_current(self, corpus: str) -> str:
+            raise OSError("control plane unreachable")
+
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: _Broken())
+    main_mod._maybe_seed(_seed_args("httpbis"), True, Verbosity.QUIET)
+    assert installs == []
