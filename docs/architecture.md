@@ -525,7 +525,7 @@ whole from the seed store, so `ensure_rfc_corpus` publishes it after a successfu
 records the build with the check. `_rfc` and `rfcs` carry only what readers use; the publisher's
 text and upstream trees stay on the host that built them.
 
-Publishing is write-side: a deployed fleet serves none of these until a publish has run. Only the CLI housekeeping publishes; the in-session `start_gather` child never reaches it, so `ietf-llm --all` or `--init` on a write host is the expected publisher.
+Publishing is write-side: a deployed fleet serves none of these until a publish has run. Only the CLI housekeeping publishes; the in-session `start_gather` child never reaches it, so `ietf-llm --all` or `--init` on a write host is the expected publisher. On the cloud backend `--all` runs the housekeeping even when it has nothing to gather (`cli/main.py`, `_idle_housekeeping`), so a scheduled sweep populates a new deployment; the local backend skips it there.
 
 ## Package map
 

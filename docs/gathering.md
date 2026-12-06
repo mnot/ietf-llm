@@ -56,11 +56,14 @@ reason (seeding is off, no seed store is configured, the store is unreachable, o
 can't be verified). `--init --seed` re-enables seeding first, if an earlier `--no-seed` turned it
 off.
 
-On the cloud backend, run it once on a write host. The refreshed data is published to the bucket
-under `fleet/singletons/`, and replicas serve it from there; they need no `--init` of their own,
-and one that has not had it published reports the RFC, group and catalog tools as "not available".
-Housekeeping at the end of any CLI gather publishes the same data, at most once a day fleet-wide.
-The in-session `start_gather` does not run it ([storage.md](storage.md#rfc-group-and-catalog-data)).
+On the cloud backend the refreshed data is published to the bucket under `fleet/singletons/`, and
+replicas serve it from there; they need no `--init` of their own, and one that has not had it
+published reports the RFC, group and catalog tools as "not available". A scheduled `ietf-llm --all`
+publishes it, at most once a day fleet-wide, so a new deployment gets it from its first run without
+a manual `--init`; that holds even when the run has no corpus to gather (an empty store, which still
+exits non-zero, or `--used-within` finding nothing). `--init` remains the way to do it immediately,
+and the only way to fetch the whole group-charter backlog in one run. The in-session `start_gather`
+does not run housekeeping ([storage.md](storage.md#rfc-group-and-catalog-data)).
 The install lands in the host's scratch before it is published, so a write host needs room for
 the 650 MB index.
 
@@ -93,3 +96,7 @@ daily cron job keeps active corpora fresh and lets the rest go stale:
 ```bash
 ietf-llm --all --used-within 30
 ```
+
+On the cloud backend the RFC, group and catalog housekeeping runs at the end of every `--all`,
+including one that exits early because there is nothing to gather. The local backend skips it in
+that case, so `ietf-llm --all` on a machine with no corpora doesn't start a 285 MB download.

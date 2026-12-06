@@ -529,6 +529,96 @@ def test_cli_all_skips_busy_and_continues(
     assert store.calls.count("publish") == 1
 
 
+class _CloudSpyStore(_SpyStore):
+    """A spy store that, like the cloud backend, serves singletons from the store."""
+
+    def holds_singletons(self) -> bool:
+        return True
+
+
+def _record_housekeeping(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    """Stub each housekeeping step; return the names of those that ran."""
+    ran: List[str] = []
+    for name in ("ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
+                 "ensure_groups_index", "sync_if_pristine"):
+        monkeypatch.setattr(cli_main, name, lambda *a, _n=name, **k: ran.append(_n))
+    return ran
+
+
+_HOUSEKEEPING = [
+    "ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
+    "ensure_groups_index", "sync_if_pristine",
+]
+
+
+def _no_gather(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cli_main,
+        "_gather_one",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not gather")),
+    )
+
+
+@pytest.mark.parametrize(
+    ("store_cls", "expected"), [(_CloudSpyStore, _HOUSEKEEPING), (_SpyStore, [])]
+)
+def test_cli_all_on_an_empty_store_runs_housekeeping_on_cloud_only(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, store_cls: Any, expected: List[str]
+) -> None:
+    # Nothing to gather: still exits 1, and only the cloud backend (where the
+    # CLI is what publishes the RFC/group/catalog singletons) does housekeeping.
+    ran = _record_housekeeping(monkeypatch)
+    monkeypatch.setattr(cli_main.cli_list, "all_corpora", lambda: [])
+    _patch_store(monkeypatch, store_cls())
+    _no_gather(monkeypatch)
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all"])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    assert exc.value.code == 1
+    assert ran == expected
+
+
+@pytest.mark.parametrize(
+    ("store_cls", "expected"), [(_CloudSpyStore, _HOUSEKEEPING), (_SpyStore, [])]
+)
+def test_cli_all_used_within_finding_nothing_runs_housekeeping_on_cloud_only(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, store_cls: Any, expected: List[str]
+) -> None:
+    ran = _record_housekeeping(monkeypatch)
+    monkeypatch.setattr(cli_main.cli_list, "all_corpora", lambda: ["aa"])
+    monkeypatch.setattr(cli_main.cli_list, "filter_recently_used", lambda names, days: [])
+    _patch_store(monkeypatch, store_cls())
+    _no_gather(monkeypatch)
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all", "--used-within", "30"])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    assert exc.value.code == 0
+    assert ran == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "corpora", "code"),
+    [(["--all"], [], 1), (["--all", "--used-within", "30"], ["aa"], 0)],
+)
+def test_cli_all_idle_housekeeping_failure_keeps_the_exit_code(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    argv: List[str], corpora: List[str], code: int,
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("503 from the bucket")
+
+    _quiet_housekeeping(monkeypatch)
+    monkeypatch.setattr(cli_main, "ensure_catalog_index", boom)
+    monkeypatch.setattr(cli_main.cli_list, "all_corpora", lambda: corpora)
+    monkeypatch.setattr(cli_main.cli_list, "filter_recently_used", lambda names, days: [])
+    _patch_store(monkeypatch, _CloudSpyStore())
+    _no_gather(monkeypatch)
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    assert exc.value.code == code
+
+
 def test_cli_all_unusable_exits_nonzero_after_the_sweep(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

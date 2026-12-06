@@ -72,9 +72,10 @@ scrape.
 - **Run `ietf-llm --init` on the write side** ([what it fetches](gathering.md)) to install the
   data the RFC and chartered-group tools need into the `IETF_LLM_CACHE_DIR` the server reads. It
   needs a writable cache, so run it before the mount is sealed or against the cache you then
-  publish. On the cloud store backend it publishes that data to the bucket once, from a write host,
-  and replicas serve it from there with an empty cache directory; until it has run they report the
-  RFC, group and effort tools as "not available" ([Storage](storage.md#rfc-group-and-catalog-data)).
+  publish. On the cloud store backend a scheduled `ietf-llm --all` from a write host publishes that
+  data to the bucket, even on its first run with nothing yet gathered, and replicas serve it from
+  there with an empty cache directory; `--init` does the same at once. Until one has run they report
+  the RFC, group and effort tools as "not available" ([Storage](storage.md#rfc-group-and-catalog-data)).
 
 ## Deployment contract
 
@@ -442,8 +443,10 @@ so an ephemeral job does not repeat it every run; it downloads the RFC full-text
 seed store only when the published build is stale, and then needs room in its data directory for
 the 650 MB index ([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)), as well as for
 the corpora it gathers. A run that finds nothing to gather (an empty store, or no corpus used
-within `--used-within`) exits before housekeeping, so on a new deployment run `ietf-llm --init`
-once from the same image to publish them.
+within `--used-within`) does the housekeeping anyway on the cloud backend, and keeps its exit
+status, so a new deployment's first scheduled run publishes them with no manual step. `ietf-llm
+--init` from the same image does it immediately, and is the only way to fetch the whole
+group-charter backlog in one run; otherwise the backlog drains a batch per daily refresh.
 
 `--used-within` refreshes only the corpora a client has read recently, so the rest go stale instead
 of costing upstream traffic ([keeping a set
@@ -481,8 +484,8 @@ check those pages rather than this one.
 
 On the cloud backend the RFC tools, the group tools and `find_efforts` read singletons that the
 gather job publishes to the bucket, and a replica serves them with an empty cache directory;
-[Storage](storage.md#rfc-group-and-catalog-data) has the details. Until the job (or `ietf-llm
---init`) has published them, those tools report "not available", which is different from a search
+[Storage](storage.md#rfc-group-and-catalog-data) has the details. Until the job's first run (or
+`ietf-llm --init`) has published them, those tools report "not available", which is different from a search
 that found nothing.
 
 The image is torch-free, and the `rfcs` index from the seed store records a local

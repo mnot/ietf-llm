@@ -116,6 +116,33 @@ def _housekeeping(
     return reason
 
 
+def _idle_housekeeping(args: argparse.Namespace, verbosity: Verbosity) -> None:
+    """Housekeeping for an `--all` run that has nothing to gather.
+
+    On the cloud backend the RFC, group and catalog data reach readers only
+    when the CLI publishes them, so a scheduled `--all` that exits early (an
+    empty store, or `--used-within` finding nothing) would leave a new
+    deployment serving none of it. Skipped on the local backend: there the
+    caller already knows no corpus exists or none is in use, and the RFC seed
+    is a 285 MB download that `--init` or the first real gather brings.
+
+    Never changes the exit status the caller is about to use: a failure here is
+    logged and swallowed.
+    """
+    try:
+        if not get_corpus_store().holds_singletons():
+            return
+        model, embed = embed_settings(args)
+        _housekeeping(verbosity, embed_model=model, embed=embed)
+    except Exception as exc:  # noqa: BLE001
+        log(
+            f"housekeeping failed: {type(exc).__name__}: {exc}",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        log(traceback.format_exc(), verbosity, level=LogLevel.PROGRESS)
+
+
 #: The source flags a status record's `spec` carries, mirroring what
 #: `GatherSpec.to_dict` records for an MCP gather (only those set).
 _SPEC_FIELDS = (
@@ -260,6 +287,7 @@ def main() -> None:  # noqa: PLR0912
                 "Run `ietf-llm <name>` once per corpus first.",
                 file=sys.stderr,
             )
+            _idle_housekeeping(args, verbosity)
             sys.exit(1)
         if args.used_within is not None:
             targets = cli_list.filter_recently_used(targets, args.used_within)
@@ -273,6 +301,7 @@ def main() -> None:  # noqa: PLR0912
                         "days; nothing to refresh.",
                         file=sys.stderr,
                     )
+                _idle_housekeeping(args, verbosity)
                 sys.exit(0)
         if verbosity != Verbosity.QUIET:
             print(

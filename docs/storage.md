@@ -194,9 +194,12 @@ fleet singletons. On the cloud backend a replica resolves each one through the s
 corpus, and its local cache directory is never consulted for them.
 
 - **Who publishes.** Whoever runs `ietf-llm --init`, or the housekeeping at the end of any CLI
-  gather (`ietf-llm <corpus>`, `--all`). The in-session `start_gather` does not run housekeeping,
-  so a deployment whose only writer is `start_gather` never publishes them: `ietf-llm --all` or
-  `--init` on a write host is the expected publisher. Each refresh takes the
+  gather (`ietf-llm <corpus>`, `--all`). On the cloud backend `--all` runs it even when it has
+  nothing to gather (an empty store, which still exits 1, or `--used-within` finding nothing,
+  which still exits 0), so a scheduled `--all` is enough to populate a new deployment. The
+  in-session `start_gather` does not run housekeeping, so a deployment whose only writer is
+  `start_gather` never publishes them: `ietf-llm --all` or `--init` on a write host is the expected
+  publisher. Each refresh takes the
   singleton's lease, restores the published version into the host's workspace (so ETags and the
   incremental state survive a wiped host), runs the usual refresh, and publishes a new version only
   if a file's content changed.
@@ -241,8 +244,8 @@ corpus, and its local cache directory is never consulted for them.
   nothing. `find_efforts` falls back from `_groups` to `_catalog`, and `search_groups` to keyword
   ranking, as they do locally.
 - **Upgrading.** The store holds none of these until a publish runs. After upgrading a running
-  fleet, run `ietf-llm --init` (or any gather) on a write host; until then these tools report "not
-  available".
+  fleet, the next scheduled `ietf-llm --all` on a write host publishes them (or run
+  `ietf-llm --init` to do it at once); until then these tools report "not available".
 
 ### Failures and recovery
 
