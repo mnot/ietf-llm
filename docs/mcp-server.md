@@ -155,6 +155,23 @@ The probe's store reads (an S3 LIST on the cloud backend) run off the event loop
 worker pool. The freshness sweep behind `/health` and `/metrics` is shared and reused for 5 seconds,
 and a probe arriving during a refresh, or after a failed one, is answered from the previous sweep.
 
+**Object-store operations per probe (cloud backend).** A sweep enumerates the corpora, which is one
+delimiter LIST. The listing is cached for `IETF_LLM_RESOLVE_TTL` seconds (default 10), so a sweep
+that lands inside that window costs nothing. Past it, a sweep costs one LIST plus a GET only for
+corpora whose pointer the process hasn't confirmed: all of them on the first sweep after a start,
+then only corpora that have no pointer yet (a first gather in flight, or one that failed), and every
+corpus once an hour to catch a pointer removed out of band. A replica makes these calls itself, so
+multiply by the replica count; the load balancer's probe and the Prometheus scrape share one sweep
+per replica.
+
+With about 75 corpora and a probe every 10 seconds, that is about 259,000 LISTs and 54,000 GETs a
+month per replica (it was 259,000 LISTs and 19 million GETs). On a metered bucket such as Cloudflare
+R2 the LISTs are the remaining cost, since they are billed as Class A operations. They fall in
+proportion to the probe interval, so probe `/health` and scrape `/metrics` every 30-60 seconds
+unless something needs to react faster (about 86,000 and 43,000 LISTs a month). A probe interval
+longer than `IETF_LLM_RESOLVE_TTL` gets no benefit from the cache; raising the TTL trades LISTs for
+the delay before a replica sees a new version or corpus.
+
 `GET /metrics` is a Prometheus text scrape (series prefixed `ietf_llm_`):
 
 - Per tool: `tool_requests_total`, `tool_errors_total`, `tool_timeouts_total`,

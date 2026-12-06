@@ -26,6 +26,7 @@ Version content and its manifest are immutable blobs under
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,6 +41,9 @@ _CAS_RETRIES = 8
 #: `expires_at` of a released lease (see `release_lease`): the owner stays on the
 #: record, which is what makes a zombie's later renewal or publish refusable.
 _RELEASED = 0.0
+#: How long `list_corpora` trusts a pointer it has seen before reading it again,
+#: so one removed out of band stops being listed without a restart.
+_POINTER_RECHECK = 3600.0
 
 
 class LeaseConflict(RuntimeError):
@@ -85,8 +89,12 @@ class KvControlPlane:
     """Pointer + lease + slot + status over a `KvStore`. The manifest is a blob,
     owned by the cloud store, so the control plane no longer records it."""
 
-    def __init__(self, store: KvStore) -> None:
+    def __init__(self, store: KvStore, *, recheck: float = _POINTER_RECHECK) -> None:
         self._kv = store
+        # corpus -> monotonic time its pointer was last seen; see `list_corpora`.
+        self._recheck = recheck
+        self._confirmed: Dict[str, float] = {}
+        self._confirmed_lock = threading.Lock()
 
     # --- current pointer ---------------------------------------------------
 
@@ -106,11 +114,38 @@ class KvControlPlane:
         no longer holds, i.e. another publisher got there first. The default
         `ANY` is an unconditional put, for callers that hold no token."""
         won = self._kv.put(_pointer_key(corpus), version.encode("utf-8"), expect=expect)
+        if won is not None:
+            with self._confirmed_lock:
+                self._confirmed[corpus] = time.monotonic()
         return won is not None
 
     def list_corpora(self) -> List[str]:
+        """Corpora that have a pointer, sorted. One delimiter LIST names the
+        children; the pointer GET is paid only for names not confirmed within
+        `_recheck` seconds, so a warm call is the LIST alone (a delimiter-less
+        listing would page through every version blob). A corpus with only a
+        lease, status or orphaned versions never enters the memo and is
+        re-read each call."""
         names = self._kv.list_children(_CORPORA)
-        return [n for n in names if self._kv.get(_pointer_key(n)) is not None]
+        now = time.monotonic()
+        with self._confirmed_lock:
+            for gone in set(self._confirmed) - set(names):
+                del self._confirmed[gone]
+            unconfirmed = [
+                n
+                for n in names
+                if n not in self._confirmed or now - self._confirmed[n] >= self._recheck
+            ]
+        published = {
+            n for n in unconfirmed if self._kv.get(_pointer_key(n)) is not None
+        }
+        with self._confirmed_lock:
+            for name in unconfirmed:
+                if name in published:
+                    self._confirmed[name] = now
+                else:
+                    self._confirmed.pop(name, None)
+            return [n for n in names if n in self._confirmed]
 
     # --- gather lease ------------------------------------------------------
 
