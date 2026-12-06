@@ -20,8 +20,9 @@ import os
 import shutil
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Callable, Dict, Iterator, Optional
 
 from ...log import LogLevel, Verbosity, log
 from ...paths import INDEX_FILE_NAMES, get_index_dir
@@ -195,6 +196,70 @@ class _Heartbeat:
                 pass
 
 
+class Held:
+    """A singleton's lease, held by this host for the length of a `leased` block."""
+
+    def __init__(
+        self, store: CorpusStore, name: str, owner: str, verbosity: Verbosity
+    ) -> None:
+        self._store, self._name, self._owner = store, name, owner
+        self._verbosity = verbosity
+
+    def publish_index(
+        self, directory: str, info: Optional[Dict[str, str]] = None
+    ) -> bool:
+        """Publish the index `directory` under the held lease, then record `info`
+        with the freshness check. Returns whether it was published; a lease lost
+        meanwhile refuses the publish, which is reported the same way."""
+        try:
+            _publish(self._store, self._name, directory, self._owner, self._verbosity)
+            self._store.record_singleton_check(
+                self._name, datetime.now(timezone.utc), info
+            )
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"{self._name}: not published: {type(err).__name__}: {err}",
+                self._verbosity,
+                LogLevel.STATUS,
+            )
+            return False
+        return True
+
+
+@contextmanager
+def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
+    """Hold singleton `name`'s lease, renewed while the block runs, and release
+    it on every way out. Yields None when another host holds it, and when the
+    backend keeps no singletons in the store (the local one).
+
+    For work that must not start until the lease is held, such as a download
+    that only one host in the fleet should make. The published version is
+    re-read past the resolve cache on entry, so what the block checks is what
+    is published now, not what was published up to a TTL ago."""
+    store = get_corpus_store()
+    if not store.holds_singletons():
+        yield None
+        return
+    owner = _owner()
+    if not store.acquire_lease(name, owner, LEASE_TTL):
+        log(
+            f"{name}: another host holds it; leaving it to them",
+            verbosity,
+            LogLevel.PROGRESS,
+        )
+        yield None
+        return
+    try:
+        store.fresh_singleton_version(name)
+        with _Heartbeat(store, name, owner, verbosity):
+            yield Held(store, name, owner, verbosity)
+    finally:
+        try:
+            store.release_lease(name, owner)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def publish_index(
     name: str,
     directory: str,
@@ -202,26 +267,15 @@ def publish_index(
     info: Optional[Dict[str, str]] = None,
 ) -> bool:
     """Publish the index `directory` as singleton `name`, then record `info`
-    with the freshness check. For the RFC full-text index, which is installed
-    whole from the seed store rather than refreshed in place. Returns whether
-    it was published; a no-op on the local backend."""
-    store = get_corpus_store()
-    if not store.holds_singletons():
+    with the freshness check. For an index installed whole rather than refreshed
+    in place; the RFC full-text corpus takes the lease before it downloads, and
+    publishes through `Held`. Returns whether it was published; a no-op on the
+    local backend."""
+    if not get_corpus_store().holds_singletons():
         return False
-    owner = _owner()
     try:
-        if not store.acquire_lease(name, owner, LEASE_TTL):
-            log(
-                f"{name}: another host is publishing it; leaving it to them",
-                verbosity,
-                LogLevel.PROGRESS,
-            )
-            return False
-        try:
-            _publish(store, name, directory, owner, verbosity)
-            store.record_singleton_check(name, datetime.now(timezone.utc), info)
-        finally:
-            store.release_lease(name, owner)
+        with leased(name, verbosity) as held:
+            return held is not None and held.publish_index(directory, info)
     except Exception as err:  # noqa: BLE001
         log(
             f"{name}: not published: {type(err).__name__}: {err}",
@@ -229,7 +283,6 @@ def publish_index(
             LogLevel.STATUS,
         )
         return False
-    return True
 
 
 def _owner() -> str:

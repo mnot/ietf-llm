@@ -441,9 +441,11 @@ docker run --rm --entrypoint ietf-llm \
 refreshes these singletons and publishes them to the bucket, where replicas read them
 ([below](#rfc-group-and-catalog-data)). A fleet-wide record in the bucket throttles the refresh,
 so an ephemeral job does not repeat it every run; it downloads the RFC full-text corpus from the
-seed store only when the published build is stale, and then needs room in its data directory for
-the 650 MB index ([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)), as well as for
-the corpora it gathers. A run that finds nothing to gather (an empty store, or no corpus used
+seed store only when the published build is stale, and only after taking the `rfcs` lease, so when
+several runs overlap one host downloads and the rest skip it. A job that downloads needs room in its
+data directory for the 650 MB index
+([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)), as well as for the corpora it
+gathers. A run that finds nothing to gather (an empty store, or no corpus used
 within `--used-within`) does the housekeeping anyway on the cloud backend, and keeps its exit
 status, so a new deployment's first scheduled run publishes them with no manual step. `ietf-llm
 --init` from the same image does it immediately, and is the only way to fetch the whole

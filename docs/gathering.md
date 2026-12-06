@@ -66,7 +66,8 @@ exits non-zero, or `--used-within` finding nothing). `--init` remains the way to
 and the only way to fetch the whole group-charter backlog in one run. The in-session `start_gather`
 does not run housekeeping ([storage.md](storage.md#rfc-group-and-catalog-data)).
 The install lands in the host's scratch before it is published, so a write host needs room for
-the 650 MB index.
+the 650 MB index. Only one host downloads it at a time: the others see the lease is held and skip
+the download.
 
 ## Identifying what to gather
 
