@@ -1,9 +1,9 @@
 """
 Per-WG persisted configuration, scoped by tool.
 
-Each CLI (`ietf-llm` for gather, `ietf-llm-export` for export) keeps its
-own JSON file under ~/.config/ietf-llm/<wg>/ so the two tools don't fight
-over the same keys. The on-disk shape per file is just:
+Each scope (today just `gather`, the `ietf-llm` CLI) keeps its own JSON file
+under ~/.config/ietf-llm/<wg>/ so scopes don't fight over the same keys. The
+on-disk shape per file is just:
 
     {"<scalar>": <value>, "<list>": [...], ...}
 

@@ -4,8 +4,8 @@ Two per-corpus sentinel files under `~/.cache/ietf-llm/<wg>/`, each an
 ISO 8601 UTC timestamp:
 
   - `last-gathered` — the most recent successful gather. Written by
-    `gather.sequencer._gather_one`; read by `cli.export` (stale-cache warning) and
-    `ietf_llm.mcp` (one-line freshness note on top-level tool responses).
+    `gather.sequencer._gather_one`; read by `ietf_llm.mcp` (one-line freshness
+    note on top-level tool responses).
   - `last-accessed` — the most recent read-path use of the corpus. Written
     (coarsely) by `access.note_access` off the MCP read chokepoint; read by
     the `--all --used-within` refresh filter so a cron re-gathers only
@@ -33,17 +33,17 @@ answer a UX hint — and the whole resolution is wrapped best-effort, so a
 misconfigured or unreachable store degrades the same way, never raises.
 
 A second family of readers — `local_last_gathered` / `local_last_accessed` /
-`local_seed_source` / `local_staleness_warning` — reads the *local* gather
-workspace directly (`_sentinel_path`), bypassing the seam entirely
-regardless of the ambient `IETF_LLM_STORE_BACKEND`. Any caller that only
-ever reads or writes the local cache must not care what backend a shared
-deployment elsewhere happens to run: `LocalCorpusStore`'s own accessors, the
-local-only CLI tools (`cli.list`, `cli.export`), the local gather-entry
-debounce/seed checks (`debounce_reason`, `gather.sequencer._maybe_seed`),
-and the seed-store producer/consumer (`seed.publish`, `seed.fetch`) all use
-the `local_*` readers instead of the seam-routed ones, so "this caller wants
-local truth" is a declared, discoverable choice at each call site rather
-than a private, easily-missed one.
+`local_seed_source` — reads the *local* gather workspace directly
+(`_sentinel_path`), bypassing the seam entirely regardless of the ambient
+`IETF_LLM_STORE_BACKEND`. Any caller that only ever reads or writes the local
+cache must not care what backend a shared deployment elsewhere happens to run:
+`LocalCorpusStore`'s own accessors, the local-only CLI tool (`cli.list`), the
+local gather-entry debounce/seed checks (`debounce_reason`,
+`gather.sequencer._maybe_seed`), and the seed-store producer/consumer
+(`seed.publish`, `seed.fetch`) all use the `local_*` readers instead of the
+seam-routed ones, so "this caller wants local truth" is a declared,
+discoverable choice at each call site rather than a private, easily-missed
+one.
 
 Writers (`record_gather`, `record_seed_source`) always target the local
 gather workspace (`_sentinel_path`), which is what `publish` turns into
@@ -444,16 +444,6 @@ def staleness_warning(wg: str, threshold_days: int = STALE_AFTER_DAYS) -> Option
     warn on absence). Single line — callers prepend or print as-is.
     """
     return _staleness_warning_for(last_gathered(wg), wg, threshold_days)
-
-
-def local_staleness_warning(
-    wg: str, threshold_days: int = STALE_AFTER_DAYS
-) -> Optional[str]:
-    """Local-only counterpart of `staleness_warning`, for callers (the export
-    CLI) that read the local cache directly and must ignore the ambient
-    `IETF_LLM_STORE_BACKEND` — same semantics, `local_last_gathered` instead
-    of `last_gathered`."""
-    return _staleness_warning_for(local_last_gathered(wg), wg, threshold_days)
 
 
 def freshness_line(wg: str, threshold_days: int = STALE_AFTER_DAYS) -> Optional[str]:

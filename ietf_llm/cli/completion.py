@@ -1,7 +1,7 @@
 """Shell tab-completion for the ietf-llm command family.
 
 The argcomplete wiring shared by the CLI entry points (`ietf-llm`,
-`ietf-llm-export`, `ietf-llm-search`): the `wg`-positional completer, the
+`ietf-llm-search`): the `wg`-positional completer, the
 per-parser hookup, and the registration-snippet printer. argcomplete is
 optional — each function degrades to a no-op / clear message when it is not
 installed, so a minimal install still runs the CLI.
@@ -63,7 +63,7 @@ def print_completion_snippet(shell: str) -> int:
             file=sys.stderr,
         )
         return 1
-    commands = ["ietf-llm", "ietf-llm-export", "ietf-llm-search"]
+    commands = ["ietf-llm", "ietf-llm-search"]
     # argcomplete ships no type stubs; shellcode isn't in its __all__.
     snippet = argcomplete.shellcode(
         commands,

@@ -383,7 +383,7 @@ def iter_bundle_members(corpus_dir: str, index_dir: str) -> List[Tuple[str, str]
     sorted by arcname. `arcname` is the version-relative path a consumer installs
     into `<cache>/<corpus>/`.
 
-    Excludes the `files/raw/` subtree (not indexed; grep/NotebookLM only) and
+    Excludes the `files/raw/` subtree (not indexed; grep only) and
     producer-local sidecars (`gather-metrics.json`, the `last-accessed` /
     `.live-cache.json` read-path state, any `.building` scratch DB). The index
     files (`INDEX_FILES`) are added from `index_dir` at the top level, so a

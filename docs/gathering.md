@@ -25,7 +25,8 @@ Gathering also builds a **semantic-search index**, by default with the on-device
 [`BAAI/bge-small-en-v1.5`](https://huggingface.co/BAAI/bge-small-en-v1.5) model (the
 `local-embeddings` extra). The weights download once; after that, searching works offline. To use a
 remote endpoint instead, see [Model backends](models.md). `--no-embed` skips the index entirely,
-which suits a [NotebookLM export](notebooklm.md); it is remembered globally, and `--embed` undoes it.
+which suits a corpus you only read or search with `grep_corpus`; it is remembered globally, and
+`--embed` undoes it.
 
 **Later runs.** The flags you pass are saved in `~/.config/ietf-llm/`, so a refresh is just
 `ietf-llm <name>`. Extra flags add to the saved set, and `--clear-config` starts over. The embedding

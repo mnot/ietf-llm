@@ -8,12 +8,11 @@
 | Command | Job | Reads | Writes |
 |---|---|---|---|
 | `ietf-llm` | Gather / refresh a corpus | network | cache |
-| `ietf-llm-export` | Mirror cache to dir, or push to NotebookLM Enterprise | cache | dir / NotebookLM |
 | `ietf-llm-search` | Semantic search over the cache | cache | stdout |
 | `ietf-llm-mcp` | Expose the cache to MCP clients | cache | stdio / HTTP (MCP) |
 
-The commands are independent. The cache (`~/.cache/ietf-llm/<name>/`) is what `ietf-llm-export`,
-`ietf-llm-search` and `ietf-llm-mcp` read.
+The commands are independent. The cache (`~/.cache/ietf-llm/<name>/`) is what `ietf-llm-search` and
+`ietf-llm-mcp` read.
 
 ## Gather options
 
@@ -99,7 +98,7 @@ A name that is none of these and has no configured sources is rejected as a like
   Datatracker ETag store in the bucket. Other corpora and shared caches are untouched. Mail older
   than `--months` can't be downloaded again, so it is lost for good. If the bucket can't be cleared,
   the gather fails.
-- `--clear-config` — clear this corpus's persisted gather and export config.
+- `--clear-config` — clear this corpus's persisted gather config.
 - `--discover-github NAME` — print the GitHub repos recommended for a WG and the matching `--github`
   flags, then exit. Gathers nothing and writes no config.
 - `--init` — set the machine up without gathering: see [the RFC series](gathering.md#the-rfc-series-which-no-gather-brings).

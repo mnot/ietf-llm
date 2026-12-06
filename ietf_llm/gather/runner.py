@@ -198,7 +198,7 @@ class GatherSpec:
             # which re-checks the debounce; start() already decided to run.
             argv.append("--force")
         # An MCP-initiated gather is an agent/server context — it never needs
-        # the local grep / NotebookLM raw/ dumps, nor the slide-deck .pdf
+        # the local grep raw/ dumps, nor the slide-deck .pdf
         # sources (the indexed .pdf.txt is kept). Always suppress both so the
         # served version stays lean.
         argv += ["--no-raw", "--no-pdf"]

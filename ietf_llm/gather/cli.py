@@ -26,8 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Gather an IETF corpus — a Working Group / RG / editorial WG / "
             "BoF, a mailing list, or a custom set of drafts — into the "
-            "local cache (~/.cache/ietf-llm/<name>/). For export to "
-            "NotebookLM or a local directory, see `ietf-llm-export`."
+            "local cache (~/.cache/ietf-llm/<name>/)."
         )
     )
     parser.add_argument(
@@ -294,8 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--clear-config",
         action="store_true",
-        help="Clear the persisted configuration for this corpus "
-        "(both gather and export scopes).",
+        help="Clear the persisted configuration for this corpus.",
     )
     parser.add_argument(
         "--init",

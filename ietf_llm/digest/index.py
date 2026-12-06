@@ -156,7 +156,7 @@ def _build_index(
         fh.write(
             "\nThe `raw/` directory holds large unstructured artefacts "
             "(per-year mailing-list dumps, legacy GitHub text dumps) "
-            "kept only for grep / NotebookLM upload. They're excluded "
+            "kept only for grep. They're excluded "
             "from the search index and are usually multi-MB — "
             "grep or targeted reads only.\n\n"
         )

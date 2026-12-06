@@ -10,7 +10,6 @@ For an introduction to ietf-llm, see the [main README](../README.md).
 - **[Running the MCP server over HTTP](mcp-server.md)** — serve many concurrent clients from one
   process.
 - **[Search from the CLI](search-cli.md)** — semantic search over the cache with `ietf-llm-search`.
-- **[NotebookLM export](notebooklm.md)** — export to a directory, or push to NotebookLM Enterprise.
 
 ## Reference and configuration
 

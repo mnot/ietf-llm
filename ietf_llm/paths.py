@@ -37,7 +37,7 @@ WG's cache directory.
       <repo-slug>.json             (raw archive)
     ballots/
       <draft-name>.md              (IESG ballot positions per draft)
-    raw/                           (NOT indexed; grep / NotebookLM only)
+    raw/                           (NOT indexed; grep only)
       mail-archive-<YYYY>.txt      (was <wg>-mail-archive-<YYYY>.txt)
       github-<repo-slug>.txt       (was <wg>-github-<repo-slug>.txt)
 
@@ -136,8 +136,8 @@ def seed_index_cache_path() -> str:
 def get_wg_file_cache_dir(wg_name: str) -> str:
     """Get the local file cache directory for a Working Group, creating it.
 
-    For the gather path only, which builds the corpus. A reader (MCP tools,
-    export) must resolve through `CorpusStore.local_cache_dir`, which never
+    For the gather path only, which builds the corpus. A reader (MCP tools)
+    must resolve through `CorpusStore.local_cache_dir`, which never
     creates: here a mistyped corpus name becomes a junk corpus."""
     cache_dir = os.path.join(get_cache_dir(), wg_name, "files")
     if not os.path.exists(cache_dir):

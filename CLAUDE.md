@@ -67,12 +67,10 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   network/write code belongs only on the gather path (or the gather tools
   `start_gather` / `gather_status`, registered only when gather is enabled).
   Don't materialise a cache from a read tool.
-- **NotebookLM / export use case.** `ietf_llm/export.py` mirrors the `.txt`/
-  `.md` files under a corpus's `files/` (bundled by year/repo) for NotebookLM.
-  Changing what gather writes there changes the export — it's write-side. And
-  the serve path must stay **torch-free** (`tests/test_serve_torch_free.py`):
-  remote `openai-embed/` embeddings (`embeddings/models.py`) and HTTP transport
-  must keep working without importing torch.
+- **Torch-free serve path.** The serve path must stay **torch-free**
+  (`tests/test_serve_torch_free.py`): remote `openai-embed/` embeddings
+  (`embeddings/models.py`) and HTTP transport must keep working without
+  importing torch.
 - **Operability.** New failure mode that needs to be diagnosable in the cloud
   deployment? Wire it into what exists — no external logging/metrics libs, all
   hand-rolled: structured logs (`IETF_LLM_LOG_FORMAT=json`, `log.log`),

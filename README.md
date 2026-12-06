@@ -70,8 +70,6 @@ list is served to the client with the server's
 - **[Shared HTTP MCP server](https://github.com/mnot/ietf-llm/blob/main/docs/mcp-server.md)** — one hosted process serving many clients.
 - **[CLI search](https://github.com/mnot/ietf-llm/blob/main/docs/search-cli.md)** — semantic search over the cache with `ietf-llm-search`, no
   LLM client needed.
-- **[NotebookLM export](https://github.com/mnot/ietf-llm/blob/main/docs/notebooklm.md)** — mirror a corpus to files, or push it to NotebookLM
-  Enterprise.
 
 Every mode reads a corpus you first [gather](https://github.com/mnot/ietf-llm/blob/main/docs/gathering.md) with `ietf-llm <corpus>`. The full
 documentation listing is in [docs/README.md](https://github.com/mnot/ietf-llm/blob/main/docs/README.md).

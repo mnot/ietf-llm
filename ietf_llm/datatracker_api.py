@@ -30,7 +30,7 @@ def fetch_group_object(wg_name: str) -> Optional[Dict[str, Any]]:
     group-metadata helpers (type, title, mailing list) so we read
     structured fields instead of scraping the group's About page.
     Cached per process, so a single gather resolves each group once
-    across charter / drafts / mbox / index / export.
+    across charter / drafts / mbox / index.
 
     Synthetic (`x-`) corpora have no Datatracker record, so the lookup
     is skipped entirely (returns None; callers fall back to defaults).

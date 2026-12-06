@@ -38,7 +38,7 @@ pytestmark = pytest.mark.usefixtures("gather_in_process")
 
 def test_to_argv_always_suppresses_raw_and_pdf() -> None:
     # An MCP gather is the only caller of to_argv; it never wants the local
-    # grep/NotebookLM dumps or the slide .pdf sources.
+    # grep dumps or the slide .pdf sources.
     argv = gather_runner.GatherSpec(corpus="httpbis").to_argv()
     assert "--no-raw" in argv
     assert "--no-pdf" in argv
