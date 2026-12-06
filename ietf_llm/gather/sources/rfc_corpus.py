@@ -241,6 +241,14 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     if not _should_install(have, entry.version, margin_days):
         return None  # already current, or the store is behind us
 
+    if singleton.holds_singletons():
+        # A good copy already on this host means an earlier publish failed (the
+        # published build is what said "stale"): publish it rather than
+        # download 285 MB again on every run until the publish succeeds.
+        local = local_build()
+        if local is not None and not _should_install(local, entry.version, margin_days):
+            return _publish_local(local, verbosity)
+
     try:
         seed_fetch.install(seed_url, entry)
     except (seed_fetch.SeedFetchError, seed_fmt.SeedFormatError) as err:
@@ -257,11 +265,19 @@ def ensure_rfc_corpus(  # noqa: PLR0911
         verbosity,
         level=LogLevel.STATUS,
     )
-    if singleton.holds_singletons() and not singleton_sync.publish_index(
-        RFC_TEXT, os.path.dirname(_db_path()), verbosity, {"build": entry.version}
-    ):
-        return (
-            "it was installed on this host but could not be published to the "
-            "store, so no replica can read it (see the log above)"
-        )
+    if singleton.holds_singletons():
+        return _publish_local(entry.version, verbosity)
     return None
+
+
+def _publish_local(build: str, verbosity: Verbosity) -> Optional[str]:
+    """Publish the index on this host as the fleet's, recording `build`. Returns
+    why it could not be, if it could not."""
+    if singleton_sync.publish_index(
+        RFC_TEXT, os.path.dirname(_db_path()), verbosity, {"build": build}
+    ):
+        return None
+    return (
+        "it is installed on this host but could not be published to the "
+        "store, so no replica can read it (see the log above)"
+    )

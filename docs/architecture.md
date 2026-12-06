@@ -498,6 +498,23 @@ directory (`local_corpus_dir` for the JSON and charter files, `local_index_dir` 
 unchanged. A tool that reads several singletons pins each for the whole call (`pins_singletons`),
 so one answer never mixes two versions and the reaper keeps what a call is reading.
 
+Four properties of the refresh keep the fleet from fighting over a singleton:
+
+- **The check is re-read under the lease.** A host reads the freshness record before it queues
+  for the lease, and another host may have published in between. After acquiring it, the host
+  re-reads the published version past the resolve cache and re-applies the TTL, then restores
+  that version into its workspace, so the refresh builds on it rather than on the host's own state.
+- **A failure is throttled fleet-wide.** A refresh that confirms nothing (the upstream failed, or
+  returned nothing newer) records an `attempted` time in the `checked` record; no host retries
+  inside `ATTEMPT_BACKOFF` (an hour) unless forced. The writers' own backoff stamps are
+  host-local and do not travel.
+- **Bookkeeping is not content.** The digest that decides whether to publish covers published
+  files only, so the per-refresh `last-gathered` stamp (and the other host-local pacing stamps)
+  never makes a version. `index-pending` does travel: a host that finds charters changed and no
+  index built leaves it for the next host to act on.
+- **The lease is renewed while a refresh runs**, so a forced charter drain (`--init` fetches the
+  whole backlog on cloud) that outlasts the lease TTL still holds it when it publishes.
+
 The writers do not change, so a refresh still works on the directories it always did. On the cloud
 backend `gather/sources/singleton_sync.py` wraps each refresh: a fleet-wide freshness check from the
 `checked` record (not file mtimes, which mean nothing on a host with wiped scratch), the
@@ -508,7 +525,7 @@ whole from the seed store, so `ensure_rfc_corpus` publishes it after a successfu
 records the build with the check. `_rfc` and `rfcs` carry only what readers use; the publisher's
 text and upstream trees stay on the host that built them.
 
-This is write-side. A deployed fleet serves none of these until a publish has run.
+Publishing is write-side: a deployed fleet serves none of these until a publish has run. Only the CLI housekeeping publishes; the in-session `start_gather` child never reaches it, so `ietf-llm --all` or `--init` on a write host is the expected publisher.
 
 ## Package map
 

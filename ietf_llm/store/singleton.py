@@ -43,11 +43,14 @@ _RFC_META_FILES = frozenset(
 )
 
 #: Host-local throttles in `_groups/files/state/`: they pace one machine's
-#: charter batches and index builds, and a stamp restored from a version would
-#: mislead the next host about when it last ran.
-_GROUPS_LOCAL_STATE = frozenset(
-    {"last-charter-batch", "last-failed-refresh", "index-pending"}
-)
+#: charter batches and refresh failures, and a stamp restored from a version
+#: would mislead the next host about when it last ran. (`index-pending` is not
+#: one of them: it says an index pass is owed, which the next host must know.)
+_GROUPS_LOCAL_STATE = frozenset({"last-charter-batch", "last-failed-refresh"})
+
+#: Stamped on every refresh, whether or not anything changed. Not content:
+#: publishing it would make every refresh a new version.
+_GROUPS_STAMPS = frozenset({"last-gathered"})
 
 #: Leftovers of an index build or an interrupted write; never content.
 _SCRATCH_SUFFIXES = (".lock", ".building", ".tmp", "-wal", "-shm")
@@ -82,6 +85,8 @@ def publishable(name: str, rel: str) -> bool:
     if name == RFC_TEXT:
         return rel == "embeddings.db"
     if name == GROUPS:
+        if rel in _GROUPS_STAMPS:
+            return False
         return not (rel.startswith("files/state/") and base in _GROUPS_LOCAL_STATE)
     return True
 
@@ -123,7 +128,9 @@ def _pinned(names: "tuple[str, ...]") -> "ExitStack":
 
     store = corpus.get_corpus_store()
     stack = ExitStack()
-    versions: Dict[str, Optional[str]] = {n: store.resolve_current(n) for n in names}
+    versions: Dict[str, Optional[str]] = {
+        n: corpus.pinned_version(n) or store.resolve_current(n) for n in names
+    }
     for name, version in versions.items():
         if version is not None:
             stack.enter_context(corpus.pin_corpus_version(name, version))
@@ -171,14 +178,6 @@ def corpus_published(corpus_name: str) -> bool:
     from . import corpus  # noqa: PLC0415
 
     return corpus.get_corpus_store().corpus_exists(corpus_name)
-
-
-def corpus_staged(corpus_name: str) -> bool:
-    """Whether the gathered corpus's current version is already on this host's
-    disk (always, on the local backend), without fetching it."""
-    from . import corpus  # noqa: PLC0415
-
-    return corpus.get_corpus_store().materialised_cache_dir(corpus_name) is not None
 
 
 def holds_singletons() -> bool:

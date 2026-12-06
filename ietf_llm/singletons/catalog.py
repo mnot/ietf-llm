@@ -236,9 +236,10 @@ def _cached_tag(acronym: str, cached: bool) -> str:
     """`✓ cached (kind · status)` when gathered, else a gather hint."""
     if not cached:
         return "not gathered"
-    if not singleton.corpus_staged(acronym):
-        # Published but not staged on this replica: `kind_status` would read
-        # nothing and call a chartered group "custom".
+    if singleton.holds_singletons():
+        # A replica holds only what it has fetched, so `kind_status` would read
+        # nothing for most corpora and call a chartered group "custom"; the tag
+        # must not depend on which corpora this replica happens to have staged.
         return "✓ cached"
     kind, status = kind_status(acronym)
     detail = f"{kind} · {status}" if status else kind

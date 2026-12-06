@@ -140,3 +140,24 @@ def test_missing_credentials_raises_actionable_auth_error(s3_bucket: None) -> No
     with pytest.raises(S3AuthError) as exc:
         store.get("k.md")
     assert "AWS_ACCESS_KEY_ID" in str(exc.value)
+
+
+def test_put_file_and_get_file_stream_a_large_object(s3_bucket: None, tmp_path: Path) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    src = tmp_path / "big.db"
+    src.write_bytes(b"x" * (9 * 1024 * 1024))  # past the multipart threshold
+    store.put_file("tls/v1/embeddings.db", str(src))
+    dest = tmp_path / "out.db"
+    store.get_file("tls/v1/embeddings.db", str(dest))
+    assert dest.read_bytes() == src.read_bytes()
+    assert store.get("tls/v1/embeddings.db") == src.read_bytes()
+
+
+def test_put_file_of_a_missing_file_and_get_file_of_a_missing_key(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    with pytest.raises(FileNotFoundError):
+        store.put_file("k.md", str(tmp_path / "nope"))
+    with pytest.raises(FileNotFoundError):
+        store.get_file("absent.md", str(tmp_path / "out"))

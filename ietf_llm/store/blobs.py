@@ -17,6 +17,8 @@ from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, List, TypeVar
 
+from typing_extensions import override
+
 _T = TypeVar("_T")
 
 
@@ -73,6 +75,21 @@ class BlobStore(ABC):
     def get(self, key: str) -> bytes:
         """The bytes stored at `key`; raises FileNotFoundError if absent."""
 
+    def put_file(self, key: str, path: str) -> None:
+        """Store the file at `path` under `key`. Backends that can stream override
+        this; the default holds the whole file in memory. Raises
+        FileNotFoundError if `path` is gone."""
+        with open(path, "rb") as handle:
+            self.put(key, handle.read())
+
+    def get_file(self, key: str, dest: str) -> None:
+        """Write the object at `key` to `dest` (parent directory must exist).
+        Backends that can stream override this; the default holds the whole
+        object in memory. Raises FileNotFoundError if absent."""
+        data = self.get(key)
+        with open(dest, "wb") as handle:
+            handle.write(data)
+
     @abstractmethod
     def exists(self, key: str) -> bool:
         """True if an object is stored at `key`."""
@@ -114,6 +131,18 @@ class FileBlobStore(BlobStore):
         with open(self._path(key), "rb") as handle:
             return handle.read()
 
+    @override
+    def put_file(self, key: str, path: str) -> None:
+        dest = self._path(key)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        tmp = dest + ".tmp"
+        shutil.copyfile(path, tmp)
+        os.replace(tmp, dest)
+
+    @override
+    def get_file(self, key: str, dest: str) -> None:
+        shutil.copyfile(self._path(key), dest)
+
     def exists(self, key: str) -> bool:
         return os.path.isfile(self._path(key))
 
@@ -137,10 +166,7 @@ class FileBlobStore(BlobStore):
                 src = os.path.join(dirpath, name)
                 dest = os.path.join(dest_dir, os.path.relpath(src, src_root))
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with open(src, "rb") as src_handle:
-                    data = src_handle.read()
-                with open(dest, "wb") as dest_handle:
-                    dest_handle.write(data)
+                shutil.copyfile(src, dest)
 
     def delete_prefix(self, prefix: str) -> None:
         root = os.path.join(self._base, _safe_key(prefix.rstrip("/")))

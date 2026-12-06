@@ -83,6 +83,26 @@ def _clear_resolve_cache() -> None:
         _RESOLVE_CACHE.clear()
 
 
+def _checked_info(raw: Optional[str]) -> Dict[str, Any]:
+    """The fields of a singleton's `checked` record, empty when absent or unreadable."""
+    try:
+        parsed = json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
+_STAGE_LOCKS: Dict[str, threading.Lock] = {}
+_STAGE_LOCKS_GUARD = threading.Lock()
+
+
+def _stage_lock(dest_root: str) -> threading.Lock:
+    """The lock that serialises materialising the version at `dest_root`. One per
+    destination, kept for the life of the process (a few bytes each)."""
+    with _STAGE_LOCKS_GUARD:
+        return _STAGE_LOCKS.setdefault(dest_root, threading.Lock())
+
+
 _VERSION_STAMP = "%Y%m%dT%H%M%SZ"
 
 
@@ -323,8 +343,13 @@ class CloudCorpusStore(CorpusStore):
         on a miss. Raises FileNotFoundError if the version's blobs are absent or
         incomplete (e.g. reaped by version GC)."""
         dest_root = os.path.join(self._scratch, checked_corpus(corpus), version)
-        if not os.path.isdir(dest_root):
-            self._materialise_version(corpus, version, dest_root)
+        if os.path.isdir(dest_root):
+            return dest_root
+        # One download per version per process: concurrent first reads wait for
+        # the first rather than each fetching (and writing) their own copy.
+        with _stage_lock(dest_root):
+            if not os.path.isdir(dest_root):
+                self._materialise_version(corpus, version, dest_root)
         return dest_root
 
     def _stage_current(self, corpus: str) -> Optional[Tuple[str, str]]:
@@ -802,8 +827,7 @@ class CloudCorpusStore(CorpusStore):
 
         def _upload(rel: str) -> None:
             try:
-                with open(staged[rel], "rb") as handle:
-                    data = handle.read()
+                self._blobs.put_file(prefix + rel, staged[rel])
             except FileNotFoundError:
                 # Only the specific sidecar names in _VANISH_TOLERANT_EXTRA_FILES
                 # are tolerated, and only when `rel` is a genuine SQLite sidecar
@@ -827,7 +851,6 @@ class CloudCorpusStore(CorpusStore):
                     vanished.add(rel)
                     return
                 raise
-            self._blobs.put(prefix + rel, data)
 
         # Upload the staged blobs concurrently — a version is hundreds of small
         # objects, and serialising a round-trip each made publish minutes-long
@@ -953,13 +976,9 @@ class CloudCorpusStore(CorpusStore):
             return None
         raw = self._control.get_checked(name)
         if raw:
-            info: Dict[str, Any] = {}
-            at: Optional[datetime] = None
-            try:
-                info = dict(json.loads(raw))
-                at = freshness.parse_iso(str(info.pop("at", "")))
-            except (ValueError, TypeError):
-                at = None
+            info = _checked_info(raw)
+            at = freshness.parse_iso(str(info.pop("at", "")))
+            info.pop("attempted", None)
             if at is not None:
                 return SingletonCheck(at, info)
         # Published but never confirmed since: the publish is the last time the
@@ -974,6 +993,44 @@ class CloudCorpusStore(CorpusStore):
         stamp = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._control.set_checked(
             name, json.dumps({**(info or {}), "at": stamp}, sort_keys=True)
+        )
+
+    @override
+    def fresh_singleton_version(self, name: str) -> Optional[str]:
+        version = self._control.resolve_current(checked_corpus(name))
+        self._cache_version(name, version)
+        return version
+
+    @override
+    def singleton_attempted(self, name: str) -> Optional[datetime]:
+        raw = self._control.get_checked(name)
+        if not raw:
+            return None
+        return freshness.parse_iso(str(_checked_info(raw).get("attempted", "")))
+
+    @override
+    def record_singleton_attempt(self, name: str, at: datetime) -> None:
+        info = _checked_info(self._control.get_checked(name))
+        info["attempted"] = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._control.set_checked(name, json.dumps(info, sort_keys=True))
+
+    @override
+    def singleton_has_file(self, name: str, rel: str) -> bool:
+        # The manifest answers it (one small GET per version); a version already
+        # on disk is checked there. Never materialises the version.
+        def _present(version: str) -> bool:
+            root = os.path.join(self._scratch, name, version)
+            if os.path.isdir(root):
+                return os.path.isfile(os.path.join(root, rel))
+            return rel in self._version_files(name, version)
+
+        return bool(self._with_current(name, _present))
+
+    @override
+    def singleton_staged(self, name: str) -> bool:
+        version = pinned_version(name) or self.resolve_current(name)
+        return version is not None and os.path.isdir(
+            os.path.join(self._scratch, name, version)
         )
 
     @override

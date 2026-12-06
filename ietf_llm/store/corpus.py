@@ -515,6 +515,33 @@ class CorpusStore(ABC):
         `info` alongside. Default no-op; written by the refresh that did the
         confirming, never by a reader."""
 
+    def fresh_singleton_version(self, name: str) -> Optional[str]:
+        """The current version of singleton `name`, read past any resolve cache
+        (and written through it). For a writer that holds the lease and must act
+        on what is published now, not what was published up to a TTL ago."""
+        return self.resolve_current(name)
+
+    def singleton_attempted(self, name: str) -> Optional[datetime]:
+        """When a refresh of singleton `name` last tried and did not confirm it
+        current, or None. Lets a failing upstream be backed off fleet-wide."""
+        return None
+
+    def record_singleton_attempt(self, name: str, at: datetime) -> None:
+        """Record a refresh attempt that did not confirm `name` current, leaving
+        the rest of its record alone. Default no-op."""
+
+    def singleton_has_file(self, name: str, rel: str) -> bool:
+        """Whether the current version of singleton `name` holds `rel` (a path
+        under its root), without fetching the version."""
+        root = self.local_corpus_dir(name)
+        return root is not None and os.path.isfile(os.path.join(root, rel))
+
+    def singleton_staged(self, name: str) -> bool:
+        """Whether the current version of singleton `name` is already on this
+        host's disk, so that reading it costs no download. Always true where a
+        singleton is just the local cache."""
+        return True
+
     # --- cross-corpus routing table (default: scan local topics.json) ------
 
     def routing_fleet_table(self) -> Optional[Dict[str, Dict[str, Any]]]:

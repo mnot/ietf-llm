@@ -18,18 +18,32 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Callable, Dict, Optional
 
 from ...log import LogLevel, Verbosity, log
 from ...paths import INDEX_FILE_NAMES, get_index_dir
-from ...store.corpus import CorpusStore, get_corpus_store
+from ...store.corpus import CorpusStore, LeaseLost, get_corpus_store
 from ...store.singleton import marker, publishable
 
-#: How long a refresh holds a singleton's lease. Nothing renews it: a refresh is
-#: a few requests and one upload, and a crashed holder frees the lease on its own.
+if TYPE_CHECKING:
+    from ...store.corpus import SingletonCheck  # pragma: no cover
+
+#: How long a refresh holds a singleton's lease before it must renew it. A
+#: crashed holder frees the lease on its own once this lapses.
 LEASE_TTL = 3600.0
+
+#: How often a running refresh renews its lease. A refresh is usually a few
+#: requests and one upload, but a forced charter drain can run for much longer
+#: than the TTL.
+RENEW_INTERVAL = LEASE_TTL / 4
+
+#: After a refresh that confirmed nothing (the upstream failed or refused), no
+#: host retries for this long unless forced. The writers' own backoff stamps are
+#: host-local, so a host with wiped scratch would not otherwise have them.
+ATTEMPT_BACKOFF = 3600.0
 
 
 def run(
@@ -62,6 +76,28 @@ def run(
         )
 
 
+def _too_soon(
+    store: CorpusStore, name: str, ttl: float, force: bool
+) -> Optional["SingletonCheck"]:
+    """The published check, or None; raises `_Skip` when the fleet confirmed the
+    singleton current within `ttl`, or a refresh was attempted and failed within
+    `ATTEMPT_BACKOFF`, and the run is not forced."""
+    check = store.singleton_checked(name)
+    if force:
+        return check
+    now = datetime.now(timezone.utc)
+    if check is not None and (now - check.at).total_seconds() < ttl:
+        raise _Skip()
+    attempted = store.singleton_attempted(name)
+    if attempted is not None and (now - attempted).total_seconds() < ATTEMPT_BACKOFF:
+        raise _Skip()
+    return check
+
+
+class _Skip(Exception):
+    """Nothing to do: the fleet has this singleton in hand."""
+
+
 def _run_published(
     store: CorpusStore,
     name: str,
@@ -71,11 +107,10 @@ def _run_published(
     verbosity: Verbosity,
     force: bool,
 ) -> None:
-    check = store.singleton_checked(name)
-    if not force and check is not None:
-        age = (datetime.now(timezone.utc) - check.at).total_seconds()
-        if age < ttl:
-            return
+    try:
+        _too_soon(store, name, ttl, force)  # cheap exit before taking the lease
+    except _Skip:
+        return
     owner = _owner()
     if not store.acquire_lease(name, owner, LEASE_TTL):
         log(
@@ -85,21 +120,79 @@ def _run_published(
         )
         return
     try:
-        before: Dict[str, str] = {}
-        if check is not None:
-            _restore(store, name, workspace, check.at)
-            before = _digests(name, workspace)
-        refresh()
-        if _digests(name, workspace) != before:
-            _publish(store, name, workspace, owner, verbosity)
-        stamp = _marker_time(name, workspace)
-        if stamp is not None and (check is None or stamp > check.at):
-            store.record_singleton_check(name, stamp)
+        # Another host may have refreshed and published between the check above
+        # and the lease. Everything from here must start from what is published
+        # now, not from what the resolve cache remembers.
+        store.fresh_singleton_version(name)
+        try:
+            check = _too_soon(store, name, ttl, force)
+        except _Skip:
+            return
+        with _Heartbeat(store, name, owner, verbosity):
+            before: Dict[str, str] = {}
+            if check is not None:
+                _restore(store, name, workspace, check.at)
+                before = _digests(name, workspace)
+            try:
+                refresh()
+                if _digests(name, workspace) != before:
+                    _publish(store, name, workspace, owner, verbosity)
+            except LeaseLost:
+                raise
+            except Exception:
+                _note_attempt(store, name)
+                raise
+            stamp = _marker_time(name, workspace)
+            if stamp is not None and (check is None or stamp > check.at):
+                store.record_singleton_check(name, stamp)
+            else:
+                _note_attempt(store, name)
     finally:
         try:
             store.release_lease(name, owner)
         except Exception:  # noqa: BLE001
             pass
+
+
+def _note_attempt(store: CorpusStore, name: str) -> None:
+    try:
+        store.record_singleton_attempt(name, datetime.now(timezone.utc))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class _Heartbeat:
+    """Renews a singleton's lease while a refresh runs, so one that outlasts
+    `LEASE_TTL` still holds it when it publishes."""
+
+    def __init__(
+        self, store: CorpusStore, name: str, owner: str, verbosity: Verbosity
+    ) -> None:
+        self._store, self._name, self._owner = store, name, owner
+        self._verbosity = verbosity
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+
+    def __enter__(self) -> "_Heartbeat":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+
+    def _beat(self) -> None:
+        while not self._stop.wait(RENEW_INTERVAL):
+            try:
+                if not self._store.renew_lease(self._name, self._owner, LEASE_TTL):
+                    log(
+                        f"{self._name}: lost the lease; the publish will be refused",
+                        self._verbosity,
+                        LogLevel.PROGRESS,
+                    )
+                    return
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def publish_index(
@@ -164,7 +257,7 @@ def _marker_time(name: str, workspace: str) -> Optional[datetime]:
         mtime = os.path.getmtime(os.path.join(workspace, *marker(name).split("/")))
     except OSError:
         return None
-    return datetime.fromtimestamp(mtime, timezone.utc).replace(microsecond=0)
+    return datetime.fromtimestamp(mtime, timezone.utc)
 
 
 def _local_files(name: str, workspace: str) -> Dict[str, str]:

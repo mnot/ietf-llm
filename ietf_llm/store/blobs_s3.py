@@ -17,6 +17,8 @@ import os
 from functools import partial
 from typing import Dict, List, Union, cast
 
+from typing_extensions import override
+
 from botocore.exceptions import ClientError
 
 from .blobs import BlobStore, parallel_each
@@ -57,6 +59,30 @@ class S3BlobStore(BlobStore):
             raise
         return cast(bytes, obj["Body"].read())
 
+    @override
+    def put_file(self, key: str, path: str) -> None:
+        # Streamed (and multipart above the transfer threshold) so a large object
+        # such as the RFC index is never held in memory.
+        os.stat(path)  # a missing file is FileNotFoundError, as for `put`
+        bkt = self._b
+        bkt.call(
+            "write an object",
+            lambda: self._s3.upload_file(path, bkt.bucket, bkt.key(key)),
+        )
+
+    @override
+    def get_file(self, key: str, dest: str) -> None:
+        bkt = self._b
+        try:
+            bkt.call(
+                "read an object",
+                lambda: self._s3.download_file(bkt.bucket, bkt.key(key), dest),
+            )
+        except ClientError as err:
+            if str(err.response.get("Error", {}).get("Code")) in NOT_FOUND:
+                raise FileNotFoundError(key) from err
+            raise
+
     def exists(self, key: str) -> bool:
         bkt = self._b
         try:
@@ -92,9 +118,7 @@ class S3BlobStore(BlobStore):
         def _fetch(key: str) -> None:
             dest = os.path.join(dest_dir, key[len(strip) :])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            data = self.get(key)
-            with open(dest, "wb") as handle:
-                handle.write(data)
+            self.get_file(key, dest)
 
         # Per-object GETs over the network: fan out so a version's hundreds of
         # blobs don't download one-round-trip-at-a-time (the cold-replica

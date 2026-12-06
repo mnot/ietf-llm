@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from datetime import date
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -34,6 +35,7 @@ from ...freshness import record_gather
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
 from ...paths import get_index_dir
+from ...store.singleton import holds_singletons
 from ...singletons import groups as reader
 from . import _mirror, singleton_sync
 from .charter import approved_rev
@@ -552,8 +554,11 @@ def ensure_groups_index(
     On the cloud backend the refresh runs against the published version and
     publishes what it changes (`singleton_sync`), so the fleet shares one mirror
     and a replica needs no housekeeping of its own. The charter backlog then
-    drains one batch per daily refresh rather than one per quarter hour.
+    drains one batch per daily refresh rather than one per quarter hour, except
+    under `force` (`--init`), which fetches the whole backlog.
     """
+    if force and holds_singletons():
+        batch = sys.maxsize
     singleton_sync.run(
         reader.GROUPS_CORPUS,
         lambda: _refresh(
