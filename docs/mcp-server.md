@@ -314,9 +314,22 @@ the schedule. This section says what the image gives you and what you provide ar
 
 ### The image
 
+The release workflow (`.github/workflows/image.yml`) builds the image when a `vX.Y.Z` release tag
+is pushed, runs the smoke test that pull requests run, and then pushes it to GitHub Container
+Registry as `ghcr.io/mnot/ietf-llm`. It is tagged with the release version without the leading `v`
+(`ghcr.io/mnot/ietf-llm:1.2.3`), and `latest` moves only for a release whose version is plain
+`X.Y.Z`. It is built for `linux/amd64` only. For anything you depend on, use a version tag, and
+optionally the digest, rather than `latest`. The image carries the standard
+`org.opencontainers.image.*` labels for source, version, revision and licence. Whether the package
+is publicly pullable depends on its visibility setting in the GitHub package settings; if a pull
+is refused, check that first. To build it yourself, for another architecture for example:
+
 ```bash
 docker build -t ietf-llm .
 ```
+
+The examples below use the local name `ietf-llm`; substitute the registry name and a version tag if
+you pull instead.
 
 - **Torch-free.** It installs `.[s3]` and not `local-embeddings`, so embeddings come from a remote
   `openai-embed/...` endpoint ([Model backends](models.md)). CI builds the image and fails if

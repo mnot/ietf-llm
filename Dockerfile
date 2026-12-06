@@ -6,7 +6,9 @@
 # The same image runs the scheduled gather job:
 #   docker run --entrypoint ietf-llm <image> --all --used-within 30
 
-FROM python:3.13-slim AS build
+# Pinned by digest of the multi-platform index for python:3.13-slim; bump it
+# deliberately to take base-image updates.
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
 
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE.md MANIFEST.in ./
@@ -15,7 +17,7 @@ RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir '.[s3]'
 
 
-FROM python:3.13-slim
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 # Fixed IDs so a bind-mounted or pre-populated volume can be chowned to match.
 RUN groupadd --system --gid 10001 ietf-llm \
@@ -51,3 +53,12 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["python", "-c", "import os, urllib.request as u; h = os.environ.get('IETF_LLM_MCP_HOST', ''); h = '127.0.0.1' if h in ('', '0.0.0.0') else '[::1]' if h == '::' else '[%s]' % h if ':' in h else h; u.urlopen('http://%s:%s/health' % (h, os.environ.get('IETF_LLM_MCP_PORT', '8000')), timeout=4)"]
 
 ENTRYPOINT ["ietf-llm-mcp"]
+
+# Last, so changing them does not invalidate the layers above. The release
+# workflow passes the tag and commit; a local build leaves the defaults.
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source="https://github.com/mnot/ietf-llm" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"

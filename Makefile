@@ -43,10 +43,12 @@ vendor-skills-check:
 
 # Build the reference container image (see Dockerfile and docs/mcp-server.md).
 IMAGE ?= ietf-llm:ci
+# Extra `docker build` arguments, for example --build-arg VERSION=... (image.yml).
+IMAGE_ARGS ?=
 
 .PHONY: image
 image:
-	docker build -t $(IMAGE) .
+	docker build $(IMAGE_ARGS) -t $(IMAGE) .
 
 # Build the image, then check the properties a deployer relies on: no torch or
 # sentence-transformers installed; and, from a read-only root filesystem with
