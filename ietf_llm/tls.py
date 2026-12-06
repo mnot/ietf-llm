@@ -65,8 +65,9 @@ a false alarm nobody can act on.
 The cost of that choice is reach: `dulwich` (the transcripts repo sync) and `llm`
 (summariser plugins) build their own contexts and still verify against their
 own defaults. `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` cover much of that,
-which is why `CERTIFICATE_HINT` names them rather than claiming the problem is solved — and why
-`system_trust_context` below is careful to keep `SSL_CERT_FILE` working.
+which is why `CERTIFICATE_HINT` names them rather than claiming the problem is
+solved — and why `system_trust_context` below is careful to keep
+`SSL_CERT_FILE` working.
 
 `IETF_LLM_SYSTEM_TRUST_STORE=off` opts out, for the deployment whose platform
 store is the *less* complete of the two (a container without `ca-certificates`
