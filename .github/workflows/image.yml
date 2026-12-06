@@ -1,0 +1,67 @@
+# Publishes the reference container image (Dockerfile) to GitHub Container
+# Registry when a release tag is pushed -- the same trigger as publish.yml, which
+# is template-managed, so this is a separate file. Pull requests never reach it;
+# test.yml builds and checks the image there without pushing.
+name: Publish container image
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/mnot/ietf-llm
+
+jobs:
+  image:
+    name: Build, check and push the image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write  # push to ghcr.io with GITHUB_TOKEN
+
+    steps:
+    # Pinned by commit SHA: this job can write packages.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+    - name: Work out the version and tags
+      id: version
+      env:
+        REF_NAME: ${{ github.ref_name }}
+      run: |
+        version="${REF_NAME#v}"
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+        # `latest` follows stable releases only; a tag such as v1.2.3-rc1 is not one.
+        if [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "latest=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "latest=false" >> "$GITHUB_OUTPUT"
+        fi
+    # Builds the exact image that is pushed below, and refuses to continue unless
+    # it passes the same smoke test as pull requests (no torch, healthy and
+    # answering /health from a read-only root filesystem). No credentials exist
+    # yet: the build runs the Dockerfile, which installs from PyPI.
+    - name: Build and check the image
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        REVISION: ${{ github.sha }}
+      run: >-
+        make image-check
+        IMAGE="${IMAGE_NAME}:${VERSION}"
+        IMAGE_ARGS="--build-arg VERSION=${VERSION} --build-arg REVISION=${REVISION}"
+    - name: Log in to ghcr.io
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        ACTOR: ${{ github.actor }}
+      run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "${ACTOR}" --password-stdin
+    - name: Push
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        LATEST: ${{ steps.version.outputs.latest }}
+      run: |
+        docker push "${IMAGE_NAME}:${VERSION}"
+        if [ "${LATEST}" = "true" ]; then
+          docker tag "${IMAGE_NAME}:${VERSION}" "${IMAGE_NAME}:latest"
+          docker push "${IMAGE_NAME}:latest"
+        fi
