@@ -15,7 +15,7 @@ import argparse
 import copy
 import sys
 import traceback
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ..gather import lifecycle
 from ..gather.cli import build_parser
@@ -93,6 +93,7 @@ def _housekeeping(
     forced: bool = False,
     embed_model: Optional[str] = None,
     embed: bool = True,
+    guarded: bool = False,
 ) -> Optional[str]:
     """Refresh the mirrors and skills a gather keeps current.
 
@@ -102,18 +103,70 @@ def _housekeeping(
     with nothing obvious to do about it. `forced` skips the RFC corpus's
     once-an-hour throttle, since asking explicitly is the point.
 
+    `guarded` logs and swallows an exception from any one step so the later
+    steps still run, for a caller that must not change its exit status.
+
     Returns why the RFC full-text corpus was not installed, if it was not, for
     `--init` to report.
     """
-    ensure_rfc_index(verbosity)
+
+    def step(name: str, fn: Callable[[], Any]) -> Any:
+        if not guarded:
+            return fn()
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            log(
+                f"housekeeping: {name} failed: {type(exc).__name__}: {exc}",
+                verbosity,
+                level=LogLevel.ERROR,
+            )
+            log(traceback.format_exc(), verbosity, level=LogLevel.PROGRESS)
+            return None
+
+    step("rfc index", lambda: ensure_rfc_index(verbosity))
     if forced:
-        reason = ensure_rfc_corpus(verbosity, interval=0.0)
+        reason = step("rfc corpus", lambda: ensure_rfc_corpus(verbosity, interval=0.0))
     else:
-        reason = ensure_rfc_corpus(verbosity)
-    ensure_catalog_index(verbosity)
-    ensure_groups_index(verbosity, force=forced, embed_model=embed_model, embed=embed)
-    sync_if_pristine(verbosity)
+        reason = step("rfc corpus", lambda: ensure_rfc_corpus(verbosity))
+    step("catalog", lambda: ensure_catalog_index(verbosity))
+    step(
+        "groups",
+        lambda: ensure_groups_index(
+            verbosity, force=forced, embed_model=embed_model, embed=embed
+        ),
+    )
+    step("skills", lambda: sync_if_pristine(verbosity))
     return reason
+
+
+def _idle_housekeeping(args: argparse.Namespace, verbosity: Verbosity) -> None:
+    """Housekeeping for an `--all` run that has nothing to gather.
+
+    On the cloud backend the RFC, group and catalog data reach readers only
+    when the CLI publishes them, so a scheduled `--all` that exits early (an
+    empty store, or `--used-within` finding nothing) would leave a new
+    deployment serving none of it. Skipped on the local backend: there the
+    caller already knows no corpus exists or none is in use, and the RFC seed
+    is a 285 MB download that `--init` or the first real gather brings.
+
+    Never changes the exit status the caller is about to use: each step's
+    failure is logged and swallowed.
+    """
+    try:
+        if not get_corpus_store().holds_singletons():
+            return
+        # `preflight` does this for a gather; an idle run reaches no preflight.
+        _persist_seed_toggle(args)
+        model, embed = embed_settings(args)
+    except Exception as exc:  # noqa: BLE001
+        log(
+            f"housekeeping skipped: {type(exc).__name__}: {exc}",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        return
+    _housekeeping(verbosity, embed_model=model, embed=embed, guarded=True)
 
 
 #: The source flags a status record's `spec` carries, mirroring what
@@ -260,6 +313,7 @@ def main() -> None:  # noqa: PLR0912
                 "Run `ietf-llm <name>` once per corpus first.",
                 file=sys.stderr,
             )
+            _idle_housekeeping(args, verbosity)
             sys.exit(1)
         if args.used_within is not None:
             targets = cli_list.filter_recently_used(targets, args.used_within)
@@ -273,6 +327,7 @@ def main() -> None:  # noqa: PLR0912
                         "days; nothing to refresh.",
                         file=sys.stderr,
                     )
+                _idle_housekeeping(args, verbosity)
                 sys.exit(0)
         if verbosity != Verbosity.QUIET:
             print(

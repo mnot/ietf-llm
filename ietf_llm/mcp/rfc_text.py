@@ -172,7 +172,7 @@ def not_available(what: str) -> str:
     if service_config.store_backend() == "cloud":
         how = (
             "it has not been published to this deployment's store; whoever "
-            "runs the gathers publishes it with `ietf-llm --init`"
+            "runs the gathers publishes it with `ietf-llm --init` (or any gather)"
         )
     else:
         how = "it is not installed on this server; `ietf-llm --init` installs it"

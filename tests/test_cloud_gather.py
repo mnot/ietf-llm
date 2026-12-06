@@ -316,6 +316,30 @@ def test_cli_gather_publishes_to_the_cloud_store(
     assert store.acquire_lease("tls", "someone-else", 10.0) is True
 
 
+def test_cli_all_on_an_empty_real_cloud_store_runs_housekeeping(
+    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh bucket has no corpora: `--all` still exits 1, and (the gate being
+    the real cloud store's `holds_singletons`, over moto) runs the housekeeping
+    that publishes the RFC, group and catalog data."""
+    from ietf_llm.cli import main as cli_main
+
+    ran: list[str] = []
+    for name in (
+        "ensure_rfc_index",
+        "ensure_rfc_corpus",
+        "ensure_catalog_index",
+        "ensure_groups_index",
+        "sync_if_pristine",
+    ):
+        monkeypatch.setattr(cli_main, name, lambda *a, _n=name, **k: ran.append(_n))
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all"])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    assert exc.value.code == 1
+    assert len(ran) == 5
+
+
 def test_cli_gather_refused_while_another_host_holds_the_lease(
     cloud_s3: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:

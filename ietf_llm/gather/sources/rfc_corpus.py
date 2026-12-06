@@ -43,7 +43,7 @@ import os
 import sqlite3
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from ...config import service as service_config
 from ...log import LogLevel, Verbosity, log
@@ -52,6 +52,9 @@ from ...store import singleton
 from ...store.singleton import RFC_TEXT
 from ...tls import certificate_hint
 from . import singleton_sync
+
+if TYPE_CHECKING:
+    from ...seed.format import IndexEntry  # pragma: no cover
 
 #: The corpus name the RFC series installs under. Defined here rather than
 #: imported from `mcp` so the gather path does not pull the MCP surface in.
@@ -214,7 +217,6 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     # Lazy: the seed consumer is gather-path only, and this keeps the import
     # off any path that merely reads.
     from ...seed import fetch as seed_fetch  # noqa: PLC0415
-    from ...seed import format as seed_fmt  # noqa: PLC0415
     from ..sequencer import _seed_stale_jump_margin  # noqa: PLC0415
 
     # Stamped on the attempt, not on success: a store that is unreachable or
@@ -241,13 +243,61 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     if not _should_install(have, entry.version, margin_days):
         return None  # already current, or the store is behind us
 
-    if singleton.holds_singletons():
-        # A good copy already on this host means an earlier publish failed (the
-        # published build is what said "stale"): publish it rather than
-        # download 285 MB again on every run until the publish succeeds.
-        local = local_build()
-        if local is not None and not _should_install(local, entry.version, margin_days):
-            return _publish_local(local, verbosity)
+    if not singleton.holds_singletons():
+        return _install(seed_url, entry, have, verbosity)
+
+    # The lease comes before the download: the host-local stamp above is lost
+    # with an ephemeral host's scratch, so without it every overlapping run of a
+    # frequent schedule would fetch the same ~285 MB while only one publishes.
+    try:
+        with singleton_sync.leased(RFC_TEXT, verbosity) as held:
+            if held is None:
+                return "another host is installing it; leaving it to them"
+            # Another host may have published between the check above and the
+            # lease (`leased` re-reads the pointer past the resolve cache).
+            have = installed_build()
+            if not _should_install(have, entry.version, margin_days):
+                return None
+            # A good copy already on this host means an earlier publish failed
+            # (the published build is what said "stale"): publish it rather than
+            # download 285 MB again on every run until the publish succeeds.
+            local = local_build()
+            if local is not None and not _should_install(
+                local, entry.version, margin_days
+            ):
+                build = local
+            else:
+                reason = _install(seed_url, entry, have, verbosity)
+                if reason is not None:
+                    return reason
+                build = entry.version
+            if held.publish_index(os.path.dirname(_db_path()), {"build": build}):
+                return None
+            return (
+                "it is installed on this host but could not be published to the "
+                "store, so no replica can read it (see the log above)"
+            )
+    except Exception as err:  # noqa: BLE001
+        # Covers the lease and publish as well as the install, so it does not
+        # say which: an unreadable bucket and a full scratch disk both land here,
+        # and the tail housekeeping that calls this discards the returned reason.
+        log(
+            f"{RFC_CORPUS}: install or publish failed: {type(err).__name__}: {err}",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        return (
+            f"the install or publish failed unexpectedly: {type(err).__name__}: {err}"
+        )
+
+
+def _install(
+    seed_url: str, entry: "IndexEntry", have: Optional[str], verbosity: Verbosity
+) -> Optional[str]:
+    """Download and install the seed store's `entry`, returning why it failed, if
+    it did."""
+    from ...seed import fetch as seed_fetch  # noqa: PLC0415
+    from ...seed import format as seed_fmt  # noqa: PLC0415
 
     try:
         seed_fetch.install(seed_url, entry)
@@ -265,19 +315,4 @@ def ensure_rfc_corpus(  # noqa: PLR0911
         verbosity,
         level=LogLevel.STATUS,
     )
-    if singleton.holds_singletons():
-        return _publish_local(entry.version, verbosity)
     return None
-
-
-def _publish_local(build: str, verbosity: Verbosity) -> Optional[str]:
-    """Publish the index on this host as the fleet's, recording `build`. Returns
-    why it could not be, if it could not."""
-    if singleton_sync.publish_index(
-        RFC_TEXT, os.path.dirname(_db_path()), verbosity, {"build": build}
-    ):
-        return None
-    return (
-        "it is installed on this host but could not be published to the "
-        "store, so no replica can read it (see the log above)"
-    )

@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from ietf_llm.cli import main as cli_main
+from ietf_llm.config import service as service_config
 from ietf_llm.gather import lifecycle, runner as gather_runner, sequencer
 from ietf_llm.gather.cli import build_parser
 from ietf_llm.gather.lifecycle import GatherBusy, GatherOutcome
@@ -527,6 +528,144 @@ def test_cli_all_skips_busy_and_continues(
     cli_main.main()
     assert seen == ["bb"]
     assert store.calls.count("publish") == 1
+
+
+class _CloudSpyStore(_SpyStore):
+    """A spy store that, like the cloud backend, serves singletons from the store."""
+
+    def holds_singletons(self) -> bool:
+        return True
+
+
+_HOUSEKEEPING = [
+    "ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
+    "ensure_groups_index", "sync_if_pristine",
+]
+
+
+def _record_housekeeping(
+    monkeypatch: pytest.MonkeyPatch, raising: Optional[str] = None
+) -> List[Any]:
+    """Stub each housekeeping step; return `(name, args, kwargs)` for each call.
+    The step named `raising` raises after being recorded."""
+    calls: List[Any] = []
+
+    def make(name: str) -> Any:
+        def step(*a: Any, **k: Any) -> None:
+            calls.append((name, a, k))
+            if name == raising:
+                raise RuntimeError(f"503 from the bucket in {name}")
+
+        return step
+
+    for name in _HOUSEKEEPING:
+        monkeypatch.setattr(cli_main, name, make(name))
+    return calls
+
+
+def _no_gather(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        cli_main,
+        "_gather_one",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not gather")),
+    )
+
+
+def _idle_run(
+    monkeypatch: pytest.MonkeyPatch, store: Any, argv: List[str], corpora: List[str]
+) -> int:
+    monkeypatch.setattr(cli_main.cli_list, "all_corpora", lambda: corpora)
+    monkeypatch.setattr(cli_main.cli_list, "filter_recently_used", lambda names, days: [])
+    _patch_store(monkeypatch, store)
+    _no_gather(monkeypatch)
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    return int(exc.value.code)  # type: ignore[arg-type]
+
+
+_IDLE_PATHS = [
+    pytest.param(["--all"], [], 1, id="empty-store"),
+    pytest.param(["--all", "--used-within", "30"], ["aa"], 0, id="used-within-nothing"),
+]
+
+
+@pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
+def test_cli_all_idle_on_cloud_runs_housekeeping_unforced(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    argv: List[str], corpora: List[str], code: int,
+) -> None:
+    # Nothing to gather: the exit code is unchanged, and on the backend where
+    # the CLI is what publishes the singletons the housekeeping still runs, as
+    # an ordinary (throttled) tail, not a forced `--init`.
+    calls = _record_housekeeping(monkeypatch)
+    assert _idle_run(monkeypatch, _CloudSpyStore(), argv + ["--embed-model", "m1"], corpora) == code
+    assert [c[0] for c in calls] == _HOUSEKEEPING
+    by_name = {name: (a, k) for name, a, k in calls}
+    assert by_name["ensure_rfc_corpus"][1] == {}  # no `interval=0.0`
+    groups_kw = by_name["ensure_groups_index"][1]
+    assert groups_kw == {"force": False, "embed_model": "m1", "embed": True}
+
+
+@pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
+def test_cli_all_idle_on_local_skips_housekeeping(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    argv: List[str], corpora: List[str], code: int,
+) -> None:
+    calls = _record_housekeeping(monkeypatch)
+    assert _idle_run(monkeypatch, _SpyStore(), argv, corpora) == code
+    assert calls == []
+
+
+@pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
+def test_cli_all_idle_failing_step_keeps_exit_code_and_later_steps(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    argv: List[str], corpora: List[str], code: int,
+) -> None:
+    # `ensure_rfc_corpus` reads the bucket outside its own try, so it can raise;
+    # that must neither change the exit code nor starve the steps after it.
+    calls = _record_housekeeping(monkeypatch, raising="ensure_rfc_corpus")
+    assert _idle_run(monkeypatch, _CloudSpyStore(), argv, corpora) == code
+    assert [c[0] for c in calls] == _HOUSEKEEPING
+    assert "503 from the bucket in ensure_rfc_corpus" in capsys.readouterr().err
+
+
+def test_cli_all_idle_housekeeping_does_not_swallow_interrupts(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(*_a: Any, **_k: Any) -> None:
+        raise KeyboardInterrupt
+
+    _record_housekeeping(monkeypatch)
+    monkeypatch.setattr(cli_main, "ensure_catalog_index", interrupt)
+    _patch_store(monkeypatch, _CloudSpyStore())
+    with pytest.raises(KeyboardInterrupt):
+        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+
+
+def test_cli_all_idle_gate_does_not_swallow_interrupts(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt() -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli_main, "get_corpus_store", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+
+
+@pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
+def test_cli_all_idle_honours_no_seed(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    argv: List[str], corpora: List[str], code: int,
+) -> None:
+    # In a gather `preflight` persists --no-seed before the tail housekeeping;
+    # an idle run reaches no preflight, so it must do the same itself.
+    monkeypatch.delenv("IETF_LLM_SEED_ENABLED", raising=False)
+    _record_housekeeping(monkeypatch)
+    assert service_config.seeding_enabled()
+    assert _idle_run(monkeypatch, _CloudSpyStore(), argv + ["--no-seed"], corpora) == code
+    assert not service_config.seeding_enabled()
 
 
 def test_cli_all_unusable_exits_nonzero_after_the_sweep(

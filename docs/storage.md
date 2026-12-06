@@ -194,9 +194,12 @@ fleet singletons. On the cloud backend a replica resolves each one through the s
 corpus, and its local cache directory is never consulted for them.
 
 - **Who publishes.** Whoever runs `ietf-llm --init`, or the housekeeping at the end of any CLI
-  gather (`ietf-llm <corpus>`, `--all`). The in-session `start_gather` does not run housekeeping,
-  so a deployment whose only writer is `start_gather` never publishes them: `ietf-llm --all` or
-  `--init` on a write host is the expected publisher. Each refresh takes the
+  gather (`ietf-llm <corpus>`, `--all`). On the cloud backend `--all` runs it even when it has
+  nothing to gather (an empty store, which still exits 1, or `--used-within` finding nothing,
+  which still exits 0), so a scheduled `--all` is enough to populate a new deployment. The
+  in-session `start_gather` does not run housekeeping, so a deployment whose only writer is
+  `start_gather` never publishes them: `ietf-llm --all` or `--init` on a write host is the expected
+  publisher. Each refresh takes the
   singleton's lease, restores the published version into the host's workspace (so ETags and the
   incremental state survive a wiped host), runs the usual refresh, and publishes a new version only
   if a file's content changed.
@@ -210,6 +213,13 @@ corpus, and its local cache directory is never consulted for them.
 - **A failing upstream.** A refresh that confirms nothing (the fetch failed, or it changed no
   mtime) records `attempted` in `checked`, and no host tries again for an hour unless forced.
   The writers' own failure stamps are host-local and do not survive a wiped host.
+- **The RFC full text takes its lease first.** The seed index is about 285 MB, and a host with
+  wiped scratch has lost the host-local stamp that throttles the check, so `rfcs` takes its lease
+  before the download and re-reads the published build once it holds it. A host that loses the race
+  skips the download and returns; one that wins holds the lease, renewed, through the download and
+  the publish. It releases the lease on a normal exit, on an error and on Ctrl-C. A host killed
+  outright (SIGKILL, power loss, and SIGTERM until the CLI handles it) leaves the lease to expire
+  after one hour (`LEASE_TTL`), and other hosts skip the download until then.
 - **Long refreshes.** The lease is renewed while a refresh runs. On cloud a forced `--init` fetches
   the whole group-charter backlog in one run (about 900 requests when there is no seed);
   housekeeping inside a gather fetches one batch per daily refresh.
@@ -241,8 +251,8 @@ corpus, and its local cache directory is never consulted for them.
   nothing. `find_efforts` falls back from `_groups` to `_catalog`, and `search_groups` to keyword
   ranking, as they do locally.
 - **Upgrading.** The store holds none of these until a publish runs. After upgrading a running
-  fleet, run `ietf-llm --init` (or any gather) on a write host; until then these tools report "not
-  available".
+  fleet, the next scheduled `ietf-llm --all` on a write host publishes them (or run
+  `ietf-llm --init` to do it at once); until then these tools report "not available".
 
 ### Failures and recovery
 

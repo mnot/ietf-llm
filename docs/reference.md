@@ -89,7 +89,8 @@ A name that is none of these and has no configured sources is rejected as a like
 - `--all` — refresh every gathered corpus the store knows about, each with its own persisted
   config. Takes no NAME, and refuses `--clear-config` and `--clear-cache`. A failing corpus doesn't
   stop the sweep, but the exit status is non-zero. On the cloud backend this is the whole fleet; see
-  [Storage & locations](storage.md#the-cloud-backend).
+  [Storage & locations](storage.md#the-cloud-backend). On the cloud backend it also runs the RFC,
+  group and catalog housekeeping when there is nothing to gather, without changing the exit status.
 - `--all --used-within DAYS` — only corpora read within the last DAYS days through the MCP read
   tools. A corpus with no recorded access counts from its last-gathered time. Set
   `IETF_LLM_RECORD_ACCESS=off` on the read deployment to stop recording access.

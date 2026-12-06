@@ -419,3 +419,41 @@ def test_housekeeping_hands_back_the_corpus_reason(
         cli_main, "ensure_rfc_corpus", lambda v, interval=None: "no store"
     )
     assert cli_main._housekeeping(Verbosity.QUIET, forced=True) == "no store"
+
+
+def test_the_local_backend_downloads_without_a_lease(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather.sources import singleton_sync
+    from ietf_llm.seed import fetch as seed_fetch
+    from ietf_llm.seed import format as fmt
+
+    build = "20260811T003915Z+2"
+    index = fmt.Index(
+        generated="2026-08-11T20:24:52Z",
+        compat=fmt.CompatTuple(11, "m", "rfcfyi-1", 384),
+        corpora=[
+            fmt.IndexEntry(
+                name=rfc_corpus.RFC_CORPUS, kind="custom", subject="", window_months=12,
+                gathered="2026-08-11T20:24:52Z", version=build,
+                manifest="rfcs/manifest.json", bytes=1,
+            )
+        ],
+    )
+    downloads: List[str] = []
+
+    def install(*_a: Any, **_k: Any) -> None:
+        downloads.append("x")
+        _install_local(build)
+
+    def no_lease(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the local backend takes no lease")
+
+    monkeypatch.setenv("IETF_LLM_SEED_ENABLED", "on")
+    monkeypatch.setattr(rfc_corpus.service_config, "seed_url", lambda: "https://x/")
+    monkeypatch.setattr(seed_fetch, "read_index", lambda _u, **_k: index)
+    monkeypatch.setattr(seed_fetch, "install", install)
+    monkeypatch.setattr(singleton_sync, "leased", no_lease)
+    assert rfc_corpus.ensure_rfc_corpus(Verbosity.QUIET, interval=0.0) is None
+    assert downloads == ["x"]
+    assert rfc_corpus.installed_build() == build
