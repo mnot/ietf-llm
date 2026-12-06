@@ -643,6 +643,17 @@ def test_cli_all_idle_housekeeping_does_not_swallow_interrupts(
         cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
 
 
+def test_cli_all_idle_gate_does_not_swallow_interrupts(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt() -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli_main, "get_corpus_store", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+
+
 @pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
 def test_cli_all_idle_honours_no_seed(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch,

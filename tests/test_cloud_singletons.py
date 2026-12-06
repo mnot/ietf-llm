@@ -249,6 +249,15 @@ def _seed_rfc_text_index() -> str:
     return os.path.dirname(_db_path(rfc_text.RFC_CORPUS))
 
 
+def _publish_index(
+    name: str, directory: str, verbosity: Verbosity, info: Optional[Dict[str, str]] = None
+) -> bool:
+    """Publish `directory` as singleton `name` the way `ensure_rfc_corpus` does,
+    under the lease; False when another host holds it or the backend is local."""
+    with singleton_sync.leased(name, verbosity) as held:
+        return held is not None and held.publish_index(directory, info)
+
+
 def _publish_corpus(cloud: Cloud, name: str) -> None:
     ws = cloud.home / f"ws-{name}"
     (ws / "files" / "drafts").mkdir(parents=True)
@@ -260,7 +269,7 @@ def _publish_everything(cloud: Cloud) -> None:
     _gather_rfc_index(cloud.monkeypatch)
     _gather_catalog(cloud.monkeypatch)
     _gather_groups(embed=True)
-    published = singleton_sync.publish_index(
+    published = _publish_index(
         rfc_text.RFC_CORPUS, _seed_rfc_text_index(), Verbosity.QUIET, {"build": "b1"}
     )
     assert published
@@ -580,7 +589,7 @@ def test_the_local_backend_just_runs_the_refresh(isolated_home: Path, monkeypatc
         verbosity=Verbosity.QUIET,
     )
     assert calls == [1]
-    assert not singleton_sync.publish_index("rfcs", str(isolated_home), Verbosity.QUIET)
+    assert not _publish_index("rfcs", str(isolated_home), Verbosity.QUIET)
 
 
 # --- the RFC full-text index ---------------------------------------------------
@@ -598,7 +607,7 @@ def test_the_published_build_is_what_the_install_check_reports(cloud: Cloud) -> 
 def test_a_failed_text_publish_is_reported_not_raised(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
     directory = _seed_rfc_text_index()
     assert cloud.store.acquire_lease("rfcs", "someone-else", 600.0)
-    assert not singleton_sync.publish_index("rfcs", directory, Verbosity.QUIET, {"build": "b2"})
+    assert not _publish_index("rfcs", directory, Verbosity.QUIET, {"build": "b2"})
     assert cloud.store.resolve_current("rfcs") is None
 
 
@@ -934,7 +943,7 @@ def test_large_files_are_streamed_not_held_in_memory(cloud: Cloud) -> None:
     _gather_rfc_index(cloud.monkeypatch)  # a plain publish first, then the checked one
     store = cloud.restart(Streaming(str(cloud.home / "bucket")))
     directory = _seed_rfc_text_index()
-    singleton_sync.publish_index(rfc_text.RFC_CORPUS, directory, Verbosity.QUIET, {"build": "b9"})
+    _publish_index(rfc_text.RFC_CORPUS, directory, Verbosity.QUIET, {"build": "b9"})
     assert store.singleton_has_file("rfcs", "embeddings.db")
     cloud.replica()
     assert os.path.isfile(os.path.join(cloud.store.local_index_dir("rfcs") or "", "embeddings.db"))
@@ -968,7 +977,7 @@ def test_search_rfc_text_names_an_unloadable_index_model(cloud: Cloud) -> None:
     conn.execute("UPDATE meta SET value=? WHERE key='model'", (_ST_MODEL,))
     conn.commit()
     conn.close()
-    assert singleton_sync.publish_index(rfc_text.RFC_CORPUS, directory, Verbosity.QUIET, {"build": "b1"})
+    assert _publish_index(rfc_text.RFC_CORPUS, directory, Verbosity.QUIET, {"build": "b1"})
     cloud.replica()
     _model_cannot_load(cloud.monkeypatch)
 
@@ -1136,7 +1145,7 @@ def test_a_host_that_arrives_after_the_winner_published_does_not_download(
             # Host A installs and publishes between B's check and B's lease.
             _write_rfc_db(_BUILD)
             _as_host(monkeypatch, "host-a")
-            assert singleton_sync.publish_index(
+            assert _publish_index(
                 "rfcs", os.path.dirname(rfc_corpus._db_path()), Verbosity.QUIET,
                 {"build": _BUILD},
             )
@@ -1169,8 +1178,8 @@ def test_a_failed_download_releases_the_lease(
     assert cloud.store.acquire_lease("rfcs", "next", 60.0)
 
 
-def test_an_unexpected_download_error_releases_the_lease_and_is_reported(
-    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+def test_a_local_fault_in_the_install_is_logged_and_not_blamed_on_the_store(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from ietf_llm.gather.sources import rfc_corpus
 
@@ -1179,8 +1188,10 @@ def test_an_unexpected_download_error_releases_the_lease_and_is_reported(
 
     _seed_offers(monkeypatch, install)
     reason = rfc_corpus.ensure_rfc_corpus(Verbosity.QUIET, interval=0.0)
-    assert reason and "disk full" in reason
-    assert cloud.store.acquire_lease("rfcs", "next", 60.0)
+    assert reason and "disk full" in reason and "store" not in reason
+    # The tail housekeeping discards the reason, so the log is what says why.
+    assert "disk full" in capsys.readouterr().err
+    assert cloud.store.acquire_lease("rfcs", "next", 60.0)  # released
 
 
 def test_a_lease_lost_during_the_download_publishes_nothing(

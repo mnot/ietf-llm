@@ -235,7 +235,10 @@ def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
     For work that must not start until the lease is held, such as a download
     that only one host in the fleet should make. The published version is
     re-read past the resolve cache on entry, so what the block checks is what
-    is published now, not what was published up to a TTL ago."""
+    is published now, not what was published up to a TTL ago.
+
+    Not re-entrant: a lease is re-acquirable by the same owner, so nesting a
+    `leased` block would release the outer lease when the inner one exits."""
     store = get_corpus_store()
     if not store.holds_singletons():
         yield None
@@ -258,31 +261,6 @@ def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
             store.release_lease(name, owner)
         except Exception:  # noqa: BLE001
             pass
-
-
-def publish_index(
-    name: str,
-    directory: str,
-    verbosity: Verbosity,
-    info: Optional[Dict[str, str]] = None,
-) -> bool:
-    """Publish the index `directory` as singleton `name`, then record `info`
-    with the freshness check. For an index installed whole rather than refreshed
-    in place; the RFC full-text corpus takes the lease before it downloads, and
-    publishes through `Held`. Returns whether it was published; a no-op on the
-    local backend."""
-    if not get_corpus_store().holds_singletons():
-        return False
-    try:
-        with leased(name, verbosity) as held:
-            return held is not None and held.publish_index(directory, info)
-    except Exception as err:  # noqa: BLE001
-        log(
-            f"{name}: not published: {type(err).__name__}: {err}",
-            verbosity,
-            LogLevel.STATUS,
-        )
-        return False
 
 
 def _owner() -> str:

@@ -60,7 +60,8 @@ On the cloud backend the refreshed data is published to the bucket under `fleet/
 replicas serve it from there; they need no `--init` of their own, and one that has not had it
 published reports the RFC, group and catalog tools as "not available". A scheduled `ietf-llm --all`
 publishes it (the metadata, group and catalog mirrors at most once a day fleet-wide; the full text
-when the seed store has a newer build), so a new deployment gets it from its first run without
+only when the seed store's build is newer than the published one by more than the staleness margin,
+which is a bandwidth guard), so a new deployment gets it from its first run without
 a manual `--init`; that holds even when the run has no corpus to gather (an empty store, which still
 exits non-zero, or `--used-within` finding nothing). `--init` remains the way to do it immediately,
 and the only way to fetch the whole group-charter backlog in one run. The in-session `start_gather`

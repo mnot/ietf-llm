@@ -43,7 +43,7 @@ import os
 import sqlite3
 import time
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 from ...config import service as service_config
 from ...log import LogLevel, Verbosity, log
@@ -52,6 +52,9 @@ from ...store import singleton
 from ...store.singleton import RFC_TEXT
 from ...tls import certificate_hint
 from . import singleton_sync
+
+if TYPE_CHECKING:
+    from ...seed.format import IndexEntry  # pragma: no cover
 
 #: The corpus name the RFC series installs under. Defined here rather than
 #: imported from `mcp` so the gather path does not pull the MCP surface in.
@@ -275,11 +278,21 @@ def ensure_rfc_corpus(  # noqa: PLR0911
                 "store, so no replica can read it (see the log above)"
             )
     except Exception as err:  # noqa: BLE001
-        return f"the store could not be used: {type(err).__name__}: {err}"
+        # Covers the lease and publish as well as the install, so it does not
+        # say which: an unreadable bucket and a full scratch disk both land here,
+        # and the tail housekeeping that calls this discards the returned reason.
+        log(
+            f"{RFC_CORPUS}: install or publish failed: {type(err).__name__}: {err}",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        return (
+            f"the install or publish failed unexpectedly: {type(err).__name__}: {err}"
+        )
 
 
 def _install(
-    seed_url: str, entry: Any, have: Optional[str], verbosity: Verbosity
+    seed_url: str, entry: "IndexEntry", have: Optional[str], verbosity: Verbosity
 ) -> Optional[str]:
     """Download and install the seed store's `entry`, returning why it failed, if
     it did."""
