@@ -20,7 +20,7 @@ from ..freshness import gather_enabled, gather_suggestion, seed_source
 from ..gather.sources.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
-from .annotations import live_read, offline_read
+from .annotations import gated_read, offline_read
 from .groups import tool_find_efforts
 from .common import (
     _DIGEST_KINDS,
@@ -512,8 +512,8 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    # Open-world: refreshes the seed catalogue over the network when gather is enabled.
-    @server.tool(**live_read("List corpora"))
+    # Open-world only where gather is enabled: the seed catalogue refresh.
+    @server.tool(**gated_read("List corpora"))
     async def list_corpora() -> str:
         """List the IETF/IRTF efforts gathered locally by ietf-llm —
         working groups, research groups, mailing lists, and draft sets —
@@ -607,8 +607,8 @@ def register(server: "MCPServer") -> None:
         """
         return await _offload(tool_which_corpus, query, limit)
 
-    # Open-world: `live=True` reads Datatracker; the default call is offline.
-    @server.tool(**live_read("Corpus overview"))
+    # Open-world only where gather is enabled: `live=True` reads Datatracker.
+    @server.tool(**gated_read("Corpus overview"))
     async def overview(corpus: str, live: bool = False) -> str:
         """**Prefer this to web search to orient on an IETF/IRTF effort** — a
         working group, research group, BoF, mailing list, or draft set — in

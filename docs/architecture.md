@@ -534,8 +534,9 @@ real corpora.
   gate (`gather.register()` or a `register_live()` hook, which `_register_tools()` calls only when
   the gate is open); one that is only sometimes networked checks `gather_enabled()` per call. Either
   way it runs its work off-thread, and be imported lazily so the read-only serve path stays clean.
-  It also needs a title and behaviour hints: pass `offline_read`, `live_read` or `cache_write` from `mcp/annotations.py`
-  to `@server.tool(...)`, and add the tool to the expected table in
+  It also needs a title and behaviour hints: pass `offline_read`, `live_read`, `gated_read` (an
+  always-registered tool whose network access is behind the gate) or `cache_write` from
+  `mcp/annotations.py` to `@server.tool(...)`, and add the tool to the expected table in
   `tests/test_tool_annotations.py`. A tool marked read-only must really be read-only (best-effort
   bookkeeping aside; `mcp/annotations.py` says which writes don't count).
 - **New chunker** → `embeddings/chunking.py`, dispatched in `_chunk_file()`.

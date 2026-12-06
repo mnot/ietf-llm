@@ -17,7 +17,7 @@ from ..singletons.rfcs import (
     render_search,
     working_group,
 )
-from .annotations import live_read, offline_read
+from .annotations import gated_read, offline_read
 from .common import LooseStr, _list_wgs, _offload, loose_str
 
 if TYPE_CHECKING:
@@ -194,8 +194,8 @@ def register(server: "MCPServer") -> None:
             render_search, loose_str(query), status, stream, level, group, limit
         )
 
-    # Open-world: a stale miss revalidates the RFC mirror; hits stay offline.
-    @server.tool(**live_read("RFC metadata"))
+    # Open-world only where gather is enabled: a stale miss revalidates the mirror.
+    @server.tool(**gated_read("RFC metadata"))
     async def get_rfc_info(rfc: LooseStr) -> str:
         """Catalogue metadata and the reference graph for one RFC — **not
         the document text**, which is what the name says and what

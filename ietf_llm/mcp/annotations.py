@@ -23,11 +23,17 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
   refreshes mirrored public data or a usage stamp, which the next gather
   would produce anyway, none changes anything the caller asked about, and
   each is best-effort. `readOnlyHint` stays true for the tools that do them.
-- **Mixed offline/networked tools are open-world.** `list_corpora` (seed
-  catalogue refresh), `overview` (`live=True`) and `get_rfc_info` (a stale
-  miss revalidates the RFC mirror) reach the network only behind
-  `freshness.gather_enabled`, and only sometimes. A hint is static per tool,
-  so they carry the superset: `openWorldHint=True`.
+- **Open-world follows the gather gate.** `list_corpora` (seed catalogue
+  refresh), `overview` (`live=True`) and `get_rfc_info` (a stale miss
+  revalidates the RFC mirror) are always registered but reach the network
+  only behind `freshness.gather_enabled`, and only sometimes. The gate is
+  fixed for the server's lifetime and `_register_tools` runs after it is
+  resolved, so `gated_read` picks the hint at registration: open-world where
+  gather is enabled (the superset, since a given call may stay offline),
+  closed-world on a read-only replica, where those paths can't run. The
+  tools registered only when the gate is on (`meeting_schedule`,
+  `draft_status`, `review_record`, `suggest_github_repos`, `start_gather`)
+  are statically open-world, because they never exist on a replica.
 - **Embedding backends don't make search tools open-world.** With a remote
   `openai-embed/` model the query text goes to the one endpoint the operator
   configured, and nothing outside the corpus enters the result. With the
@@ -59,6 +65,8 @@ from __future__ import annotations
 from mcp.types import ToolAnnotations
 from typing_extensions import TypedDict
 
+from ..freshness import gather_enabled
+
 
 class ToolHints(TypedDict, closed=True):
     """Keyword arguments for `MCPServer.tool`: `title` and `annotations`."""
@@ -82,12 +90,9 @@ def offline_read(title: str) -> ToolHints:
 
 
 def live_read(title: str) -> ToolHints:
-    """Reads, but reaches an upstream service in at least some calls.
-
-    The tools registered only when gather is enabled (`gather.register`,
-    `register_live`) never appear on the read-only HTTP replica. `list_corpora`,
-    `overview` and `get_rfc_info` are always registered; they check
-    `gather_enabled()` per call and stay offline there."""
+    """Reads from an upstream service. For tools registered only when gather
+    is enabled (`gather.register`, `register_live`), so never on a read-only
+    replica. A tool that is always registered uses `gated_read`."""
     return {
         "title": title,
         "annotations": ToolAnnotations(
@@ -98,6 +103,13 @@ def live_read(title: str) -> ToolHints:
             open_world_hint=True,
         ),
     }
+
+
+def gated_read(title: str) -> ToolHints:
+    """A read that is offline unless gather is enabled, when some calls may
+    reach an upstream service. Evaluated at registration; the gate is fixed
+    for the server's lifetime."""
+    return live_read(title) if gather_enabled() else offline_read(title)
 
 
 def cache_write(

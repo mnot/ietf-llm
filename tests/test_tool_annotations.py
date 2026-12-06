@@ -23,9 +23,12 @@ from ietf_llm.mcp.server import _register_tools
 # (readOnly, destructive, idempotent, openWorld)
 _OFFLINE_READ = (True, False, True, False)
 _LIVE_READ = (True, False, True, True)
+#: Always registered, network access behind the gather gate: open-world exactly
+#: when gather is enabled. Resolved against the mode by `_hints`.
+_GATED_READ = "gated"
 
 #: name -> (title, hints). Grouped by the gate that registers the tool.
-ALWAYS_ON: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
+ALWAYS_ON: dict[str, tuple[str, Any]] = {
     "find_citations": ("Find draft citations", _OFFLINE_READ),
     "find_message_citations": ("Find message citations", _OFFLINE_READ),
     "list_meetings": ("List meetings", _OFFLINE_READ),
@@ -37,13 +40,13 @@ ALWAYS_ON: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
     "search_corpora": ("Search corpora", _OFFLINE_READ),
     "search_rfc_index": ("Search RFC index", _OFFLINE_READ),
     # Reaches the network only behind the gather gate, and only on a stale miss.
-    "get_rfc_info": ("RFC metadata", _LIVE_READ),
+    "get_rfc_info": ("RFC metadata", _GATED_READ),
     # Seed catalogue refresh, behind the gather gate.
-    "list_corpora": ("List corpora", _LIVE_READ),
+    "list_corpora": ("List corpora", _GATED_READ),
     "find_efforts": ("Find efforts by topic", _OFFLINE_READ),
     "which_corpus": ("Which corpus", _OFFLINE_READ),
     # `live=True` reads Datatracker.
-    "overview": ("Corpus overview", _LIVE_READ),
+    "overview": ("Corpus overview", _GATED_READ),
     "list_labels": ("List labels and subject prefixes", _OFFLINE_READ),
     "list_files": ("List corpus files", _OFFLINE_READ),
     "get_group_info": ("Group info", _OFFLINE_READ),
@@ -68,7 +71,7 @@ ALWAYS_ON: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
 }
 
 #: Registered only when gather is enabled.
-WHEN_GATHER: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
+WHEN_GATHER: dict[str, tuple[str, Any]] = {
     "meeting_schedule": ("Meeting schedule", _LIVE_READ),
     "draft_status": ("Draft status", _LIVE_READ),
     "review_record": ("Review record", _LIVE_READ),
@@ -80,7 +83,7 @@ WHEN_GATHER: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
 }
 
 #: Registered only when `IETF_LLM_DEBUG_LOG` is on.
-WHEN_DEBUG: dict[str, tuple[str, tuple[bool, bool, bool, bool]]] = {
+WHEN_DEBUG: dict[str, tuple[str, Any]] = {
     "get_session_log": ("Session telemetry log", _OFFLINE_READ),
 }
 
@@ -95,13 +98,17 @@ def _build(
     return server
 
 
+def _hints(spec: Any, gather: bool) -> tuple[bool, bool, bool, bool]:
+    return (True, False, True, gather) if spec == _GATED_READ else spec
+
+
 def _expected(gather: bool, debug: bool) -> dict[str, Any]:
     table = dict(ALWAYS_ON)
     if gather:
         table.update(WHEN_GATHER)
     if debug:
         table.update(WHEN_DEBUG)
-    return table
+    return {n: (t, _hints(spec, gather)) for n, (t, spec) in table.items()}
 
 
 @pytest.mark.parametrize("gather", [False, True])
@@ -137,12 +144,36 @@ def test_titles_are_unique() -> None:
     assert len(titles) == len(set(titles))
 
 
+@pytest.mark.parametrize("debug", [False, True])
+def test_a_replica_with_gather_off_reports_nothing_open_world(
+    monkeypatch: pytest.MonkeyPatch, debug: bool
+) -> None:
+    """The point of following the gate: a read-only deployment never advertises
+    a network reach it cannot exercise."""
+    server = _build(monkeypatch, gather=False, debug=debug)
+    for tool in asyncio.run(server.list_tools()):
+        assert tool.annotations is not None
+        assert tool.annotations.open_world_hint is False, tool.name
+
+
+def test_gated_tools_follow_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    gated = {n for n, (_, spec) in ALWAYS_ON.items() if spec == _GATED_READ}
+    assert gated == {"get_rfc_info", "list_corpora", "overview"}
+    for gather in (False, True):
+        server = _build(monkeypatch, gather=gather, debug=False)
+        by_name = {t.name: t for t in asyncio.run(server.list_tools())}
+        for name in gated:
+            ann = by_name[name].annotations
+            assert ann is not None and ann.open_world_hint is gather, (name, gather)
+
+
+@pytest.mark.parametrize("gather", [False, True])
 def test_tools_list_on_the_wire_carries_the_hints(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, gather: bool
 ) -> None:
     """The SDK accepting the arguments isn't the same as a client seeing them:
     read the JSON a real `tools/list` request returns over HTTP."""
-    server = _build(monkeypatch, gather=True, debug=True)
+    server = _build(monkeypatch, gather=gather, debug=True)
     headers = {
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
@@ -170,7 +201,7 @@ def test_tools_list_on_the_wire_carries_the_hints(
     data = [ln[5:].strip() for ln in resp.text.splitlines() if ln.startswith("data:")]
     tools = {t["name"]: t for t in json.loads(data[-1])["result"]["tools"]}
 
-    expected = _expected(gather=True, debug=True)
+    expected = _expected(gather=gather, debug=True)
     assert set(tools) == set(expected)
     for name, (title, (ro, destructive, idempotent, open_world)) in expected.items():
         assert tools[name]["title"] == title, name
