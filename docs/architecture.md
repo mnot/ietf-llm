@@ -533,7 +533,7 @@ real corpora.
   `data/mcp-instructions.md`. A tool that writes or always reaches the network must sit behind the gather
   gate (`gather.register()` or a `register_live()` hook, which `_register_tools()` calls only when
   the gate is open); one that is only sometimes networked checks `gather_enabled()` per call. Either
-  way it runs its work off-thread, and be imported lazily so the read-only serve path stays clean.
+  way it runs its work off-thread, and is imported lazily so the read-only serve path stays clean.
   It also needs a title and behaviour hints: pass `offline_read`, `live_read`, `gated_read` (an
   always-registered tool whose network access is behind the gate) or `cache_write` from
   `mcp/annotations.py` to `@server.tool(...)`, and add the tool to the expected table in

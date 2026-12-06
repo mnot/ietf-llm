@@ -15,14 +15,17 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
 
 - **Bookkeeping writes don't make a tool a writer.** Reads stamp
   `last-accessed` (`access_stamp`, which decides what the `--used-within`
-  refresh re-gathers), cache live lookups in `.live-cache.json`, refresh
+  refresh re-gathers; on the cloud backend that is a PUT of
+  `corpora/<corpus>/access` to the bucket, and `IETF_LLM_RECORD_ACCESS=off`
+  disables it), cache live lookups in `.live-cache.json`, refresh
   `_seed/index.json`, refresh the `_rfc/` mirror on a stale `get_rfc_info`
   miss, write `_debug/` telemetry, and may upgrade an index schema in place.
-  Some of these are observable: after that mirror refresh a later
-  `search_rfc_index` can return an RFC it did not before. But each only
-  refreshes mirrored public data or a usage stamp, which the next gather
-  would produce anyway, none changes anything the caller asked about, and
-  each is best-effort. `readOnlyHint` stays true for the tools that do them.
+  Some of these are observable: that mirror refresh exists to turn a miss
+  into a hit, and a later `search_rfc_index` can then return an RFC it did
+  not before. But each only refreshes mirrored public data or a usage stamp,
+  which the next gather would produce anyway, none edits a corpus or anything
+  the caller supplied, and each is best-effort. `readOnlyHint` stays true for
+  the tools that do them.
 - **Open-world follows the gather gate.** `list_corpora` (seed catalogue
   refresh), `overview` (`live=True`) and `get_rfc_info` (a stale miss
   revalidates the RFC mirror) are always registered but reach the network
@@ -55,9 +58,12 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
   backend files already written stay), and only the client holding the stop
   token can do it. A client that treated either as destructive would prompt
   on every gather, against the stated "gather freely" posture of a local
-  server. Both are `idempotentHint=True`:
-  repeating the call with the same arguments joins or no-ops on the gather
-  already running, or finds it already stopped.
+  server. Both are `idempotentHint=True` in the sense of
+  "safe to retry": while a gather is running, a repeated `start_gather` joins
+  it and a repeated `stop_gather` finds it already stopping. After it
+  finishes a repeated `start_gather` is not a no-op; it starts another gather
+  once the freshness debounce (6 hours by default) has passed, or at once
+  with `force=True`, and ends in the same state.
 """
 
 from __future__ import annotations
