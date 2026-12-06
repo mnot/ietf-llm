@@ -28,7 +28,7 @@ For local use the server speaks stdio and needs none of this; see
   - [Process roles](#process-roles)
   - [Exposure](#exposure)
   - [Connecting from Claude](#connecting-from-claude)
-  - [Interim: RFC and group data on the cloud backend](#interim-rfc-and-group-data-on-the-cloud-backend)
+  - [RFC, group and catalog data](#rfc-group-and-catalog-data)
 - [Troubleshooting](#troubleshooting)
 
 <!-- END doctoc generated TOC please keep comment here to allow auto update -->
@@ -398,8 +398,11 @@ with `200` and `index_probe: no-corpora`, which is what CI checks.
     text) and `www.rfc-editor.org` (RFC text);
   - HTTPS to `api.github.com` and `github.com` (the meeting-transcripts repository is cloned over
     HTTPS);
-  - HTTPS to `rfc.fyi` (the RFC index) and `seed-store.mnot.net` (the RFC full-text corpus, see
-    [below](#process-roles)).
+  - HTTPS to `rfc.fyi` (the RFC index) and `seed-store.mnot.net` (the RFC full-text corpus, and
+    the starting point for the first gather of a corpus that has no published version).
+
+  A replica reads all of its data from the bucket and needs no access to the upstreams or the seed
+  store.
 - **An S3-compatible bucket that supports conditional writes** (`If-Match` / `If-None-Match`), with
   the permissions listed under [What you provision](storage.md#what-you-provision).
 - **An instance that stays warm.** A replica materialises a corpus's published version into scratch
@@ -407,7 +410,10 @@ with `200` and `index_probe: no-corpora`, which is what CI checks.
   scales to zero pays it on every wake, and drops any in-session gather that had not yet published
   ([In-session gather](#in-session-gather)).
 - **Scratch sized for the corpora served:** about twice their combined size, and RAM if it is on
-  tmpfs ([Storage](storage.md#what-you-provision), [Sizing the container](#sizing-the-container)).
+  tmpfs. The first `get_rfc_section` or `grep_corpus` call on `rfcs` also stages the RFC full-text
+  index (about 650 MB) into scratch, and a publish briefly holds two copies, so allow about 1.3 GB
+  more; the replica fetches it lazily, not at startup ([Storage](storage.md#what-you-provision),
+  [Sizing the container](#sizing-the-container)).
 
 ### Process roles
 
@@ -419,28 +425,25 @@ Replicas share no state, so run as many as you need.
 
 **A scheduled gather job** publishes new corpus versions. It runs the same image with the CLI as
 the entrypoint, and needs write access to the bucket, the same embedding settings and the outbound
-access listed under [Requirements](#requirements). Keep its data directory on a volume:
+access listed under [Requirements](#requirements):
 
 ```bash
 docker run --rm --entrypoint ietf-llm \
   --env-file ietf-llm.env \
   -e IETF_LLM_STORE_BACKEND=cloud \
   -e IETF_LLM_STORE_URL=s3://your-bucket/ietf-llm \
-  -v ietf-llm-gather:/var/lib/ietf-llm \
   ietf-llm --all --used-within 30
 ```
 
-**Housekeeping downloads the RFC full-text corpus.** Every CLI gather, `--all` included, runs
-housekeeping when it finishes, and that fetches the RFC full-text corpus from the seed store if the
-installed copy is missing or out of date: about 285 MB to download and 650 MB on disk
-([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)). The cloud backend does not
-skip it, and the job does not publish it to the bucket, so a container with a throwaway data
-directory repeats the download on every run, at some cost to the seed store. The volume above
-keeps the copy between runs (the check is throttled to once an hour), so size it for that data
-plus the scratch space for the corpora gathered. Setting `IETF_LLM_SEED_ENABLED=off` makes
-housekeeping return before the download, though what else a gather loses without the seed store
-is untested. Whether the job should skip the step on the cloud backend is open; see
-[#373](https://github.com/mnot/ietf-llm/issues/373).
+**Housekeeping publishes the RFC, group and catalog data.** When a CLI gather finishes it
+refreshes these singletons and publishes them to the bucket, where replicas read them
+([below](#rfc-group-and-catalog-data)). A fleet-wide record in the bucket throttles the refresh,
+so an ephemeral job does not repeat it every run; it downloads the RFC full-text corpus from the
+seed store only when the published build is stale, and then needs room in its data directory for
+the 650 MB index ([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)), as well as for
+the corpora it gathers. A run that finds nothing to gather (an empty store, or no corpus used
+within `--used-within`) exits before housekeeping, so on a new deployment run `ietf-llm --init`
+once from the same image to publish them.
 
 `--used-within` refreshes only the corpora a client has read recently, so the rest go stale instead
 of costing upstream traffic ([keeping a set
@@ -474,19 +477,20 @@ in front does. Anthropic documents the details in
 clients can use custom connectors, and any limits on them, are Anthropic's to state and change;
 check those pages rather than this one.
 
-### Interim: RFC and group data on the cloud backend
+### RFC, group and catalog data
 
-The RFC tools, the group tools and the effort catalog read plain files under the cache directory,
-not the bucket, and a replica never creates them
-([#373](https://github.com/mnot/ietf-llm/issues/373) tracks moving them into the store). Until that
-lands, a cloud replica has none of that data unless you place it in `IETF_LLM_CACHE_DIR` yourself,
-and `find_efforts` can label a published corpus "not gathered".
+On the cloud backend the RFC tools, the group tools and `find_efforts` read singletons that the
+gather job publishes to the bucket, and a replica serves them with an empty cache directory;
+[Storage](storage.md#rfc-group-and-catalog-data) has the details. Until the job (or `ietf-llm
+--init`) has published them, those tools report "not available", which is different from a search
+that found nothing.
 
-To provide it, run `ietf-llm --init` against a local-backend cache (the group mirror's refresh is
-skipped on the cloud backend), then bake that directory into your image or mount it at
-`IETF_LLM_CACHE_DIR` on each replica. It is about 285 MB to download and 650 MB on disk
-([Gathering](gathering.md#the-rfc-series-which-no-gather-brings)), it goes stale until you repeat
-it, and the live revalidation in `get_rfc_info` is off on HTTP.
+The image is torch-free, and the `rfcs` index from the seed store records a local
+`sentence-transformers/` embedding model. A replica built from this image therefore cannot embed
+`search_rfc_text` queries: the tool says it is unavailable and names the model, rather than
+returning "no hits". `grep_corpus` on `rfcs`, `get_rfc_section` and `search_rfc_index` do not
+embed and work. Serving `search_rfc_text` from a torch-free replica needs a query-model override
+that is not implemented; see [#384](https://github.com/mnot/ietf-llm/issues/384).
 
 ## Troubleshooting
 
