@@ -126,15 +126,20 @@ class KvControlPlane:
         listing would page through every version blob). A corpus with only a
         lease, status or orphaned versions never enters the memo and is
         re-read each call."""
+        # Stamped before the LIST: a pointer confirmed after this (by a publish
+        # here) may postdate the listing, so this call must neither purge nor
+        # unset it.
+        started = time.monotonic()
         names = self._kv.list_children(_CORPORA)
-        now = time.monotonic()
         with self._confirmed_lock:
             for gone in set(self._confirmed) - set(names):
-                del self._confirmed[gone]
+                if self._confirmed[gone] < started:
+                    del self._confirmed[gone]
             unconfirmed = [
                 n
                 for n in names
-                if n not in self._confirmed or now - self._confirmed[n] >= self._recheck
+                if n not in self._confirmed
+                or started - self._confirmed[n] >= self._recheck
             ]
         published = {
             n for n in unconfirmed if self._kv.get(_pointer_key(n)) is not None
@@ -142,8 +147,8 @@ class KvControlPlane:
         with self._confirmed_lock:
             for name in unconfirmed:
                 if name in published:
-                    self._confirmed[name] = now
-                else:
+                    self._confirmed[name] = started
+                elif self._confirmed.get(name, started) < started:
                     self._confirmed.pop(name, None)
             return [n for n in names if n in self._confirmed]
 

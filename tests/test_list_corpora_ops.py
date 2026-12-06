@@ -5,8 +5,9 @@ per-corpus fails on the operation counts, not only on the returned names."""
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import pytest
 
@@ -211,3 +212,113 @@ def test_failure_is_not_cached(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         store.list_corpora()
     monkeypatch.setattr(kv, "list_children", real)
     assert store.list_corpora() == NAMES
+
+
+# --- a publish overlapping a listing ----------------------------------------
+
+
+class GatedKv(CountingKv):
+    """Parks the first call by the listing thread at a chosen point, so the test
+    can publish while that `list_corpora` is in flight."""
+
+    def __init__(self, *, get_key: str = "", after_list: bool = False) -> None:
+        super().__init__()
+        self.get_key = get_key
+        self.after_list = after_list
+        self.reached = threading.Event()
+        self.release = threading.Event()
+        self.lister: Optional[threading.Thread] = None
+        self._parked = False
+
+    def _park(self) -> None:
+        if threading.current_thread() is self.lister and not self._parked:
+            self._parked = True
+            self.reached.set()
+            assert self.release.wait(10)
+
+    def get(self, key: str) -> Optional[Record]:
+        found = super().get(key)
+        if key == self.get_key:
+            self._park()
+        return found
+
+    def list_children(self, prefix: str) -> List[str]:
+        names = super().list_children(prefix)
+        if self.after_list:
+            self._park()
+        return names
+
+
+def _overlap(kv: GatedKv, listing: Callable[[], object], publish: Callable[[], None]) -> None:
+    """Run `listing` on a thread parked at the gate, run `publish` meanwhile,
+    then let the listing finish."""
+    thread = threading.Thread(target=listing)
+    kv.lister = thread
+    thread.start()
+    assert kv.reached.wait(10)
+    publish()
+    kv.release.set()
+    thread.join(10)
+    assert not thread.is_alive()
+
+
+def test_publish_during_pointer_read_is_not_forgotten(tmp_path: Path) -> None:
+    # `quic` is mid-gather: it has a lease and no pointer. The listing reads its
+    # pointer (absent) and parks; the publish then lands.
+    kv = GatedKv(get_key="corpora/quic/pointer")
+    kv.put("corpora/quic/lease", b"{}")
+    store = CloudCorpusStore(
+        KvControlPlane(kv),
+        FileBlobStore(str(tmp_path / "bucket")),
+        str(tmp_path / "scratch"),
+        resolve_ttl=3600.0,
+        cache_key=f"race-b-{tmp_path.name}",
+    )
+    _overlap(
+        kv,
+        store.list_corpora,
+        lambda: store.publish("quic", _workspace(tmp_path), version="v1"),
+    )
+    assert store.list_corpora() == ["quic"]
+
+
+def test_publish_after_listing_finished_is_not_hidden(tmp_path: Path) -> None:
+    # The LIST completes before the pointer flips and its caller is slow to
+    # store the answer.
+    kv = GatedKv(after_list=True)
+    store = CloudCorpusStore(
+        KvControlPlane(kv),
+        FileBlobStore(str(tmp_path / "bucket")),
+        str(tmp_path / "scratch"),
+        resolve_ttl=3600.0,
+        cache_key=f"race-a-{tmp_path.name}",
+    )
+    _overlap(
+        kv,
+        store.list_corpora,
+        lambda: store.publish("quic", _workspace(tmp_path), version="v1"),
+    )
+    assert store.list_corpora() == ["quic"]
+
+
+def test_pointer_confirmed_during_a_listing_survives_it() -> None:
+    kv = GatedKv(get_key="corpora/quic/pointer")
+    kv.put("corpora/quic/lease", b"{}")
+    control = KvControlPlane(kv)
+    _overlap(kv, control.list_corpora, lambda: control.set_current("quic", "v1"))
+    kv.reset()
+    assert control.list_corpora() == ["quic"]
+    # Still remembered, so no pointer read.
+    assert (kv.lists, kv.gets) == (1, 0)
+
+
+def test_corpus_with_every_key_deleted_is_forgotten() -> None:
+    kv = CountingKv()
+    control = _seed(kv, ["httpbis", "tls"])
+    assert control.list_corpora() == ["httpbis", "tls"]
+    for key in ("pointer", "lease", "status"):
+        kv.delete(f"corpora/tls/{key}")
+    assert control.list_corpora() == ["httpbis"]
+    # A new first gather writes only a lease. The old pointer must not linger.
+    kv.put("corpora/tls/lease", b"{}")
+    assert control.list_corpora() == ["httpbis"]
