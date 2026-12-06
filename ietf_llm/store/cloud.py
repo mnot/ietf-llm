@@ -14,6 +14,7 @@ in-memory KvStore and a `file://` blob dir. The bucket layout (see
     corpora/<name>/versions/<version>/...       immutable version content
     corpora/<name>/versions/<version>/manifest.json  the version's manifest
     fleet/slots                                 the cross-corpora gather semaphore
+    fleet/singletons/<name>/...                 the same keys for a fleet singleton
 
 Publish ordering is the load-bearing invariant: content blobs (and the
 manifest) go to a *fresh* version prefix first (invisible — nothing references
@@ -39,16 +40,18 @@ from ..atomicio import TMP_SUFFIX, scratch_sibling_name, stage_split_dir, swap_d
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
-from .control import KvControlPlane, LeaseConflict
+from .control import KvControlPlane, LeaseConflict, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,
+    SingletonCheck,
     VersionVanished,
     clean_relpath,
     pinned_version,
     pinned_versions_in_use,
 )
 from .kv import KvStore
+from .singleton import is_singleton, publishable
 
 _T = TypeVar("_T")
 
@@ -103,12 +106,12 @@ def _version_time(version: str) -> Optional[datetime]:
 
 def _content_prefix(corpus: str, version: str) -> str:
     """The blob prefix holding one version's immutable content (and manifest)."""
-    return f"corpora/{checked_corpus(corpus)}/versions/{version}/"
+    return f"{key_prefix(corpus)}/versions/{version}/"
 
 
 def _versions_prefix(corpus: str) -> str:
     """The blob prefix under which every one of `corpus`'s version trees lives."""
-    return f"corpora/{checked_corpus(corpus)}/versions/"
+    return f"{key_prefix(corpus)}/versions/"
 
 
 def store_config_key() -> Tuple[Any, ...]:
@@ -790,6 +793,10 @@ class CloudCorpusStore(CorpusStore):
                 abs_path = os.path.join(dirpath, name)
                 rel = os.path.relpath(abs_path, workspace).replace(os.sep, "/")
                 staged[rel] = abs_path
+        if is_singleton(corpus):
+            staged = {
+                rel: path for rel, path in staged.items() if publishable(corpus, rel)
+            }
         files: List[str] = list(staged.keys())
         vanished: Set[str] = set()
 
@@ -884,10 +891,11 @@ class CloudCorpusStore(CorpusStore):
         # Make the just-published version routable: merge its centroids into the
         # fleet routing key. Best-effort, like the reap — the publish has already
         # succeeded, so a routing-merge failure must never surface as one.
-        try:
-            self._merge_routing_entry(corpus)
-        except Exception:  # noqa: BLE001
-            pass
+        if not is_singleton(corpus):
+            try:
+                self._merge_routing_entry(corpus)
+            except Exception:  # noqa: BLE001
+                pass
         return version
 
     @override
@@ -933,6 +941,40 @@ class CloudCorpusStore(CorpusStore):
     def gathered_at(self, corpus: str) -> Optional[datetime]:
         version = self.resolve_current(corpus)
         return _version_time(version) if version else None
+
+    @override
+    def holds_singletons(self) -> bool:
+        return True
+
+    @override
+    def singleton_checked(self, name: str) -> Optional[SingletonCheck]:
+        version = self.resolve_current(name)
+        if version is None:
+            return None
+        raw = self._control.get_checked(name)
+        if raw:
+            info: Dict[str, Any] = {}
+            at: Optional[datetime] = None
+            try:
+                info = dict(json.loads(raw))
+                at = freshness.parse_iso(str(info.pop("at", "")))
+            except (ValueError, TypeError):
+                at = None
+            if at is not None:
+                return SingletonCheck(at, info)
+        # Published but never confirmed since: the publish is the last time the
+        # content was known current.
+        published = _version_time(version)
+        return SingletonCheck(published, {}) if published else None
+
+    @override
+    def record_singleton_check(
+        self, name: str, at: datetime, info: Optional[Dict[str, Any]] = None
+    ) -> None:
+        stamp = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._control.set_checked(
+            name, json.dumps({**(info or {}), "at": stamp}, sort_keys=True)
+        )
 
     @override
     def put_gather_status(self, corpus: str, status: Dict[str, Any]) -> None:

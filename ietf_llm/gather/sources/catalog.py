@@ -38,7 +38,8 @@ import requests
 from ...singletons.catalog import CATALOG_FILE, catalog_index_dir
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
-from . import _mirror
+from ...store.singleton import CATALOG
+from . import _mirror, singleton_sync
 
 _API = "https://datatracker.ietf.org/api/v1/group/group/"
 
@@ -65,7 +66,21 @@ _TIMEOUT = 30
 def ensure_catalog_index(
     verbosity: Verbosity = Verbosity.STATUS, force: bool = False
 ) -> None:
-    """Refresh the local effort-catalog mirror if stale. Never raises."""
+    """Refresh the local effort-catalog mirror if stale. Never raises.
+
+    On the cloud backend the refresh is published to the store, where the
+    fleet's readers find it (`singleton_sync`)."""
+    singleton_sync.run(
+        CATALOG,
+        lambda: _refresh_catalog(verbosity, force),
+        workspace=catalog_index_dir(),
+        ttl=CATALOG_TTL_SECONDS,
+        verbosity=verbosity,
+        force=force,
+    )
+
+
+def _refresh_catalog(verbosity: Verbosity, force: bool) -> None:
     target_dir = catalog_index_dir()
     try:
         os.makedirs(target_dir, exist_ok=True)

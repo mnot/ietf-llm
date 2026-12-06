@@ -11,6 +11,7 @@ from ..log import LogLevel, log
 from ..paths import DIR_DRAFTS
 from ..store.blobs import parallel_each
 from ..store.corpus import get_corpus_store
+from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
 from ..singletons.rfcs import (
     is_stale_miss,
     render_rfc,
@@ -135,6 +136,7 @@ def _rfc_text_available(number: str) -> bool:
     return bool(file) and bool(section_outline(RFC_CORPUS, str(file)))
 
 
+@pins_singletons(RFC_META, RFC_TEXT)
 def _render_rfc_live(number: str) -> str:
     """`render_rfc`, but don't report a miss the mirror is merely too old to
     know about (the RFC9846 case: published after the last gather), and stamp
@@ -142,7 +144,8 @@ def _render_rfc_live(number: str) -> str:
 
     A hit — and a miss inside the TTL — is answered offline, so the common
     path never touches the network. Only a stale miss spends a bounded live
-    revalidation, under the gather gate: on a read-only replica, or when the
+    revalidation, under the gather gate: on a read-only replica, on the cloud
+    backend (where there is nowhere a read could persist it), or when the
     fetch is throttled or fails, `render_rfc` still reports the stale miss
     honestly rather than as a bare negative.
     """
@@ -156,6 +159,18 @@ def _render_rfc_live(number: str) -> str:
     if not rendered.startswith("## "):
         return rendered
     return f"{rendered}\n{_body_note(number)}"
+
+
+@pins_singletons(RFC_META)
+def _search_rfc_index(
+    query: str,
+    status: Optional[str],
+    stream: Optional[str],
+    level: Optional[str],
+    group: Optional[str],
+    limit: int,
+) -> str:
+    return render_search(query, status, stream, level, group, limit)
 
 
 def register(server: "MCPServer") -> None:
@@ -191,7 +206,7 @@ def register(server: "MCPServer") -> None:
         reference graph.
         """
         return await _offload(
-            render_search, loose_str(query), status, stream, level, group, limit
+            _search_rfc_index, loose_str(query), status, stream, level, group, limit
         )
 
     # Open-world only where gather is enabled: a stale miss revalidates the mirror.
@@ -218,8 +233,10 @@ def register(server: "MCPServer") -> None:
         existence: no gathered corpus on this server holds the body, but the
         RFC text itself is published.
 
-        Reads a local mirror of the RFC series. If the number is missing
-        and that mirror is stale, it is refreshed live before answering,
-        so a just-published RFC still resolves.
+        Reads a local mirror of the RFC series (on a cloud deployment, the
+        copy the gather host published). If the number is missing and that
+        mirror is stale, a local server refreshes it live before answering,
+        so a just-published RFC still resolves; a cloud deployment instead
+        says how old the mirror is.
         """
         return await _offload(_render_rfc_live, loose_str(rfc))

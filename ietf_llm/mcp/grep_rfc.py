@@ -26,7 +26,8 @@ from .grep_common import (
     _mode_phrase,
     _note_scan_stop,
 )
-from .rfc_text import RFC_CORPUS, provenance_line, status_note
+from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
+from .rfc_text import RFC_CORPUS, not_available, provenance_line, status_note
 
 # --- the RFC series ----------------------------------------------------------
 #
@@ -212,11 +213,7 @@ def _rfc_scan_scope(
     """The RFCs a scan will cover, or a message saying why it will not run."""
     files = indexed_files(RFC_CORPUS)
     if not files:
-        return [], (
-            "The RFC full-text corpus is not installed on this server, so "
-            "there is nothing to scan — `ietf-llm --init` installs it. "
-            "`search_rfc_index` searches titles and keywords either way."
-        )
+        return [], not_available("`grep_corpus` over RFC text")
     if not file_pattern:
         return files, None
     narrowed = [f for f in files if fnmatch.fnmatch(f, file_pattern)]
@@ -291,6 +288,7 @@ def _incomplete_reply(pattern: str, mode: str, found_note: str, read_note: str) 
     )
 
 
+@pins_singletons(RFC_TEXT, RFC_META)
 def _grep_rfc_corpus(  # noqa: PLR0911
     pattern: str,
     file_pattern: Optional[str],

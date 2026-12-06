@@ -3,7 +3,9 @@
 A cross-corpus singleton, not a gathered Working Group: the RFC series
 spans everything, so it lives at `~/.cache/ietf-llm/_rfc/` (leading
 underscore keeps it out of `list_corpora` / `ietf-llm --list`, which
-enumerate real corpora) rather than under a corpus name.
+enumerate real corpora) rather than under a corpus name. On the cloud
+backend it is a published fleet singleton (`store.singleton`) and a reader
+gets the current version's directory from the store instead.
 
 The data is three JSON blobs mirrored from rfc.fyi by
 `gather.sources.rfcs.ensure_rfc_index` (the only writer):
@@ -30,10 +32,13 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ..config import service as service_config
 from ..paths import get_cache_dir
+from ..store import singleton
+from ..store.singleton import RFC_META
 
 #: Cache subdirectory for the RFC index singleton.
-RFC_DIR = "_rfc"
+RFC_DIR = RFC_META
 
 #: The three artifacts mirrored from rfc.fyi.
 RFC_FILES = ("rfcs.json", "refs.json", "tags.json")
@@ -59,13 +64,15 @@ _CLEAN_RE = re.compile(r"""[\]().,?"']""")
 
 
 def rfc_index_dir() -> str:
-    """Path to the RFC index cache dir (not created here — readers never
-    materialise cache; the gatherer owns writes)."""
+    """The writer's workspace for the RFC index (not created here — readers
+    never materialise cache; the gatherer owns writes). A reader must use
+    `_rfc_file`, which on the cloud backend is the published version's copy."""
     return os.path.join(get_cache_dir(), RFC_DIR)
 
 
-def _rfc_file(name: str) -> str:
-    return os.path.join(rfc_index_dir(), name)
+def _rfc_file(name: str) -> Optional[str]:
+    """`name` in the current RFC index, or None when none is published."""
+    return singleton.join(RFC_META, name)
 
 
 def clean_string(value: str) -> str:
@@ -221,7 +228,7 @@ class RfcData:
 
 # --- Memoised load (mtime-keyed so a re-gather is picked up live) ---------
 
-_CACHE: Optional[Tuple[Tuple[Tuple[int, int, int], ...], RfcData]] = None
+_CACHE: Optional[Tuple[Tuple[Any, ...], RfcData]] = None
 
 
 def _load() -> Optional[RfcData]:
@@ -235,20 +242,27 @@ def _load() -> Optional[RfcData]:
     only makes the next call reload.
     """
     global _CACHE  # noqa: PLW0603
+    root = singleton.read_dir(RFC_META)
+    if root is None:
+        _CACHE = None
+        return None
     try:
-        stats = [os.stat(_rfc_file(name)) for name in RFC_FILES]
+        stats = [os.stat(os.path.join(root, name)) for name in RFC_FILES]
         # Inode and size too: an atomic replace within one mtime tick is
-        # still a different file.
-        key = tuple((st.st_mtime_ns, st.st_ino, st.st_size) for st in stats)
+        # still a different file. The directory too: a published version is a
+        # new directory.
+        key: Tuple[Any, ...] = (root,) + tuple(
+            (st.st_mtime_ns, st.st_ino, st.st_size) for st in stats
+        )
     except OSError:
         _CACHE = None
         return None
     if _CACHE is not None and _CACHE[0] == key:
         return _CACHE[1]
     try:
-        rfcs = _read_json("rfcs.json")
-        refs = _read_json("refs.json")
-        tags = _read_json("tags.json")
+        rfcs = _read_json(root, "rfcs.json")
+        refs = _read_json(root, "refs.json")
+        tags = _read_json(root, "tags.json")
     except (OSError, ValueError):
         return None
     data = RfcData(rfcs, refs, tags)
@@ -256,8 +270,8 @@ def _load() -> Optional[RfcData]:
     return data
 
 
-def _read_json(name: str) -> Dict[str, Any]:
-    with open(_rfc_file(name), "r", encoding="utf-8") as handle:
+def _read_json(root: str, name: str) -> Dict[str, Any]:
+    with open(os.path.join(root, name), "r", encoding="utf-8") as handle:
         loaded = json.load(handle)
     return loaded if isinstance(loaded, dict) else {}
 
@@ -268,11 +282,34 @@ _NOT_GATHERED = (
     "retry."
 )
 
+_NOT_PUBLISHED = (
+    "The RFC index is not available: it has not been published to this "
+    "deployment's store yet. Whoever runs the gathers publishes it with "
+    "`ietf-llm --init` (or any gather), and it appears here within a few "
+    "seconds of that."
+)
+
+
+def _cloud() -> bool:
+    return service_config.store_backend() == "cloud"
+
+
+def not_gathered() -> str:
+    """Why there is no index, in terms of the backend: a local cache is gathered,
+    a deployment's store is published to."""
+    return _NOT_PUBLISHED if _cloud() else _NOT_GATHERED
+
 
 def _index_age() -> Optional[float]:
-    """Seconds since the mirror was last written, or None if it's absent."""
+    """Seconds since the mirror was last confirmed current, or None if it's
+    absent. From the store's record on the cloud backend, where a materialised
+    file's mtime is only when this replica copied it; otherwise from the file."""
+    check = singleton.checked(RFC_META)
+    if check is not None:
+        return max(0.0, time.time() - check.at.timestamp())
+    path = _rfc_file("rfcs.json")
     try:
-        return time.time() - os.path.getmtime(_rfc_file("rfcs.json"))
+        return time.time() - os.path.getmtime(path) if path else None
     except OSError:
         return None
 
@@ -342,6 +379,13 @@ def no_such_rfc(number: str) -> str:
     age = _index_age()
     if age is None or age < RFC_TTL_SECONDS:
         return message
+    if _cloud():
+        return (
+            f"{message} — but this deployment's RFC index was last refreshed "
+            f"{_format_age(age)} ago, so an RFC published since then would be "
+            "missing from it. The gather host refreshes and publishes it; "
+            "retry once that has run before concluding it doesn't exist."
+        )
     return (
         f"{message} — but the local RFC index was last refreshed "
         f"{_format_age(age)} ago, so an RFC published since then would be "
@@ -391,7 +435,7 @@ def render_search(
     number returns that single RFC."""
     data = _load()
     if data is None:
-        return _NOT_GATHERED
+        return not_gathered()
     names = _apply_filters(data, data.search(query), status, stream, level, group)
     total = len(names)
     shown = names[: max(0, limit)]
@@ -439,7 +483,7 @@ def render_rfc(number: str) -> str:
     obsoletes / updates graph, references in and out, and links to the text."""
     data = _load()
     if data is None:
-        return _NOT_GATHERED
+        return not_gathered()
     match = re.search(r"\d+", str(number))
     name = rfc_num_to_name(match.group(0)) if match else ""
     if not name or not data.has(name):

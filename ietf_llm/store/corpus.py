@@ -32,7 +32,18 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple, cast
+from typing import (
+    Any,
+    Dict,
+    Generator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+    cast,
+)
 
 from typing_extensions import override
 
@@ -52,6 +63,14 @@ class GatherCacheRestoreError(RuntimeError):
     writer deletes any thread file it doesn't regenerate, so publishing anyway
     would lose the threads whose mail didn't come back). The gather fails; a
     retry can succeed. Every other restore failure stays a note."""
+
+
+class SingletonCheck(NamedTuple):
+    """When a fleet singleton was last confirmed current against its upstream,
+    and whatever the writer recorded with it (`build`, `again_after`)."""
+
+    at: datetime
+    info: Dict[str, Any]
 
 
 class LeaseLost(RuntimeError):
@@ -472,6 +491,29 @@ class CorpusStore(ABC):
         reads the `last-gathered` sentinel, the cloud backend parses the publish
         timestamp embedded in the version token."""
         return None
+
+    # --- fleet singletons (`store.singleton`; default: the local cache) ----
+
+    def holds_singletons(self) -> bool:
+        """True when readers get the fleet singletons (`_rfc`, `_catalog`,
+        `_groups`, `rfcs`) from published versions, so a writer must publish its
+        refresh for anyone to see it. False for the local backend, where the
+        writer's cache directory is what readers read."""
+        return False
+
+    def singleton_checked(self, name: str) -> Optional[SingletonCheck]:
+        """When the published version of singleton `name` was last confirmed
+        current (its publish time if it never has been), or None when nothing is
+        published or the backend keeps no such record (the local backend: callers
+        use the mirror's file mtime, as they always have)."""
+        return None
+
+    def record_singleton_check(
+        self, name: str, at: datetime, info: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """Record that singleton `name` was confirmed current at `at`, with
+        `info` alongside. Default no-op; written by the refresh that did the
+        confirming, never by a reader."""
 
     # --- cross-corpus routing table (default: scan local topics.json) ------
 

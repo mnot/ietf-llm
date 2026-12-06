@@ -35,7 +35,7 @@ from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
 from ...paths import get_index_dir
 from ...singletons import groups as reader
-from . import _mirror
+from . import _mirror, singleton_sync
 from .charter import approved_rev
 from .datatracker_history import chair_changes, chair_event_title
 
@@ -549,12 +549,40 @@ def ensure_groups_index(
     snapshot, so the refresh below is the incremental delta rather than a
     cold build of every feed and charter.
 
-    Not run on the cloud backend: its hosts are ephemeral, so a mirror built
-    there would be rebuilt (and the upstreams re-hit) on every gather until the
-    mirror has a durable home in the fleet store.
+    On the cloud backend the refresh runs against the published version and
+    publishes what it changes (`singleton_sync`), so the fleet shares one mirror
+    and a replica needs no housekeeping of its own. The charter backlog then
+    drains one batch per daily refresh rather than one per quarter hour.
     """
-    if service_config.store_backend() == "cloud":
-        return
+    singleton_sync.run(
+        reader.GROUPS_CORPUS,
+        lambda: _refresh(
+            verbosity,
+            force,
+            fetch,
+            charter_fetch,
+            embed_model,
+            embed,
+            batch,
+            seed,
+        ),
+        workspace=reader.groups_dir(),
+        ttl=reader.GROUPS_TTL_SECONDS,
+        verbosity=verbosity,
+        force=force,
+    )
+
+
+def _refresh(
+    verbosity: Verbosity,
+    force: bool,
+    fetch: Optional[Fetcher],
+    charter_fetch: Optional[Callable[[str, str], Optional[str]]],
+    embed_model: Optional[str],
+    embed: bool,
+    batch: int,
+    seed: bool,
+) -> None:
     reindex = False
     try:
         if seed and not os.path.exists(
@@ -799,7 +827,7 @@ def _write_charter_files(
     for group in groups:
         acronym = group["acronym"]
         keep.add(f"{acronym}.md")
-        text = texts.get(acronym) or reader.charter_text(acronym)
+        text = texts.get(acronym) or reader.workspace_charter_text(acronym)
         content = render_charter_file(group, text, milestones.get(acronym, []))
         write_if_changed(reader.charter_file(acronym), content)
     if not keep:

@@ -4,7 +4,9 @@ A cross-corpus singleton, not a gathered Working Group: the catalog
 spans every active IETF/IRTF effort, so it lives at
 `~/.cache/ietf-llm/_catalog/` (leading underscore keeps it out of
 `list_corpora` / `ietf-llm --list`, which enumerate real corpora)
-rather than under a corpus name.
+rather than under a corpus name. On the cloud backend it is a published
+fleet singleton (`store.singleton`) and a reader gets the current version's
+directory from the store instead.
 
 The data is one derived JSON blob — `_catalog/catalog.json`, a slim list
 of effort records — synthesised from the Datatracker group collection by
@@ -28,12 +30,15 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..config import service as service_config
 from ..corpus import kind_status
 from ..paths import get_cache_dir
+from ..store import singleton
+from ..store.singleton import CATALOG
 from . import groups as group_mirror
 
 #: Cache subdirectory for the effort-catalog singleton.
-CATALOG_DIR = "_catalog"
+CATALOG_DIR = CATALOG
 
 #: The derived, reader-facing blob (the writer also keeps raw source
 #: mirrors beside it, which this module ignores).
@@ -56,13 +61,15 @@ _CLEAN_RE = re.compile(r"""[\]().,?:;"'/]""")
 
 
 def catalog_index_dir() -> str:
-    """Path to the catalog cache dir (not created here — readers never
-    materialise cache; the gatherer owns writes)."""
+    """The writer's workspace for the catalog (not created here — readers never
+    materialise cache; the gatherer owns writes). A reader uses `_catalog_file`,
+    which on the cloud backend is the published version's copy."""
     return os.path.join(get_cache_dir(), CATALOG_DIR)
 
 
-def _catalog_file() -> str:
-    return os.path.join(catalog_index_dir(), CATALOG_FILE)
+def _catalog_file() -> Optional[str]:
+    """`catalog.json` in the current catalog, or None when none is published."""
+    return singleton.join(CATALOG, CATALOG_FILE)
 
 
 def _clean(value: str) -> str:
@@ -77,23 +84,27 @@ def _terms(query: str) -> List[str]:
 
 # --- Memoised load (mtime-keyed so a re-gather is picked up live) ----------
 
-_CACHE: Optional[Tuple[float, List[Dict[str, Any]]]] = None
+_CACHE: Optional[Tuple[Tuple[str, float], List[Dict[str, Any]]]] = None
 
 
 def _load() -> Optional[List[Dict[str, Any]]]:
     """Return the parsed catalog, or None if it hasn't been gathered.
 
-    Memoised on `catalog.json`'s mtime so a long-running MCP server picks
-    up a re-gather without a restart, while warm calls skip the parse.
+    Memoised on `catalog.json`'s path and mtime so a long-running MCP server
+    picks up a re-gather (a new version is a new path) without a restart, while
+    warm calls skip the parse.
     """
     global _CACHE  # noqa: PLW0603
     path = _catalog_file()
+    if path is None:
+        _CACHE = None
+        return None
     try:
-        mtime = os.path.getmtime(path)
+        key = (path, os.path.getmtime(path))
     except OSError:
         _CACHE = None
         return None
-    if _CACHE is not None and _CACHE[0] == mtime:
+    if _CACHE is not None and _CACHE[0] == key:
         return _CACHE[1]
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -101,7 +112,7 @@ def _load() -> Optional[List[Dict[str, Any]]]:
     except (OSError, ValueError):
         return None
     efforts = loaded if isinstance(loaded, list) else []
-    _CACHE = (mtime, efforts)
+    _CACHE = (key, efforts)
     return efforts
 
 
@@ -111,6 +122,19 @@ _NOT_GATHERED = (
     "corpus); run one and retry. Meanwhile `list_corpora` shows what is "
     "already cached here."
 )
+
+_NOT_PUBLISHED = (
+    "The effort catalog is not available: it has not been published to this "
+    "deployment's store yet. Whoever runs the gathers publishes it with "
+    "`ietf-llm --init` (or any gather). Meanwhile `list_corpora` shows what is "
+    "already gathered."
+)
+
+
+def not_gathered() -> str:
+    return (
+        _NOT_PUBLISHED if service_config.store_backend() == "cloud" else _NOT_GATHERED
+    )
 
 
 # --- Ranking ---------------------------------------------------------------
@@ -201,16 +225,21 @@ def _fuse(
 
 
 def _is_cached(acronym: str) -> bool:
-    """True if this effort has been gathered locally. Read-only existence
-    check (mirrors the MCP server's `_corpus_exists`) — never creates a
-    dir, so the tag can't materialise a junk cache."""
-    return os.path.isdir(os.path.join(get_cache_dir(), acronym, "files"))
+    """True if this effort has been gathered. Read-only existence check
+    (mirrors the MCP server's `_corpus_exists`) — never creates a dir, so the
+    tag can't materialise a junk cache. Asks the store, not the local cache
+    directory, which holds nothing on a cloud replica."""
+    return singleton.corpus_published(acronym)
 
 
-def _cached_tag(acronym: str) -> str:
+def _cached_tag(acronym: str, cached: bool) -> str:
     """`✓ cached (kind · status)` when gathered, else a gather hint."""
-    if not _is_cached(acronym):
+    if not cached:
         return "not gathered"
+    if not singleton.corpus_staged(acronym):
+        # Published but not staged on this replica: `kind_status` would read
+        # nothing and call a chartered group "custom".
+        return "✓ cached"
     kind, status = kind_status(acronym)
     detail = f"{kind} · {status}" if status else kind
     return f"✓ cached ({detail})"
@@ -264,7 +293,7 @@ def render_efforts(
     """
     catalog = _candidates()
     if catalog is None:
-        return _NOT_GATHERED
+        return not_gathered()
     terms = _terms(query)
     if not terms:
         return 'Give a topic to search for, e.g. `find_efforts("congestion control")`.'
@@ -293,8 +322,9 @@ def render_efforts(
             any_bof = True
         bits = " · ".join(b for b in (facets, state) if b)
         suffix = f" · {bits}" if bits else ""
-        tag = _cached_tag(acronym)
-        if not _is_cached(acronym):
+        cached = _is_cached(acronym)
+        tag = _cached_tag(acronym, cached)
+        if not cached:
             any_uncached = True
         lines.append(
             f"- **{acronym}** — {effort.get('name', '(unnamed)')}{suffix} · {tag}"

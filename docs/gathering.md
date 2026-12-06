@@ -56,6 +56,14 @@ reason (seeding is off, no seed store is configured, the store is unreachable, o
 can't be verified). `--init --seed` re-enables seeding first, if an earlier `--no-seed` turned it
 off.
 
+On the cloud backend, run it once on a write host. The refreshed data is published to the bucket
+under `fleet/singletons/`, and replicas serve it from there; they need no `--init` of their own,
+and one that has not had it published reports the RFC, group and catalog tools as "not available".
+Housekeeping at the end of any CLI gather publishes the same data, at most once a day fleet-wide.
+The in-session `start_gather` does not run it ([storage.md](storage.md#rfc-group-and-catalog-data)).
+The install lands in the host's scratch before it is published, so a write host needs room for
+the 650 MB index.
+
 ## Identifying what to gather
 
 The name is classified automatically:

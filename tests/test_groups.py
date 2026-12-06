@@ -688,13 +688,6 @@ def test_seed_members_are_not_offered_as_corpora_to_gather(
     assert "_groups" not in corpus_tools._available_to_seed([])
 
 
-def test_cloud_backend_skips_the_refresh(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
-    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
-    dt = _Datatracker()
-    _refresh(dt)
-    assert dt.urls == [] and reader.load_groups() is None
-
-
 def test_embed_settings_resolve_like_a_gather(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
     from ietf_llm.gather.sequencer import embed_settings
 
@@ -828,8 +821,8 @@ def test_approved_state_keeps_a_dashed_revision(mirror: _Datatracker) -> None:
 
 def test_not_gathered_message_is_honest_on_cloud(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
-    assert "cloud backend" in reader.render_group("httpbis")
-    assert "next time you run" not in reader.render_group("httpbis")
+    assert reader.not_gathered() == reader.NOT_PUBLISHED
+    assert "next time you run" not in reader.not_gathered()
 
 
 def test_resolved_args_are_not_merged_twice(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
