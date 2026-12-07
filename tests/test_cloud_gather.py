@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ietf_llm.gather import sequencer as main_mod
-from ietf_llm import corpus
+from ietf_llm import config, corpus
 from ietf_llm.mcp import corpus as mcp_corpus
 from ietf_llm.gather import lifecycle
 from ietf_llm.gather.lifecycle import GatherOutcome
@@ -138,6 +138,53 @@ def test_list_corpora_does_not_call_a_cold_group_ad_hoc(
     warm = _row()
     assert "group · active" in warm
     assert "Transport Layer Security" in warm
+
+
+def _publish_group(isolated_home: Path, name: str) -> None:
+    workspace = isolated_home / f"ws-{name}"
+    (workspace / "files").mkdir(parents=True)
+    (workspace / "files" / "group.md").write_text(
+        f"# {name}\n**Name:** Some Group\n**Status:** active\n"
+    )
+    get_corpus_store().publish(name, str(workspace))
+
+
+def test_cold_group_with_its_real_gather_config_is_unknown(
+    cloud_replica: Path, isolated_home: Path
+) -> None:
+    """A group gather persists config (months, github, ...) that is shared via
+    the control plane, so a replica that has not staged the corpus sees a
+    non-empty config. That must not read as ad hoc."""
+    _publish_group(isolated_home, "aipref")
+    config.save(
+        "aipref",
+        "gather",
+        {
+            "months": 24,
+            "github": ["ietf-wg-aipref/drafts"],
+            "add_mentioned_drafts": True,
+            "github_discovered": ["ietf-wg-aipref/drafts"],
+        },
+    )
+    assert corpus.kind_status("aipref") == ("unknown", "")
+    assert corpus.describe("aipref") == ""
+    assert not (isolated_home / "store" / "scratch" / "aipref").exists()
+
+
+@pytest.mark.parametrize(
+    ("cfg", "kind"),
+    [
+        ({"author": "someone@example.com", "months": 12}, "custom"),
+        ({"new_drafts": True, "months": 6}, "custom"),
+        ({"mailing_list": ["last-call@ietf.org"], "months": 12}, "list"),
+    ],
+)
+def test_cold_corpus_is_classified_only_when_config_proves_it(
+    cloud_replica: Path, isolated_home: Path, cfg: dict[str, object], kind: str
+) -> None:
+    _publish_group(isolated_home, "x")
+    config.save("x", "gather", cfg)
+    assert corpus.kind_status("x") == (kind, "")
 
 
 def test_all_statuses_includes_control_plane_on_cloud(cloud_replica: Path) -> None:

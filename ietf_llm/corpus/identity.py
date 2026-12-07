@@ -8,8 +8,9 @@ A cached corpus is one of:
   - **list**      — a mailing list gathered on its own (no WG).
   - **custom**    — explicit --draft / --github / mixed sources.
   - **synthetic** — an `x-` corpus (no Datatracker lookups at all).
-  - **unknown**   — a cloud replica that has not yet staged the corpus and has
-                    no gather config for it: not classifiable without a fetch.
+  - **unknown**   — a cloud replica that has not yet staged the corpus and whose
+                    gather config does not prove a kind: not classifiable
+                    without a fetch.
 
 `kind_status` classifies from on-disk artifacts only — no network — so
 both `ietf-llm --list` and the MCP discovery tool can describe a corpus
@@ -42,8 +43,8 @@ def kind_status(wg: str) -> Tuple[str, str]:
     read-only: it never creates a dir, and on the cloud backend it reads
     only an already-staged version (`materialised_cache_dir`) rather than
     downloading every corpus's blobs for a listing — so a corpus not yet
-    materialised there degrades to the config-only classification below, or
-    to `unknown` when there is no config either.
+    materialised there is classified from config only when the config proves it
+    (a followed author, new drafts, or a lone mailing list), else `unknown`.
     """
     if is_synthetic_wg(wg):
         return ("synthetic", "")
@@ -60,13 +61,17 @@ def kind_status(wg: str) -> Tuple[str, str]:
         ):
             return ("group", "")
     cfg = config.load(wg, _GATHER_SCOPE)
-    if cache is None and not cfg and get_corpus_store().holds_singletons():
-        # A replica with nothing staged and no gather config has no evidence
-        # either way; `custom` would mislabel every chartered group.
-        return ("unknown", "")
-    if cfg.get("mailing_list") and not cfg.get("draft") and not cfg.get("github"):
-        return ("list", "")
-    return ("custom", "")
+    lone_list = bool(
+        cfg.get("mailing_list") and not cfg.get("draft") and not cfg.get("github")
+    )
+    if cache is None and get_corpus_store().holds_singletons():
+        # Nothing staged: a group's persisted config (months, github, ...) looks
+        # like a custom corpus's, so only keys a group never sets can prove a
+        # kind; anything else must not be called ad hoc.
+        if cfg.get("author") or cfg.get("new_drafts"):
+            return ("custom", "")
+        return ("list", "") if lone_list else ("unknown", "")
+    return ("list", "") if lone_list else ("custom", "")
 
 
 #: Status-cell wording for the kinds that have no Datatracker group state.
@@ -127,6 +132,9 @@ def describe(wg: str) -> str:
     author corpus to the raw `--author` spec) until the next gather.
     """
     kind, _ = kind_status(wg)
+    if kind == "unknown":
+        # The persisted config may be a group's, whose sources are not a subject.
+        return ""
     cfg = config.load(wg, _GATHER_SCOPE)
     if kind == "group":
         # `kind == "group"` means kind_status read the corpus's files dir, so it

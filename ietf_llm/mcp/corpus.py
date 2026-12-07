@@ -141,7 +141,7 @@ def tool_list_corpora() -> str:
         "Gathered corpora (name · kind [· status] · what it's about · "
         "(sources)). **kind** is `group` (a WG/RG/edwg/BoF — accepts every "
         "tool), `list` (a mailing list gathered on its own), `custom` "
-        "(explicit drafts/repos or a followed author), or `synthetic` (an "
+        "(explicit drafts/repos or a followed author), `synthetic` (an "
         "`x-` corpus), or `unknown` (this server has not loaded it yet, so "
         "it may well be a chartered group; any tool call on it loads the "
         "details). **status** is the group state (`active` / `concluded` "
@@ -538,9 +538,9 @@ def register(server: "MCPServer") -> None:
         `corpus` argument is the corpus name, not specifically a WG.
         `status` flags group state (`active` / `concluded` / `bof`), so
         you can tell a wound-down WG or finished BoF at a glance. A corpus
-        tagged `unknown` has not been loaded by this server yet (a read-only
-        deployment classifies a corpus only once it has read it); it is not
-        a claim that the corpus is ad hoc. Each row
+        tagged `unknown` has not been loaded by this server yet (a cloud
+        deployment can classify a corpus only after something has read it);
+        it is not a claim that the corpus is ad hoc. Each row
         also carries the corpus's **subject** — the group's name, the
         mailing list it follows, or the author it tracks — and a trailing
         `(…)` **source inventory** (which of mailing `list`, GitHub

@@ -134,7 +134,8 @@ def test_persist_author_name_records_resolved_identity(isolated_home: Path) -> N
     }
 
 
-def test_status_cell_unknown_kind_does_not_disclaim_a_group() -> None:
-    cell = corpus.status_cell("unknown", "")
-    assert "not a chartered group" not in cell
-    assert "ad-hoc" not in cell
+def test_status_cell_unknown_kind_says_not_loaded() -> None:
+    assert (
+        corpus.status_cell("unknown", "")
+        == "not yet loaded on this server; any read of it loads details"
+    )
