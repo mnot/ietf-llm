@@ -290,6 +290,7 @@ def _no_datatracker(monkeypatch: pytest.MonkeyPatch) -> None:
         datatracker_history,
         datatracker_people,
         document_authors,
+        drafts,
         github_users,
     )
 
@@ -349,6 +350,12 @@ def _no_datatracker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         document_authors, "_get_json",
         lambda path_or_url, timeout=10.0: None,  # noqa: ARG005
+    )
+    # `drafts` also binds `_get_json` by name (the draft revision lookup).
+    monkeypatch.setattr(
+        drafts, "_get_json",
+        lambda path_or_url, timeout=10.0, **_kw: None,  # noqa: ARG005
+        raising=False,
     )
     # Block GitHub user lookups too — tests that want to exercise the
     # name-resolution path stub `_fetch_one` (or `resolve_logins`)

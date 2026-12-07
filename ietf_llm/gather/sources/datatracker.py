@@ -169,12 +169,16 @@ def gather_http_cache(corpus: Optional[str]) -> Generator[None, None, None]:
             bind_gather_corpus(None)
 
 
-def _get_json(path_or_url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+def _get_json(
+    path_or_url: str, timeout: float = 10.0, *, serve_stale: bool = True
+) -> Optional[Dict[str, Any]]:
     """GET a Datatracker JSON endpoint, revalidating via ETag.
 
     Returns the decoded body or None. On a 304 (or a network error with a
     cached entry) the previously-stored body is reused, so re-gathers
-    transfer almost nothing for unchanged endpoints.
+    transfer almost nothing for unchanged endpoints. `serve_stale=False`
+    returns None on an error instead of the stored body, for a caller that
+    would read an out-of-date answer as current.
     """
     url = (
         path_or_url
@@ -182,10 +186,12 @@ def _get_json(path_or_url: str, timeout: float = 10.0) -> Optional[Dict[str, Any
         else f"https://datatracker.ietf.org{path_or_url}"
     )
     url = url + ("&format=json" if "?" in url else "?format=json")
-    return _get_url(url, timeout, retry=True)
+    return _get_url(url, timeout, retry=True, serve_stale=serve_stale)
 
 
-def _get_url(url: str, timeout: float, retry: bool) -> Optional[Dict[str, Any]]:
+def _get_url(
+    url: str, timeout: float, retry: bool, serve_stale: bool = True
+) -> Optional[Dict[str, Any]]:
     cache = active_http_cache()
     entry = cache.get(url)
 
@@ -203,7 +209,7 @@ def _get_url(url: str, timeout: float, retry: bool) -> Optional[Dict[str, Any]]:
             f"Datatracker: fetch {url} failed: {http_error_detail(err)}",
             level=LogLevel.WARN,
         )
-        return cached()
+        return cached() if serve_stale else None
 
     if response.status_code == 304:
         body = cached()
@@ -211,7 +217,7 @@ def _get_url(url: str, timeout: float, retry: bool) -> Optional[Dict[str, Any]]:
             # The stored body is gone or unreadable (and now dropped): ask again
             # unconditionally. None would read as "no data" and end a paged
             # listing early.
-            return _get_url(url, timeout, retry=False)
+            return _get_url(url, timeout, retry=False, serve_stale=serve_stale)
         return body
     try:
         response.raise_for_status()
@@ -221,7 +227,7 @@ def _get_url(url: str, timeout: float, retry: bool) -> Optional[Dict[str, Any]]:
             f"Datatracker: fetch {url} failed: {http_error_detail(err)}",
             level=LogLevel.WARN,
         )
-        return cached()
+        return cached() if serve_stale else None
     if not isinstance(result, dict):
         return None
     etag = response.headers.get("ETag")

@@ -14,6 +14,7 @@ from ...net import DEFAULT_HEADERS, fetch_resource, governed_get, http_error_det
 from ...paths import drafts_dir
 from .datatracker import (
     DatatrackerListingError,
+    _get_json,
     draft_state_slugs,
     iter_active_drafts_by_name,
     iter_group_documents,
@@ -33,14 +34,19 @@ _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
 
 
 # Legacy Datatracker names carry uppercase, `_` and `+`, so this excludes only
-# what could change the URL's path (`/ ? # \ %`), whitespace and control
-# characters; `_lookup_rev` percent-encodes the rest.
-_DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%\s\x00-\x1f\x7f]+")
+# what could change the URL's path (`/ ? # \ %`), `,` (it would split a
+# `name__in` list), whitespace and control characters; `_rev_url`
+# percent-encodes the rest.
+_DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%,\s\x00-\x1f\x7f]+")
+
+
+#: Datatracker's `Document.name` is a 255-character field.
+_DRAFT_NAME_MAX = 255
 
 
 def valid_draft_name(name: str) -> bool:
     """True for a version-less draft name safe to put in a URL path."""
-    return _DRAFT_NAME_RE.fullmatch(name) is not None
+    return len(name) <= _DRAFT_NAME_MAX and _DRAFT_NAME_RE.fullmatch(name) is not None
 
 
 def normalize_draft_name(name: str) -> str:
@@ -191,24 +197,77 @@ def _resolve_draft_state(
 RevOutcome = Literal["found", "missing", "unavailable"]
 
 
-def _lookup_rev(draft_name: str) -> Tuple[RevOutcome, Optional[int]]:
-    """Resolve a draft's current revision: found, missing, or unavailable.
+_REV_API = "https://datatracker.ietf.org/api/v1/doc/document/?name__in="
+#: Names per `name__in` request: one page.
+_REV_PAGE = 100
+#: Longest request URL we build. Datatracker answers 414 from about 4.1 KB.
+_REV_URL_BUDGET = 3500
+#: At most this many names go through the ETag store. A larger set (every
+#: `--new-drafts` draft) changes between gathers, so its chunks would only
+#: fill the store with entries that are never revalidated.
+_REV_CACHED_MAX = 200
+_REV_TIMEOUT = 30.0
 
-    `unavailable` covers what suggests Datatracker itself is unwell: a
-    transport error, 5xx, 429, or a body that is not JSON. Any other 4xx
-    (404, 400, 403, ...) is `missing`, as is a well-formed answer with no
-    usable `rev`, so a typo is not kept for want of a clear answer.
-    """
-    if not valid_draft_name(draft_name):
-        return "missing", None
-    url = (
-        f"https://datatracker.ietf.org/api/v1/doc/document/"
-        f"{quote(draft_name, safe='')}/?format=json"
-    )
+
+def _rev_chunks(names: List[str]) -> List[List[str]]:
+    """Split sorted `names` into chunks whose request URL fits the budget,
+    so the chunks (and their ETag entries) are the same on every gather."""
+    chunks: List[List[str]] = [[]]
+    size = len(_REV_API) + 40
+    for name in names:
+        cost = len(quote(name, safe="")) + 1
+        if chunks[-1] and (
+            len(chunks[-1]) >= _REV_PAGE or size + cost > _REV_URL_BUDGET
+        ):
+            chunks.append([])
+            size = len(_REV_API) + 40
+        chunks[-1].append(name)
+        size += cost
+    return [c for c in chunks if c]
+
+
+def _parse_revs(body: Any) -> Optional[Dict[str, int]]:
+    """Revisions from a `name__in` answer, or None unless the answer is one
+    complete page: an error body or a paged reply omits names it never
+    looked at, which must not read as "no such draft"."""
+    if not isinstance(body, dict):
+        return None
+    objects = body.get("objects")
+    meta = body.get("meta")
+    if not isinstance(objects, list) or not isinstance(meta, dict):
+        return None
+    if meta.get("next") is not None:
+        return None
+    found: Dict[str, int] = {}
+    for obj in objects:
+        if not isinstance(obj, dict):
+            continue
+        name, rev = obj.get("name"), obj.get("rev")
+        if isinstance(name, str) and isinstance(rev, str):
+            if rev.isascii() and rev.isdigit():
+                found[name] = int(rev)
+    return found
+
+
+def _rev_url(chunk: List[str]) -> str:
+    joined = ",".join(quote(n, safe="") for n in chunk)
+    # `_get_json` appends `&format=json` itself.
+    return f"{_REV_API}{joined}&limit={_REV_PAGE}"
+
+
+def _fetch_rev_chunk_plain(chunk: List[str]) -> Optional[Dict[str, int]]:
+    """One `name__in` request that bypasses the ETag store. A 414 splits the
+    chunk in two; any other failure is None (could not tell)."""
+    url = _rev_url(chunk) + "&format=json"
     try:
-        res = governed_get(url, headers=dict(DEFAULT_HEADERS), timeout=30)
-        if 400 <= res.status_code < 500 and res.status_code != 429:
-            return "missing", None
+        res = governed_get(url, headers=dict(DEFAULT_HEADERS), timeout=_REV_TIMEOUT)
+        if res.status_code == 414 and len(chunk) > 1:
+            half = len(chunk) // 2
+            left = _fetch_rev_chunk_plain(chunk[:half])
+            right = _fetch_rev_chunk_plain(chunk[half:])
+            if left is None or right is None:
+                return None
+            return {**left, **right}
         res.raise_for_status()
         body = res.json()
     except (requests.RequestException, ValueError) as err:
@@ -216,19 +275,59 @@ def _lookup_rev(draft_name: str) -> Tuple[RevOutcome, Optional[int]]:
             f"Error fetching {url}: {http_error_detail(err)}",
             level=LogLevel.ERROR,
         )
-        return "unavailable", None
-    rev = body.get("rev") if isinstance(body, dict) else None
-    if not isinstance(rev, str) or not (rev.isascii() and rev.isdigit()):
-        return "missing", None
-    return "found", int(rev)
+        return None
+    return _parse_revs(body)
+
+
+def fetch_current_revs(draft_names: List[str]) -> Dict[str, Optional[int]]:
+    """Resolve the current revision of each draft via the Datatracker JSON API.
+
+    Names are sorted and sent in `name__in` chunks sized to the URL budget.
+    A small set goes through the ETag store, so an unchanged chunk is a 304;
+    an error then yields nothing for the chunk, never the stored body, since
+    a draft added since would read as unknown. A large set uses plain GETs.
+
+    A name maps to its integer revision (7 for `-07`), or to None when
+    Datatracker answered and does not know it, or when `valid_draft_name`
+    rejects it (it is never sent). A name in a chunk that could not be read
+    is absent from the result: see `_rev_outcome`.
+    """
+    names = sorted(set(draft_names))
+    revs: Dict[str, Optional[int]] = {n: None for n in names if not valid_draft_name(n)}
+    names = [n for n in names if n not in revs]
+    cached = len(names) <= _REV_CACHED_MAX
+    for chunk in _rev_chunks(names):
+        if cached:
+            body = _get_json(_rev_url(chunk), _REV_TIMEOUT, serve_stale=False)
+            found = _parse_revs(body)
+        else:
+            found = _fetch_rev_chunk_plain(chunk)
+        if found is None:
+            continue
+        for name in chunk:
+            revs[name] = found.get(name)
+    return revs
+
+
+def _rev_outcome(revs: Dict[str, Optional[int]], name: str) -> RevOutcome:
+    """Classify `name`'s lookup: absent from `revs` is unavailable (the
+    chunk could not be read), None is missing, an int is found."""
+    if name not in revs:
+        return "unavailable"
+    return "missing" if revs[name] is None else "found"
 
 
 def _check_draft_names(
-    names: List[str], verbose: Verbosity, keep_unverified: bool
+    names: List[str],
+    verbose: Verbosity,
+    keep_unverified: bool,
+    revs: Optional[Dict[str, Optional[int]]],
 ) -> List[str]:
+    candidates = [normalize_draft_name(raw) for raw in names]
+    if revs is None:
+        revs = fetch_current_revs([c for c in candidates if valid_draft_name(c)])
     valid: List[str] = []
-    for raw in names:
-        normalised = normalize_draft_name(raw)
+    for raw, normalised in zip(names, candidates, strict=True):
         if not valid_draft_name(normalised):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; " "not persisting.",
@@ -236,7 +335,7 @@ def _check_draft_names(
                 level=LogLevel.STATUS,
             )
             continue
-        outcome, _rev = _lookup_rev(normalised)
+        outcome = _rev_outcome(revs, normalised)
         if outcome == "missing":
             log(
                 f"--draft {raw}: Datatracker doesn't know this "
@@ -274,11 +373,13 @@ def validate_draft_names(
     lookup; the returned list preserves the user's original casing /
     form so the persisted value matches what they typed.
     """
-    return _check_draft_names(names, verbose, keep_unverified=True)
+    return _check_draft_names(names, verbose, keep_unverified=True, revs=None)
 
 
 def confirm_draft_names(
-    names: List[str], verbose: Verbosity = Verbosity.STATUS
+    names: List[str],
+    verbose: Verbosity = Verbosity.STATUS,
+    revs: Optional[Dict[str, Optional[int]]] = None,
 ) -> List[str]:
     """Like `validate_draft_names`, but only names Datatracker confirmed.
 
@@ -286,7 +387,7 @@ def confirm_draft_names(
     that could not be checked is left out, so it is not persisted and the
     next gather checks it again.
     """
-    return _check_draft_names(names, verbose, keep_unverified=False)
+    return _check_draft_names(names, verbose, keep_unverified=False, revs=revs)
 
 
 #: Upper bound on concurrent document fetches. The per-host governor (see
@@ -416,6 +517,7 @@ def process_extra_drafts(
     draft_names: List[str],
     destination: str,
     verbose: Verbosity = Verbosity.STATUS,
+    revs: Optional[Dict[str, Optional[int]]] = None,
 ) -> List[str]:
     """Download every revision of each given draft.
 
@@ -428,15 +530,18 @@ def process_extra_drafts(
 
     Resolves the current revision via Datatracker so we know how
     many to fetch. Skips silently for drafts the API can't find —
-    a typoed name shouldn't kill the whole gather.
+    a typoed name shouldn't kill the whole gather. `revs`, a
+    `fetch_current_revs` result covering the names, saves a second lookup.
     """
     if not draft_names:
         return []
     updated: List[str] = []
     out_dir = drafts_dir(destination)
     os.makedirs(out_dir, exist_ok=True)
-    for raw in draft_names:
-        name = normalize_draft_name(raw)
+    candidates = [(raw, normalize_draft_name(raw)) for raw in draft_names]
+    if revs is None:
+        revs = fetch_current_revs([n for _, n in candidates if valid_draft_name(n)])
+    for raw, name in candidates:
         if not valid_draft_name(name):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; skipping.",
@@ -444,7 +549,7 @@ def process_extra_drafts(
                 level=LogLevel.STATUS,
             )
             continue
-        outcome, max_rev = _lookup_rev(name)
+        outcome, max_rev = _rev_outcome(revs, name), revs.get(name)
         if max_rev is None:
             reason = (
                 "Datatracker unavailable; will retry"
