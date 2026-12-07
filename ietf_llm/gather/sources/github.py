@@ -126,7 +126,7 @@ def process_github_issues(
             title = issue.get("title", "(No Title)")
             number = issue.get("number", "?")
             state = issue.get("state", "(Unknown State)")
-            author = issue.get("author", "(Unknown Author)")
+            author = issue.get("author") or "(Unknown Author)"
             created_at = format_date(issue.get("createdAt"))
             # A third-party gh-pages archive is ingested verbatim; coerce
             # labels to a list of strings so a malformed shape (objects, a
@@ -164,7 +164,7 @@ def process_github_issues(
                 out_fh.write("\n" + "-" * 40 + "\n")
                 out_fh.write(f"Comments ({len(comments)}):\n\n")
                 for comment in comments:
-                    c_author = comment.get("author", "(Unknown)")
+                    c_author = comment.get("author") or "(Unknown)"
                     c_date = format_date(comment.get("createdAt"))
                     c_body = (comment.get("body") or "").strip()
 
@@ -759,7 +759,7 @@ def _fetch_all_issues(
                 "number": number,
                 "title": issue.get("title"),
                 "state": issue.get("state"),
-                "author": issue.get("user", {}).get("login"),
+                "author": _login(issue),
                 "createdAt": issue.get("created_at"),
                 "labels": [lb.get("name") for lb in issue.get("labels", [])],
                 "body": issue.get("body"),
@@ -806,6 +806,13 @@ def _fetch_all_issues(
     return all_issues
 
 
+def _login(record: Dict[str, Any]) -> Optional[str]:
+    """The author's login, or None: `user` is null for a deleted account."""
+    user = record.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) else None
+
+
 def _fetch_issue_comments(
     comments_url: str, headers: Dict[str, str]
 ) -> List[Dict[str, Any]]:
@@ -836,7 +843,7 @@ def _fetch_issue_comments(
             break
         out.extend(
             {
-                "author": comment.get("user", {}).get("login"),
+                "author": _login(comment),
                 "createdAt": comment.get("created_at"),
                 "body": comment.get("body"),
             }
