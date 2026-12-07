@@ -248,8 +248,6 @@ def held_gather(
     shared heartbeat (`runner`); this is the synchronous form for a single
     in-process gather. Yields the `LeaseWatch` the heartbeat
     feeds, so the caller can stop when the lease is lost."""
-    if not store.acquire_lease(corpus, owner, LEASE_TTL):
-        raise GatherBusy(corpus)
     slot = slot_owner(owner, corpus)
     slot_held = threading.Event()
     stop = threading.Event()
@@ -261,10 +259,26 @@ def held_gather(
         name=f"gather-heartbeat-{corpus}",
         daemon=True,
     )
-    beat.start()
+    busy = False
+    slot_tried = False
+    # The `try` opens before the lease is taken, so a stop that lands as
+    # `acquire_lease` returns still reaches the release below, which only
+    # touches a lease this owner holds. `busy` marks the two cases with nothing
+    # to release: another gatherer holds it, or the store itself failed (a
+    # second call to a store that is not answering would only add its timeout).
     try:
+        try:
+            acquired = store.acquire_lease(corpus, owner, LEASE_TTL)
+        except Exception:
+            busy = True
+            raise
+        if not acquired:
+            busy = True
+            raise GatherBusy(corpus)
+        beat.start()
         max_inflight = service_config.gather_max_inflight()
         waited = False
+        slot_tried = True
         while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
             if watch.lost.is_set():
                 raise lease_lost_error(watch)
@@ -276,15 +290,19 @@ def held_gather(
         yield watch
     finally:
         stop.set()
-        if slot_held.is_set():
-            try:
-                store.release_gather_slot(slot)
-            except Exception:  # noqa: BLE001
-                pass
         try:
-            store.release_lease(corpus, owner)
-        except Exception:  # noqa: BLE001
-            pass
+            if slot_tried:
+                try:
+                    store.release_gather_slot(slot)
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            # A stop that lands during the slot release must not skip this one.
+            if not busy:
+                try:
+                    store.release_lease(corpus, owner)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 # --- workspace: seed / hydrate before, publish / persist after -------------

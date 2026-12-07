@@ -249,23 +249,34 @@ def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
         yield None
         return
     owner = _owner()
-    if not store.acquire_lease(name, owner, LEASE_TTL):
-        log(
-            f"{name}: another host holds it; leaving it to them",
-            verbosity,
-            LogLevel.PROGRESS,
-        )
-        yield None
-        return
+    # The `try` opens before the lease is taken, so a stop landing as
+    # `acquire_lease` returns still reaches the release. `unheld` marks the two
+    # cases with nothing to release: another host holds it, or the store failed.
+    unheld = False
     try:
+        try:
+            acquired = store.acquire_lease(name, owner, LEASE_TTL)
+        except Exception:
+            unheld = True
+            raise
+        if not acquired:
+            unheld = True
+            log(
+                f"{name}: another host holds it; leaving it to them",
+                verbosity,
+                LogLevel.PROGRESS,
+            )
+            yield None
+            return
         store.fresh_singleton_version(name)
         with _Heartbeat(store, name, owner, verbosity):
             yield Held(store, name, owner, verbosity)
     finally:
-        try:
-            store.release_lease(name, owner)
-        except Exception:  # noqa: BLE001
-            pass
+        if not unheld:
+            try:
+                store.release_lease(name, owner)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _owner() -> str:

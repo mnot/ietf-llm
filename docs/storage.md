@@ -79,7 +79,9 @@ each host.
 - **One gatherer per corpus.** A gather holds the corpus's lease (1 hour TTL, renewed every 15
   minutes). At most `IETF_LLM_GATHER_MAX_INFLIGHT` gathers run across the fleet. The `ietf-llm` CLI
   releases the lease and its slot when it is stopped with Ctrl-C or SIGTERM; a process that is
-  killed outright releases neither, and they lapse after the TTL.
+  killed outright releases neither, and they lapse after the TTL. A second Ctrl-C while it
+  releases ends it at once and leaves them to lapse; a repeated SIGTERM is ignored, so a wrapper
+  that signals twice does not cost the release.
 - **Fenced flip.** Publish flips the pointer only if the publisher still holds the lease and nobody
   has moved the pointer since it started; otherwise it publishes nothing.
 
@@ -222,8 +224,9 @@ corpus, and its local cache directory is never consulted for them.
   the publish. It releases the lease on a normal exit, on an error, on Ctrl-C and on SIGTERM (what a
   container runtime or job scheduler sends to stop a job; see
   [Stopping a gather](gathering.md#stopping-a-gather)). A host killed outright (SIGKILL, power loss,
-  or a runtime that stops waiting before the release finishes) leaves the lease to expire after one
-  hour (`LEASE_TTL`), and other hosts skip the download until then.
+  a second Ctrl-C during the release, or a runtime that stops waiting before the release finishes)
+  leaves the lease to expire after one hour (`LEASE_TTL`), and other hosts skip the download until
+  then.
 - **Long refreshes.** The lease is renewed while a refresh runs. On cloud a forced `--init` fetches
   the whole group-charter backlog in one run (about 900 requests when there is no seed);
   housekeeping inside a gather fetches one batch per daily refresh.

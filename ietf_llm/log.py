@@ -49,11 +49,20 @@ def _install_unwind_handlers() -> "Callable[[], None]":
 
     The first signal raises (`KeyboardInterrupt` for SIGINT, as Python's own
     handler does; `TerminationRequested` for SIGTERM) and the `finally` blocks
-    then do the cleanup. Any later signal, of either kind, ends the process at
-    once with `128 + signum` and no further cleanup: an operator who signals
-    twice means it, and a cleanup stuck on a store that has stopped answering
-    must not outlast the runtime's kill timer. The handler itself releases
-    nothing, so cleanup cannot run twice.
+    then do the cleanup. The handler itself releases nothing, so cleanup cannot
+    run twice. While it runs:
+
+    - a SIGINT ends the process at once with status 130 and no further
+      cleanup: someone at a keyboard who presses Ctrl-C twice wants out.
+    - a SIGTERM is ignored, because the sender is not a person. GNU `timeout`
+      and some supervisors deliver it twice a few milliseconds apart, and
+      acting on the second would abandon the release the first asked for. The
+      runtime's own SIGKILL, after its grace period, is the backstop for a
+      cleanup stuck on a store that has stopped answering.
+
+    A signal whose inherited disposition is `SIG_IGN` (a background job in a
+    non-interactive shell ignores SIGINT) is left ignored, as Python itself
+    does at startup.
 
     POSIX only. Windows delivers no SIGTERM to a Python process (a stop is
     `TerminateProcess`), so there is nothing to register and Ctrl-C keeps
@@ -69,22 +78,39 @@ def _install_unwind_handlers() -> "Callable[[], None]":
     def handler(signum: int, _frame: Any) -> None:
         nonlocal unwinding
         if unwinding:
-            os.write(2, b"\nSignalled again during cleanup; exiting now.\n")
-            os._exit(128 + signum)
+            if signum == signal.SIGINT:
+                _write_stderr(b"\nInterrupted again during cleanup; exiting now.\n")
+                os._exit(128 + signum)
+            _write_stderr(b"\nSIGTERM again during cleanup; ignored.\n")
+            return
         unwinding = True
         if signum == signal.SIGINT:
             raise KeyboardInterrupt
         raise TerminationRequested(signum)
 
-    previous = {
-        sig: signal.signal(sig, handler) for sig in (signal.SIGINT, signal.SIGTERM)
-    }
+    previous: Dict[int, Any] = {}
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        if signal.getsignal(sig) is signal.SIG_IGN:
+            continue
+        previous[sig] = signal.signal(sig, handler)
 
     def restore() -> None:
         for sig, old in previous.items():
-            signal.signal(sig, old)
+            # None: the previous handler was installed from C and cannot be
+            # put back from Python.
+            if old is not None:
+                signal.signal(sig, old)
 
     return restore
+
+
+def _write_stderr(message: bytes) -> None:
+    """Best-effort note from a signal handler: stderr may be closed or a broken
+    pipe, and the handler must still do its job."""
+    try:
+        os.write(2, message)
+    except OSError:
+        pass
 
 
 def _guarded(entry: "Callable[[], None]", *, sigterm: bool) -> "Callable[[], None]":

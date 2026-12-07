@@ -9,9 +9,12 @@ gather writes `$SIG_DIR/ready` and then sleeps until a signal arrives.
 `SIG_MODE=rfcs` runs `ietf-llm --init` instead, with the RFC full-text install
 replaced by a block holding the real `singleton_sync.leased("rfcs", ...)` lease.
 
-`SIG_STUCK_RELEASE=1` makes the lease release block (after writing
-`$SIG_DIR/releasing`), standing in for an object store that has stopped
-answering, so a test can send a second signal while cleanup is running.
+`SIG_STUCK_RELEASE=<seconds>` makes the lease release take that long (after
+writing `$SIG_DIR/releasing`), standing in for an object store that is slow or
+has stopped answering, so a test can send a second signal while cleanup is
+running.
+
+With `IETF_LLM_STORE_BACKEND=local` the real local store is used (no leases).
 """
 
 import json
@@ -100,7 +103,7 @@ class _Store(CloudCorpusStore):
         if os.environ.get("SIG_STUCK_RELEASE"):
             with open(os.path.join(DIR, "releasing"), "w", encoding="utf-8"):
                 pass
-            time.sleep(120)
+            time.sleep(float(os.environ["SIG_STUCK_RELEASE"]))
         super().release_lease(corpus, owner)
 
 
@@ -124,9 +127,10 @@ def main() -> None:
     store = _Store(
         base._control, base._blobs, base._scratch, kv=base._kv  # noqa: SLF001
     )
-    corpus_store.get_corpus_store = lambda: store  # type: ignore[assignment]
-    cli_main.get_corpus_store = lambda: store  # type: ignore[assignment]
-    singleton_sync.get_corpus_store = lambda: store  # type: ignore[assignment]
+    if os.environ.get("IETF_LLM_STORE_BACKEND") != "local":
+        corpus_store.get_corpus_store = lambda: store  # type: ignore[assignment]
+        cli_main.get_corpus_store = lambda: store  # type: ignore[assignment]
+        singleton_sync.get_corpus_store = lambda: store  # type: ignore[assignment]
     cli_main._gather_one = _gather_one  # type: ignore[assignment]
     cli_main.preflight = lambda *a, **k: sequencer.Preflight(None, {}, False, False)  # type: ignore[assignment]
     for name in (

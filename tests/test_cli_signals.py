@@ -5,13 +5,16 @@ SIGTERM. Python's default for it ends the process without running a `finally`,
 so the corpus lease and fleet slot (or the `rfcs` singleton lease) stay held
 until their TTL lapses. These tests run the real entry point in a subprocess
 (`signal_cli_child.py`) against a control plane kept in files, send it signals,
-and read the lease back from the test process.
+and read the lease back from the test process. The tests that signal the pytest
+process itself install a guard first, so a broken handler fails the test rather
+than ending the run.
 
 POSIX only: Windows has no SIGTERM to deliver to a Python process.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -19,14 +22,16 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 
-from ietf_llm.log import TerminationRequested, graceful_termination
+from ietf_llm.gather import lifecycle
+from ietf_llm.gather.sources import drafts, singleton_sync
+from ietf_llm.log import TerminationRequested, Verbosity, graceful_termination
 from ietf_llm.store.control import KvControlPlane
 
-from signal_cli_child import build_control
+from signal_cli_child import build_control, build_store
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="SIGTERM is not delivered to Python on Windows"
@@ -50,10 +55,11 @@ def _wait_for(path: Path, proc: "subprocess.Popen[str]") -> None:
 
 class _Run:
     """One `ietf-llm` subprocess holding a lease, and what the test needs to
-    watch it."""
+    watch it. `release_s` is how long the lease release takes."""
 
-    def __init__(self, home: Path, mode: str, stuck_release: bool) -> None:
+    def __init__(self, home: Path, mode: str, release_s: float, backend: str) -> None:
         self.home = home
+        self.backend = backend
         self.control: KvControlPlane = build_control(str(home))
         self._stderr_path = home / "stderr.txt"
         env = {
@@ -65,11 +71,11 @@ class _Run:
             HOME=str(home),
             SIG_DIR=str(home),
             SIG_MODE=mode,
-            IETF_LLM_STORE_BACKEND="cloud",
+            IETF_LLM_STORE_BACKEND=backend,
             IETF_LLM_GATHER_MIN_INTERVAL="0",
         )
-        if stuck_release:
-            env["SIG_STUCK_RELEASE"] = "1"
+        if release_s:
+            env["SIG_STUCK_RELEASE"] = str(release_s)
         self._stderr = self._stderr_path.open("w", encoding="utf-8")
         # -I: don't let the script's directory shadow the stdlib in the child.
         self.proc = subprocess.Popen(
@@ -98,6 +104,16 @@ class _Run:
     def slot_is_free(self) -> bool:
         return self.control.acquire_gather_slot("another-host", "x", 60.0, 1)
 
+    def status(self) -> Dict[str, Any]:
+        """The gather's status record, from wherever the backend keeps it."""
+        if self.backend == "local":
+            path = self.home / ".cache" / "ietf-llm" / "tls" / "gather-status.json"
+            record: Dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+            return record
+        found = build_store(str(self.home)).get_gather_status("tls")
+        assert found is not None
+        return found
+
     def close(self) -> None:
         if self.proc.poll() is None:
             self.proc.kill()
@@ -109,10 +125,12 @@ class _Run:
 def start(tmp_path: Path) -> Iterator[Callable[..., _Run]]:
     runs: List[_Run] = []
 
-    def _start(mode: str = "gather", *, stuck_release: bool = False) -> _Run:
+    def _start(
+        mode: str = "gather", *, release_s: float = 0, backend: str = "cloud"
+    ) -> _Run:
         home = tmp_path / f"run{len(runs)}"
         home.mkdir()
-        run = _Run(home, mode, stuck_release)
+        run = _Run(home, mode, release_s, backend)
         runs.append(run)
         return run
 
@@ -134,6 +152,9 @@ def test_sigterm_releases_the_lease(
     assert run.lease_is_free(name)
     if mode == "gather":
         assert run.slot_is_free()
+        status = run.status()
+        assert status["state"] == "failed"
+        assert status["error"] == "TerminationRequested: terminated by SIGTERM"
     assert "Terminated (SIGTERM)" in run.stderr
     assert "Traceback" not in run.stderr
 
@@ -149,37 +170,90 @@ def test_sigint_still_releases_the_lease_and_exits_130(
     assert run.lease_is_free(name)
     if mode == "gather":
         assert run.slot_is_free()
+        assert run.status()["state"] == "failed"
     assert "Interrupted." in run.stderr
 
 
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [
-        (signal.SIGTERM, signal.SIGTERM),
-        (signal.SIGTERM, signal.SIGINT),
-        (signal.SIGINT, signal.SIGTERM),
-        (signal.SIGINT, signal.SIGINT),
-    ],
-)
-def test_a_second_signal_during_cleanup_exits_at_once(
-    start: Callable[..., _Run], first: signal.Signals, second: signal.Signals
+def test_sigterm_on_the_local_backend_exits_143_and_records_the_stop(
+    start: Callable[..., _Run],
 ) -> None:
-    """Cleanup stuck on a store that has stopped answering must not outlast a
-    second signal, and the second signal must not start the cleanup again."""
-    run = start("gather", stuck_release=True)
+    """The default backend has no leases to release; it gets the same exit
+    status and a status record that says why the gather stopped."""
+    run = start("gather", backend="local")
+    run.ready()
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 143
+    status = run.status()
+    assert status["state"] == "failed"
+    assert status["error"] == "TerminationRequested: terminated by SIGTERM"
+    assert "Traceback" not in run.stderr
+
+
+@pytest.mark.parametrize("gap", [0.005, 0.03])
+def test_a_repeated_sigterm_does_not_cut_the_release_short(
+    start: Callable[..., _Run], gap: float
+) -> None:
+    """GNU `timeout` and some supervisors send SIGTERM twice, a few milliseconds
+    apart. The second must not abandon the release the first asked for."""
+    run = start("gather", release_s=0.15)
+    run.ready()
+    run.proc.send_signal(signal.SIGTERM)
+    time.sleep(gap)
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 143
+    assert run.lease_is_free("tls")
+    assert run.slot_is_free()
+
+
+def test_a_sigterm_after_ctrl_c_is_ignored_too(start: Callable[..., _Run]) -> None:
+    run = start("gather", release_s=0.15)
+    run.ready()
+    run.proc.send_signal(signal.SIGINT)
+    time.sleep(0.03)
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 130
+    assert run.lease_is_free("tls")
+
+
+@pytest.mark.parametrize("first", [signal.SIGTERM, signal.SIGINT])
+def test_ctrl_c_during_cleanup_exits_at_once(
+    start: Callable[..., _Run], first: signal.Signals
+) -> None:
+    """Whoever is at the keyboard and presses Ctrl-C while the cleanup is stuck
+    on a store that has stopped answering wants out, and gets it with no further
+    cleanup, after either first signal."""
+    run = start("gather", release_s=120)
     run.ready()
     run.proc.send_signal(first)
     run.releasing()  # the release is now blocked: cleanup is under way
     began = time.monotonic()
-    run.proc.send_signal(second)
-    assert run.wait(timeout=10) == 128 + second
+    run.proc.send_signal(signal.SIGINT)
+    assert run.wait(timeout=10) == 130
     assert time.monotonic() - began < 10
-    assert "Signalled again" in run.stderr
+    assert "Interrupted again" in run.stderr
     # The abandoned release left the lease to its TTL: the cost of the hard exit.
     assert not run.lease_is_free("tls")
 
 
 # --- the decorator, in this process ------------------------------------------
+
+
+@pytest.fixture
+def guard() -> Iterator[None]:
+    """Make a signal that reaches the pytest process unhandled fail the test,
+    instead of ending the run (SIGTERM) or being swallowed (SIGINT)."""
+
+    def unhandled(signum: int, _frame: Any) -> None:
+        pytest.fail(f"signal {signum} reached the test process: no handler installed")
+
+    before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    signal.signal(signal.SIGINT, unhandled)
+    signal.signal(signal.SIGTERM, unhandled)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before[0])
+        signal.signal(signal.SIGTERM, before[1])
 
 
 def _signal_self(sig: signal.Signals) -> Callable[[], None]:
@@ -198,7 +272,7 @@ def _exit_code(entry: Callable[[], None]) -> Optional[int]:
     return code
 
 
-def test_sigterm_unwinds_through_finally_and_exits_143() -> None:
+def test_sigterm_unwinds_through_finally_and_exits_143(guard: None) -> None:
     cleaned: List[str] = []
 
     def entry() -> None:
@@ -211,7 +285,7 @@ def test_sigterm_unwinds_through_finally_and_exits_143() -> None:
     assert cleaned == ["finally"]
 
 
-def test_termination_is_a_keyboard_interrupt_and_not_an_exception() -> None:
+def test_termination_is_a_keyboard_interrupt_and_not_an_exception(guard: None) -> None:
     """So the `except KeyboardInterrupt` and `finally` paths that serve Ctrl-C
     serve SIGTERM, and no stage's `except Exception` can swallow it."""
     assert issubclass(TerminationRequested, KeyboardInterrupt)
@@ -226,7 +300,7 @@ def test_termination_is_a_keyboard_interrupt_and_not_an_exception() -> None:
     assert _exit_code(graceful_termination(entry)) == 143
 
 
-def test_the_previous_handlers_are_restored_afterwards() -> None:
+def test_the_previous_handlers_are_restored_afterwards(guard: None) -> None:
     before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
     seen: List[Tuple[object, object]] = []
 
@@ -236,6 +310,21 @@ def test_the_previous_handlers_are_restored_afterwards() -> None:
     graceful_termination(entry)()
     assert seen[0] != before  # installed while the entry ran
     assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
+def test_an_inherited_sigint_ignore_is_left_alone(guard: None) -> None:
+    """A background job in a non-interactive shell starts with SIGINT ignored,
+    and Python's convention is to leave that be."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    seen: List[object] = []
+
+    def entry() -> None:
+        seen.append(signal.getsignal(signal.SIGINT))
+        _signal_self(signal.SIGTERM)()
+
+    assert _exit_code(graceful_termination(entry)) == 143  # SIGTERM still handled
+    assert seen == [signal.SIG_IGN]
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
 
 
 def test_off_the_main_thread_it_installs_nothing_and_still_runs() -> None:
@@ -254,3 +343,97 @@ def test_off_the_main_thread_it_installs_nothing_and_still_runs() -> None:
     thread.start()
     thread.join()
     assert ran == ["ran"] and not errors
+
+
+# --- a stop landing inside the release itself -------------------------------
+
+
+class _FakeStore:
+    """Just the lease and slot calls `held_gather` makes. `on` names the call
+    that sends this process a SIGTERM as it runs."""
+
+    def __init__(self, on: str) -> None:
+        self.on = on
+        self.calls: List[str] = []
+
+    def _call(self, name: str) -> None:
+        self.calls.append(name)
+        if name == self.on:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    def acquire_lease(self, corpus: str, owner: str, ttl: float) -> bool:
+        self._call("acquire_lease")
+        return True
+
+    def acquire_gather_slot(self, *args: Any) -> bool:
+        self._call("acquire_slot")
+        return True
+
+    def release_gather_slot(self, owner: str) -> None:
+        self._call("release_slot")
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        self._call("release_lease")
+
+
+@pytest.mark.parametrize("on", ["acquire_lease", "release_slot", "acquire_slot"])
+def test_a_stop_inside_held_gather_still_releases_the_lease(
+    guard: None, isolated_home: Path, on: str
+) -> None:
+    store = _FakeStore(on)
+
+    def entry() -> None:
+        with lifecycle.held_gather(store, "tls", "me"):
+            pass
+
+    assert _exit_code(graceful_termination(entry)) == 143
+    assert store.calls[-1] == "release_lease"
+
+
+def test_a_stop_as_a_singleton_lease_is_taken_still_releases_it(
+    guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Store(_FakeStore):
+        def holds_singletons(self) -> bool:
+            return True
+
+    store = Store("acquire_lease")
+    monkeypatch.setattr(singleton_sync, "get_corpus_store", lambda: store)
+
+    def entry() -> None:
+        with singleton_sync.leased("rfcs", Verbosity.QUIET):
+            pass
+
+    assert _exit_code(graceful_termination(entry)) == 143
+    assert store.calls == ["acquire_lease", "release_lease"]
+
+
+# --- queued work does not hold a stop up -------------------------------------
+
+
+def test_a_stop_does_not_wait_for_queued_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thread-pool shutdown waits for queued work. With the draft stack queued
+    behind a few workers that outlasts a container's grace period, so the stop
+    cancels what has not started."""
+    started: List[str] = []
+    lock = threading.Lock()
+
+    def download(url: str, filepath: str, verbose: object) -> Optional[str]:
+        with lock:
+            first = not started
+            started.append(url)
+        if first:
+            raise KeyboardInterrupt  # what the signal handler raises, via the future
+        time.sleep(0.3)
+        return None
+
+    monkeypatch.setattr(drafts, "_DOWNLOAD_WORKERS", 4)
+    monkeypatch.setattr(drafts, "_download_one", download)
+    tasks = [(f"u{i}", f"f{i}") for i in range(40)]
+    began = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        drafts._download_files_parallel(tasks, Verbosity.QUIET)
+    assert time.monotonic() - began < 1.0
+    assert len(started) < len(tasks)  # the queue was dropped, not drained

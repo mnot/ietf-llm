@@ -108,15 +108,26 @@ that case, so `ietf-llm --all` on a machine with no corpora doesn't start a 285 
 
 Ctrl-C and SIGTERM stop `ietf-llm` the same way. The run unwinds, releases the corpus lease, the
 fleet slot and any singleton lease it holds (the RFC full-text install takes one), marks the gather
-`failed` in its status record and exits. Nothing is published from a stopped gather, so the previous
-version stays current. Ctrl-C exits with status 130 and SIGTERM with 143 (128 plus the signal
-number), which is what a shell or scheduler reports. On the local backend there are no leases to
-release, and the handler behaves the same.
+`failed` in its status record and exits. A stopped gather publishes nothing further, so the previous
+version stays current; the one exception is a stop that lands after the new version's pointer has
+flipped but before the status record says `done`, which leaves that version published and the record
+`failed`. Ctrl-C exits with status 130 and SIGTERM with 143 (128 plus the signal number), which is
+what a shell or scheduler reports. On the local backend there are no leases to release, and the
+handler behaves the same. A signal that was ignored when `ietf-llm` started, as SIGINT is for a
+background job in a non-interactive shell, stays ignored.
 
 SIGTERM is what `docker stop`, Kubernetes and most job schedulers send when a job reaches its
-deadline or a deployment rolls. The release is a few requests to the bucket, so a runtime's grace
-period (10 seconds by default for `docker stop`, 30 for a Kubernetes pod) is normally enough. A
-second signal of either kind while that cleanup runs ends the process at once, with whatever is
-still unreleased left to lapse. SIGKILL, power loss and the kernel's out-of-memory kill can't be
-caught, so they leave the leases to lapse as well: after an hour on the cloud backend, when
-`gather_status` shows the gather as `interrupted` ([storage.md](storage.md#failures-and-recovery)).
+deadline or a deployment rolls. Downloads already in flight finish and queued ones are dropped;
+the release is then a few requests to the bucket, so a runtime's grace period (10 seconds by default
+for `docker stop`, 30 for a Kubernetes pod) is normally enough. While the cleanup runs:
+
+- **A second Ctrl-C** ends the process at once with status 130, and whatever is still unreleased
+  lapses. This applies after a first SIGTERM as well as after a first Ctrl-C.
+- **A repeated SIGTERM** is ignored, with a line on stderr. Some wrappers (GNU `timeout`, a
+  supervisor that signals the process and its group) send it twice a few milliseconds apart, and
+  acting on the second would abandon the release the first asked for. The runtime's own SIGKILL
+  after its grace period is what ends a cleanup that is stuck on an unresponsive bucket.
+
+SIGKILL, power loss and the kernel's out-of-memory kill can't be caught, so they leave the leases to
+lapse: after an hour on the cloud backend, when `gather_status` shows the gather as `interrupted`
+([storage.md](storage.md#failures-and-recovery)).
