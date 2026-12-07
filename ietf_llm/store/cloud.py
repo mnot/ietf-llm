@@ -770,9 +770,13 @@ class CloudCorpusStore(CorpusStore):
         `anything newer than X`. Only versions with a manifest count as
         "next-newest": a half-uploaded orphan's newer id would otherwise take the
         slot of the real previous version, which is what a stale replica needs.
-        A prefix that has a manifest but was never flipped (a hard kill between
-        the manifest write and the flip) is indistinguishable here without extra
-        requests, and can still take that slot once."""
+        A prefix that has a manifest but was never flipped is indistinguishable
+        here without extra requests, and can still take that slot once: after a
+        hard kill between the manifest write and the flip, or after a pointer
+        write whose outcome could not be read back (the prefix is then kept).
+
+        A manifest-less prefix with an id above the current version is left
+        alone: it may be a peer's upload still in progress."""
         versions, complete = self._scan_versions(corpus)
         keep = {current_version}
         # Next-newest first; current may or may not be the lexically-highest
@@ -782,7 +786,9 @@ class CloudCorpusStore(CorpusStore):
         ]
         keep.update(others[: max(0, self._retain_versions - 1)])
         for version in versions:
-            if version in keep:
+            if version in keep or (
+                version not in complete and version > current_version
+            ):
                 continue
             content = _content_prefix(corpus, version)
             # Manifest first: a reap that dies part-way must leave an orphan, not
