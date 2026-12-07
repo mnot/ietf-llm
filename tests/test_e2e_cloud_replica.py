@@ -519,7 +519,7 @@ def test_published_corpus_is_served_to_a_fresh_replica(
         is_error, text = replica.call(tool, **arguments)
         assert not is_error and needle in text, (tool, text[:300])
         assert "not published" not in text, (tool, text[:300])
-    assert "other  custom" in replica.call("list_corpora")[1]
+    assert "other  unknown" in replica.call("list_corpora")[1]
     # The freshness line comes from the published version's sentinel.
     for tool in ("overview", "read_digest"):
         assert "corpus gathered" in replica.call(tool, corpus="wg")[1], tool
