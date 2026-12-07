@@ -69,6 +69,7 @@ from .sources.citations import (
 )
 from .sources.datatracker import DatatrackerListingError
 from .sources.drafts import (
+    confirm_draft_names,
     normalize_draft_name,
     process_documents,
     process_extra_drafts,
@@ -356,7 +357,7 @@ def _gather_mentioned_drafts(
     present = _present_draft_names(cache_dir)
     already = set(persisted.get("mentioned_drafts") or [])
     candidates = sorted(set(mentioned) - present - already)
-    valid = set(validate_draft_names(candidates, verbosity)) if candidates else set()
+    valid = set(confirm_draft_names(candidates, verbosity)) if candidates else set()
     if valid:
         process_extra_drafts(sorted(valid), cache_dir, verbose=verbosity)
         log(

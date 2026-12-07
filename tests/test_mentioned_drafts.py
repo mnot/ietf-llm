@@ -41,7 +41,7 @@ def test_mentioned_adds_new_valid_drafts_and_persists(
     fetched: List[str] = []
     # Stub validation (drop the garbage token) and the fetch.
     monkeypatch.setattr(
-        main_mod, "validate_draft_names",
+        main_mod, "confirm_draft_names",
         lambda names, verbose: [n for n in names if n != "draft-trunc-ate"],
     )
     monkeypatch.setattr(
@@ -68,7 +68,7 @@ def test_mentioned_is_sticky_no_recheck(
     cache = get_wg_file_cache_dir("rswg")
     calls: List[Any] = []
     monkeypatch.setattr(
-        main_mod, "validate_draft_names",
+        main_mod, "confirm_draft_names",
         lambda names, verbose: calls.append(names) or list(names),
     )
     monkeypatch.setattr(
@@ -81,3 +81,33 @@ def test_mentioned_is_sticky_no_recheck(
         args, cache, ["draft-x", "draft-y"], {"mentioned_drafts": ["draft-x", "draft-y"]}, Q
     )
     assert calls == []
+
+
+def test_mentioned_not_persisted_when_datatracker_unavailable(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The scan's candidates include garbage tokens, so an outage must not
+    # pass them as "valid": nothing is persisted (later gathers skip persisted
+    # names) and the next gather validates them again.
+    import requests
+    from types import SimpleNamespace
+
+    def boom(url: str, **_kwargs: object) -> object:
+        raise requests.ConnectionError("network down")
+
+    monkeypatch.setattr(
+        "ietf_llm.net.transport.http_session",
+        lambda retrying=True: SimpleNamespace(get=boom),
+    )
+    fetched: List[str] = []
+    monkeypatch.setattr(
+        main_mod, "process_extra_drafts",
+        lambda names, dest, verbose: fetched.extend(names) or list(names),
+    )
+    cache = get_wg_file_cache_dir("rswg")
+    args = argparse.Namespace(wg="rswg", add_mentioned_drafts=True)
+    main_mod._gather_mentioned_drafts(
+        args, cache, ["draft-real-thing", "draft-trunc-ate"], {}, Q
+    )
+    assert fetched == []
+    assert config.load("rswg", "gather").get("mentioned_drafts") is None
