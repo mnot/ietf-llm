@@ -2,16 +2,34 @@
 
 Split out of `cli/main.py` so the flag surface lives in one focused module:
 both `main()` and the programmatic entry point (`run_gather`, used by the
-MCP gather runner) build the same fully-defaulted Namespace from it.
+MCP gather runner) build the same fully-defaulted `GatherOptions` from it.
 """
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import fields
+from typing import List, Optional
 
 from .. import __version__
 from ..cli.completion import set_wg_completer
 from ..months import DEFAULT_MONTHS
+from .options import GatherOptions
+
+
+def gather_options(args: argparse.Namespace, wg: Optional[str] = None) -> GatherOptions:
+    """The gather settings in parsed CLI `args`, for corpus `wg` (default
+    `args.wg`). The name is empty when the CLI named no corpus (`--all`,
+    `--init`): such options are only read for their global settings."""
+    names = {f.name for f in fields(GatherOptions)}
+    values = {key: value for key, value in vars(args).items() if key in names}
+    values["wg"] = wg if wg is not None else (args.wg or "")
+    return GatherOptions(**values)
+
+
+def parse_gather_argv(argv: List[str]) -> GatherOptions:
+    """`GatherOptions` from a CLI-style argv, parsed exactly as `main()` does."""
+    return gather_options(build_parser().parse_args(argv))
 
 
 def build_parser() -> argparse.ArgumentParser:

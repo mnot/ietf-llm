@@ -899,16 +899,15 @@ def test_not_gathered_message_is_honest_on_cloud(isolated_home: Path, monkeypatc
 
 
 def test_resolved_args_are_not_merged_twice(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
-    import argparse
-
     from ietf_llm import config
+    from ietf_llm.gather.options import GatherOptions
     from ietf_llm.gather.sequencer import embed_settings
 
     def boom(*_a: Any, **_k: Any) -> None:
         raise AssertionError("merged again")
 
     monkeypatch.setattr(config, "merge_global", boom)
-    args = argparse.Namespace(embed_model="m", no_embed=False, _global_sources={})
+    args = GatherOptions(wg="", embed_model="m", no_embed=False, global_sources={})
     assert embed_settings(args) == ("m", True)
 
 

@@ -1,16 +1,17 @@
 """Human-readable summary of an effective gather plan.
 
 Split out of `cli/main.py` so the entry-point module stays under the
-line-count cap; the logic is self-contained (it only reads attributes off
-the parsed/merged argparse namespace)."""
+line-count cap; the logic is self-contained (it only reads the merged
+`GatherOptions`)."""
 
 from __future__ import annotations
 
-import argparse
 from typing import Iterable, List
 
+from .options import GatherOptions
 
-def _gather_plan_summary(args: argparse.Namespace) -> str:
+
+def _gather_plan_summary(args: GatherOptions) -> str:
     """One-line summary of the effective (saved + CLI) gather config, so a
     re-run shows what it is about to do — the persisted sources and scope,
     not just the corpus name."""
@@ -21,7 +22,7 @@ def _gather_plan_summary(args: argparse.Namespace) -> str:
             return ", ".join(items)
         return ", ".join(items[:limit]) + f" (+{len(items) - limit} more)"
 
-    sources = getattr(args, "_global_sources", {})
+    sources = args.global_sources or {}
 
     def _src(name: str) -> str:
         # Flag where a global setting was resolved from, so a surprising

@@ -291,7 +291,7 @@ def test_gather_one_topic_step_reads_workspace_on_cloud(
         main_mod, "record_gather", lambda wg: staged_at.append(cloud.staged)
     )
 
-    args = main_mod.build_parser().parse_args(["wg"])
+    args = main_mod.parse_gather_argv(["wg"])
     main_mod._gather_one(args, Verbosity.QUIET)
 
     assert _n_docs_written() == 16
@@ -313,7 +313,7 @@ def test_topic_decision_runs_inside_the_wrapper(
     monkeypatch.setattr(main_mod, "build_index", lambda *a, **k: False)
     monkeypatch.setattr(main_mod, "has_topics", lambda wg: seen.append(flag.get()) or True)
     monkeypatch.setattr(main_mod, "generate_topics", lambda *a, **k: seen.append(False))
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
     assert seen == [True]  # decision inside; has_topics True -> no clustering
     assert flag.get() is False

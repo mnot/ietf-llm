@@ -622,9 +622,8 @@ def test_cloud_seam_without_kv_is_noop(tmp_path):
 def _run_gather_one(monkeypatch, corpus: str, backend: str, seen: dict):
     """Drive the real `_gather_one` wrapper with a stage body that records which
     ETag store is active and fetches one URL through it."""
-    from argparse import Namespace
-
     from ietf_llm.gather import sequencer
+    from ietf_llm.gather.options import GatherOptions
     from ietf_llm.log import Verbosity
 
     def stages(args, verbosity, progress, note_fn, pre):
@@ -634,10 +633,10 @@ def _run_gather_one(monkeypatch, corpus: str, backend: str, seen: dict):
 
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", backend)
     monkeypatch.setattr(
-        sequencer, "preflight", lambda *a, **k: sequencer.Preflight(None, {}, False, False)
+        sequencer, "preflight", lambda a, *r, **k: sequencer.Preflight(None, {}, False, False, a)
     )
     monkeypatch.setattr(sequencer, "_gather_stages", stages)
-    return sequencer._gather_one(Namespace(wg=corpus), Verbosity.QUIET)
+    return sequencer._gather_one(GatherOptions(wg=corpus), Verbosity.QUIET)
 
 
 def test_a_cloud_gather_binds_and_flushes_the_corpus_etag_file(monkeypatch, tmp_path):

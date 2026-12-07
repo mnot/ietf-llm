@@ -76,7 +76,7 @@ def _stub_pipeline(
 ) -> None:
     """No-op every gather worker so `_gather_one` runs its stage skeleton
     only, and force the resolved shape."""
-    monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, p, v: shape)
+    monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, p, v: (*shape, a))
     for name in (
         "process_charter", "write_group_info", "sync_mailing_list",
         "process_transcripts", "enrich_transcripts", "process_documents",
@@ -107,6 +107,16 @@ def _emitted(args: Any) -> List[str]:
     return seen
 
 
+def _gathered_months(monkeypatch: pytest.MonkeyPatch, args: Any) -> Any:
+    """The month window the mailing-list stage was given."""
+    seen: dict = {}
+    monkeypatch.setattr(
+        main_mod, "sync_mailing_list", lambda *a, **k: seen.update(months=k["months"])
+    )
+    main_mod._gather_one(args, Verbosity.QUIET)
+    return seen["months"]
+
+
 def test_stored_zero_months_degrades_without_force(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -114,9 +124,8 @@ def test_stored_zero_months_degrades_without_force(
     # silently inherit all-history — it degrades to the default window.
     _stub_pipeline(monkeypatch, (False, True))
     config.save("myorg", main_mod.SCOPE, {"months": 0})
-    args = main_mod.build_parser().parse_args(["myorg"])
-    main_mod._gather_one(args, Verbosity.QUIET)
-    assert args.months == months.DEFAULT_MONTHS
+    args = main_mod.parse_gather_argv(["myorg"])
+    assert _gathered_months(monkeypatch, args) == months.DEFAULT_MONTHS
 
 
 def test_stored_zero_months_kept_with_force(
@@ -124,16 +133,15 @@ def test_stored_zero_months_kept_with_force(
 ) -> None:
     _stub_pipeline(monkeypatch, (False, True))
     config.save("myorg", main_mod.SCOPE, {"months": 0})
-    args = main_mod.build_parser().parse_args(["myorg", "--force"])
-    main_mod._gather_one(args, Verbosity.QUIET)
-    assert args.months == 0  # all-history honoured for this run
+    args = main_mod.parse_gather_argv(["myorg", "--force"])
+    assert _gathered_months(monkeypatch, args) == 0  # all-history honoured
 
 
 def test_emitted_stages_match_plan_group(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_pipeline(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     assert _emitted(args) == stage_plan(args, group_backed=True)
 
 
@@ -141,7 +149,7 @@ def test_emitted_stages_match_plan_custom(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_pipeline(monkeypatch, (False, False))
-    args = main_mod.build_parser().parse_args(["mylist"])
+    args = main_mod.parse_gather_argv(["mylist"])
     assert _emitted(args) == stage_plan(args, group_backed=False)
 
 
@@ -149,7 +157,7 @@ def test_emitted_stages_match_plan_custom_with_sources(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_pipeline(monkeypatch, (False, False))
-    args = main_mod.build_parser().parse_args(
+    args = main_mod.parse_gather_argv(
         ["myc", "--github", "o/r", "--draft", "draft-x", "--no-embed"]
     )
     emitted = _emitted(args)
@@ -183,7 +191,7 @@ def test_suppress_off_by_default_local(
 ) -> None:
     monkeypatch.setattr(main_mod.service_config, "store_backend", lambda: "local")
     seen = _capture_suppress(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
     assert seen == {"pdf": False}
 
@@ -194,7 +202,7 @@ def test_suppress_follows_cli_flags(
     monkeypatch.setattr(main_mod.service_config, "store_backend", lambda: "local")
     seen = _capture_suppress(monkeypatch, (False, True))
     # --no-raw is accepted and ignored.
-    args = main_mod.build_parser().parse_args(["myorg", "--no-raw", "--no-pdf"])
+    args = main_mod.parse_gather_argv(["myorg", "--no-raw", "--no-pdf"])
     main_mod._gather_one(args, Verbosity.QUIET)
     assert seen == {"pdf": True}
 
@@ -216,7 +224,7 @@ def test_cloud_backend_trips_both_without_flags(
     # reads the local workspace directly (`local_last_gathered`), never the
     # CorpusStore seam, so no cloud CorpusStore double is needed here.
     seen = _capture_suppress(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
     assert seen == {"pdf": True}
 
@@ -239,7 +247,7 @@ def test_gather_removes_a_leftover_raw_dir(
 ) -> None:
     _stub_pipeline(monkeypatch, (False, True))
     files = _seed_raw("myorg")
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
     assert not os.path.exists(os.path.join(files, "raw"))
     assert os.path.exists(os.path.join(files, "charter.txt"))
@@ -254,7 +262,7 @@ def test_a_raw_dir_that_survives_is_not_reported_as_removed(
     target.mkdir()
     os.makedirs(files, exist_ok=True)
     os.symlink(target, os.path.join(files, "raw"))  # rmtree refuses a symlink
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.STATUS)
     err = capsys.readouterr().err
     assert "Removed " not in err
@@ -279,7 +287,7 @@ def test_first_cloud_publish_carries_no_raw_dir(
         FileBlobStore(str(bucket)),
         str(isolated_home / "cloud" / "scratch"),
     )
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     outcome = gather_and_publish(
         store,
         "myorg",
@@ -306,7 +314,7 @@ def test_saved_label_settings_are_dropped_with_a_warning(
         main_mod.SCOPE,
         {"github": ["o/r"], "github_label": ["l1"], "exclude_github_label": ["l2"]},
     )
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.STATUS)
     saved = config.load("myorg", main_mod.SCOPE)
     assert "github_label" not in saved and "exclude_github_label" not in saved
@@ -316,7 +324,7 @@ def test_saved_label_settings_are_dropped_with_a_warning(
 
 
 def test_label_flags_are_accepted_and_do_not_bypass_the_debounce() -> None:
-    args = main_mod.build_parser().parse_args(
+    args = main_mod.parse_gather_argv(
         ["myorg", "--github-label", "a", "--exclude-github-label", "b", "--no-raw"]
     )
     assert args.github_label == ["a"]
@@ -336,7 +344,7 @@ def test_gather_one_returns_false_on_unusable_name(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, p, v: None)
-    args = main_mod.build_parser().parse_args(["typo"])
+    args = main_mod.parse_gather_argv(["typo"])
     assert main_mod._gather_one(args, Verbosity.QUIET) is GatherOutcome.UNUSABLE
 
 
@@ -893,7 +901,7 @@ def test_force_is_rendered_to_argv() -> None:
     # re-checks the debounce), and parses cleanly through the CLI parser.
     argv = gather_runner.GatherSpec(corpus="tls", force=True).to_argv()
     assert "--force" in argv
-    assert main_mod.build_parser().parse_args(argv).force is True
+    assert main_mod.parse_gather_argv(argv).force is True
     # Absent by default.
     assert "--force" not in gather_runner.GatherSpec(corpus="tls").to_argv()
 
@@ -909,7 +917,7 @@ def _ran_stages(
     monkeypatch: pytest.MonkeyPatch, argv: List[str], shape: Tuple[bool, bool]
 ) -> bool:
     _stub_pipeline(monkeypatch, shape)
-    args = main_mod.build_parser().parse_args(argv)
+    args = main_mod.parse_gather_argv(argv)
     seen = _emitted(args)
     return bool(seen)
 
@@ -1100,7 +1108,7 @@ def test_spec_to_argv_round_trips_sources() -> None:
     assert "--new-drafts" in argv
     assert "--months" in argv and "6" in argv
     # Parses cleanly through the real CLI parser.
-    parsed = main_mod.build_parser().parse_args(argv)
+    parsed = main_mod.parse_gather_argv(argv)
     assert parsed.wg == "x-foo"
     assert parsed.months == 6
 

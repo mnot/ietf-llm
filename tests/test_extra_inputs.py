@@ -83,8 +83,8 @@ def test_draft_and_mailing_list_persist_across_runs(isolated_home: Path) -> None
         months=12, summarize=False, summarize_model=None,
         no_embed=False, embed_model=None,
     )
-    config.merge(
-        args, wg="wg", scope="gather",
+    merged = config.merge(
+        vars(args), wg="wg", scope="gather",
         scalars=("months", "summarize", "summarize_model", "no_embed", "embed_model"),
         lists=(
             "github", "github_label", "exclude_github_label",
@@ -93,8 +93,8 @@ def test_draft_and_mailing_list_persist_across_runs(isolated_home: Path) -> None
         defaults={"months": 12, "summarize": False, "no_embed": False},
     )
     # Persisted-after-merge value is the union; same as input here.
-    assert args.draft == ["draft-foo-bar"]
-    assert args.mailing_list == ["foo@ietf.org"]
+    assert merged["draft"] == ["draft-foo-bar"]
+    assert merged["mailing_list"] == ["foo@ietf.org"]
 
     # Second call: user omits both flags. Persistence fills them in.
     args2 = argparse.Namespace(
@@ -103,8 +103,8 @@ def test_draft_and_mailing_list_persist_across_runs(isolated_home: Path) -> None
         months=12, summarize=False, summarize_model=None,
         no_embed=False, embed_model=None,
     )
-    config.merge(
-        args2, wg="wg", scope="gather",
+    merged = config.merge(
+        vars(args2), wg="wg", scope="gather",
         scalars=("months", "summarize", "summarize_model", "no_embed", "embed_model"),
         lists=(
             "github", "github_label", "exclude_github_label",
@@ -112,8 +112,8 @@ def test_draft_and_mailing_list_persist_across_runs(isolated_home: Path) -> None
         ),
         defaults={"months": 12, "summarize": False, "no_embed": False},
     )
-    assert args2.draft == ["draft-foo-bar"]
-    assert args2.mailing_list == ["foo@ietf.org"]
+    assert merged["draft"] == ["draft-foo-bar"]
+    assert merged["mailing_list"] == ["foo@ietf.org"]
 
 
 def test_validate_draft_names_drops_unresolved(
@@ -377,8 +377,8 @@ def test_draft_and_mailing_list_union_across_runs(isolated_home: Path) -> None:
             months=12, summarize=False, summarize_model=None,
             no_embed=False, embed_model=None,
         )
-        config.merge(
-            args, wg="wg", scope="gather",
+        merged = config.merge(
+            vars(args), wg="wg", scope="gather",
             scalars=("months", "summarize", "summarize_model", "no_embed", "embed_model"),
             lists=(
                 "github", "github_label", "exclude_github_label",
@@ -387,7 +387,7 @@ def test_draft_and_mailing_list_union_across_runs(isolated_home: Path) -> None:
             defaults={"months": 12, "summarize": False, "no_embed": False},
         )
     # Final state has both.
-    assert set(args.draft) == {"draft-foo-bar", "draft-baz-qux"}
+    assert set(merged["draft"]) == {"draft-foo-bar", "draft-baz-qux"}
 
 
 # --- normalize_repo_short -------------------------------------------------

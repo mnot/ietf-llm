@@ -132,7 +132,7 @@ def main() -> None:
         cli_main.get_corpus_store = lambda: store  # type: ignore[assignment]
         singleton_sync.get_corpus_store = lambda: store  # type: ignore[assignment]
     cli_main._gather_one = _gather_one  # type: ignore[assignment]
-    cli_main.preflight = lambda *a, **k: sequencer.Preflight(None, {}, False, False)  # type: ignore[assignment]
+    cli_main.preflight = lambda a, *r, **k: sequencer.Preflight(None, {}, False, False, a)  # type: ignore[assignment]
     for name in (
         "ensure_rfc_index",
         "ensure_rfc_corpus",

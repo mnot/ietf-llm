@@ -12,16 +12,17 @@ server and `ietf-llm-search` both read from it.
 from __future__ import annotations
 
 import argparse
-import copy
 import sys
 import traceback
+from dataclasses import replace
 from typing import Any, Callable, Dict, Optional
 
 from ..access_stamp import record_access_enabled
 from ..config import check as config_check
 from ..gather import lifecycle
-from ..gather.cli import build_parser
+from ..gather.cli import build_parser, gather_options
 from ..gather.lifecycle import GatherBusy, GatherOutcome
+from ..gather.options import GatherOptions
 from ..gather.sequencer import (
     _gather_one,
     _persist_seed_toggle,
@@ -161,8 +162,9 @@ def _idle_housekeeping(args: argparse.Namespace, verbosity: Verbosity) -> None:
         if not get_corpus_store().holds_singletons():
             return
         # `preflight` does this for a gather; an idle run reaches no preflight.
-        _persist_seed_toggle(args)
-        model, embed = embed_settings(args)
+        options = gather_options(args)
+        _persist_seed_toggle(options)
+        model, embed = embed_settings(options)
     except Exception as exc:  # noqa: BLE001
         log(
             f"housekeeping skipped: {type(exc).__name__}: {exc}",
@@ -187,7 +189,7 @@ _SPEC_FIELDS = (
 )
 
 
-def _status_spec(args: argparse.Namespace) -> Dict[str, Any]:
+def _status_spec(args: GatherOptions) -> Dict[str, Any]:
     spec: Dict[str, Any] = {"corpus": args.wg}
     for key in _SPEC_FIELDS:
         value = getattr(args, key, None)
@@ -201,7 +203,7 @@ def _status_spec(args: argparse.Namespace) -> Dict[str, Any]:
 _FAILED_OUTCOMES = (GatherOutcome.UNUSABLE, GatherOutcome.UNAVAILABLE)
 
 
-def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOutcome]:
+def _gather(args: GatherOptions, verbosity: Verbosity) -> Optional[GatherOutcome]:
     """Gather `args.wg` through the store lifecycle: lease and fleet slot,
     seed/hydrate, the stages, then publish — which on the cloud backend is what
     makes the result visible at all (issue #258), and on the local backend is
@@ -322,6 +324,8 @@ def main() -> None:  # noqa: PLR0912
     if months_error:
         parser.error(months_error)
 
+    options = gather_options(args)
+
     if args.init_machine:
         # After verbosity is resolved, before the gather-argument validation
         # below: --init takes no corpus, so those checks do not apply to it.
@@ -330,8 +334,8 @@ def main() -> None:  # noqa: PLR0912
         # on it. Otherwise the one remedy for the state --init most often has
         # to report — seeding turned off — is a gather, which is exactly what
         # the user of this flag does not have a corpus for.
-        _persist_seed_toggle(args)
-        model, embed = embed_settings(args)
+        _persist_seed_toggle(options)
+        model, embed = embed_settings(options)
         reason = _housekeeping(verbosity, forced=True, embed_model=model, embed=embed)
         if verbosity is not Verbosity.QUIET:
             _init_report(reason)
@@ -387,17 +391,9 @@ def main() -> None:  # noqa: PLR0912
                 f"Refreshing {len(targets)} corpora: {', '.join(targets)}",
                 file=sys.stderr,
             )
-        # Each corpus needs its own args object: _gather_one -> config.merge
-        # mutates args in place (folding the corpus's persisted sources back
-        # onto it) and persists the result. A shared Namespace would carry
-        # corpus A's github/draft/mailing-list sources and flags into corpus
-        # B's merge — union'ing them into B's saved config and compounding on
-        # each --all run — and would also suppress B's repo auto-discovery.
-        base = vars(args)
         failed = False
         for wg in targets:
-            one = argparse.Namespace(**copy.deepcopy(base))
-            one.wg = wg
+            one = replace(options, wg=wg)
             # One corpus's host cool-down must not fail every corpus after it.
             http_governor.clear_cooldowns()
             # A sweep refreshes what needs refreshing: a corpus another gatherer
@@ -421,9 +417,9 @@ def main() -> None:  # noqa: PLR0912
     else:
         # A named gather is a request for *this* invocation to do the work, so
         # a corpus held elsewhere is a failure here, as is an unusable name.
-        failed = _gather(args, verbosity) in (None, *_FAILED_OUTCOMES)
+        failed = _gather(options, verbosity) in (None, *_FAILED_OUTCOMES)
 
-    model, embed = embed_settings(args)
+    model, embed = embed_settings(options)
     _housekeeping(verbosity, embed_model=model, embed=embed)
     if tally is not None:
         _record_sweep(tally, verbosity, 1 if failed else 0)

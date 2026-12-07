@@ -29,7 +29,7 @@ def _stages(args, verbosity, progress, note_fn, pre):  # type: ignore[no-untyped
     raise AssertionError("the test never signalled the gather")
 
 
-sequencer.preflight = lambda *a, **k: sequencer.Preflight(None, {}, False, False)
+sequencer.preflight = lambda a, *r, **k: sequencer.Preflight(None, {}, False, False, a)
 sequencer._gather_stages = _stages
 
 if __name__ == "__main__":

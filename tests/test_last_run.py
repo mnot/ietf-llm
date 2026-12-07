@@ -97,7 +97,7 @@ def _sweep(
     not named proceeds) and every gather that proceeds succeeding."""
 
     def preflight(args: argparse.Namespace, _v: Any, *, gathered_at: Any = None) -> Any:
-        return sequencer.Preflight(verdicts.get(args.wg), {}, False, True)
+        return sequencer.Preflight(verdicts.get(args.wg), {}, False, True, args)
 
     def gather_one(args: argparse.Namespace, _v: Any, **_kw: Any) -> GatherOutcome:
         files = Path(get_cache_dir()) / args.wg / "files"
@@ -274,7 +274,7 @@ def test_a_named_gather_writes_no_record(
     monkeypatch.setattr(
         cli_main, "preflight",
         lambda args, _v, *, gathered_at=None: sequencer.Preflight(
-            GatherOutcome.SKIPPED, {}, False, True
+            GatherOutcome.SKIPPED, {}, False, True, args
         ),
     )
     monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "aa"])

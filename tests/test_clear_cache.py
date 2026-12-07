@@ -108,7 +108,7 @@ def test_the_sequencer_clears_through_the_same_helper(
 ) -> None:
     """The wipe happens in `_gather_one` too, so a caller that doesn't go through
     the lifecycle still gets all of it -- not just the workspace."""
-    from ietf_llm.gather.cli import build_parser
+    from ietf_llm.gather.cli import parse_gather_argv
 
     class _Stop(Exception):
         pass
@@ -118,8 +118,8 @@ def test_the_sequencer_clears_through_the_same_helper(
 
     _populate("tls")
     monkeypatch.setattr(sequencer, "_maybe_seed", stop)
-    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda *a, **k: (False, True))
-    args = build_parser().parse_args(["tls", "--clear-cache"])
+    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda a, *r, **k: (False, True, a))
+    args = parse_gather_argv(["tls", "--clear-cache"])
     with pytest.raises(_Stop):
         sequencer._gather_one(args, Verbosity.QUIET)
     assert _left("tls") == []

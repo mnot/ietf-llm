@@ -434,7 +434,7 @@ def test_cli_gather_of_a_fresh_corpus_downloads_nothing(
 
     monkeypatch.setattr(type(store), "seed_workspace", forbidden)
     monkeypatch.setattr(cli_main, "_gather_one", forbidden)
-    monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda *a, **k: (False, True))
+    monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, *r, **k: (False, True, a))
     monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "tls"])
     cli_main.main()
     assert store.resolve_current("tls") == first

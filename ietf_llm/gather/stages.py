@@ -9,10 +9,10 @@ inline `begin(...)` sequence in `_gather_one` ever drifts from the plan.
 
 from __future__ import annotations
 
-import argparse
 from typing import Callable, List, Optional
 
 from ..net import http_metrics
+from .options import GatherOptions
 
 #: A progress callback receives `(stage_name, index, total, detail)`: once as
 #: each gather stage begins (1-based index, `detail=None`), and optionally again
@@ -23,7 +23,7 @@ from ..net import http_metrics
 ProgressFn = Callable[[str, int, int, Optional[str]], None]
 
 
-def stage_plan(args: argparse.Namespace, group_backed: bool) -> List[str]:
+def stage_plan(args: GatherOptions, group_backed: bool) -> List[str]:
     """The ordered names of the stages `_gather_one` will run for this
     corpus, given its shape and configured sources.
 

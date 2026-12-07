@@ -363,7 +363,7 @@ def test_gather_sweep_keeps_young_staging_dirs(isolated_home: Path) -> None:
 def test_gather_one_sweeps_after_seeding(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from ietf_llm.gather.cli import build_parser
+    from ietf_llm.gather.cli import parse_gather_argv
 
     class _Stop(Exception):
         pass
@@ -375,11 +375,11 @@ def test_gather_one_sweeps_after_seeding(
         raise _Stop
 
     monkeypatch.setattr(sequencer, "_maybe_seed", lambda *a, **k: calls.append("seed"))
-    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda *a, **k: (False, True))
+    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda a, *r, **k: (False, True, a))
     monkeypatch.setattr(sequencer, "_sweep_leaked_temps", sweep)
     with pytest.raises(_Stop):
         sequencer._gather_one(
-            build_parser().parse_args(["tls"]), Verbosity.QUIET
+            parse_gather_argv(["tls"]), Verbosity.QUIET
         )
     assert calls == ["seed", "sweep:tls"]
 
