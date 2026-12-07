@@ -22,7 +22,7 @@ from typing_extensions import override
 from botocore.exceptions import ClientError
 
 from ..log import LogLevel, Verbosity, log
-from .blobs import BlobDeleteError, BlobStore, _safe_key, parallel_each
+from .blobs import BlobDeleteError, BlobStore, _safe_key, check_prefix, parallel_each
 from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 
 # Re-exported for callers / tests that import it from here.
@@ -139,6 +139,7 @@ class S3BlobStore(BlobStore):
 
     def list_prefix(self, prefix: str) -> List[str]:
         bkt = self._b
+        check_prefix(prefix, allow_empty=True)
 
         def _list() -> List[str]:
             keys: List[str] = []
@@ -153,8 +154,8 @@ class S3BlobStore(BlobStore):
         return bkt.call("list objects", _list)
 
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
-        strip = prefix.rstrip("/") + "/"
-        keys = [k for k in self.list_prefix(prefix) if k.startswith(strip)]
+        strip = check_prefix(prefix)
+        keys = self.list_prefix(prefix)
         # Key names come from the bucket, which a gather host (not this reader)
         # can write to: check every one before any directory is made or object
         # fetched, so a hostile key fails the whole version and nothing lands
@@ -184,6 +185,7 @@ class S3BlobStore(BlobStore):
 
     def delete_prefix(self, prefix: str) -> None:
         bkt = self._b
+        check_prefix(prefix)
         keys = self.list_prefix(prefix)
 
         def _delete(objects: List[Dict[str, str]]) -> List[Dict[str, str]]:

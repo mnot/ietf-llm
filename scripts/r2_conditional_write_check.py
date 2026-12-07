@@ -5,7 +5,7 @@ the conditional writes the ietf-llm cloud control plane relies on:
   - If-None-Match: *   create-only            (lease / slot acquisition)
   - If-Match: <etag>   compare-and-swap       (pointer flip, lease / slot update)
 
-moto does not reliably enforce these headers, so this is the real-backend check
+moto enforces these headers, but it is not R2, so this is the real-backend check
 called for in issue #83. The dangerous failure it catches is a store that
 *silently ignores* the precondition and lets the write succeed — which would
 make two replicas think they both hold a lease. It writes a few small objects

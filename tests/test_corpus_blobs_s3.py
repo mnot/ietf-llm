@@ -1,4 +1,5 @@
-"""Tests for the S3-compatible blob store, run against moto's in-process S3."""
+"""Tests for the S3-compatible blob store beyond the shared contract in
+`test_store_contracts.py`, run against moto's in-process S3."""
 
 from __future__ import annotations
 
@@ -25,51 +26,13 @@ def s3_bucket(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         yield
 
 
-def test_put_get_exists(s3_bucket: None) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    assert store.exists("tls/v1/a.md") is False
-    store.put("tls/v1/a.md", b"hello")
-    assert store.exists("tls/v1/a.md") is True
-    assert store.get("tls/v1/a.md") == b"hello"
-
-
-def test_list_prefix(s3_bucket: None) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    store.put("tls/v1/a.md", b"1")
-    store.put("tls/v1/sub/b.md", b"2")
-    store.put("tls/v2/c.md", b"3")
-    assert store.list_prefix("tls/v1") == ["tls/v1/a.md", "tls/v1/sub/b.md"]
-    assert store.list_prefix("nope") == []
-
-
-def test_materialise_prefix(s3_bucket: None, tmp_path: Path) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    store.put("tls/v1/files/digests/index.md", b"idx")
-    store.put("tls/v1/files/group.md", b"grp")
-    dest = tmp_path / "scratch"
-    store.materialise_prefix("tls/v1/files/", str(dest))
-    assert (dest / "digests" / "index.md").read_bytes() == b"idx"
-    assert (dest / "group.md").read_bytes() == b"grp"
-
-
 def test_delete_removes_only_that_key(s3_bucket: None) -> None:
     store = S3BlobStore("s3://test-bucket/base")
     store.put("tls/v1/manifest.json", b"m")
     store.put("tls/v1/manifest.json.bak", b"b")
     store.delete("tls/v1/manifest.json")
     store.delete("tls/v1/manifest.json")  # already gone: a no-op
-    assert store.list_prefix("tls/v1") == ["tls/v1/manifest.json.bak"]
-
-
-def test_delete_prefix(s3_bucket: None) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    store.put("tls/v1/a.md", b"1")
-    store.put("tls/v1/sub/b.md", b"2")
-    store.put("tls/v2/c.md", b"3")
-    store.delete_prefix("tls/v1/")
-    assert store.list_prefix("tls/v1") == []
-    assert store.exists("tls/v1/a.md") is False
-    assert store.exists("tls/v2/c.md") is True
+    assert store.list_prefix("tls/v1/") == ["tls/v1/manifest.json.bak"]
 
 
 def test_delete_raises_blob_delete_error_when_refused(s3_bucket: None) -> None:
@@ -107,31 +70,11 @@ def test_delete_prefix_raises_on_per_key_errors(s3_bucket: None) -> None:
         store.delete_prefix("tls/v1/")
 
 
-def test_delete_prefix_batches_over_1000_keys(s3_bucket: None) -> None:
-    # More than one DeleteObjects page (cap is 1000/call); all must go.
-    store = S3BlobStore("s3://test-bucket/base")
-    for i in range(1050):
-        store.put(f"tls/v1/f{i:04d}.md", b"x")
-    store.delete_prefix("tls/v1/")
-    assert store.list_prefix("tls/v1") == []
-
-
-def test_delete_prefix_absent_is_noop(s3_bucket: None) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    store.delete_prefix("tls/ghost/")
-
-
 def test_no_prefix_locator(s3_bucket: None) -> None:
     store = S3BlobStore("s3://test-bucket")
     store.put("k.md", b"v")
     assert store.get("k.md") == b"v"
     assert store.list_prefix("") == ["k.md"]
-
-
-def test_get_absent_raises_file_not_found(s3_bucket: None) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    with pytest.raises(FileNotFoundError):
-        store.get("tls/v1/ghost.md")
 
 
 def test_get_other_errors_still_propagate(s3_bucket: None) -> None:
@@ -145,12 +88,6 @@ def test_get_other_errors_still_propagate(s3_bucket: None) -> None:
     store._s3 = _Throttled()  # type: ignore[assignment]
     with pytest.raises(ClientError):
         store.get("k.md")
-
-
-def test_unsafe_key_rejected(s3_bucket: None) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    with pytest.raises(ValueError):
-        store.put("a/../b", b"x")
 
 
 def test_invalid_locator() -> None:
@@ -196,16 +133,6 @@ def test_put_file_and_get_file_stream_a_large_object(s3_bucket: None, tmp_path: 
     store.get_file("tls/v1/embeddings.db", str(dest))
     assert dest.read_bytes() == src.read_bytes()
     assert store.get("tls/v1/embeddings.db") == src.read_bytes()
-
-
-def test_put_file_of_a_missing_file_and_get_file_of_a_missing_key(
-    s3_bucket: None, tmp_path: Path
-) -> None:
-    store = S3BlobStore("s3://test-bucket/base")
-    with pytest.raises(FileNotFoundError):
-        store.put_file("k.md", str(tmp_path / "nope"))
-    with pytest.raises(FileNotFoundError):
-        store.get_file("absent.md", str(tmp_path / "out"))
 
 
 @pytest.mark.parametrize("kind", ["dotdot", "absolute", "dot", "empty-segment", "empty"])

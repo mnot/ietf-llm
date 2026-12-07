@@ -1,10 +1,12 @@
-"""Tests for the S3-backed KvStore against moto, plus precondition handling.
+"""Tests for the S3-backed KvStore beyond the shared contract in
+`test_store_contracts.py`.
 
-The compare-and-swap *rejection* path is exercised with a stub that raises
-PreconditionFailed rather than against moto, which does not reliably enforce the
-conditional-write headers — confirming real CAS on R2 is an integration item
-(issue #83). What is tested here is the translation: a 412 becomes a `None`
-return, a 404 becomes a `None` get, and the ETag is carried as the token.
+moto enforces `If-None-Match` and `If-Match`, so a lost compare-and-swap (412) is
+exercised against it there. The stubs here cover what moto cannot produce: the
+409 ConditionalRequestConflict that S3 returns for overlapping conditional
+writes, and server errors that must not read as a lost CAS. Whether R2 enforces
+the headers is still checked by `scripts/r2_conditional_write_check.py`, since
+moto is not R2.
 """
 
 from __future__ import annotations
@@ -32,44 +34,6 @@ def bucket(monkeypatch: pytest.MonkeyPatch) -> Iterator[S3Bucket]:
         yield S3Bucket("s3://test-bucket/ctl")
 
 
-def test_put_get_roundtrip_carries_etag(bucket: S3Bucket) -> None:
-    kv = S3KvStore(bucket)
-    assert kv.get("corpora/tls/pointer") is None  # 404 → None
-    token = kv.put("corpora/tls/pointer", b"v1")
-    assert token is not None
-    record = kv.get("corpora/tls/pointer")
-    assert record is not None
-    assert record[0] == b"v1"
-    assert record[1] == token  # the ETag is the opaque version token
-
-
-def test_conditional_put_success_paths(bucket: S3Bucket) -> None:
-    kv = S3KvStore(bucket)
-    created = kv.put("k", b"1", expect=ABSENT)
-    assert created is not None
-    updated = kv.put("k", b"2", expect=created)
-    assert updated is not None
-    assert kv.get("k")[0] == b"2"  # type: ignore[index]
-
-
-def test_delete_idempotent(bucket: S3Bucket) -> None:
-    kv = S3KvStore(bucket)
-    kv.put("k", b"1")
-    kv.delete("k")
-    assert kv.get("k") is None
-    kv.delete("k")  # no-op
-
-
-def test_list_children_via_delimiter(bucket: S3Bucket) -> None:
-    kv = S3KvStore(bucket)
-    kv.put("corpora/tls/pointer", b"v1")
-    kv.put("corpora/tls/versions/v1/a", b"x")
-    kv.put("corpora/httpbis/pointer", b"v9")
-    kv.put("fleet/slots", b"{}")
-    assert kv.list_children("corpora/") == ["httpbis", "tls"]
-    assert kv.list_children("corpora/tls/") == ["pointer", "versions"]
-
-
 class _PreconditionClient:
     """A stub S3 client whose put rejects the precondition."""
 
@@ -80,9 +44,7 @@ class _PreconditionClient:
         raise ClientError({"Error": {"Code": self.code, "Message": "no"}}, "PutObject")
 
 
-@pytest.mark.parametrize(
-    "code", ["PreconditionFailed", "412", "ConditionalRequestConflict", "409"]
-)
+@pytest.mark.parametrize("code", ["ConditionalRequestConflict", "409"])
 def test_failed_precondition_returns_none(bucket: S3Bucket, code: str) -> None:
     # S3 answers an overlapping conditional write with a 409, which botocore
     # does not retry: it must read as a lost CAS so the retry loops handle it.
@@ -141,9 +103,7 @@ class _CapturingClient:
 
 
 def test_put_maps_precondition_to_the_right_header(bucket: S3Bucket) -> None:
-    # moto does not enforce the conditional headers, so assert directly that the
-    # precondition is translated to the correct S3 header — a swapped or dropped
-    # header would otherwise pass the whole suite.
+    # A cheap pin of the exact header per precondition, without a server.
     kv = S3KvStore(bucket)
     cap = _CapturingClient()
     bucket.client = cap  # type: ignore[assignment]
