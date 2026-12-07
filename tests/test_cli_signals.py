@@ -57,7 +57,14 @@ class _Run:
     """One `ietf-llm` subprocess holding a lease, and what the test needs to
     watch it. `release_s` is how long the lease release takes."""
 
-    def __init__(self, home: Path, mode: str, release_s: float, backend: str) -> None:
+    def __init__(
+        self,
+        home: Path,
+        mode: str,
+        release_s: float,
+        backend: str,
+        dead_stderr: bool = False,
+    ) -> None:
         self.home = home
         self.backend = backend
         self.control: KvControlPlane = build_control(str(home))
@@ -77,10 +84,18 @@ class _Run:
         if release_s:
             env["SIG_STUCK_RELEASE"] = str(release_s)
         self._stderr = self._stderr_path.open("w", encoding="utf-8")
+        target: Any = self._stderr
+        if dead_stderr:
+            # A pipe whose reader has gone: every write to it fails with EPIPE.
+            read_fd, write_fd = os.pipe()
+            os.close(read_fd)
+            target = write_fd
         # -I: don't let the script's directory shadow the stdlib in the child.
         self.proc = subprocess.Popen(
-            [sys.executable, "-I", str(_CHILD)], env=env, stderr=self._stderr
+            [sys.executable, "-I", str(_CHILD)], env=env, stderr=target
         )
+        if dead_stderr:
+            os.close(target)
 
     def ready(self) -> None:
         _wait_for(self.home / "ready", self.proc)
@@ -126,11 +141,15 @@ def start(tmp_path: Path) -> Iterator[Callable[..., _Run]]:
     runs: List[_Run] = []
 
     def _start(
-        mode: str = "gather", *, release_s: float = 0, backend: str = "cloud"
+        mode: str = "gather",
+        *,
+        release_s: float = 0,
+        backend: str = "cloud",
+        dead_stderr: bool = False,
     ) -> _Run:
         home = tmp_path / f"run{len(runs)}"
         home.mkdir()
-        run = _Run(home, mode, release_s, backend)
+        run = _Run(home, mode, release_s, backend, dead_stderr)
         runs.append(run)
         return run
 
@@ -187,6 +206,19 @@ def test_sigterm_on_the_local_backend_exits_143_and_records_the_stop(
     assert status["state"] == "failed"
     assert status["error"] == "TerminationRequested: terminated by SIGTERM"
     assert "Traceback" not in run.stderr
+
+
+def test_a_dead_stderr_does_not_change_the_exit_status_or_the_release(
+    start: Callable[..., _Run],
+) -> None:
+    """A log collector that went away must not turn 143 into 120 (a failed flush
+    at interpreter shutdown) or skip the release."""
+    run = start("gather", dead_stderr=True)
+    run.ready()
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 143
+    assert run.lease_is_free("tls")
+    assert run.slot_is_free()
 
 
 @pytest.mark.parametrize("gap", [0.005, 0.03])
@@ -390,14 +422,32 @@ def test_a_stop_inside_held_gather_still_releases_the_lease(
     assert store.calls[-1] == "release_lease"
 
 
+class _SingletonStore(_FakeStore):
+    """What `leased` and `_run_published` ask of a store, up to the lease."""
+
+    def __init__(self, on: str, *, grant: bool = True, fail: bool = False) -> None:
+        super().__init__(on)
+        self.grant = grant
+        self.fail = fail
+
+    def holds_singletons(self) -> bool:
+        return True
+
+    def acquire_lease(self, corpus: str, owner: str, ttl: float) -> bool:
+        if self.fail:
+            self.calls.append("acquire_lease")
+            raise OSError("store unreachable")
+        super().acquire_lease(corpus, owner, ttl)
+        return self.grant
+
+    def singleton_checked(self, name: str) -> None:
+        return None
+
+
 def test_a_stop_as_a_singleton_lease_is_taken_still_releases_it(
     guard: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Store(_FakeStore):
-        def holds_singletons(self) -> bool:
-            return True
-
-    store = Store("acquire_lease")
+    store = _SingletonStore("acquire_lease")
     monkeypatch.setattr(singleton_sync, "get_corpus_store", lambda: store)
 
     def entry() -> None:
@@ -408,32 +458,80 @@ def test_a_stop_as_a_singleton_lease_is_taken_still_releases_it(
     assert store.calls == ["acquire_lease", "release_lease"]
 
 
+def test_a_stop_as_a_singleton_refresh_takes_its_lease_still_releases_it(
+    guard: None, tmp_path: Path
+) -> None:
+    """The groups, catalog and RFC-index refreshes at the end of every `--all`
+    go through `_run_published`, not `leased`."""
+    store = _SingletonStore("acquire_lease")
+
+    def entry() -> None:
+        singleton_sync._run_published(
+            store, "_groups", lambda: None, str(tmp_path), 60.0, Verbosity.QUIET, True
+        )
+
+    assert _exit_code(graceful_termination(entry)) == 143
+    assert store.calls == ["acquire_lease", "release_lease"]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_a_lease_that_was_never_taken_is_not_released(
+    monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    """Held elsewhere, or the store errored: nothing to release, and no second
+    call to a store that is not answering."""
+    store = _SingletonStore("", grant=False, fail=fail)
+    monkeypatch.setattr(singleton_sync, "get_corpus_store", lambda: store)
+    if fail:
+        with pytest.raises(OSError):
+            with singleton_sync.leased("rfcs", Verbosity.QUIET):
+                pytest.fail("must not run the block")
+    else:
+        with singleton_sync.leased("rfcs", Verbosity.QUIET) as held:
+            assert held is None
+    assert store.calls == ["acquire_lease"]
+
+
 # --- queued work does not hold a stop up -------------------------------------
 
 
-def test_a_stop_does_not_wait_for_queued_downloads(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_stop_drops_queued_downloads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Thread-pool shutdown waits for queued work. With the draft stack queued
-    behind a few workers that outlasts a container's grace period, so the stop
-    cancels what has not started."""
+    behind a few workers that outlasts a container's grace period, so a stop
+    cancels what has not started: once the downloads already running are done,
+    no further task starts."""
     started: List[str] = []
+    running = 0
     lock = threading.Lock()
 
     def download(url: str, filepath: str, verbose: object) -> Optional[str]:
+        nonlocal running
         with lock:
             first = not started
             started.append(url)
-        if first:
-            raise KeyboardInterrupt  # what the signal handler raises, via the future
-        time.sleep(0.3)
-        return None
+            running += 1
+        try:
+            if first:
+                raise KeyboardInterrupt  # what the handler raises, via the future
+            time.sleep(0.3)
+            return None
+        finally:
+            with lock:
+                running -= 1
 
     monkeypatch.setattr(drafts, "_DOWNLOAD_WORKERS", 4)
     monkeypatch.setattr(drafts, "_download_one", download)
-    tasks = [(f"u{i}", f"f{i}") for i in range(40)]
-    began = time.monotonic()
+    tasks = [(f"u{i}", str(tmp_path / f"f{i}")) for i in range(40)]
     with pytest.raises(KeyboardInterrupt):
         drafts._download_files_parallel(tasks, Verbosity.QUIET)
-    assert time.monotonic() - began < 1.0
-    assert len(started) < len(tasks)  # the queue was dropped, not drained
+    # Wait for the tasks already running (so none outlives the monkeypatch),
+    # then check that nothing from the queue started behind them.
+    deadline = time.monotonic() + 10
+    while running and time.monotonic() < deadline:
+        time.sleep(0.02)
+    settled = len(started)
+    time.sleep(0.5)
+    assert running == 0
+    assert len(started) == settled < len(tasks)

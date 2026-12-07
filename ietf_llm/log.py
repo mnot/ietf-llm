@@ -97,7 +97,8 @@ def _install_unwind_handlers() -> "Callable[[], None]":
     def restore() -> None:
         for sig, old in previous.items():
             # None: the previous handler was installed from C and cannot be
-            # put back from Python.
+            # put back from Python, so ours stays in place. Nothing in this
+            # package installs one, and the process is about to exit.
             if old is not None:
                 signal.signal(sig, old)
 
@@ -113,6 +114,18 @@ def _write_stderr(message: bytes) -> None:
         pass
 
 
+def _say(write: "Callable[[], None]") -> None:
+    """Print the exit line without letting a dead stderr change the exit status.
+    A write that fails leaves the text buffered, and the flush at interpreter
+    shutdown then fails too and turns the status into 120; discarding the
+    buffer by pointing stderr at the null device avoids that."""
+    try:
+        write()
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
 def _guarded(entry: "Callable[[], None]", *, sigterm: bool) -> "Callable[[], None]":
     def runner() -> None:
         restore = _install_unwind_handlers() if sigterm else (lambda: None)
@@ -120,15 +133,18 @@ def _guarded(entry: "Callable[[], None]", *, sigterm: bool) -> "Callable[[], Non
         try:
             entry()
         except TerminationRequested as stop:
-            log(
-                f"Terminated ({_signal_name(stop.signum)}).",
-                Verbosity.STATUS,
-                level=LogLevel.WARN,
+            signum = stop.signum
+            _say(
+                lambda: log(
+                    f"Terminated ({_signal_name(signum)}).",
+                    Verbosity.STATUS,
+                    level=LogLevel.WARN,
+                )
             )
-            code = 128 + stop.signum
+            code = 128 + signum
         except KeyboardInterrupt:
             # Newline first because Ctrl-C usually lands mid-line.
-            print("\nInterrupted.", file=sys.stderr)
+            _say(lambda: print("\nInterrupted.", file=sys.stderr))
             code = 130
         finally:
             restore()

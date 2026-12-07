@@ -230,6 +230,40 @@ def lease_lost_error(watch: LeaseWatch) -> LeaseLost:
 
 
 @contextmanager
+def held_lease(
+    store: Any, name: str, owner: str, ttl: float
+) -> Generator[bool, None, None]:
+    """Take `name`'s lease for the block, release it however the block ends, and
+    yield whether it was taken. Shared by every holder of a lease (a corpus
+    gather, a singleton refresh, the RFC install), so a stop (SIGTERM, Ctrl-C)
+    landing anywhere, the instant `acquire_lease` returns included, reaches the
+    release.
+
+    The `try` opens before the acquire for that reason. Nothing is released when
+    the lease is held elsewhere or the store itself failed: a second call to a
+    store that is not answering would only add its timeout. The release is
+    fenced on `owner`, so making it after a refusal would be harmless but costs a
+    read; the one case that skips is a conditional write that landed on a retried
+    attempt and was then refused, which leaves the lease held until its TTL."""
+    unheld = False
+    try:
+        try:
+            acquired = store.acquire_lease(name, owner, ttl)
+        except Exception:
+            unheld = True
+            raise
+        if not acquired:
+            unheld = True
+        yield acquired
+    finally:
+        if not unheld:
+            try:
+                store.release_lease(name, owner)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+@contextmanager
 def held_gather(
     store: Any,
     corpus: str,
@@ -259,48 +293,31 @@ def held_gather(
         name=f"gather-heartbeat-{corpus}",
         daemon=True,
     )
-    busy = False
-    slot_tried = False
-    # The `try` opens before the lease is taken, so a stop that lands as
-    # `acquire_lease` returns still reaches the release below, which only
-    # touches a lease this owner holds. `busy` marks the two cases with nothing
-    # to release: another gatherer holds it, or the store itself failed (a
-    # second call to a store that is not answering would only add its timeout).
-    try:
-        try:
-            acquired = store.acquire_lease(corpus, owner, LEASE_TTL)
-        except Exception:
-            busy = True
-            raise
+    with held_lease(store, corpus, owner, LEASE_TTL) as acquired:
         if not acquired:
-            busy = True
             raise GatherBusy(corpus)
-        beat.start()
-        max_inflight = service_config.gather_max_inflight()
-        waited = False
-        slot_tried = True
-        while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
-            if watch.lost.is_set():
-                raise lease_lost_error(watch)
-            if not waited and on_wait is not None:
-                on_wait()
-            waited = True
-            time.sleep(SLOT_POLL_S)
-        slot_held.set()
-        yield watch
-    finally:
-        stop.set()
+        slot_tried = False
         try:
+            beat.start()
+            max_inflight = service_config.gather_max_inflight()
+            waited = False
+            slot_tried = True
+            while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
+                if watch.lost.is_set():
+                    raise lease_lost_error(watch)
+                if not waited and on_wait is not None:
+                    on_wait()
+                waited = True
+                time.sleep(SLOT_POLL_S)
+            slot_held.set()
+            yield watch
+        finally:
+            stop.set()
+            # A stop that lands during the slot release leaves the lease release
+            # to `held_lease`, which still runs.
             if slot_tried:
                 try:
                     store.release_gather_slot(slot)
-                except Exception:  # noqa: BLE001
-                    pass
-        finally:
-            # A stop that lands during the slot release must not skip this one.
-            if not busy:
-                try:
-                    store.release_lease(corpus, owner)
                 except Exception:  # noqa: BLE001
                     pass
 

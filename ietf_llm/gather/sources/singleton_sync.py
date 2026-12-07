@@ -22,7 +22,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Callable, ContextManager, Dict, Iterator, Optional
 
 from ...log import LogLevel, Verbosity, log
 from ...paths import INDEX_FILE_NAMES, get_index_dir
@@ -113,14 +113,14 @@ def _run_published(
     except _Skip:
         return
     owner = _owner()
-    if not store.acquire_lease(name, owner, LEASE_TTL):
-        log(
-            f"{name}: another host is refreshing it; leaving it to them",
-            verbosity,
-            LogLevel.PROGRESS,
-        )
-        return
-    try:
+    with held_lease(store, name, owner, LEASE_TTL) as acquired:
+        if not acquired:
+            log(
+                f"{name}: another host is refreshing it; leaving it to them",
+                verbosity,
+                LogLevel.PROGRESS,
+            )
+            return
         # Another host may have refreshed and published between the check above
         # and the lease. Everything from here must start from what is published
         # now, not from what the resolve cache remembers.
@@ -148,11 +148,6 @@ def _run_published(
                 store.record_singleton_check(name, stamp)
             else:
                 _note_attempt(store, name)
-    finally:
-        try:
-            store.release_lease(name, owner)
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def _note_attempt(store: CorpusStore, name: str) -> None:
@@ -249,18 +244,8 @@ def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
         yield None
         return
     owner = _owner()
-    # The `try` opens before the lease is taken, so a stop landing as
-    # `acquire_lease` returns still reaches the release. `unheld` marks the two
-    # cases with nothing to release: another host holds it, or the store failed.
-    unheld = False
-    try:
-        try:
-            acquired = store.acquire_lease(name, owner, LEASE_TTL)
-        except Exception:
-            unheld = True
-            raise
+    with held_lease(store, name, owner, LEASE_TTL) as acquired:
         if not acquired:
-            unheld = True
             log(
                 f"{name}: another host holds it; leaving it to them",
                 verbosity,
@@ -271,18 +256,21 @@ def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
         store.fresh_singleton_version(name)
         with _Heartbeat(store, name, owner, verbosity):
             yield Held(store, name, owner, verbosity)
-    finally:
-        if not unheld:
-            try:
-                store.release_lease(name, owner)
-            except Exception:  # noqa: BLE001
-                pass
 
 
 def _owner() -> str:
     from ..lifecycle import process_owner  # noqa: PLC0415
 
     return process_owner()
+
+
+def held_lease(
+    store: CorpusStore, name: str, owner: str, ttl: float
+) -> "ContextManager[bool]":
+    """`lifecycle.held_lease`, imported late as `_owner` does."""
+    from ..lifecycle import held_lease as held  # noqa: PLC0415
+
+    return held(store, name, owner, ttl)
 
 
 def _publish(
