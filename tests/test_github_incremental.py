@@ -132,8 +132,8 @@ def test_a_complete_api_cache_is_refreshed_incrementally(
     assert api.comment_urls == [f"{BASE}/issues/2/comments", f"{BASE}/issues/4/comments"]
 
     by_number = {i["number"]: i for i in out["issues"]}
-    # New issues first, the rest where they were: the order of a full fetch.
-    assert [i["number"] for i in out["issues"]] == [4, 1, 2, 3]
+    # Newest first, the order of a full fetch.
+    assert [i["number"] for i in out["issues"]] == [4, 3, 2, 1]
     assert by_number[2]["state"] == "closed"
     assert by_number[2]["comments"][0]["body"] == "new"
     assert by_number[1] == _cached(1) and by_number[3] == _cached(3)
@@ -188,7 +188,7 @@ def test_a_throttle_during_an_incremental_fetch_keeps_unchanged_issues_current(
     # asks for the same window.
     assert "partial" not in out and "staleIssues" not in out
     assert out["timestamp"] == cache["timestamp"]
-    assert [i["number"] for i in out["issues"]] == [1, 2, 3]
+    assert [i["number"] for i in out["issues"]] == [3, 2, 1]
     assert all(i == _cached(i["number"]) for i in out["issues"])
 
     # With the throttle lifted the next gather is incremental again: one
@@ -288,3 +288,39 @@ def test_a_published_archive_cannot_claim_api_provenance(
     assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
     out = json.loads(dest.read_text())
     assert out["issues"] and "apiFullFetchAt" not in out and "staleIssues" not in out
+
+
+@pytest.mark.parametrize("bad", [[[1]], [{"a": 1}], ["1"], "1", 1])
+def test_a_corrupt_stale_list_falls_back_to_a_full_fetch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad: Any
+) -> None:
+    api = _Api([_api_issue(1)])
+    out = _gather(monkeypatch, tmp_path, api, _api_cache(partial=True, staleIssues=bad))
+    assert api.since() is None
+    assert [i["number"] for i in out["issues"]] == [1]
+
+
+def test_an_issue_recovered_on_the_since_path_keeps_its_place(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cache = _api_cache(issues=[_cached(n) for n in (8, 7, 6)])
+    _gather(monkeypatch, tmp_path, _Api([_api_issue(7)], comment_budget=0), cache)
+    retry = _Api([_api_issue(9), _api_issue(7)])
+    monkeypatch.setattr(github, "governed_get", retry)
+    dest = tmp_path / "r.json"
+    assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
+    out = json.loads(dest.read_text())
+    assert [i["number"] for i in out["issues"]] == [9, 8, 7, 6]
+
+
+def test_unrefreshed_issues_reach_the_gather_notes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    notes: List[str] = []
+    dest = tmp_path / "r.json"
+    dest.write_text(json.dumps({"repo": "o/r", **_api_cache()}))
+    monkeypatch.setattr(github, "governed_get", _Api([_api_issue(2)], comment_budget=0))
+    assert github.download_github_issues(
+        "o/r", str(dest), verbose=Verbosity.QUIET, note_fn=notes.append
+    )
+    assert len(notes) == 1 and "not refreshed" in notes[0]

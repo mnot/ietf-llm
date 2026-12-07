@@ -364,7 +364,9 @@ def _refresh_stale_archive(
             "which is current; PRs are as of the archive."
         )
         return True
-    if _fetch_via_api(owner, repo, dest_path, headers, verbose, cached, archive):
+    if _fetch_via_api(
+        owner, repo, dest_path, headers, verbose, cached, archive, report
+    ):
         report(
             f"{behind}. Issues re-fetched via the API; PRs are as of the archive "
             "(the API path does not fetch them)."
@@ -422,7 +424,9 @@ def _resume_plan(
     start = _api_window_start(cached)
     if not (cached or {}).get("partial") or start is None:
         return None
-    return (start, set(stale)) if isinstance(stale, list) else None
+    if not isinstance(stale, list) or not all(isinstance(n, int) for n in stale):
+        return None
+    return start, set(stale)
 
 
 def _fetch_via_api(
@@ -433,11 +437,13 @@ def _fetch_via_api(
     verbose: Verbosity,
     cached: Optional[Dict[str, Any]],
     base: Optional[Dict[str, Any]] = None,
+    report: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Write `dest_path` from the issues API (plus `base`'s other keys, when given);
     False, writing nothing, if the fetch fails. `cached` supplies the fallback copy
     of an issue whose comments cannot be fetched, and the issues an incremental
-    fetch (see `_incremental_since`) does not ask for again."""
+    fetch (see `_incremental_since`) does not ask for again. `report` receives
+    the note that some issues are not refreshed (default: the log)."""
     log(
         f"Fetching GitHub issues via API for {owner}/{repo}...",
         verbose,
@@ -459,7 +465,11 @@ def _fetch_via_api(
             resume=resume,
         )
         if stale.stale:
-            log(stale.summary(f"{owner}/{repo}"), verbose, level=LogLevel.WARN)
+            summary = stale.summary(f"{owner}/{repo}")
+            if report is not None:
+                report(summary)
+            else:
+                log(summary, verbose, level=LogLevel.WARN)
         export_data: Dict[str, Any] = {
             **(base or {}),
             "repo": f"{owner}/{repo}",
@@ -592,7 +602,13 @@ def download_github_issues(
         )
 
     return _fetch_via_api(
-        owner, repo, dest_path, headers, verbose, _read_cached(dest_path, verbose)
+        owner,
+        repo,
+        dest_path,
+        headers,
+        verbose,
+        _read_cached(dest_path, verbose),
+        report=report,
     )
 
 
@@ -880,11 +896,9 @@ def _fetch_all_issues(
         if len(issues) < 100:
             break
     if since:
-        # Unchanged issues stay where they were, so the file's order matches a
-        # full fetch (newest first).
-        fetched = {i["number"]: i for i in all_issues}
-        new = [i for i in all_issues if i["number"] not in previous]
-        return new + [fetched.get(n, c) for n, c in previous.items()]
+        # Newest first, as a full fetch lists them.
+        merged = {**previous, **{i["number"]: i for i in all_issues}}
+        return sorted(merged.values(), key=lambda i: i["number"], reverse=True)
     if report.halted is not None:
         # Issues beyond the point we stopped keep their cached copies.
         for number, cached in previous.items():

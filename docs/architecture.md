@@ -157,10 +157,9 @@ a writer's workspace ([below](#singletons-on-the-cloud-backend)).
   previous cached copy instead of being written truncated. A complete copy written by the API
   (`apiFullFetchAt`) is refreshed with `since=` and only the returned issues' comments; a full fetch
   repeats every 30 days (deleted comments and transferred issues are invisible to `since`), and a
-  throttled full fetch records its `staleIssues` so the next gather resumes from them. A published archive more than two weeks
-  behind the repo's latest issue/PR update (one `issues?sort=updated` call; a stopped i-d-template
-  workflow causes this) is reported in the
-  `gather_status` notes. With a GitHub token the issues are then re-fetched over the API, keeping the
+  throttled full fetch records its `staleIssues` so the next gather resumes from them. A published
+  archive more than two weeks behind the repo's latest issue/PR update (one `issues?sort=updated`
+  call; a stopped i-d-template workflow causes this) is reported in the `gather_status` notes. With a GitHub token the issues are then re-fetched over the API, keeping the
   archive's PRs and labels, which the API does not fetch; a cached copy already newer than the repo's
   activity is not re-fetched, and a failed re-fetch never replaces a newer cached copy. Without a
   token the archive is kept as it is.
