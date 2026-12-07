@@ -18,10 +18,10 @@ that ranking actually selects. See `_rank`.
 
 from __future__ import annotations
 
-import datetime
 import gc
 import hashlib
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -941,19 +941,16 @@ _MMR_LAMBDA = 0.7
 _MMR_POOL = 50
 
 
+_BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 def _until_clause(until: str) -> Tuple[str, str]:
     """WHERE clause and bind arg for an `until` bound. `chunk_date` is a full
     UTC timestamp, so a bare `YYYY-MM-DD` compared with `<=` would drop that
-    whole day; it binds the next day as an exclusive bound instead. A value
-    that carries a time stays an inclusive instant."""
-    try:
-        day = datetime.datetime.strptime(until, "%Y-%m-%d").date()
-    except ValueError:
-        day = None
-    if day is None:
-        return "chunk_date IS NOT NULL AND chunk_date <= ?", until
-    next_day = (day + datetime.timedelta(days=1)).isoformat()
-    return "chunk_date IS NOT NULL AND chunk_date < ?", next_day
+    whole day; it is widened to the last second of the day. A value that
+    carries a time stays an inclusive instant."""
+    bound = f"{until}T23:59:59Z" if _BARE_DATE.fullmatch(until) else until
+    return "chunk_date IS NOT NULL AND chunk_date <= ?", bound
 
 
 def _build_where(

@@ -278,6 +278,14 @@ def test_until_day_before_excludes_that_day(isolated_home: Path) -> None:
     assert _senders(hits) == ["Alice"]
 
 
+def test_until_at_the_last_representable_date(isolated_home: Path) -> None:
+    _seed_three_days(isolated_home)
+    hits = search(
+        "wg", "x", k=10, until="9999-12-31", verbose=Verbosity.QUIET,
+    )
+    assert _senders(hits) == ["Alice", "Bob", "Carol"]
+
+
 def test_until_with_a_time_stays_an_instant_bound(isolated_home: Path) -> None:
     _seed_three_days(isolated_home)
     hits = search(

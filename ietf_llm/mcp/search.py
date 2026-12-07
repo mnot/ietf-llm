@@ -873,8 +873,8 @@ def register(server: "MCPServer") -> None:
         `collapse_versions`) behave as in `search_corpus`.
         `collapse_versions=True` (the default) matters when the seed is
         near a draft: it hides older revisions of a draft when a newer
-        one also matched, so a query doesn't return `-01`/`-02`/`-03` of the same draft as separate
-        hits. Unlike `search_corpus` this needs no query embedding — it
+        one also matched, so a query doesn't return `-01`/`-02`/`-03` of
+        the same draft as separate hits. Unlike `search_corpus` this needs no query embedding — it
         reads the seed's stored vector — so it answers even when the
         embedding backend is unavailable.
 
