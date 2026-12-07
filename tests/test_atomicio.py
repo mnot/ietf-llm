@@ -503,6 +503,19 @@ def test_sweep_removes_exactly_the_staging_names_when_old(tmp_path: Path) -> Non
     assert all(p.is_dir() for p in kept)
 
 
+def test_sweep_keeps_an_old_aside_whose_tree_is_missing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `swap_dir` killed between its two renames: the aside is the only copy.
+    only_copy = _staging(tmp_path, ".tls.old.abcd1234")
+    paired = _staging(tmp_path, ".wg.old.abcd1234")
+    _staging(tmp_path, "wg")
+    removed, _errors = sweep_abandoned_dirs(str(tmp_path), now=time.time() + _LATER)
+    assert removed == [str(paired)]
+    assert (only_copy / "tree" / "f").is_file()
+    assert ".tls.old.abcd1234" in capsys.readouterr().err
+
+
 def test_sweep_keeps_a_young_staging_dir_and_a_file_of_that_name(tmp_path: Path) -> None:
     young = _staging(tmp_path, ".tls.seed.abcd1234")
     a_file = tmp_path / ".tls.seed.ffffffff"
@@ -586,3 +599,26 @@ def test_another_process_holding_a_dir_keeps_it_until_that_process_dies(
         if holder.poll() is None:
             holder.kill()
             holder.wait()
+
+
+def test_a_filesystem_that_refuses_dir_flock_disables_cleanup_with_one_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import errno
+
+    from ietf_llm import atomicio
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise OSError(errno.EBADF, "Bad file descriptor")
+
+    monkeypatch.setattr(atomicio._fcntl, "flock", refuse)
+    monkeypatch.setattr(atomicio, "_warned_no_flock", set())
+    staging = _staging(tmp_path, ".tls.seed.abcd1234")
+    with hold_dir(str(staging)):  # still runs its body
+        pass
+    assert remove_if_abandoned(str(staging), now=time.time() + _LATER) is False
+    assert sweep_abandoned_dirs(str(tmp_path), now=time.time() + _LATER) == ([], [])
+    assert staging.is_dir()
+    err = capsys.readouterr().err
+    assert err.count("staging cleanup disabled") == 1
+    assert "flock on directories" in err

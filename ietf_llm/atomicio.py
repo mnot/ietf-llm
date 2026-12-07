@@ -9,7 +9,7 @@ one unit, or naming the scratch/backup dirs that must never be mistaken for a
 real one); and best-effort cross-process advisory locks (`file_lock` /
 `lock_is_held`) to serialise access to a shared resource across concurrent
 gathers. Stdlib-only; sits at the bottom of the import graph (imports nothing
-from the rest of the package).
+from the rest of the package but the stdlib-only `log` leaf).
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Generator, List, Optional, Set, Tuple
+
+from .log import LogLevel, Verbosity, log
 
 try:
     import fcntl as _fcntl
@@ -512,6 +514,25 @@ _STAGING_DIR_RE = re.compile(
     r"\..+\.(?:seed|install|old)\.[0-9a-f]{8}|\.ietf-seed-[a-z0-9_]{8}"
 )
 
+#: `swap_dir`'s aside, capturing the name of the tree it replaced.
+_OLD_DIR_RE = re.compile(r"\.(.+)\.old\.[0-9a-f]{8}")
+
+_warned_no_flock: Set[bool] = set()  # non-empty once warned
+
+
+def _warn_no_dir_flock(reason: str) -> None:
+    """Say once per process that staging cleanup cannot run here. Silence would
+    leave staging dirs leaking with nothing to explain why."""
+    if _warned_no_flock:
+        return
+    _warned_no_flock.add(True)
+    log(
+        "staging cleanup disabled: scratch filesystem does not support flock on "
+        f"directories ({reason}); use a local filesystem (tmpfs, ext4, overlayfs)",
+        Verbosity.STATUS,
+        LogLevel.WARN,
+    )
+
 
 @contextmanager
 def hold_dir(path: str) -> "Generator[None, None, None]":
@@ -520,9 +541,11 @@ def hold_dir(path: str) -> "Generator[None, None, None]":
     cutoff). Takes an exclusive `flock` on the directory itself: the OS drops it
     the instant this process exits or is killed, so a dead owner never keeps its
     dir alive, and other processes sharing the filesystem see it. Best-effort:
-    where the lock cannot be taken (no `fcntl`, a filesystem that refuses
-    `flock` on a directory) the body still runs, protected only by
-    `STALE_STAGING_SECONDS`."""
+    where the lock cannot be taken (no `fcntl`, a filesystem such as NFS that
+    refuses `flock` on a directory) the body still runs, a warning is logged
+    once, and nothing protects the dir -- but `remove_if_abandoned` needs the
+    same lock, so no sweeper removes anything there either, and abandoned
+    staging dirs on such a filesystem simply stay."""
     fd = _lock_dir(path, blocking=True)
     try:
         yield
@@ -535,6 +558,7 @@ def _lock_dir(path: str, blocking: bool) -> Optional[int]:
     """Open `path` (never through a symlink) and flock it exclusively. Returns
     the descriptor holding the lock, or None if the lock is not ours."""
     if _fcntl is None:
+        _warn_no_dir_flock("no fcntl on this platform")
         return None
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -542,8 +566,10 @@ def _lock_dir(path: str, blocking: bool) -> Optional[int]:
         return None
     try:
         _fcntl.flock(fd, _fcntl.LOCK_EX | (0 if blocking else _fcntl.LOCK_NB))
-    except OSError:
+    except OSError as err:
         os.close(fd)
+        if err.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):  # else: held
+            _warn_no_dir_flock(err.strerror or type(err).__name__)
         return None
     return fd
 
@@ -585,7 +611,9 @@ def sweep_abandoned_dirs(
     """Reap the staging directories a killed seed or install left directly
     under `root` (`_STAGING_DIR_RE` has the exact names) through
     `remove_if_abandoned`; returns `(removed_paths, error_messages)`. Not
-    recursive; a symlinked `root` or entry is skipped. Never raises."""
+    recursive; a symlinked `root` or entry is skipped. An `.old.` aside whose
+    sibling tree is absent is kept and warned about: a `swap_dir` killed between
+    its two renames leaves that aside as the only copy. Never raises."""
     removed: List[str] = []
     errors: List[str] = []
     if os.path.islink(root):
@@ -602,7 +630,16 @@ def sweep_abandoned_dirs(
             if _STAGING_DIR_RE.fullmatch(entry.name) and entry.is_dir(
                 follow_symlinks=False
             ):
-                if remove_if_abandoned(entry.path, max_age, now):
+                aside = _OLD_DIR_RE.fullmatch(entry.name)
+                if aside and not os.path.lexists(os.path.join(root, aside[1])):
+                    log(
+                        f"keeping {entry.path}: '{aside[1]}' is missing, so this "
+                        "may be the only copy (an interrupted swap); restore or "
+                        "remove it by hand",
+                        Verbosity.STATUS,
+                        LogLevel.WARN,
+                    )
+                elif remove_if_abandoned(entry.path, max_age, now):
                     removed.append(entry.path)
         except OSError as err:
             errors.append(f"{entry.path}: {err}")

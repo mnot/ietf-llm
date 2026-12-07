@@ -1137,6 +1137,20 @@ def test_shared_lock_gives_up_on_a_file_that_keeps_being_replaced(
 # --- scratch reaper vs `.tmp.` staging dirs (issue #430) ---------------------
 
 
+def _a_day_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the reaper see every staging dir as old: a directory's ctime cannot
+    be backdated, so move the clock the age test reads instead."""
+    import time
+    import types
+
+    from ietf_llm import atomicio
+
+    real = time.time
+    monkeypatch.setattr(
+        atomicio, "time", types.SimpleNamespace(time=lambda: real() + 86400.0)
+    )
+
+
 def _scratch_with_published_version(tmp_path: Path) -> Tuple[CloudCorpusStore, Path]:
     store, _ = _store(tmp_path)
     store.publish("tls", _workspace(tmp_path, "ws", "one"), version="v1")
@@ -1147,15 +1161,13 @@ def _scratch_with_published_version(tmp_path: Path) -> Tuple[CloudCorpusStore, P
 def test_reap_removes_an_abandoned_tmp_staging_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from ietf_llm.store import cloud
-
     store, scratch = _scratch_with_published_version(tmp_path)
     leaked = scratch / "v0.tmp.deadbeef"
     (leaked / "files").mkdir(parents=True)
     (leaked / "files" / "big.db").write_bytes(b"x" * 100)
     odd = scratch / "v0.tmp.notours"  # not a name `_materialise_version` makes
     odd.mkdir()
-    monkeypatch.setattr(cloud, "STALE_STAGING_SECONDS", -1.0)  # everything is old
+    _a_day_later(monkeypatch)
     store._reap_scratch("tls", "v1")
     assert not leaked.exists()
     assert odd.exists() and (scratch / "v1").is_dir()
@@ -1177,12 +1189,13 @@ from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.kv import InMemoryKvStore
 
 bucket, scratch, ready, go = sys.argv[1:5]
+deadline = time.time() + 60  # bounded, so a killed pytest cannot strand this child
 
 class SlowBlobs(FileBlobStore):
     def materialise_prefix(self, prefix, dest_dir):
         super().materialise_prefix(prefix, dest_dir)
         open(ready, "w").write("1")  # mid-download: the staging dir is in use
-        while not os.path.exists(go):
+        while not os.path.exists(go) and time.time() < deadline:
             time.sleep(0.02)
 
 store = CloudCorpusStore(KvControlPlane(InMemoryKvStore()), SlowBlobs(bucket), scratch)
@@ -1199,8 +1212,6 @@ def test_reap_never_removes_a_tmp_dir_a_live_process_is_fetching_into(
     import sys
     import time
 
-    from ietf_llm.store import cloud
-
     store, scratch = _scratch_with_published_version(tmp_path)
     shutil.rmtree(scratch / "v1")
     ready, go = tmp_path / "ready", tmp_path / "go"
@@ -1214,7 +1225,7 @@ def test_reap_never_removes_a_tmp_dir_a_live_process_is_fetching_into(
             assert child.poll() is None and time.time() < deadline
             time.sleep(0.02)
         (staging,) = scratch.glob("v1.tmp.*")
-        monkeypatch.setattr(cloud, "STALE_STAGING_SECONDS", -1.0)  # old enough
+        _a_day_later(monkeypatch)
         store._reap_scratch("tls", "v9")
         assert staging.is_dir(), "reaped a staging dir a live process holds"
         child.send_signal(signal.SIGKILL)  # dies without unwinding

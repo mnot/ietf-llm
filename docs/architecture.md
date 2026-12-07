@@ -308,8 +308,12 @@ to the eligibility rules takes effect on the next gather without `--rebuild-embe
 
 Temp files are dot-prefixed `.tmp` names, skipped by file listings, `grep_corpus`, the cloud publish
 and the seed bundle. A killed writer leaves its temp behind; each gather sweeps temps older than an
-hour from the corpus directory, its mail cache and the shared directories. Read tools never delete
-anything.
+hour from the corpus directory, its mail cache and the shared directories. It also removes staging
+directories (`.<corpus>.seed.*`, `.<corpus>.install.*`, `.<corpus>.old.*`, `.ietf-seed-*`) in the
+cache and index roots that are over six hours old and not held: the code staging a download holds an
+`flock` on the directory, which the OS drops if the process dies. An `.old.` directory whose corpus
+directory is missing is the only copy and is kept with a warning. Read tools never delete anything
+in the cache.
 
 ### Concurrency: gathers and servers can overlap
 

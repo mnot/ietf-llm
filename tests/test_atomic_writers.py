@@ -349,7 +349,9 @@ def test_gather_sweep_failure_is_never_fatal(
 def test_gather_sweep_reaps_abandoned_staging_dirs_in_cache_and_index_roots(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from ietf_llm.atomicio import sweep_abandoned_dirs
+    import types
+
+    from ietf_llm import atomicio
 
     index_root = isolated_home / "index"
     index_root.mkdir()
@@ -359,13 +361,15 @@ def test_gather_sweep_reaps_abandoned_staging_dirs_in_cache_and_index_roots(
     leaked = [root / name for root in (cache, index_root) for name in names]
     for path in leaked:
         (path / "tree").mkdir(parents=True)
+    for root in (cache, index_root):
+        (root / "wg").mkdir(exist_ok=True)  # the trees the `.old.` asides replaced
     unrelated = cache / ".wg.keep"
     unrelated.mkdir()
-    real = sweep_abandoned_dirs
-
-    # Everything is "old" to this sweep; the default cutoff is covered in
-    # test_atomicio.
-    monkeypatch.setattr(sequencer, "sweep_abandoned_dirs", lambda d: real(d, max_age=-1.0))
+    # A directory's ctime cannot be backdated; move the clock the age test reads.
+    real = time.time
+    monkeypatch.setattr(
+        atomicio, "time", types.SimpleNamespace(time=lambda: real() + 86400.0)
+    )
     sequencer._sweep_leaked_temps("wg", Verbosity.QUIET)
     assert not [p for p in leaked if p.exists()]
     assert unrelated.is_dir()
