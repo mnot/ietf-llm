@@ -152,7 +152,7 @@ def test_roles_from_a_malformed_page_are_a_failed_fetch(monkeypatch: pytest.Monk
     row = {"name": "/api/v1/name/rolename/chair/", "email": "/api/v1/person/email/a@x.example/",
            "person": "/api/v1/person/person/1/"}
     _serve(datatracker, monkeypatch, lambda path: {"objects": [row]} if "/group/role/" in path else None)
-    assert datatracker.fetch_wg_roles("x", Verbosity.QUIET) == []
+    assert datatracker.fetch_wg_roles("x", Verbosity.QUIET) is None
 
 
 def test_state_slugs_from_a_malformed_page_are_a_failed_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
