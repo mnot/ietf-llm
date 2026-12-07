@@ -49,6 +49,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ..atomicio import file_lock
 from ..embeddings.storage import (
     DEFAULT_NPROBE,
     ENCODING_INT8,
@@ -58,12 +59,15 @@ from ..embeddings.storage import (
     META_SOURCE_MODEL,
     VectorCodec,
     _open_db,
+    _remove_db_files,
+    replace_db,
     write_codec,
 )
 from ..log import LogLevel, Verbosity, log
 from .format import (
     ChunkMeta,
     IndexManifest,
+    RfcIndexError,
     iter_clusters,
     read_centroids,
     read_manifest,
@@ -279,10 +283,41 @@ def build_rfc_index(
                 (meta, cluster.vectors[row].tobytes(), cluster.ident)
             )
     stats = BuildStats(skipped_rfcs=sorted(dropped, key=_rfc_sort_key))
-    conn = _open_db("", path=db_path)
+    # Built beside `db_path` and swapped in whole: the file there may be
+    # unreadable, and opening it in place would fail every rebuild on it. The
+    # lock is the one an index build of this path takes, so a scratch found
+    # under it was left by a killed build and is safe to discard.
+    building = db_path + ".building"
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+    with file_lock(db_path + ".lock"):
+        _remove_db_files(building)
+        try:
+            made = _write_corpus(
+                building, index_dir, mirror_dir, manifest, grouped, stats
+            )
+            _compact(building)
+            _check_scratch(building, made, assembly_version(manifest.build))
+            replace_db(building, db_path)
+        except BaseException:
+            _remove_db_files(building)
+            raise
+    log(f"rfc index: {stats.summary()}", verbosity, LogLevel.STATUS)
+    return stats
+
+
+def _write_corpus(
+    path: str,
+    index_dir: str,
+    mirror_dir: str,
+    manifest: IndexManifest,
+    grouped: Dict[str, List[Tuple[ChunkMeta, bytes, int]]],
+    stats: BuildStats,
+) -> Tuple[int, int]:
+    """Write the corpus to `path`; returns the `(st_dev, st_ino)` it was
+    created with, for `_check_scratch`."""
+    conn = _open_db("", path=path)
+    made = os.stat(path)
     try:
-        conn.execute("DELETE FROM chunks")
-        conn.execute("DELETE FROM centroids")
         write_codec(conn, VectorCodec(ENCODING_INT8, manifest.scale))
         _write_meta(conn, manifest)
         _write_centroids(conn, index_dir, manifest)
@@ -305,9 +340,37 @@ def build_rfc_index(
         conn.commit()
     finally:
         conn.close()
-    _compact(db_path)
-    log(f"rfc index: {stats.summary()}", verbosity, LogLevel.STATUS)
-    return stats
+    return made.st_dev, made.st_ino
+
+
+def _check_scratch(path: str, made: Tuple[int, int], build: str) -> None:
+    """Refuse to swap in a scratch that is not the one this build wrote.
+
+    A seed install swaps the whole index directory without taking the build
+    lock; the build's own file then goes with the old directory, and `path`
+    names an empty file `_compact` created or a partial copy the install
+    carried over, either of which would replace the installed corpus. The
+    content check is the guard; the identity check only fails fast."""
+    refused = f"{path}: build scratch is not this build's; leaving the live index alone"
+    try:
+        now = os.stat(path)
+    except OSError as err:
+        raise RfcIndexError(f"{refused} ({err})") from err
+    # Not sufficient alone: a freed inode number is reused, often at once.
+    if (now.st_dev, now.st_ino) != made:
+        raise RfcIndexError(f"{refused} (replaced during the build)")
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key=?", (META_SOURCE_BUILD,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as err:
+        raise RfcIndexError(f"{refused} ({err})") from err
+    if not row or row[0] != build:
+        raise RfcIndexError(f"{refused} (does not record build {build})")
 
 
 def _compact(db_path: str) -> None:
