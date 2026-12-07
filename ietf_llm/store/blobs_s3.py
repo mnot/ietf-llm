@@ -21,7 +21,7 @@ from typing_extensions import override
 
 from botocore.exceptions import ClientError
 
-from .blobs import BlobStore, parallel_each
+from .blobs import BlobStore, _safe_key, parallel_each
 from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 
 # Re-exported for callers / tests that import it from here.
@@ -114,6 +114,12 @@ class S3BlobStore(BlobStore):
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
         strip = prefix.rstrip("/") + "/"
         keys = [k for k in self.list_prefix(prefix) if k.startswith(strip)]
+        # Key names come from the bucket, which a gather host (not this reader)
+        # can write to: check every one before any directory is made or object
+        # fetched, so a hostile key fails the whole version and nothing lands
+        # outside `dest_dir`.
+        for key in keys:
+            _safe_key(key[len(strip) :])
 
         def _fetch(key: str) -> None:
             dest = os.path.join(dest_dir, key[len(strip) :])

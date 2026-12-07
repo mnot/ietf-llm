@@ -41,7 +41,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, Generator
 
 import anyio
 
-from ..log import LogLevel
+from ..log import LogLevel, _say
 
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
@@ -62,17 +62,6 @@ def _note(message: bytes) -> None:
     try:
         os.write(2, message)
     except OSError:
-        pass
-
-
-def _flush_stderr() -> None:
-    """Flush stderr before `os._exit` skips the interpreter's flush; a closed or
-    broken stderr must not stop the exit."""
-    if sys.stderr is None:
-        return
-    try:
-        sys.stderr.flush()
-    except (OSError, ValueError):
         pass
 
 
@@ -178,7 +167,7 @@ def serve_stdio(run: Callable[[], None]) -> None:
             )
             stop_gathers()
         finally:
-            _flush_stderr()
+            _say(lambda: None)  # flush before `os._exit` skips the interpreter's
             os._exit(128 + signum)
 
     def on_signal(signum: int, _frame: Any) -> None:

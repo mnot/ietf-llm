@@ -725,11 +725,12 @@ def register_session_log(server: "MCPServer") -> None:
         Returns a JSON object with `path` (the full log file on
         disk), `enabled`, `event_count`, and `events`. If the
         client is reporting a stall, call this with `since_seconds`
-        covering the stall window to get just the relevant tail.
+        covering the stall window to get just the relevant tail
+        (applied to the last `limit` events).
 
         Args:
-            limit: Max events to return from the tail (default 200,
-                use 0 for no limit).
+            limit: Max events to return from the tail (default 200;
+                capped at 1000, and 0 means the cap).
             since_seconds: If set, only return events from the last
                 N seconds of process time.
         """

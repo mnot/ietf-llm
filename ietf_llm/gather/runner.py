@@ -47,7 +47,6 @@ import json
 import os
 import queue
 import secrets
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -57,7 +56,7 @@ from typing import Any, Dict, List, Optional
 from .. import freshness, serve_metrics
 from ..corpus import canonical
 from ..config import service as service_config
-from ..log import LogLevel, Verbosity, log
+from ..log import LogLevel, Verbosity, _say, log
 from ..paths import get_cache_dir, valid_corpus_name
 from ..store.corpus import LeaseLost
 from . import lifecycle, pipeline
@@ -368,8 +367,9 @@ def start(  # noqa: PLR0911
         # Take the per-corpus lease NOW, before queuing: on the cloud backend
         # this atomically dedupes the same corpus across hosts (the loser of a
         # near-simultaneous race is told "already running"), and it is the
-        # liveness anchor for the queued state. A no-op grant on the local
-        # backend, where the in-process registry above is the dedup.
+        # liveness anchor for the queued state. On the local backend it is
+        # the per-corpus file lock, which excludes other processes; the
+        # in-process registry above dedups this one.
         if not store.acquire_lease(corpus, owner, lifecycle.LEASE_TTL):
             return {"started": False, "reason": "already running", "corpus": corpus}
         ahead = len(_jobs)
@@ -549,18 +549,8 @@ def _shutdown_once(timeout: float) -> None:
 
 def log_quietly(message: str, *, level: LogLevel) -> None:
     """`log`, for the stop path: a stderr that is closed or whose reader has gone
-    must not keep the gathers from being released or change the exit status. A
-    write that fails leaves text buffered, which the flush at interpreter exit
-    would then fail on, so stderr is pointed at the null device."""
-    if sys.stderr is None:
-        # Started with fd 2 closed: `print(file=None)` would write to stdout, which
-        # is the protocol on stdio.
-        return
-    try:
-        log(message, Verbosity.STATUS, level=level)
-        sys.stderr.flush()
-    except (OSError, ValueError):
-        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    must not keep the gathers from being released or change the exit status."""
+    _say(lambda: log(message, Verbosity.STATUS, level=level))
 
 
 def _release_left(corpora: List[str], deadline: float) -> List[str]:

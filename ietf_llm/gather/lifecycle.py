@@ -230,6 +230,44 @@ def lease_lost_error(watch: LeaseWatch) -> LeaseLost:
 
 
 @contextmanager
+def held_lease(
+    store: Any, name: str, owner: str, ttl: float
+) -> Generator[bool, None, None]:
+    """Take `name`'s lease for the block, release it however the block ends, and
+    yield whether it was taken. The holders that run inside one block use it (a
+    corpus gather, a singleton refresh, the RFC install), so a stop (SIGTERM,
+    Ctrl-C) landing anywhere, the instant `acquire_lease` returns included,
+    reaches the release. The MCP runner takes its lease at enqueue and hands it
+    to a worker thread, so it releases on its own.
+
+    The `try` opens before the acquire for that reason. Nothing is released when
+    the lease is held elsewhere or the store itself failed: a second call to a
+    store that is not answering would only add its timeout. A release after a
+    refusal would be harmless, since it is fenced on `owner`, but costs a read.
+
+    One case slips through, reasoned from how botocore retries and not observed:
+    an acquire whose first attempt reached the store and whose retry was then
+    refused, so the lease is this owner's but the call reported failure. It stays
+    held until its TTL. That was already so before this helper."""
+    unheld = False
+    try:
+        try:
+            acquired = store.acquire_lease(name, owner, ttl)
+        except Exception:
+            unheld = True
+            raise
+        if not acquired:
+            unheld = True
+        yield acquired
+    finally:
+        if not unheld:
+            try:
+                store.release_lease(name, owner)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+@contextmanager
 def held_gather(
     store: Any,
     corpus: str,
@@ -242,12 +280,12 @@ def held_gather(
     Takes the lease first (raising `GatherBusy` if another gatherer holds it),
     starts a heartbeat renewing it, then blocks until a fleet slot is free —
     calling `on_wait` once if it has to wait — and releases both on exit,
-    however the block ends. The MCP runner does the same dance but spread over
-    enqueue, worker and a shared heartbeat (`runner`); this is the synchronous
-    form for a single in-process gather. Yields the `LeaseWatch` the heartbeat
+    however the block ends, short of a kill the process cannot catch (SIGKILL;
+    the CLI entry point turns SIGTERM into an interrupt, `log.graceful_termination`).
+    The MCP runner does the same dance but spread over enqueue, worker and a
+    shared heartbeat (`runner`); this is the synchronous form for a single
+    in-process gather. Yields the `LeaseWatch` the heartbeat
     feeds, so the caller can stop when the lease is lost."""
-    if not store.acquire_lease(corpus, owner, LEASE_TTL):
-        raise GatherBusy(corpus)
     slot = slot_owner(owner, corpus)
     slot_held = threading.Event()
     stop = threading.Event()
@@ -259,30 +297,33 @@ def held_gather(
         name=f"gather-heartbeat-{corpus}",
         daemon=True,
     )
-    beat.start()
-    try:
-        max_inflight = service_config.gather_max_inflight()
-        waited = False
-        while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
-            if watch.lost.is_set():
-                raise lease_lost_error(watch)
-            if not waited and on_wait is not None:
-                on_wait()
-            waited = True
-            time.sleep(SLOT_POLL_S)
-        slot_held.set()
-        yield watch
-    finally:
-        stop.set()
-        if slot_held.is_set():
-            try:
-                store.release_gather_slot(slot)
-            except Exception:  # noqa: BLE001
-                pass
+    with held_lease(store, corpus, owner, LEASE_TTL) as acquired:
+        if not acquired:
+            raise GatherBusy(corpus)
+        slot_tried = False
         try:
-            store.release_lease(corpus, owner)
-        except Exception:  # noqa: BLE001
-            pass
+            beat.start()
+            max_inflight = service_config.gather_max_inflight()
+            waited = False
+            slot_tried = True
+            while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
+                if watch.lost.is_set():
+                    raise lease_lost_error(watch)
+                if not waited and on_wait is not None:
+                    on_wait()
+                waited = True
+                time.sleep(SLOT_POLL_S)
+            slot_held.set()
+            yield watch
+        finally:
+            stop.set()
+            # A stop that lands during the slot release leaves the lease release
+            # to `held_lease`, which still runs.
+            if slot_tried:
+                try:
+                    store.release_gather_slot(slot)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 # --- workspace: seed / hydrate before, publish / persist after -------------

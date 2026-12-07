@@ -30,6 +30,7 @@ from ..freshness import (
 from ..log import LogLevel, Verbosity, log
 from ..paths import digest_path, readable_corpus_name, valid_corpus_name
 from ..people.positions import file_supports_tally
+from ..redact import redact_userinfo
 from ..store.corpus import VersionVanished, get_corpus_store, pin_corpus_version
 from . import debug_log
 
@@ -904,14 +905,16 @@ async def _run_offloaded(
             result = fn(*args, **kwargs)
         except IndexUnreadable as exc:
             # Present but unreadable: a clear message, not "no index".
-            debug_log.log_event(req_id, "thread_error", error=str(exc)[:500])
+            debug_log.log_event(
+                req_id, "thread_error", error=redact_userinfo(str(exc)[:500])
+            )
             return exc.tool_message()
         except BaseException as exc:
             debug_log.log_event(
                 req_id,
                 "thread_error",
                 error_type=type(exc).__name__,
-                error=str(exc)[:500],
+                error=redact_userinfo(str(exc)[:500]),
             )
             raise
         debug_log.log_event(

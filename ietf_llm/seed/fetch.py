@@ -11,10 +11,13 @@ module owns the mechanics: load, verify, atomically install, and stamp provenanc
 
 from __future__ import annotations
 
+import http.client
 import os
 import shutil
+import tarfile
 import tempfile
 import urllib.request
+import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import freshness
@@ -69,7 +72,9 @@ def _read_bytes(location: str, timeout: Optional[float] = None) -> bytes:
                 return bytes(resp.read())
         with open(location, "rb") as handle:
             return handle.read()
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
+        # HTTPException (e.g. IncompleteRead on a dropped connection) is not an
+        # OSError, so name it here or it escapes every soft-failing caller.
         raise SeedFetchError(f"cannot read {location}: {err}") from err
 
 
@@ -88,7 +93,7 @@ def _download(location: str, dest_path: str) -> None:
                 shutil.copyfileobj(resp, out)
         else:
             shutil.copyfile(location, dest_path)
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
         raise SeedFetchError(f"cannot download {location}: {err}") from err
 
 
@@ -97,15 +102,22 @@ def _download(location: str, dest_path: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _decode(raw: bytes, what: str) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise fmt.SeedFormatError(f"malformed {what}: {err}") from err
+
+
 def read_index(seed_url: str, timeout: Optional[float] = None) -> fmt.Index:
     """Fetch and parse the store's `index.json`, **raising** on failure
-    (`SeedFetchError` / `SeedFormatError` / `UnicodeDecodeError`).
+    (`SeedFetchError` / `SeedFormatError`).
 
     Most callers want `load_index`, which soft-fails. This one is for the caller
     that has to *report* why there is no index — a soft failure is unhelpful when
     the whole job is telling the user what went wrong (`ietf-llm --init`)."""
     raw = _read_bytes(_child(seed_url, fmt.INDEX_NAME), timeout=timeout)
-    return fmt.Index.from_json(raw.decode("utf-8"))
+    return fmt.Index.from_json(_decode(raw, "index"))
 
 
 def load_index(seed_url: str, timeout: Optional[float] = None) -> Optional[fmt.Index]:
@@ -116,7 +128,7 @@ def load_index(seed_url: str, timeout: Optional[float] = None) -> Optional[fmt.I
     passes a short one so a read tool never hangs on a slow mirror."""
     try:
         return read_index(seed_url, timeout=timeout)
-    except (SeedFetchError, fmt.SeedFormatError, UnicodeDecodeError):
+    except (SeedFetchError, fmt.SeedFormatError):
         return None
 
 
@@ -124,7 +136,7 @@ def load_manifest(seed_url: str, entry: fmt.IndexEntry) -> fmt.Manifest:
     """Fetch and parse one corpus's manifest. Raises `SeedFetchError` /
     `SeedFormatError` (the caller soft-fails)."""
     raw = _read_bytes(_child(seed_url, entry.manifest))
-    return fmt.manifest_from_json(raw.decode("utf-8"))
+    return fmt.manifest_from_json(_decode(raw, "manifest"))
 
 
 # --------------------------------------------------------------------------- #
@@ -157,11 +169,21 @@ def install(seed_url: str, entry: fmt.IndexEntry, *, with_index: bool = True) ->
     with tempfile.TemporaryDirectory(prefix=".ietf-seed-", dir=get_cache_dir()) as tmp:
         bundle_path = os.path.join(tmp, "bundle.tar.gz")
         _download(_child(seed_url, manifest.bundle), bundle_path)
-        fmt.verify_sha256(bundle_path, manifest.bundle_sha256)
         staging = os.path.join(tmp, "tree")
-        fmt.extract_bundle(
-            bundle_path, staging, skip=frozenset() if with_index else fmt.INDEX_FILES
-        )
+        try:
+            fmt.verify_sha256(bundle_path, manifest.bundle_sha256)
+            fmt.extract_bundle(
+                bundle_path,
+                staging,
+                skip=frozenset() if with_index else fmt.INDEX_FILES,
+            )
+        except (tarfile.TarError, EOFError, zlib.error) as err:
+            # A bundle whose hash matches can still be no tarball at all.
+            raise fmt.SeedFormatError(
+                f"unreadable bundle {bundle_path}: {err}"
+            ) from err
+        except OSError as err:  # e.g. ENOSPC while extracting
+            raise SeedFetchError(f"cannot unpack {bundle_path}: {err}") from err
         _install_tree(corpus, staging)
     _write_seed_source(corpus, seed_url, manifest, with_index=with_index)
     return manifest.version

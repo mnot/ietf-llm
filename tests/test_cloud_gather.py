@@ -7,11 +7,8 @@ from __future__ import annotations
 import shutil
 import time
 from pathlib import Path
-from typing import Iterator
 
-import boto3
 import pytest
-from moto import mock_aws
 
 from ietf_llm.gather import sequencer as main_mod
 from ietf_llm import corpus
@@ -19,7 +16,6 @@ from ietf_llm.gather import lifecycle
 from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.gather import runner as gather_runner
 from ietf_llm.store.corpus import get_corpus_store
-from ietf_llm.store.cloud import _clear_resolve_cache
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.store.kv_s3 import S3KvStore
 
@@ -50,29 +46,8 @@ def _clear_store_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
-@pytest.fixture
-def cloud_s3(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[None]:
-    """Select the cloud backend over an in-process moto S3 bucket that holds
-    both the version content and the control-plane keys."""
-    base = isolated_home / "store"
-    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
-    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket")
-    monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(base / "scratch"))
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
-    monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
-    _clear_resolve_cache()  # the resolve cache is keyed by store URL; isolate
-    with mock_aws():
-        boto3.client("s3").create_bucket(Bucket="test-bucket")
-        yield
-    _clear_resolve_cache()
-
-
 def test_cloud_gather_publishes_and_serves(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Stub the pipeline: write a files/ tree into the local cache (the gather's
     # natural output, which on a cloud node is ephemeral scratch), report
@@ -99,7 +74,7 @@ def test_cloud_gather_publishes_and_serves(
 
 
 def test_listing_classification_degrades_then_reads_through_seam(
-    cloud_s3: None, isolated_home: Path
+    cloud_replica: Path, isolated_home: Path
 ) -> None:
     """`kind_status` / `describe` (the `list_corpora` classification) must go
     through the CorpusStore seam: never create a junk local cache dir and never
@@ -134,7 +109,7 @@ def test_listing_classification_degrades_then_reads_through_seam(
     assert not (Path(get_cache_dir()) / "tls" / "files").exists()
 
 
-def test_all_statuses_includes_control_plane_on_cloud(cloud_s3: None) -> None:
+def test_all_statuses_includes_control_plane_on_cloud(cloud_replica: Path) -> None:
     # On the cloud backend, a no-corpus gather_status listing must see gathers
     # recorded in the control plane by other replicas, not only the corpora
     # cached on this host (which here is none).
@@ -150,7 +125,7 @@ def test_all_statuses_includes_control_plane_on_cloud(cloud_s3: None) -> None:
 
 
 def test_fleet_slot_blocks_a_gather_until_released(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_INFLIGHT", "1")
     monkeypatch.setattr(lifecycle, "SLOT_POLL_S", 0.02)
@@ -198,7 +173,7 @@ def _imap_dir(corpus: str) -> Path:
 
 
 def test_cloud_gather_restores_the_mail_cache_on_a_fresh_container(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Issue #260: the second gather runs on a host whose imap-cache is empty,
     # and must find the first gather's mail restored before any stage runs.
@@ -231,7 +206,7 @@ def test_cloud_gather_restores_the_mail_cache_on_a_fresh_container(
 
 
 def test_cloud_gather_fails_before_any_stage_when_stored_mail_cannot_be_fetched(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_GATHER_MIN_INTERVAL", "0")  # re-gather at once
     ran: list[str] = []
@@ -284,7 +259,7 @@ def _quiet_cli_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_cli_gather_publishes_to_the_cloud_store(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`ietf-llm <corpus>` with the cloud backend selected must publish what it
     gathered — before #258 it populated local scratch and stopped, leaving the
@@ -317,7 +292,7 @@ def test_cli_gather_publishes_to_the_cloud_store(
 
 
 def test_cli_all_on_an_empty_real_cloud_store_runs_housekeeping(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A fresh bucket has no corpora: `--all` still exits 1, and (the gate being
     the real cloud store's `holds_singletons`, over moto) runs the housekeeping
@@ -341,7 +316,7 @@ def test_cli_all_on_an_empty_real_cloud_store_runs_housekeeping(
 
 
 def test_cli_gather_refused_while_another_host_holds_the_lease(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from ietf_llm.cli import main as cli_main
 
@@ -361,7 +336,7 @@ def test_cli_gather_refused_while_another_host_holds_the_lease(
 
 
 def test_cli_gather_of_a_fresh_corpus_downloads_nothing(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A sweep over a corpus that is not due must cost one small read: the
     debounce answers from the published version's own timestamp, before the
@@ -389,7 +364,7 @@ def test_cli_gather_of_a_fresh_corpus_downloads_nothing(
 
 
 def test_cli_clear_cache_wipes_the_stores_copy_of_the_mail_too(
-    cloud_s3: None, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`ietf-llm tls --clear-cache` on the cloud backend: the old mail is gone
     from this host and from the store, so neither this gather nor a later fresh
@@ -466,7 +441,7 @@ def _publish_tree(corpus: str, root: Path) -> str:
 
 
 def test_start_on_a_fresh_replica_debounces_on_the_published_gather_time(
-    cloud_s3: None, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Issue #290: this replica has no local last-gathered sentinel, but the
     # published version is minutes old. The debounce must read the store, or it
@@ -484,7 +459,7 @@ def test_start_on_a_fresh_replica_debounces_on_the_published_gather_time(
 
 
 def test_a_skipped_gather_publishes_nothing(
-    cloud_s3: None, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Issue #290: a pipeline that found nothing to do left the seeded workspace
     # untouched; publishing it would upload an identical version.
@@ -533,7 +508,7 @@ def _gather_seeding(corpus: str = "httpbis") -> GatherOutcome:
 
 
 def test_cloud_first_gather_seeds_then_publishes(
-    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _seed_store_snapshot(tmp_path, monkeypatch)
     assert get_corpus_store().resolve_current("httpbis") is None
@@ -555,7 +530,7 @@ def test_cloud_first_gather_seeds_then_publishes(
 
 
 def test_cloud_later_gather_starts_from_the_published_version(
-    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from ietf_llm.log import Verbosity
     from test_seed_gather import _seed_args
@@ -582,7 +557,7 @@ def test_cloud_later_gather_starts_from_the_published_version(
 
 @pytest.mark.parametrize("how", ["no-seed", "url-off", "clear-cache"])
 def test_cloud_first_gather_honours_seed_opt_outs(
-    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+    cloud_replica: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     from ietf_llm.config import service
     from ietf_llm.log import Verbosity
@@ -601,7 +576,7 @@ def test_cloud_first_gather_honours_seed_opt_outs(
 
 
 def test_cloud_leftover_workspace_is_never_reseeded(
-    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # No published version, but a leftover workspace that did finish a gather
     # (`last-gathered` set), and a snapshot the client could use whole: only a
@@ -629,7 +604,7 @@ def test_cloud_leftover_workspace_is_never_reseeded(
 
 
 def test_cloud_store_error_counts_as_published(
-    cloud_s3: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A control plane that can't answer must not be read as "nothing published":
     # seeding then would replace what a published version may already hold.

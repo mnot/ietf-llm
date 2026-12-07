@@ -24,7 +24,7 @@ from ..embeddings import (
 from ..freshness import last_gathered
 from ..log import LogLevel, log
 from ..paths import get_index_dir
-from . import shutdown
+from . import debug_log, shutdown
 from .common import _gather_enabled, _list_wgs, _log_verbosity
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
@@ -489,6 +489,15 @@ def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
                 "trigger cache writes and network egress."
             )
         warnings.append(msg)
+
+    # 2b. The telemetry file keeps raw exception text, argv and paths; it is
+    # written here even though `get_session_log` is not offered on HTTP.
+    if debug_log._is_enabled_env():
+        warnings.append(
+            "IETF_LLM_DEBUG_LOG is set: the telemetry file under the cache "
+            "_debug/ directory holds unredacted exception text and server "
+            "paths, and is never rotated."
+        )
 
     # 3. Cloud corpus store selected but under-configured: reads (and any
     # gather publish) would fail at request time. Validate the required knobs

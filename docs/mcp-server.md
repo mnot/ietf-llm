@@ -111,7 +111,7 @@ Variables the serve path reads. Storage and embedding variables are in [Storage]
 | `IETF_LLM_SYSTEM_TRUST_STORE` | `off` verifies outbound TLS against certifi instead of the OS store, for an image without `ca-certificates` | unset (OS store) |
 | `IETF_LLM_LOG_FORMAT` | `text` or `json` | `text` |
 | `IETF_LLM_LOG_LEVEL` | `quiet`, `status` or `verbose` | `status` on HTTP, `quiet` on stdio |
-| `IETF_LLM_DEBUG_LOG` | per-request timing telemetry; registers `get_session_log` | off |
+| `IETF_LLM_DEBUG_LOG` | per-request timing telemetry to a file in `_debug/`; registers `get_session_log` on stdio only. On HTTP the file is still written, unredacted, for an operator to read from disk | off |
 | `IETF_LLM_TOOL_TIMEOUT` | per-tool-call deadline, seconds; `0` disables | `120` |
 | `IETF_LLM_SCAN_CONCURRENCY` | worker slots for `grep_corpus` | `4` |
 | `IETF_LLM_ROUTING_MIN_SCORE` | `which_corpus` abstention floor; recalibrate with `scripts/calibrate_routing.py` after changing the embedding model | `0.30` |
@@ -282,13 +282,15 @@ backend, fleet-wide. Further gathers queue up to `IETF_LLM_GATHER_QUEUE_MAX`, pa
 running*; one with no free slot reports `queued`. The client polls `gather_status` and does not
 retry. A queued or running record whose gatherer died becomes `interrupted`: on the cloud backend
 when its lease lapses, on the local backend when the writer's pid is gone or the record is over an
-hour old.
+hour old. Stopping the server releases the leases of its in-session gathers (see below), as the
+`ietf-llm` CLI does on SIGTERM ([Stopping a gather](gathering.md#stopping-a-gather)).
 
 **CLI gathers** (`ietf-llm <corpus>`, `--all`) share the lifecycle. A mistyped name, or a corpus
 gathered within the freshness window (`IETF_LLM_GATHER_MIN_INTERVAL`), exits before taking a lease,
 slot or status record; `--force` overrides the window. On the cloud backend a CLI gather takes the
-corpus lease (exiting non-zero if one is held) and shows in `gather_status`. On the local backend a
-CLI gather and an in-session gather in separate processes do not exclude each other.
+corpus lease (exiting non-zero if one is held) and shows in `gather_status`. On the local backend the
+lease is a per-corpus file lock, so a CLI gather and an in-session gather in separate processes
+exclude each other. It needs `fcntl` and a filesystem that supports `flock` (so not Windows).
 
 **Stopping the server.** SIGTERM, which is what `docker stop` and Kubernetes send, and SIGINT stop
 the in-session gathers before the process goes. `start_gather` is refused from then on, each queued
