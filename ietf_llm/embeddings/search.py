@@ -27,7 +27,18 @@ import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 
@@ -498,6 +509,23 @@ def _embed_progress(
         detail(phrase)
 
 
+class EmbeddingIncomplete(RuntimeError):
+    """A build embedded too little to use: failed files left the index empty, or
+    a rebuild with a smaller result than the index it would replace. Raised so
+    the gather reports it instead of finishing clean."""
+
+
+class _BuildResult(NamedTuple):
+    changed: bool
+    limited: Optional[UpstreamRateLimited]
+    #: Files planned but not written (embed failure, short vector list,
+    #: duplicate key); with `limited` set, includes files the rate limit cancelled.
+    failed: List[str]
+    #: Files failed and the result is empty or, for a rebuild, smaller than the
+    #: index it would replace: promoting it would lose a usable index.
+    discard: bool
+
+
 def build_index(
     wg: str,
     cache_dir: str,
@@ -512,6 +540,11 @@ def build_index(
 
     Incremental: chunks for an unchanged file (same content, same model) are
     skipped. Pass rebuild=True to drop and re-embed everything.
+
+    Files that fail to embed are logged and retried on the next run, and the rest
+    are kept. Raises `EmbeddingIncomplete` only when nothing usable resulted: the
+    index would be empty, or a rebuild embedded fewer files than the index it
+    replaces. The scratch build is then discarded and the live index kept.
 
     `detail`, if given, is called (throttled) with a short progress string like
     `"45%"` during the on-device embed — the gather passes its stage tracker's
@@ -531,19 +564,38 @@ def build_index(
         # seeded from the live index, so the build stays incremental.
         build_path = seed_build_db(wg)
         try:
-            changed, limited = _build_index_locked(
+            result = _build_index_locked(
                 wg, cache_dir, model, model_name, rebuild, verbose, build_path, detail
             )
         except BaseException:
             discard_build_db(wg)
             raise
+        failed = result.failed
+        if result.discard:
+            discard_build_db(wg)
+            if result.limited is not None:
+                raise result.limited
+            raise EmbeddingIncomplete(
+                f"{wg}: {len(failed)} file(s) not embedded and nothing usable was "
+                "built; the existing index (if any) was kept. Check the "
+                "embedding errors above."
+            )
         # Files embedded before a rate limit stopped the build are kept (each
         # is hash-stamped on its own), then the stop is raised so the gather
         # reports why the stage did not finish.
         promote_build_db(wg)
-        if limited is not None:
-            raise limited
-        return changed
+        if result.limited is not None:
+            raise result.limited
+        if failed:
+            shown = ", ".join(failed[:5])
+            more = f" and {len(failed) - 5} more" if len(failed) > 5 else ""
+            log(
+                f"{len(failed)} file(s) not embedded, retried on the next "
+                f"gather: {shown}{more}",
+                verbose,
+                level=LogLevel.WARN,
+            )
+        return result.changed
 
 
 def _build_index_locked(  # noqa: PLR0912, PLR0915
@@ -555,10 +607,10 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     verbose: Verbosity,
     build_path: Optional[str] = None,
     detail: Optional[Callable[[str], None]] = None,
-) -> Tuple[bool, Optional[UpstreamRateLimited]]:
-    """Build into `build_path`; returns `(changed, limited)`. `limited` is set
-    when the remote embedder was rate limited beyond what we will wait and the
-    build stopped early (the files done so far are written and consistent)."""
+) -> _BuildResult:
+    """Build into `build_path`. `limited` is set when the remote embedder was
+    rate limited beyond what we will wait and the build stopped early (the files
+    done so far are written and consistent)."""
     conn = _open_db(wg, build_path)
     cur = conn.cursor()
 
@@ -624,7 +676,12 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             )
             rebuild = True
 
+    # The files a rebuild replaces, to tell afterwards whether it embedded fewer.
+    prior_files: Set[str] = set()
     if rebuild:
+        prior_files = {
+            row[0] for row in cur.execute("SELECT DISTINCT file FROM chunks")
+        }
         cur.execute("DELETE FROM chunks")
         cur.execute("DELETE FROM meta")
     elif rechunk:
@@ -779,12 +836,13 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
         # vector/chunk count mismatch, checked before any DELETE) also flips it,
         # which only over-recomputes — the safe direction.
         changed = True
-        written = _write_file(cur, plan, vectors, verbose)
-        if not written:
+        n_written = _write_file(cur, plan, vectors, verbose)
+        if not n_written:
             return
-        total_new += written
+        total_new += n_written
         files_done += 1
-        chunks_since_flush += written
+        written.add(plan.relpath)
+        chunks_since_flush += n_written
         # Periodic maintenance: commit so a crash doesn't discard the whole
         # build (we'd otherwise commit only at the end, and a WAL rollback loses
         # every embedded file), and evict the MPS allocator cache (opt-in =mps
@@ -804,13 +862,17 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     # Lazily plan (skip-check + chunk) each file on the main thread; the embed
     # call is the only off-thread work. The skip-unchanged and empty-file cases
     # fall out as a None plan.
-    plans: Iterator[_FilePlan] = (
-        plan
-        for plan in (
-            _plan_file(cur, path, cache_dir, file_hashes, already) for path in files
-        )
-        if plan is not None
-    )
+    planned: List[str] = []
+    written: Set[str] = set()
+
+    def _plan_all() -> Iterator[_FilePlan]:
+        for path in files:
+            plan = _plan_file(cur, path, cache_dir, file_hashes, already)
+            if plan is not None:
+                planned.append(plan.relpath)
+                yield plan
+
+    plans = _plan_all()
 
     if not is_remote_embed_model(model_name):
         # On-device: stream the corpus through a bounded length-sort buffer
@@ -886,6 +948,14 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             (META_BUILD_ID, uuid.uuid4().hex),
         )
     conn.commit()
+    failed = [relpath for relpath in planned if relpath not in written]
+    kept = cur.execute("SELECT COUNT(DISTINCT file) FROM chunks").fetchone()[0]
+    # A rebuild that embedded fewer files than the index it replaces would lose
+    # content; one that merely fails the same files each time (a permanently bad
+    # file) matches it and is promoted, so a rebuild can converge.
+    discard = bool(failed) and (
+        kept == 0 or (rebuild and kept < len(prior_files & eligible_rel))
+    )
     # Finalise into a standalone single file: fold the WAL back in, then switch
     # to DELETE journal mode so the promoted DB carries no -wal/-shm sidecar.
     # That makes the atomic swap (`promote_build_db`) a single-file `os.replace`
@@ -907,7 +977,7 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             "the next gather)",
             limited.retry_after,
         )
-    return changed, limited
+    return _BuildResult(changed, limited, failed, discard)
 
 
 def index_model(wg: str) -> Optional[str]:
