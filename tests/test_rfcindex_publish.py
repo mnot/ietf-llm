@@ -219,6 +219,71 @@ def test_an_existing_build_reads_none_from_a_non_sqlite_file(tmp_path: Path) -> 
     assert publish._existing_build(str(tmp_path / "absent.db")) is None
 
 
+def _corrupt_with_header(db: str) -> None:
+    """A database whose header still reads as SQLite but whose schema page is junk."""
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
+    conn.commit()
+    conn.close()
+    with open(db, "r+b") as fh:
+        fh.seek(100)
+        fh.write(b"\xff" * 400)
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        lambda db: Path(db).write_bytes(b"not a sqlite database" * 100),
+        _corrupt_with_header,
+    ],
+    ids=["non-sqlite", "bad-schema-page"],
+)
+def test_an_unreadable_db_is_replaced_by_the_rebuild(
+    tmp_path: Path, upstream: Upstream, corrupt: Any, force: bool
+) -> None:
+    """Issue #513: the build opened the junk in place, so every refresh failed
+    on it until someone deleted the file by hand."""
+    db = _db(tmp_path)
+    corrupt(db)
+    assert publish._existing_build(db) is None
+    result = publish.build_from_upstream(db, force=force)
+    assert result is not None and result.rebuilt
+    assert len(_rows(db)) == 2
+    assert publish._existing_build(db) == assembly_version(BUILD)
+    assert not os.path.exists(db + ".building")
+
+
+def test_a_build_that_fails_partway_leaves_the_live_db_alone(
+    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The build writes beside the live file and swaps it in, so a failure
+    leaves the old corpus byte for byte."""
+    db = _db(tmp_path)
+    publish.build_from_upstream(db)
+    good = Path(db).read_bytes()
+
+    def boom(_path: str) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(build, "_compact", boom)
+    with pytest.raises(sqlite3.OperationalError):
+        publish.build_from_upstream(db, force=True)
+    assert Path(db).read_bytes() == good
+    assert not os.path.exists(db + ".building")
+
+
+def test_a_killed_builds_scratch_does_not_block_the_next(
+    tmp_path: Path, upstream: Upstream
+) -> None:
+    db = _db(tmp_path)
+    Path(db + ".building").write_bytes(b"half a database" * 100)
+    result = publish.build_from_upstream(db)
+    assert result is not None and result.rebuilt
+    assert len(_rows(db)) == 2
+    assert not os.path.exists(db + ".building")
+
+
 def test_a_bumped_assembly_forces_a_rebuild(
     tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
 ) -> None:

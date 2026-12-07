@@ -49,6 +49,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ..atomicio import file_lock
 from ..embeddings.storage import (
     DEFAULT_NPROBE,
     ENCODING_INT8,
@@ -279,10 +280,41 @@ def build_rfc_index(
                 (meta, cluster.vectors[row].tobytes(), cluster.ident)
             )
     stats = BuildStats(skipped_rfcs=sorted(dropped, key=_rfc_sort_key))
-    conn = _open_db("", path=db_path)
+    # Built beside `db_path` and swapped in whole: the file there may be
+    # unreadable, and opening it in place would fail every rebuild on it. The
+    # lock is the one an index build of this path takes, so a scratch found
+    # under it was left by a killed build and is safe to discard.
+    building = db_path + ".building"
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+    with file_lock(db_path + ".lock"):
+        _discard(building)
+        try:
+            _write_corpus(building, index_dir, mirror_dir, manifest, grouped, stats)
+            _compact(building)
+            os.replace(building, db_path)
+        except BaseException:
+            _discard(building)
+            raise
+        # A WAL left by the replaced file must not be replayed onto the new one.
+        for suffix in ("-wal", "-shm"):
+            try:
+                os.remove(db_path + suffix)
+            except OSError:
+                pass
+    log(f"rfc index: {stats.summary()}", verbosity, LogLevel.STATUS)
+    return stats
+
+
+def _write_corpus(
+    path: str,
+    index_dir: str,
+    mirror_dir: str,
+    manifest: IndexManifest,
+    grouped: Dict[str, List[Tuple[ChunkMeta, bytes, int]]],
+    stats: BuildStats,
+) -> None:
+    conn = _open_db("", path=path)
     try:
-        conn.execute("DELETE FROM chunks")
-        conn.execute("DELETE FROM centroids")
         write_codec(conn, VectorCodec(ENCODING_INT8, manifest.scale))
         _write_meta(conn, manifest)
         _write_centroids(conn, index_dir, manifest)
@@ -305,9 +337,14 @@ def build_rfc_index(
         conn.commit()
     finally:
         conn.close()
-    _compact(db_path)
-    log(f"rfc index: {stats.summary()}", verbosity, LogLevel.STATUS)
-    return stats
+
+
+def _discard(path: str) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        try:
+            os.remove(path + suffix)
+        except OSError:
+            pass
 
 
 def _compact(db_path: str) -> None:
