@@ -10,6 +10,7 @@ import pytest
 from botocore.exceptions import ClientError, NoCredentialsError
 from moto import mock_aws
 
+from ietf_llm.store.blobs import BlobDeleteError
 from ietf_llm.store.blobs_s3 import S3AuthError, S3BlobStore
 
 
@@ -71,6 +72,20 @@ def test_delete_prefix(s3_bucket: None) -> None:
     assert store.exists("tls/v2/c.md") is True
 
 
+def test_delete_raises_blob_delete_error_when_refused(s3_bucket: None) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    store.put("tls/v1/a.md", b"1")
+
+    def _denied(**_kwargs: Any) -> Dict[str, Any]:
+        raise ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": "denied"}}, "DeleteObject"
+        )
+
+    store._s3.delete_object = _denied  # type: ignore[method-assign]
+    with pytest.raises(BlobDeleteError, match=r"tls/v1/a\.md"):
+        store.delete("tls/v1/a.md")
+
+
 def test_delete_prefix_raises_on_per_key_errors(s3_bucket: None) -> None:
     # DeleteObjects answers 200 with an `Errors` list when individual deletes are
     # refused (a policy without s3:DeleteObject, an object lock); that must not
@@ -88,7 +103,7 @@ def test_delete_prefix_raises_on_per_key_errors(s3_bucket: None) -> None:
         }
 
     store._s3.delete_objects = _denied  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError, match=r"2 .*base/tls/v1/a\.md.*AccessDenied"):
+    with pytest.raises(BlobDeleteError, match=r"2 .*base/tls/v1/a\.md.*AccessDenied"):
         store.delete_prefix("tls/v1/")
 
 

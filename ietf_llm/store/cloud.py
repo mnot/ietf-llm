@@ -785,6 +785,7 @@ class CloudCorpusStore(CorpusStore):
             v for v in reversed(versions) if v != current_version and v in complete
         ]
         keep.update(others[: max(0, self._retain_versions - 1)])
+        failed: List[Tuple[str, Exception]] = []
         for version in versions:
             if version in keep or (
                 version not in complete and version > current_version
@@ -792,9 +793,19 @@ class CloudCorpusStore(CorpusStore):
                 continue
             content = _content_prefix(corpus, version)
             # Manifest first: a reap that dies part-way must leave an orphan, not
-            # a manifest-bearing prefix with its files gone.
-            self._blobs.delete(content + _MANIFEST)
-            self._blobs.delete_prefix(content)
+            # a manifest-bearing prefix with its files gone. One version that
+            # cannot be deleted must not stop the others being reaped.
+            try:
+                self._blobs.delete(content + _MANIFEST)
+                self._blobs.delete_prefix(content)
+            except Exception as err:  # noqa: BLE001
+                failed.append((version, err))
+        if failed:
+            version, err = failed[0]
+            raise RuntimeError(
+                f"{len(failed)} version(s) not reaped; first: {version}: "
+                f"{type(err).__name__}: {err}"
+            )
 
     def _discard_staged(self, prefix: str) -> None:
         """Best-effort removal of a refused publish's own staged version. Only

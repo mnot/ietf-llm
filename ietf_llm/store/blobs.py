@@ -64,6 +64,11 @@ def _safe_key(key: str) -> str:
     return key
 
 
+class BlobDeleteError(RuntimeError):
+    """A delete the store accepted but did not carry out for some keys (a role
+    without delete rights, an object lock)."""
+
+
 class BlobStore(ABC):
     """Whole-object, immutable blob store keyed by POSIX-relative path."""
 
@@ -105,13 +110,16 @@ class BlobStore(ABC):
 
     @abstractmethod
     def delete(self, key: str) -> None:
-        """Delete the one object at `key`. A no-op when it is absent."""
+        """Delete the one object at `key`. A no-op when it is absent. Raises
+        `BlobDeleteError` if the store refuses (see `delete_prefix`)."""
 
     @abstractmethod
     def delete_prefix(self, prefix: str) -> None:
         """Delete every object under `prefix`. Used to reap a superseded version's
         whole content tree (and any failed-publish orphan prefix). A no-op when
-        nothing is stored under `prefix`."""
+        nothing is stored under `prefix`. Raises `BlobDeleteError` if some keys
+        could not be deleted (S3 reports refused deletes per key); the local file
+        store is best-effort and does not."""
 
 
 class FileBlobStore(BlobStore):

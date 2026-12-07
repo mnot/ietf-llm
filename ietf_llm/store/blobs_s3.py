@@ -22,7 +22,7 @@ from typing_extensions import override
 from botocore.exceptions import ClientError
 
 from ..log import LogLevel, Verbosity, log
-from .blobs import BlobStore, _safe_key, parallel_each
+from .blobs import BlobDeleteError, BlobStore, _safe_key, parallel_each
 from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 
 # Re-exported for callers / tests that import it from here.
@@ -174,10 +174,13 @@ class S3BlobStore(BlobStore):
 
     def delete(self, key: str) -> None:
         bkt = self._b
-        bkt.call(
-            "delete an object",
-            lambda: self._s3.delete_object(Bucket=bkt.bucket, Key=bkt.key(key)),
-        )
+        try:
+            bkt.call(
+                "delete an object",
+                lambda: self._s3.delete_object(Bucket=bkt.bucket, Key=bkt.key(key)),
+            )
+        except (ClientError, S3AuthError) as err:
+            raise BlobDeleteError(f"{key} was not deleted: {err}") from err
 
     def delete_prefix(self, prefix: str) -> None:
         bkt = self._b
@@ -200,7 +203,7 @@ class S3BlobStore(BlobStore):
             failed.extend(bkt.call("delete objects", partial(_delete, batch)))
         if failed:
             first = failed[0]
-            raise RuntimeError(
+            raise BlobDeleteError(
                 f"{len(failed)} of {len(keys)} objects under {prefix} were not "
                 f"deleted; first: {first.get('Key')} ({first.get('Code')}: "
                 f"{first.get('Message')})"

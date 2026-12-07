@@ -338,7 +338,28 @@ def test_reap_failure_is_logged_at_warn(
     store._blobs.delete_prefix = _boom  # type: ignore[method-assign]
     assert store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3") == "v3"
     err = capsys.readouterr().err
-    assert "could not reap old versions of tls: RuntimeError: 503 SlowDown" in err
+    assert "could not reap old versions of tls" in err
+    assert "first: v1: RuntimeError: 503 SlowDown" in err
+
+
+def test_one_undeletable_version_does_not_stop_the_rest_being_reaped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, _ = _store(tmp_path)
+    real = store._blobs.delete_prefix
+
+    def _v1_refused(prefix: str) -> None:
+        if "/versions/v1/" in prefix:
+            raise OSError("AccessDenied")
+        real(prefix)
+
+    store._blobs.delete_prefix = _v1_refused  # type: ignore[method-assign]
+    for n in range(1, 6):
+        store.publish("tls", _workspace(tmp_path, f"w{n}", str(n)), version=f"v{n}")
+    assert store._list_versions("tls") == ["v1", "v4", "v5"]
+    assert "1 version(s) not reaped; first: v1: OSError: AccessDenied" in (
+        capsys.readouterr().err
+    )
 
 
 def test_routing_merge_failure_is_logged_at_warn(
