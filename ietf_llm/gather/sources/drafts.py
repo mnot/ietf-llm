@@ -1,14 +1,16 @@
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from urllib.parse import quote
+
+import requests
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
 from ...datatracker_api import fetch_group_object, get_group_type
 from ...log import LogLevel, Verbosity, log
-from ...net import fetch_resource
+from ...net import DEFAULT_HEADERS, fetch_resource, governed_get, http_error_detail
 from ...paths import drafts_dir
 from .datatracker import (
     DatatrackerListingError,
@@ -32,7 +34,7 @@ _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
 
 # Legacy Datatracker names carry uppercase, `_` and `+`, so this excludes only
 # what could change the URL's path (`/ ? # \ %`), whitespace and control
-# characters; `fetch_current_rev` percent-encodes the rest.
+# characters; `_lookup_rev` percent-encodes the rest.
 _DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%\s\x00-\x1f\x7f]+")
 
 
@@ -186,35 +188,38 @@ def _resolve_draft_state(
     return None
 
 
-def fetch_current_rev(
-    draft_name: str, verbose: Verbosity = Verbosity.STATUS
-) -> Optional[int]:
-    """Resolve a draft's current revision via the Datatracker JSON API.
+RevOutcome = Literal["found", "missing", "unavailable"]
 
-    Returns the integer revision (e.g. 7 for `-07`) or None on
-    failure. Used for `--draft` additions where we don't know what
-    revisions exist without asking.
+
+def _lookup_rev(draft_name: str) -> Tuple[RevOutcome, Optional[int]]:
+    """Resolve a draft's current revision: found, missing, or unavailable.
+
+    `missing` is a definitive 404, or a well-formed answer with no usable
+    `rev`; anything that suggests Datatracker itself is unwell (transport
+    error, 5xx, Cloudflare block, non-JSON body) is `unavailable`.
     """
     if not valid_draft_name(draft_name):
-        return None
+        return "missing", None
     url = (
         f"https://datatracker.ietf.org/api/v1/doc/document/"
         f"{quote(draft_name, safe='')}/?format=json"
     )
-    res = fetch_resource(url)
-    if not res:
-        return None
     try:
+        res = governed_get(url, headers=dict(DEFAULT_HEADERS), timeout=30)
+        if res.status_code == 404:
+            return "missing", None
+        res.raise_for_status()
         body = res.json()
-    except ValueError:
-        return None
+    except (requests.RequestException, ValueError) as err:
+        log(
+            f"Error fetching {url}: {http_error_detail(err)}",
+            level=LogLevel.ERROR,
+        )
+        return "unavailable", None
     rev = body.get("rev") if isinstance(body, dict) else None
     if not isinstance(rev, str) or not rev.isdigit():
-        return None
-    try:
-        return int(rev)
-    except ValueError:
-        return None
+        return "missing", None
+    return "found", int(rev)
 
 
 def validate_draft_names(
@@ -225,7 +230,9 @@ def validate_draft_names(
     Used by the CLI to drop typo'd `--draft` arguments BEFORE
     `config.merge` writes them to disk: a bad name shouldn't end up
     sticky in `gather.json`, where it would re-fail every subsequent
-    run. Names are normalised (version suffix stripped) before
+    run. Only a definitive "no such draft" drops a name; if Datatracker
+    is unavailable the name is kept, as `validate_github_repos` does.
+    Names are normalised (version suffix stripped) before
     lookup; the returned list preserves the user's original casing /
     form so the persisted value matches what they typed.
     """
@@ -239,8 +246,8 @@ def validate_draft_names(
                 level=LogLevel.STATUS,
             )
             continue
-        rev = fetch_current_rev(normalised, verbose)
-        if rev is None:
+        outcome, _rev = _lookup_rev(normalised)
+        if outcome == "missing":
             log(
                 f"--draft {raw}: Datatracker doesn't know this "
                 "draft; not persisting.",
@@ -248,6 +255,13 @@ def validate_draft_names(
                 level=LogLevel.STATUS,
             )
             continue
+        if outcome == "unavailable":
+            log(
+                f"--draft {raw}: could not verify (Datatracker unavailable); "
+                "keeping it.",
+                verbose,
+                level=LogLevel.STATUS,
+            )
         valid.append(raw)
     return valid
 
@@ -407,10 +421,15 @@ def process_extra_drafts(
                 level=LogLevel.STATUS,
             )
             continue
-        max_rev = fetch_current_rev(name, verbose)
+        outcome, max_rev = _lookup_rev(name)
         if max_rev is None:
+            reason = (
+                "Datatracker unavailable; will retry"
+                if outcome == "unavailable"
+                else "Datatracker doesn't know this draft"
+            )
             log(
-                f"--draft {name}: Datatracker doesn't know this draft; " "skipping.",
+                f"--draft {name}: {reason}; skipping this gather.",
                 verbose,
                 level=LogLevel.STATUS,
             )
