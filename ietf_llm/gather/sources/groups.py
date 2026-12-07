@@ -31,6 +31,7 @@ import requests
 
 from ...atomicio import write_if_changed
 from ...config import service as service_config
+from ...datatracker_api import listing_page
 from ...freshness import record_gather
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
@@ -116,8 +117,13 @@ def _fetch_all(url: str, verbosity: Verbosity) -> Optional[List[Dict[str, Any]]]
                 LogLevel.PROGRESS,
             )
             return None
-        objects.extend(o for o in body.get("objects") or [] if isinstance(o, dict))
-        nxt = (body.get("meta") or {}).get("next")
+        page = listing_page(body)
+        if page is None:
+            log(f"Groups: {next_url} is not a listing", verbosity, LogLevel.PROGRESS)
+            return None
+        rows, meta = page
+        objects.extend(o for o in rows if isinstance(o, dict))
+        nxt = meta.get("next")
         next_url = f"https://datatracker.ietf.org{nxt}" if nxt else None
     return objects
 

@@ -185,7 +185,9 @@ def _stub_bodies(
     monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
 
 
-@pytest.mark.parametrize("body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}])
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}, {"objects": []}]
+)
 def test_resources_body_without_objects_is_not_an_empty_answer(
     monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any]
 ) -> None:
@@ -194,7 +196,9 @@ def test_resources_body_without_objects_is_not_an_empty_answer(
     assert "httpbis" not in datatracker_api._resources_cache
 
 
-@pytest.mark.parametrize("body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}])
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}, {"objects": []}]
+)
 def test_group_body_without_objects_is_unavailable_not_absent(
     monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any]
 ) -> None:

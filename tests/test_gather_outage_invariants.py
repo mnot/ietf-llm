@@ -181,8 +181,8 @@ def test_documents_state_map_down_keeps_previous_states(upstream: Upstream) -> N
 
 @pytest.mark.parametrize(
     "body",
-    [{"detail": "throttled"}, {"meta": {}}, {"objects": None}],
-    ids=["detail", "meta", "null"],
+    [{"detail": "throttled"}, {"meta": {}}, {"objects": None}, {"objects": []}],
+    ids=["detail", "meta", "null", "no-meta"],
 )
 def test_documents_listing_without_objects_keeps_manifest_and_files(
     upstream: Upstream, body: Dict[str, Any]
@@ -194,6 +194,30 @@ def test_documents_listing_without_objects_keeps_manifest_and_files(
     upstream.route("type=rfc", body)
 
     _attempt(upstream, "type=draft", drafts.process_documents, WG, files_dir(WG), Q)
+
+    _assert_documents_intact()
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"objects": []}], ids=["detail", "no-meta"]
+)
+def test_documents_malformed_second_page_keeps_manifest_and_files(
+    upstream: Upstream, body: Dict[str, Any]
+) -> None:
+    _seed_documents()
+    _group_ok(upstream)
+    _states_ok(upstream)
+    upstream.route("page2", body)
+    upstream.route(
+        "type=draft",
+        page(
+            [_draft_listing("draft-ietf-wg1-a")],
+            next_url=f"{DT}/doc/document/?page2=1",
+        ),
+    )
+    upstream.route("type=rfc", page([{"name": "rfc9999"}]))
+
+    _attempt(upstream, "page2", drafts.process_documents, WG, files_dir(WG), Q)
 
     _assert_documents_intact()
 

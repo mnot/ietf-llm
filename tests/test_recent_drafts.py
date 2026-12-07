@@ -140,12 +140,26 @@ def test_failed_later_page_prunes_nothing(
 
 
 @pytest.mark.parametrize(
-    "body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}]
+    "body",
+    [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}, {"objects": []}],
 )
 def test_listing_without_objects_prunes_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: Dict[str, Any]
 ) -> None:
     fetched = _discover(monkeypatch, tmp_path, lambda url: body)
+    assert _remaining(tmp_path) == set(_SEEDED)
+    assert fetched == []
+
+
+def test_malformed_later_page_prunes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def answer(url: str) -> Dict[str, Any]:
+        if "offset=200" in url:
+            return {"detail": "throttled"}
+        return {"objects": [{"name": "draft-foo-bar"}], "meta": {"next": _NEXT}}
+
+    fetched = _discover(monkeypatch, tmp_path, answer)
     assert _remaining(tmp_path) == set(_SEEDED)
     assert fetched == []
 

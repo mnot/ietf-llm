@@ -21,6 +21,7 @@ from ietf_llm import embeddings
 from ietf_llm.embeddings import chunking
 from ietf_llm.gather.sources import groups as writer
 from ietf_llm.gather.sources.charter import approved_rev
+from ietf_llm.gather.sources.groups import _fetch_all as real_fetch_all
 from ietf_llm.gather.sources.groups import _fetch_charter as real_fetch_charter
 from ietf_llm.log import Verbosity
 from ietf_llm.mcp import groups as tools
@@ -305,6 +306,42 @@ def test_failed_refresh_keeps_the_mirror(mirror: _Datatracker) -> None:
     mirror.fail = True
     _refresh(mirror)
     assert reader.render_group("httpbis") == before
+
+
+class _JsonResponse:
+    def __init__(self, body: Any) -> None:
+        self._body = body
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> Any:
+        return self._body
+
+
+@pytest.mark.parametrize(
+    "bad", [{"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}, ["x"]]
+)
+def test_malformed_later_group_page_keeps_every_charter_file(
+    mirror: _Datatracker, monkeypatch: pytest.MonkeyPatch, bad: Any
+) -> None:
+    before = sorted(os.listdir(reader.charters_dir()))
+    assert len(before) == len(_GROUPS)
+
+    def fake_get(url: str, **_kw: Any) -> _JsonResponse:
+        if "type__in=wg,rg" in url and "/group/group/" in url:
+            if "offset=1" in url:
+                return _JsonResponse(bad)
+            nxt = "/api/v1/group/group/?type__in=wg,rg&offset=1"
+            return _JsonResponse({"objects": _GROUPS[:1], "meta": {"next": nxt}})
+        return _JsonResponse({"objects": mirror(url, Verbosity.QUIET), "meta": {"next": None}})
+
+    monkeypatch.setattr(writer, "governed_get", fake_get)
+    writer.ensure_groups_index(
+        Verbosity.QUIET, fetch=real_fetch_all, charter_fetch=_charter_fetch,
+        force=True, embed=False,
+    )
+    assert sorted(os.listdir(reader.charters_dir())) == before
 
 
 def test_ttl_skips_the_network(mirror: _Datatracker) -> None:
