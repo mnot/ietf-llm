@@ -6,6 +6,8 @@ the lease and slot can be read back.
 
 from __future__ import annotations
 
+import signal
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -222,3 +224,69 @@ def test_an_interrupted_record_says_why() -> None:
     )
     assert "re-run it" in line
     assert "server was stopped" in line
+    # What the stop left behind is stated for the backend, not assumed.
+    assert mcp_gather._cancelled_effect() in line
+
+
+def test_shutdown_is_bounded_when_the_store_does_not_answer(
+    cloud: Tuple[KvControlPlane, CloudCorpusStore],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    control, _ = cloud
+    started, _proceed = _run_that_blocks(monkeypatch, polite=False)
+    assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
+    assert started.wait(timeout=10.0)
+
+    stuck = threading.Event()
+    _GATES.append(stuck)
+    monkeypatch.setattr(
+        control, "release_lease", lambda *a, **k: stuck.wait(timeout=30.0)
+    )
+
+    begun = time.monotonic()
+    gather_runner.shutdown(timeout=1.0)  # a stuck worker and a stuck release
+    assert time.monotonic() - begun < 2.5
+    assert "gave up on tls" in capfd.readouterr().err
+
+
+def test_kill_children_ends_every_child_without_waiting() -> None:
+    procs = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+    try:
+        gather_pipeline._children.update({"a": procs[0], "b": procs[1]})
+        gather_pipeline.kill_children()
+        for proc in procs:
+            assert proc.wait(timeout=5.0) == -signal.SIGKILL
+    finally:
+        gather_pipeline._children.clear()
+        for proc in procs:
+            proc.kill()
+            proc.wait()
+
+
+def test_reap_children_ends_all_within_one_grace_and_kills_stragglers() -> None:
+    polite = subprocess.Popen(["sleep", "60"])
+    # Ignores SIGTERM, so only the kill after the grace period ends it.
+    stubborn = subprocess.Popen(
+        [
+            "sh",
+            "-c",
+            "trap '' TERM; echo ready; while :; do sleep 1; done",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert stubborn.stdout is not None
+    stubborn.stdout.readline()  # the trap is in place
+    try:
+        gather_pipeline._children.update({"a": polite, "b": stubborn})
+        begun = time.monotonic()
+        gather_pipeline.reap_children(grace=0.5)
+        assert time.monotonic() - begun < 3.0
+        assert polite.poll() is not None
+        assert stubborn.poll() is not None
+    finally:
+        gather_pipeline._children.clear()
+        for proc in (polite, stubborn):
+            proc.kill()
+            proc.wait()
+        stubborn.stdout.close()

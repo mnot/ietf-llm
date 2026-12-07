@@ -6,10 +6,10 @@ store is a cloud store whose control plane lives in files under `$SIG_DIR/kv`, s
 test process can read the lease and slot the server holds. And the gather child is
 `signal_gather_child.py`, which blocks instead of fetching anything.
 
-`SIG_RELEASE_DELAY=<seconds>` makes releasing a lease slow, as a remote object store
-is. `SIG_STUCK_RELEASE=1` makes releasing a lease block (after writing
-`$SIG_DIR/releasing`), standing in for an object store that has stopped answering, so
-a test can send a second signal while shutdown is running.
+Releasing a lease writes `$SIG_DIR/releasing` first, so a test can tell the release
+has begun. `SIG_RELEASE_DELAY=<seconds>` then makes it slow, as a remote object store
+is, and `SIG_STUCK_RELEASE=1` makes it block for good, standing in for one that has
+stopped answering.
 """
 
 import json
@@ -85,11 +85,11 @@ def build_control(root: str) -> KvControlPlane:
 
 class _Store(CloudCorpusStore):
     def release_lease(self, corpus: str, owner: str) -> None:
-        time.sleep(float(os.environ.get("SIG_RELEASE_DELAY", "0")))
+        with open(os.path.join(DIR, "releasing"), "w", encoding="utf-8"):
+            pass
         if os.environ.get("SIG_STUCK_RELEASE"):
-            with open(os.path.join(DIR, "releasing"), "w", encoding="utf-8"):
-                pass
             time.sleep(120)
+        time.sleep(float(os.environ.get("SIG_RELEASE_DELAY", "0")))
         super().release_lease(corpus, owner)
 
 

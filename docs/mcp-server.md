@@ -293,14 +293,19 @@ CLI gather and an in-session gather in separate processes do not exclude each ot
 **Stopping the server.** SIGTERM, which is what `docker stop` and Kubernetes send, and SIGINT stop
 the in-session gathers before the process goes. `start_gather` is refused from then on, each queued
 or running gather is cancelled and its child process ended, and each releases its corpus lease and
-fleet slot and records `interrupted`, with an `error` saying the server was stopped and nothing was
-published. uvicorn closes its connections, runs the app's lifespan shutdown (where this happens) and
-then re-raises the signal, so the process still dies of SIGTERM. The release is a few requests to
-the bucket and waits up to 8 seconds for a gather to unwind, inside the 10 seconds `docker stop`
-allows by default; set the runtime's grace period above that if the bucket is slow. A second signal
-during the release ends the process at once with whatever is unreleased left to lapse, which is also
-what SIGKILL, power loss and the kernel's out-of-memory kill leave: the lease lapses after an hour
-and `gather_status` then shows the gather as `interrupted`. A server with gather off is unchanged.
+fleet slot and records `interrupted`, with an `error` saying the server was stopped while the gather
+was running. uvicorn closes its connections (waiting at most 3 seconds for ones that are still open),
+runs the app's lifespan shutdown (where this happens) and then re-raises the signal, so the process
+still dies of SIGTERM. The whole release has one 5-second budget, which leaves room under the 10
+seconds `docker stop` allows by default: it ends the children, waits for the workers to unwind, and
+then releases what is left from outside, giving up on a corpus whose bucket requests do not return
+(the log names it, and its lease lapses). Set the runtime's grace period above 10 seconds if the
+bucket is slow. A repeated SIGTERM during the release is ignored, since a supervisor may send two
+and an MCP client sends one after closing stdin. A second SIGINT (Ctrl-C) ends the process at once
+with whatever is unreleased left to lapse, which is also what SIGKILL, power loss and the kernel's
+out-of-memory kill leave: the lease lapses after an hour and `gather_status` then shows the gather as
+`interrupted`. A signal the process was started with ignored stays ignored. A server with gather off
+is unchanged.
 
 **Scale-to-zero platforms.** A gather runs on the replica that accepted it and is durable only at
 publish. A platform that sleeps or evicts an idle instance (Cloudflare Containers' `sleepAfter` is

@@ -102,13 +102,18 @@ _FINISH_WAIT_S = 10.0
 #: Set once by `shutdown`, never cleared: the server is stopping, so no gather is
 #: accepted, and a job that finds it set ends as `interrupted` instead of starting.
 _shutdown = threading.Event()
-#: How long `shutdown` waits for the gathers to unwind before it releases what is
-#: left itself. Under the 10 seconds `docker stop` allows by default.
-SHUTDOWN_WAIT_S = 8.0
-#: What a gather ended by `shutdown` records as its `error`.
-_SHUTDOWN_ERROR = (
-    "the server was stopped while this gather was running; nothing was published"
-)
+#: The whole time `shutdown` may take: ending the children, waiting for the workers
+#: to unwind, and releasing what is left. The server's HTTP drain (3 seconds, see
+#: `mcp.serve`) and this stay inside the 10 seconds `docker stop` allows by default.
+SHUTDOWN_WAIT_S = 5.0
+#: The tail of that budget kept for releasing, from outside, a job whose worker is
+#: still stuck, so a worker that sits out the wait cannot leave no time for it.
+_RELEASE_RESERVE_S = 2.0
+#: How long the children get to go on SIGTERM before they are killed.
+_SHUTDOWN_CHILD_GRACE_S = 1.0
+#: What a gather ended by `shutdown` records as its `error`; the reader adds what
+#: that leaves behind, which depends on the backend.
+_SHUTDOWN_ERROR = "the server was stopped while this gather was running"
 #: The worker pool, mutated in place so it needs no module-level `global` rebind.
 _workers: "List[threading.Thread]" = []
 _heartbeat_stop = threading.Event()
@@ -478,15 +483,19 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
     """Stop the in-session gathers because the server is stopping.
 
     Refuses new gathers from here on, cancels the ones queued or running and ends
-    their children, then waits up to `timeout` for each worker to write its
-    terminal record (`interrupted`) and release its slot and lease. A job still
-    registered after that (one blocked in a download or an upload, which has no
-    cancel checkpoint) has its slot and lease released here instead, so that
-    stopping the server never costs a lease's TTL; its publish, if it ever got
-    that far, is refused for want of the lease.
+    their children, then waits for each worker to write its terminal record
+    (`interrupted`) and release its slot and lease. A job whose worker is still
+    registered near the end of `timeout` (one blocked in a download or an upload,
+    which have no cancel checkpoint) has its slot and lease released from outside
+    instead, so that stopping the server does not cost a lease's TTL; its publish,
+    if it ever got that far, is refused for want of the lease.
 
-    Blocks, so the caller runs it off the event loop. Safe to call again, from any
-    thread: a later call waits for whatever is left and returns."""
+    `timeout` bounds the whole call, store calls included: the outside release
+    runs on daemon threads and is abandoned at the deadline, whatever the store
+    does. Blocks, so the caller runs it off the event loop. Safe to call again,
+    from any thread: a later call waits for whatever is left and returns."""
+    started = time.monotonic()
+    deadline = started + timeout
     with _registry_lock:
         _shutdown.set()
         live = list(_jobs)
@@ -501,42 +510,73 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
         Verbosity.STATUS,
         level=LogLevel.WARN,
     )
-    pipeline.reap_children()
+    pipeline.reap_children(min(_SHUTDOWN_CHILD_GRACE_S, timeout / 4))
+    reserve = min(_RELEASE_RESERVE_S, timeout / 2)
     with _registry_cond:
-        _registry_cond.wait_for(lambda: not _jobs, timeout=timeout)
+        _registry_cond.wait_for(
+            lambda: not _jobs, timeout=max(0.0, deadline - reserve - time.monotonic())
+        )
         left = sorted(_jobs)
-    if left:
-        _release_left(left)
+    unreleased = _release_left(left, deadline) if left else []
+    elapsed = time.monotonic() - started
+    outcome = (
+        f"released {len(live) - len(unreleased)} of {len(live)}; gave up on "
+        f"{', '.join(unreleased)}, whose lease will lapse"
+        if unreleased
+        else f"released {len(live)}"
+    )
+    log(
+        f"gather: server stopped its gathers in {elapsed:.1f}s ({outcome})",
+        Verbosity.STATUS,
+        level=LogLevel.ERROR if unreleased else LogLevel.WARN,
+    )
 
 
-def _release_left(corpora: List[str]) -> None:
+def _release_left(corpora: List[str], deadline: float) -> List[str]:
     """Release the slot and lease of jobs whose workers did not finish in time,
-    and record them `interrupted`. Best effort per corpus: one store error must
-    not keep the rest held."""
-    store = _store()
-    owner = _owner()
+    and record them `interrupted`; return the corpora not done by `deadline`.
+
+    One daemon thread per corpus, abandoned at the deadline: a store that has
+    stopped answering must not hold the process past its grace period. One
+    corpus's error does not keep the rest held."""
     log(
         f"gather: releasing {', '.join(corpora)} without waiting for the worker",
         Verbosity.STATUS,
         level=LogLevel.WARN,
     )
-    for corpus in corpora:
+    done: Dict[str, bool] = {}
+
+    def release(corpus: str) -> None:
         try:
+            store = _store()
             # Read first: with the lease gone the cloud store relabels the record
             # `interrupted` on read, and it would never be written back as one.
             stored = _read_stored_status(corpus)
-            store.release_gather_slot(_slot_owner(owner, corpus))
-            store.release_lease(corpus, owner)
+            store.release_gather_slot(_slot_owner(_owner(), corpus))
+            store.release_lease(corpus, _owner())
             if stored is not None and stored.get("state") in ("queued", "running"):
                 _mark_stopped(stored)
                 stored["finished"] = _now_iso()
                 _write_status(store, stored)
+            done[corpus] = True
         except Exception as err:  # noqa: BLE001
             log(
                 f"gather: could not release {corpus}: {type(err).__name__}: {err}",
                 Verbosity.STATUS,
                 level=LogLevel.ERROR,
             )
+
+    threads = [
+        threading.Thread(
+            target=release, args=(c,), name=f"gather-release-{c}", daemon=True
+        )
+        for c in corpora
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    return [c for c in corpora if not done.get(c)]
 
 
 def _new_status(spec: GatherSpec, state: str) -> Dict[str, Any]:

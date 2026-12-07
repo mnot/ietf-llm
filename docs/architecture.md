@@ -407,14 +407,21 @@ hints in tool output.
 - **Stopping the server stops its gathers** (`mcp/shutdown.py`, `runner.shutdown`). The worker
   threads are daemons, so without this a stopped server leaves each lease and fleet slot held until
   its TTL and can orphan the child. `shutdown` refuses new gathers, cancels the ones queued or
-  running, ends their children, and waits (8 seconds, under `docker stop`'s default grace) for each
-  worker to record `interrupted` and release its lease and slot; a worker still stuck then (in a
-  download or upload, which have no cancel checkpoint) is released from outside. On HTTP it runs in
-  the app's lifespan shutdown, which uvicorn reaches after closing its connections and before it
-  re-raises the signal, so there is no handler of ours to compete with uvicorn's. A stdio server has
-  no such handler to defer to: it registers one for SIGTERM and SIGINT, and also stops the gathers
-  when the client closes stdin. A second signal during the release ends the process at once.
-  Nothing is registered on Windows or when gather is off.
+  running, ends their children (one shared SIGTERM grace, then SIGKILL), and waits for the workers
+  to record `interrupted` and release their lease and slot. The whole call has one 5-second
+  deadline (under `docker stop`'s default 10-second grace, which also has to cover uvicorn's 3-second
+  drain of open connections); a worker still stuck then (in a download or upload, which have no
+  cancel checkpoint) is released from outside, one thread per corpus so that a bucket that does not
+  answer cannot hold the rest, and a corpus not released in time is logged and left to lapse. On
+  HTTP it runs in the app's lifespan shutdown, which uvicorn reaches after closing its connections
+  and before it re-raises the signal, so there is no handler of ours to compete with uvicorn's;
+  `_run_http` releases again after uvicorn returns, for the path where a second Ctrl-C makes uvicorn
+  skip the lifespan shutdown. A stdio server has no such handler to defer to: it registers one for
+  SIGTERM and SIGINT, and also stops the gathers when the client closes stdin. The handler only
+  starts a thread, since it runs between two bytecodes and could land inside a lock the release
+  needs. While the release runs, a second SIGINT kills the children and ends the process at once and
+  a SIGTERM is ignored, the rule the CLI follows; a signal that was
+  `SIG_IGN` at start is left ignored. Nothing is registered on Windows or when gather is off.
 
 ### The networked read exception: live Datatracker lookups and get_rfc_info
 

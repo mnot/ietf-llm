@@ -36,6 +36,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ..log import Verbosity
@@ -320,15 +321,43 @@ def _terminate_child(proc: "subprocess.Popen[bytes]") -> None:
             pass
 
 
-def reap_children() -> None:
+def reap_children(grace: float = _CHILD_TERM_GRACE_S) -> None:
     """Terminate any live gather subprocess: on interpreter exit (the worker
     threads are daemons, so nothing else would), and when the server shuts down,
     so a stage that is not reporting progress ends now rather than at the next
-    cancel poll."""
+    cancel poll.
+
+    All are sent SIGTERM together and share one `grace` period, after which the
+    stragglers are killed, so the time taken does not grow with the number of
+    children."""
     with _children_lock:
-        procs = list(_children.values())
+        procs = [p for p in _children.values() if p.poll() is None]
     for proc in procs:
-        _terminate_child(proc)
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    deadline = time.monotonic() + grace
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def kill_children() -> None:
+    """SIGKILL every known gather subprocess without waiting, taking no lock: for
+    a process that is about to `os._exit` from a signal handler, which skips
+    `reap_children`'s `atexit` and cannot block on a lock another thread holds."""
+    for proc in list(_children.values()):
+        try:
+            os.kill(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 atexit.register(reap_children)

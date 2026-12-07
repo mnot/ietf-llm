@@ -89,6 +89,8 @@ class _Run:
         *,
         gather: bool = True,
         stuck_release: bool = False,
+        release_delay: float = 0.0,
+        ignore_sigint: bool = False,
     ) -> None:
         self.home = home
         self.transport = transport
@@ -112,6 +114,8 @@ class _Run:
         )
         if stuck_release:
             env["SIG_STUCK_RELEASE"] = "1"
+        if release_delay:
+            env["SIG_RELEASE_DELAY"] = str(release_delay)
         self._stderr = (home / "stderr.txt").open("w", encoding="utf-8")
         # -I: don't let the script's directory shadow the stdlib.
         self.proc = subprocess.Popen(
@@ -121,6 +125,10 @@ class _Run:
             stdout=subprocess.PIPE,
             stderr=self._stderr,
             text=True,
+            # A background job in a non-interactive shell starts with SIGINT ignored.
+            preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+            if ignore_sigint
+            else None,
         )
         assert self.proc.stdin is not None and self.proc.stdout is not None
         self._lines: "queue.Queue[str]" = queue.Queue()
@@ -141,20 +149,7 @@ class _Run:
     def up(self) -> None:
         """Block until the server answers a request."""
         if self.transport == "stdio":
-            assert self.proc.stdin is not None
-            self.proc.stdin.write(
-                json.dumps(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 99,
-                        "method": "server/discover",
-                        "params": {"_meta": _ENVELOPE},
-                    }
-                )
-                + "\n"
-            )
-            self.proc.stdin.flush()
-            self._reply(99)
+            self.ping()
             return
 
         def listening() -> bool:
@@ -167,6 +162,36 @@ class _Run:
             return True
 
         _until("the server never listened", listening, self.proc)
+
+    def ping(self) -> None:
+        """stdio: a round trip, which shows the server is still answering."""
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "server/discover",
+                    "params": {"_meta": _ENVELOPE},
+                }
+            )
+            + "\n"
+        )
+        self.proc.stdin.flush()
+        self._reply(99)
+
+    def stall_a_connection(self) -> socket.socket:
+        """HTTP: a request that is never finished (a header promising 1000 bytes
+        and one byte of them), which holds the connection open through a drain."""
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=_WAIT)
+        sock.sendall(
+            b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+            b"Content-Length: 1000\r\n\r\n{"
+        )
+        return sock
+
+    def logged(self, text: str) -> None:
+        _until(f"{text!r} never logged", lambda: text in self.stderr, self.proc)
 
     def start_gather(self, corpus: str = "tls") -> None:
         request = _call("start_gather", {"corpus": corpus, "wait": 0})
@@ -272,13 +297,22 @@ def _assert_gather_released(run: _Run, child: int) -> None:
 
 # The exit status shows how the process went. HTTP: uvicorn runs its own shutdown
 # (our release is part of its lifespan shutdown) and then re-raises the signal, so
-# it dies of SIGTERM as it always did. stdio: nothing else handles the signal, so
-# the process exits with 128 + its number once the gathers are released.
-_EXIT = {
+# it dies of SIGTERM as it always did; after SIGINT it returns, and its status is
+# the interpreter's, so it is not asserted. stdio: nothing else handles the signal,
+# so the process exits with 128 + its number once the gathers are released.
+_EXIT: Dict[Any, Optional[int]] = {
     ("http", signal.SIGTERM): -signal.SIGTERM,
+    ("http", signal.SIGINT): None,
     ("stdio", signal.SIGTERM): 128 + signal.SIGTERM,
     ("stdio", signal.SIGINT): 128 + signal.SIGINT,
 }
+
+
+def _assert_interrupted(run: _Run) -> None:
+    """`gather_status` tells the truth: the gather did not finish, and why."""
+    status = run.status()
+    assert status["state"] == "interrupted"
+    assert "server was stopped" in status["error"]
 
 
 @pytest.mark.parametrize(("transport", "sig"), list(_EXIT))
@@ -287,12 +321,12 @@ def test_a_stopped_server_releases_its_gathers(
 ) -> None:
     run, child = _gathering(start, transport)
     run.proc.send_signal(sig)
-    assert run.wait() == _EXIT[(transport, sig)]
+    code = run.wait()
+    if _EXIT[(transport, sig)] is not None:
+        assert code == _EXIT[(transport, sig)]
     _assert_gather_released(run, child)
-    # `gather_status` tells the truth: the gather did not finish, and why.
-    status = run.status()
-    assert status["state"] == "interrupted"
-    assert "server was stopped" in status["error"]
+    _assert_interrupted(run)
+    assert "released 1" in run.stderr, "the end of the release is logged"
     assert "Traceback" not in run.stderr
 
 
@@ -318,16 +352,125 @@ def test_a_server_with_gather_off_stops_as_it_did(
     assert "gather:" not in run.stderr
 
 
-@pytest.mark.parametrize("transport", ["http", "stdio"])
-def test_a_second_signal_exits_at_once(
-    start: Callable[..., _Run], transport: str
+# A repeated SIGTERM does not abandon the release (a supervisor may send it twice a
+# few milliseconds apart, and an MCP client sends it after closing stdin). The
+# release is slow here (a second), so the second signal lands inside it.
+
+
+def test_a_repeated_sigterm_is_ignored_on_stdio(start: Callable[..., _Run]) -> None:
+    run, child = _gathering(start, "stdio", release_delay=1.0)
+    run.proc.send_signal(signal.SIGTERM)
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 128 + signal.SIGTERM
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+
+
+def test_sigterm_after_sigint_is_ignored_on_stdio(start: Callable[..., _Run]) -> None:
+    run, child = _gathering(start, "stdio", release_delay=1.0)
+    run.proc.send_signal(signal.SIGINT)
+    run.releasing()
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 128 + signal.SIGINT
+    _assert_gather_released(run, child)
+
+
+def test_sigterm_after_closing_stdin_is_ignored(start: Callable[..., _Run]) -> None:
+    run, child = _gathering(start, "stdio", release_delay=1.0)
+    assert run.proc.stdin is not None
+    run.proc.stdin.close()
+    run.releasing()
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 0
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+
+
+def test_a_repeated_sigterm_is_ignored_on_http(start: Callable[..., _Run]) -> None:
+    run, child = _gathering(start, "http", release_delay=1.0)
+    run.proc.send_signal(signal.SIGTERM)
+    run.releasing()  # inside the lifespan shutdown, past uvicorn's own handling
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == -signal.SIGTERM
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+    assert "ignored" in run.stderr
+
+
+@pytest.mark.parametrize(
+    ("transport", "first", "second"),
+    [
+        ("http", signal.SIGTERM, signal.SIGINT),
+        ("stdio", signal.SIGTERM, signal.SIGINT),
+        ("stdio", signal.SIGINT, signal.SIGINT),
+    ],
+)
+def test_a_second_sigint_exits_at_once(
+    start: Callable[..., _Run], transport: str, first: int, second: int
 ) -> None:
-    run, child = _gathering(start, transport, stuck_release=True)
-    run.proc.send_signal(signal.SIGTERM)
+    run, _ = _gathering(start, transport, stuck_release=True)
+    run.proc.send_signal(first)
     run.releasing()  # the store has stopped answering; the release is stuck
-    run.proc.send_signal(signal.SIGTERM)
-    assert run.wait(timeout=10.0) == 128 + signal.SIGTERM
+    run.proc.send_signal(second)
+    assert run.wait(timeout=10.0) == 128 + signal.SIGINT
     # What the stuck release never got to is left to lapse, as it would be had the
     # runtime killed the process.
     assert not run.lease_is_free()
-    assert "Signalled again" in run.stderr
+    assert "exiting now" in run.stderr
+
+
+def test_a_stuck_store_does_not_hold_the_server_past_its_budget(
+    start: Callable[..., _Run],
+) -> None:
+    run, _ = _gathering(start, "http", stuck_release=True)
+    begun = time.monotonic()
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait(timeout=15.0) == -signal.SIGTERM
+    # The wait, the outside release and uvicorn's drain are all bounded, so the
+    # release gives up and the process goes inside `docker stop`'s 10 seconds.
+    assert time.monotonic() - begun < 9.0
+    assert "gave up on tls" in run.stderr
+    assert not run.lease_is_free()
+
+
+def test_a_stalled_connection_does_not_keep_the_gathers_from_being_released(
+    start: Callable[..., _Run],
+) -> None:
+    run, child = _gathering(start, "http")
+    stalled = run.stall_a_connection()
+    try:
+        run.proc.send_signal(signal.SIGTERM)
+        assert run.wait(timeout=15.0) == -signal.SIGTERM
+    finally:
+        stalled.close()
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+
+
+def test_a_second_ctrl_c_during_the_drain_still_releases(
+    start: Callable[..., _Run],
+) -> None:
+    # uvicorn skips its lifespan shutdown after a second SIGINT; the release then
+    # runs once it returns.
+    run, child = _gathering(start, "http")
+    stalled = run.stall_a_connection()
+    try:
+        run.proc.send_signal(signal.SIGINT)
+        run.logged("Waiting for connections to close")
+        run.proc.send_signal(signal.SIGINT)
+        run.wait(timeout=15.0)
+    finally:
+        stalled.close()
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+
+
+def test_an_ignored_sigint_stays_ignored(start: Callable[..., _Run]) -> None:
+    run, child = _gathering(start, "stdio", ignore_sigint=True)
+    run.proc.send_signal(signal.SIGINT)
+    run.ping()  # still answering after the signal
+    assert run.proc.poll() is None
+    assert run.control.lease_holder("tls") is not None
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 128 + signal.SIGTERM
+    _assert_gather_released(run, child)

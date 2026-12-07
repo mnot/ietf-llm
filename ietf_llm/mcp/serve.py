@@ -36,6 +36,12 @@ _SWEEP_TTL = 5.0
 #: failing store would re-run the whole (retrying) sweep in turn.
 _SWEEP_FAILURE_TTL = 2.0
 
+#: How long uvicorn waits for open connections once it is stopping, when gather is
+#: on, before it cancels them and runs the lifespan shutdown (where the gathers are
+#: released). With `gather.runner.SHUTDOWN_WAIT_S` it stays inside the 10 seconds
+#: `docker stop` allows by default.
+DRAIN_TIMEOUT_S = 3
+
 _Sweep = Tuple[int, List[Tuple[str, datetime.datetime]]]
 
 _state_lock = threading.Lock()
@@ -560,4 +566,21 @@ def _run_http(server: Any) -> None:
         f"{fresh['count']} corpora ({fresh['tracked']} tracked, {floor})",
         level=LogLevel.STATUS,
     )
-    uvicorn.run(_http_app(server), host=host, port=port)
+    if not _gather_enabled():
+        uvicorn.run(_http_app(server), host=host, port=port)
+        return
+    try:
+        # uvicorn waits for open connections before it runs the lifespan
+        # shutdown, with no limit by default, so one stalled client (a half-sent
+        # request) would keep the gathers from being released until the runtime's
+        # SIGKILL.
+        uvicorn.run(
+            _http_app(server),
+            host=host,
+            port=port,
+            timeout_graceful_shutdown=DRAIN_TIMEOUT_S,
+        )
+    finally:
+        # A second Ctrl-C makes uvicorn skip the lifespan shutdown; release here
+        # then. A no-op when the lifespan shutdown already did.
+        shutdown.stop_gathers_guarded()

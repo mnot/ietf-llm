@@ -393,7 +393,7 @@ def _format_gather_status(status: Dict[str, Any]) -> str:
     if state == "interrupted":
         parts.append("the gather process ended before completion; re-run it")
         if status.get("error"):
-            parts.append(str(status["error"]))
+            parts.append(f"{status['error']}; {_cancelled_effect()}")
     if state == "cancelled":
         parts.append(f"stopped on request; {_cancelled_effect()}, re-run to retry")
     if state == "failed" and status.get("error"):

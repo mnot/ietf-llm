@@ -204,7 +204,8 @@ that has not gathered yet (see [Gathering](gathering.md)).
 
 A stdio server stops its gathers when the client closes its input or sends SIGTERM or SIGINT: the
 gather's child process is ended too, rather than left running against the cache. SIGTERM and SIGINT
-then exit with 143 and 130.
+then exit with 143 and 130. While it does so, a second Ctrl-C ends it at once and a repeated SIGTERM
+is ignored.
 
 To turn in-session gather off, for example when the cache is on a read-only mount, set
 `IETF_LLM_ENABLE_GATHER=0` in the server's environment:

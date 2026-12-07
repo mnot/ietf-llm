@@ -7,19 +7,24 @@ is where a stopping server hands that work to `gather.runner.shutdown`:
 
 - **HTTP.** uvicorn already handles SIGTERM and SIGINT (it stops accepting, closes
   its connections, runs the app's lifespan shutdown, then re-raises the signal), so
-  nothing is registered here: `stop_gathers_on_shutdown` adds the release to that
-  lifespan shutdown.
+  no handler is registered for the first signal: `stop_gathers_on_shutdown` adds the
+  release to that lifespan shutdown. `_run_http` also releases after uvicorn returns,
+  for the path where a second Ctrl-C makes uvicorn skip the lifespan shutdown.
 - **stdio.** Nothing handles SIGTERM, which ends the process on the spot, so
   `serve_stdio` registers a handler for it and SIGINT and, whether the client closed
   stdin or signalled, stops the gathers before the process goes.
 
-A signal that arrives while the gathers are being stopped ends the process at once,
-as does a second one at any point in stdio: an operator who signals twice means it,
-and a release stuck on an object store that has stopped answering must not outlast
-the runtime's kill timer. POSIX only; Windows delivers no SIGTERM to a Python
-process, so nothing is registered there.
+While the gathers are being stopped, a SIGINT ends the process at once (someone at a
+keyboard who presses Ctrl-C twice wants out) and a SIGTERM is ignored: the sender is
+not a person, a supervisor may send it twice a few milliseconds apart, and a client
+following the MCP stdio sequence closes stdin and then sends it, so acting on it
+would abandon the release the first stop asked for. The runtime's SIGKILL after its
+grace period is the backstop. This is the rule the `ietf-llm` CLI follows. A signal whose
+disposition was `SIG_IGN` when the server started is left ignored.
 
-Only a server with gather enabled reaches any of this; one without it is untouched.
+POSIX only; Windows delivers no SIGTERM to a Python process, so nothing is
+registered there. Only a server with gather enabled reaches any of this; one without
+it is untouched.
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ import signal
 import sys
 import threading
 from contextlib import asynccontextmanager, contextmanager
-from typing import Any, AsyncGenerator, Callable, Generator
+from typing import Any, AsyncGenerator, Callable, Dict, Generator
 
 import anyio
 
@@ -37,10 +42,37 @@ from ..log import LogLevel, Verbosity, log
 
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
+#: What a hard exit does to the gather children, filled in by `_prepare` so that
+#: a gather-off server never imports the gather package for this.
+_loaded: Dict[str, Callable[[], None]] = {}
 
-def _exit_now(signum: int, _frame: Any = None) -> None:
-    os.write(2, b"\nSignalled again while stopping gathers; exiting now.\n")
-    os._exit(128 + signum)
+
+def _prepare() -> None:
+    from ..gather import pipeline  # noqa: PLC0415 -- only a gather-enabled server
+
+    _loaded["kill_children"] = pipeline.kill_children
+
+
+def _note(message: bytes) -> None:
+    """Best-effort note from a signal handler: it must not take the lock `log`'s
+    stream may be holding, and stderr may be closed."""
+    try:
+        os.write(2, message)
+    except OSError:
+        pass
+
+
+def _again(signum: int, _frame: Any = None) -> None:
+    """A signal while the gathers are being stopped: SIGINT ends the process now,
+    SIGTERM is noted and ignored."""
+    if signum == signal.SIGINT:
+        _note(b"\nInterrupted again while stopping gathers; exiting now.\n")
+        # `os._exit` skips the `atexit` that would end the children.
+        kill = _loaded.get("kill_children")
+        if kill is not None:
+            kill()
+        os._exit(128 + signum)
+    _note(b"\nSIGTERM again while stopping gathers; ignored.\n")
 
 
 def _can_register() -> bool:
@@ -50,20 +82,28 @@ def _can_register() -> bool:
     )
 
 
+def _ignored(sig: int) -> bool:
+    return signal.getsignal(sig) is signal.SIG_IGN
+
+
 @contextmanager
-def _second_signal_exits() -> Generator[None]:
-    """Within the block, SIGINT and SIGTERM end the process at once with
-    `128 + signum`. A no-op where handlers cannot be registered (Windows, or off
-    the main thread)."""
+def _while_stopping() -> Generator[None]:
+    """Within the block, SIGINT and SIGTERM follow `_again`. A no-op where handlers
+    cannot be registered (Windows, or off the main thread)."""
     if not _can_register():
         yield
         return
-    previous = {sig: signal.signal(sig, _exit_now) for sig in _SIGNALS}
+    _prepare()
+    previous: Dict[int, Any] = {}
+    for sig in _SIGNALS:
+        if not _ignored(sig):
+            previous[sig] = signal.signal(sig, _again)
     try:
         yield
     finally:
         for sig, handler in previous.items():
-            signal.signal(sig, handler)
+            if handler is not None:  # None: installed from C, cannot be put back
+                signal.signal(sig, handler)
 
 
 def stop_gathers() -> None:
@@ -74,12 +114,19 @@ def stop_gathers() -> None:
     runner.shutdown()
 
 
+def stop_gathers_guarded() -> None:
+    """`stop_gathers` with the signal rule above in force. Main thread only for the
+    rule to apply; a no-op rule elsewhere."""
+    with _while_stopping():
+        stop_gathers()
+
+
 def stop_gathers_on_shutdown(app: Any) -> None:
     """Make `app`'s lifespan shutdown stop the gathers, before the session manager
     and the rest of the app wind down so that a tool call waiting on a gather sees
     it end. uvicorn runs the lifespan shutdown after it has closed its connections
-    and before it re-raises the signal, so the release completes before the
-    process goes."""
+    (or given up on them, see `serve.DRAIN_TIMEOUT_S`) and before it re-raises the
+    signal, so the release completes before the process goes."""
     inner = app.router.lifespan_context
 
     @asynccontextmanager
@@ -87,8 +134,8 @@ def stop_gathers_on_shutdown(app: Any) -> None:
         async with inner(scope_app) as state:
             yield state
             # Runs on the event loop's thread, which is the main thread, so the
-            # second-signal guard can be registered; the wait itself is off it.
-            with _second_signal_exits():
+            # signal rule can be registered; the wait itself is off it.
+            with _while_stopping():
                 await anyio.to_thread.run_sync(stop_gathers)
 
     app.router.lifespan_context = lifespan
@@ -100,26 +147,26 @@ def serve_stdio(run: Callable[[], None]) -> None:
     Registers a SIGTERM and SIGINT handler first. The handler does not do the work
     itself, since it runs on the main thread between two bytecodes and could land
     inside a lock the release needs: it starts a thread to stop the gathers and
-    exit with `128 + signum`, and a second signal exits at once. When `run` returns
-    (the client closed stdin) or raises, the gathers are stopped before the process
-    goes."""
-    stopping = threading.Event()
+    exit with `128 + signum`. When `run` returns (the client closed stdin) or
+    raises, the gathers are stopped before the process goes."""
     stoppers: "list[threading.Thread]" = []
 
     def stop_and_exit(signum: int) -> None:
-        stop_gathers()
-        sys.stderr.flush()
-        os._exit(128 + signum)
+        try:
+            log(
+                f"gather: received {signal.Signals(signum).name}",
+                Verbosity.STATUS,
+                level=LogLevel.WARN,
+            )
+            stop_gathers()
+        finally:
+            sys.stderr.flush()
+            os._exit(128 + signum)
 
     def on_signal(signum: int, _frame: Any) -> None:
-        if stopping.is_set():
-            _exit_now(signum)
-        stopping.set()
-        log(
-            f"Received {signal.Signals(signum).name}; stopping gathers.",
-            Verbosity.STATUS,
-            level=LogLevel.WARN,
-        )
+        if stoppers:
+            _again(signum)
+            return
         stopper = threading.Thread(
             target=stop_and_exit, args=(signum,), name="gather-shutdown", daemon=True
         )
@@ -127,8 +174,10 @@ def serve_stdio(run: Callable[[], None]) -> None:
         stopper.start()
 
     if _can_register():
+        _prepare()
         for sig in _SIGNALS:
-            signal.signal(sig, on_signal)
+            if not _ignored(sig):
+                signal.signal(sig, on_signal)
     try:
         run()
     finally:
@@ -137,5 +186,4 @@ def serve_stdio(run: Callable[[], None]) -> None:
             # returning first would let the interpreter exit under it.
             stoppers[0].join()
         else:
-            with _second_signal_exits():
-                stop_gathers()
+            stop_gathers_guarded()
