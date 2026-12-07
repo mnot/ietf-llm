@@ -290,11 +290,18 @@ def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
     first, last = rows[0][1], rows[-1][1]
     next_idx = rows[cut][1]
     end_idx = min(last, next_idx + MAX_CHUNK_RANGE - 1)
+    remaining = len(rows) - cut
+    more = (
+        f" {remaining} chunks remain, more than one call allows, so repeat "
+        "from the next unshown chunk."
+        if remaining > MAX_CHUNK_RANGE
+        else ""
+    )
     return (
         f"**PARTIAL READ — chunks {first}–{rows[cut - 1][1]} of {first}–{last} "
-        f"of `{file}` ({cut * 100 // len(rows)}% of the file).** Continue with "
-        f"`get_chunk_text(corpus='{wg}', file='{file}', chunk_idx={next_idx}, "
-        f"end_chunk_idx={end_idx})`."
+        f"of `{file}` ({cut * 100 // len(rows)}% of the file's chunks).** "
+        f"Continue with `get_chunk_text(corpus='{wg}', file='{file}', "
+        f"chunk_idx={next_idx}, end_chunk_idx={end_idx})`.{more}"
     )
 
 
@@ -555,7 +562,12 @@ def register(server: "MCPServer") -> None:
           Pull-request files are not embedded, so they are read from disk.
         - **Draft or charter URL**: a draft's
           `https://datatracker.ietf.org/doc/<name>/` page or a charter's
-          `Source:` URL returns the file's concatenated content.
+          `Source:` URL returns the file's concatenated content. A draft URL
+          is stamped on every revision, so only the latest revision is
+          rendered and the other revisions' files are listed (read one with
+          `get_chunk_text` / `read_file_section`). Output is capped at about
+          40,000 characters; a longer file ends in a `PARTIAL READ` banner
+          naming the `get_chunk_text` call that continues it.
 
         One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
         resolve against a message stored under its `www.w3.org/mid` form

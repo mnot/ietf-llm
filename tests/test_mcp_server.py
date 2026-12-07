@@ -1285,7 +1285,7 @@ def test_get_by_url_draft_renders_latest_revision_only(
 ) -> None:
     # The doc URL is stamped on every revision's file; only the newest is
     # rendered, under a header that matches it, with the rest listed.
-    for rev, word in (("00", "stale"), ("01", "current"), ("10", "newest")):
+    for rev, word in (("00", "stale"), ("09", "current"), ("10", "newest")):
         write_cache_file(
             isolated_home, "wg", f"drafts/draft-ietf-wg-thing-{rev}.txt",
             f"Internet-Draft  Thing  March 2026\n\n{word} marker\n"
@@ -1303,7 +1303,7 @@ def test_get_by_url_draft_renders_latest_revision_only(
     assert "current body line" not in out
     assert "_file:_ `drafts/draft-ietf-wg-thing-10.txt`" in out
     assert "`drafts/draft-ietf-wg-thing-00.txt`" in out
-    assert "`drafts/draft-ietf-wg-thing-01.txt`" in out
+    assert "`drafts/draft-ietf-wg-thing-09.txt`" in out
     assert "get_chunk_text" in out
     n = sum(
         1 for f, *_ in find_chunks_by_url(
@@ -1332,6 +1332,7 @@ def test_get_by_url_long_file_is_budgeted_with_continuation(
     assert len(rows) > 3
     assert len(out) < 50_000
     assert out.count("**PARTIAL READ") == 2
+    assert "% of the file's chunks" in out
     shown = len(re.findall(r"^## chunk \d+:", out, re.M))
     assert 0 < shown < len(rows)
     assert (
