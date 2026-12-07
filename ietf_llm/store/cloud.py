@@ -812,6 +812,9 @@ class CloudCorpusStore(CorpusStore):
         for a publish that has definitely not flipped the pointer: nothing
         references the prefix, so deleting it cannot hurt a reader."""
         try:
+            # Manifest first, as in the reap: a partial refusal must leave an
+            # orphan, not a manifest-bearing prefix with files missing.
+            self._blobs.delete(prefix + _MANIFEST)
             self._blobs.delete_prefix(prefix)
         except Exception as err:  # noqa: BLE001
             log(

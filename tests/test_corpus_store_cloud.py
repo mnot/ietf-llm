@@ -271,6 +271,31 @@ def test_lease_confirm_error_discards_the_staged_version_and_keeps_current(
     assert store._list_versions("tls") == ["v1"]
 
 
+def test_discarding_a_staged_version_removes_the_manifest_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    assert store.acquire_lease("tls", "A", 60.0)
+
+    def _refuse(_prefix: str) -> None:
+        raise OSError("AccessDenied")
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    store._blobs.delete_prefix = _refuse  # type: ignore[method-assign]
+    control.confirm_lease = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish(
+            "tls", _workspace(tmp_path, "w2", "2"), version="v2", lease_owner="A"
+        )
+    # The files could not be deleted, but without a manifest v2 is an orphan.
+    assert "v2" in store._list_versions("tls")
+    assert "v2" not in store._scan_versions("tls")[1]
+    assert "could not remove the refused publish" in capsys.readouterr().err
+
+
 def test_pointer_write_that_landed_before_the_error_keeps_its_version(
     tmp_path: Path,
 ) -> None:
