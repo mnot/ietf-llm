@@ -221,15 +221,14 @@ def validate_github_repos(
         headers["Authorization"] = f"token {github_token}"
     for raw in values:
         short = normalize_repo_short(raw)
-        owner, _, repo = short.partition("/")
-        if not owner or not repo:
+        if not valid_repo(short):
             log(
                 f"--github {raw!r}: not an 'owner/repo' name; not persisting.",
                 verbose,
                 level=LogLevel.STATUS,
             )
             continue
-        api_url = f"https://api.github.com/repos/{owner}/{repo}"
+        api_url = f"https://api.github.com/repos/{short}"
         try:
             resp = governed_get(api_url, headers=headers, timeout=30)
         except requests.RequestException:

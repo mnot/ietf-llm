@@ -2,6 +2,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
@@ -22,6 +23,17 @@ from .documents_manifest import DocumentRecord, save_documents_manifest
 # can pass whatever form they have without thinking.
 _DRAFT_VERSION_SUFFIX_RE = re.compile(r"-\d{2}(?:\.txt)?$")
 _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
+
+
+# Legacy Datatracker names carry uppercase, `_` and `+`, so this excludes only
+# what could change the URL's path (`/ ? # \ %`), whitespace and control
+# characters; `fetch_current_rev` percent-encodes the rest.
+_DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%\s\x00-\x1f\x7f]+")
+
+
+def valid_draft_name(name: str) -> bool:
+    """True for a version-less draft name safe to put in a URL path."""
+    return _DRAFT_NAME_RE.fullmatch(name) is not None
 
 
 def normalize_draft_name(name: str) -> str:
@@ -162,9 +174,11 @@ def fetch_current_rev(
     failure. Used for `--draft` additions where we don't know what
     revisions exist without asking.
     """
+    if not valid_draft_name(draft_name):
+        return None
     url = (
         f"https://datatracker.ietf.org/api/v1/doc/document/"
-        f"{draft_name}/?format=json"
+        f"{quote(draft_name, safe='')}/?format=json"
     )
     res = fetch_resource(url)
     if not res:
@@ -197,7 +211,7 @@ def validate_draft_names(
     valid: List[str] = []
     for raw in names:
         normalised = normalize_draft_name(raw)
-        if not normalised.startswith("draft-"):
+        if not valid_draft_name(normalised):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; " "not persisting.",
                 verbose,
@@ -365,7 +379,7 @@ def process_extra_drafts(
     os.makedirs(out_dir, exist_ok=True)
     for raw in draft_names:
         name = normalize_draft_name(raw)
-        if not name.startswith("draft-"):
+        if not valid_draft_name(name):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; skipping.",
                 verbose,
