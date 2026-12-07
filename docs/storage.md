@@ -159,15 +159,16 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
 | `IETF_LLM_STORE_BACKEND` | `local` (default) or `cloud` | — |
 | `IETF_LLM_STORE_URL` | `s3://bucket/prefix` | cloud |
 | `IETF_LLM_STORE_ENDPOINT_URL` | endpoint for a non-AWS service; unset = AWS | non-AWS |
-| `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into | cloud |
+| `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into (default `<cache dir>/.scratch`, which must be writable; boot refuses otherwise) | — |
 | `IETF_LLM_RESOLVE_TTL` | seconds a replica caches the current-version lookup, the corpus list and per-WG config; `0` disables (default `10`) | — |
 | `IETF_LLM_RETAIN_VERSIONS` | published versions kept when reaping (default `2`, floor `1`) | — |
 | `IETF_LLM_S3_CONCURRENCY` | parallel object operations and boto3 pool size (default `16`) | — |
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | gathers running at once, per host and fleet-wide (default `3`) | — |
+| `IETF_LLM_GATHER_STALL_S` | upper bound, in seconds, on a running gather's silence before it is stopped; `0` disables (default `21600` on cloud, off locally) | — |
 | `IETF_LLM_RECORD_ACCESS` | `off` stops recording read access (default on) | — |
 
 The store settings other than the endpoint can also go in the global `config.json` (`store_backend`,
-`store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`, `gather_max_inflight`); the
+`store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`, `gather_max_inflight`, `gather_stall_s`); the
 environment wins. The endpoint and credentials are environment-only.
 The HTTP serve path validates all this at boot and refuses to start if `cloud` is under-configured
 ([mcp-server.md](mcp-server.md#boot-time-config-validation)).

@@ -1,20 +1,26 @@
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
-from ...datatracker_api import get_group_type
+from ...datatracker_api import fetch_group_object, get_group_type
 from ...log import LogLevel, Verbosity, log
 from ...net import fetch_resource
 from ...paths import drafts_dir
 from .datatracker import (
+    DatatrackerListingError,
     draft_state_slugs,
     iter_active_drafts_by_name,
     iter_group_documents,
 )
-from .documents_manifest import DocumentRecord, save_documents_manifest
+from .documents_manifest import (
+    DocumentRecord,
+    load_workspace_manifest,
+    save_documents_manifest,
+)
 
 # `draft-foo-bar-07.txt` / `draft-foo-bar-07` / `draft-foo-bar.txt` /
 # `draft-foo-bar` all normalise to `draft-foo-bar`. Used by both
@@ -22,6 +28,17 @@ from .documents_manifest import DocumentRecord, save_documents_manifest
 # can pass whatever form they have without thinking.
 _DRAFT_VERSION_SUFFIX_RE = re.compile(r"-\d{2}(?:\.txt)?$")
 _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
+
+
+# Legacy Datatracker names carry uppercase, `_` and `+`, so this excludes only
+# what could change the URL's path (`/ ? # \ %`), whitespace and control
+# characters; `fetch_current_rev` percent-encodes the rest.
+_DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%\s\x00-\x1f\x7f]+")
+
+
+def valid_draft_name(name: str) -> bool:
+    """True for a version-less draft name safe to put in a URL path."""
+    return _DRAFT_NAME_RE.fullmatch(name) is not None
 
 
 def normalize_draft_name(name: str) -> str:
@@ -58,14 +75,22 @@ def get_wg_documents(
     `draft-<author>-<wg>-<topic>` (matching Datatracker's documents-page
     "Related Internet-Drafts and RFCs" section). Off by default — these
     aren't adopted, so the volume can be large for a popular WG.
+
+    Raises `DatatrackerListingError` if the group record or any page of a
+    listing cannot be read: a short list is not a safe answer to build the
+    manifest from.
     """
     log(f"Finding documents for {wg_name}...", verbose, level=LogLevel.STATUS)
+    if fetch_group_object(wg_name) is None:
+        # `get_group_type` would default to "ietf" and an IRTF group's drafts
+        # would all miss the prefix: an apparently empty listing.
+        raise DatatrackerListingError(f"could not read the {wg_name} group record")
     group_type = get_group_type(wg_name)
     prefix = f"draft-{group_type}-{wg_name}-"
 
     # One lookup of the draft-state URI→slug map (active/expired/rfc/repl/…),
-    # used to classify each document below. Empty on API failure → state
-    # is recorded as None and the draft is embedded (the safe default).
+    # used to classify each document below. Empty on API failure; the
+    # recorded states are then carried over (see below).
     state_slugs = draft_state_slugs()
 
     drafts: Dict[str, int] = {}
@@ -113,6 +138,14 @@ def get_wg_documents(
             if isinstance(exp, str) and exp:
                 expires[name] = exp
             states[name] = _resolve_draft_state(obj, state_slugs)
+
+    if not state_slugs:
+        # The state lookup failed, so every state above is None. Keep what the
+        # last good gather recorded: None would stop `skip_embed_draft_names`
+        # skipping `rfc` / `repl` drafts until the next good gather.
+        previous = load_workspace_manifest(wg_name)
+        for name in states:
+            states[name] = (previous.get(name) or {}).get("state")
 
     rfcs: Dict[str, str] = {}
     for obj in iter_group_documents(wg_name, "rfc"):
@@ -162,9 +195,11 @@ def fetch_current_rev(
     failure. Used for `--draft` additions where we don't know what
     revisions exist without asking.
     """
+    if not valid_draft_name(draft_name):
+        return None
     url = (
         f"https://datatracker.ietf.org/api/v1/doc/document/"
-        f"{draft_name}/?format=json"
+        f"{quote(draft_name, safe='')}/?format=json"
     )
     res = fetch_resource(url)
     if not res:
@@ -197,7 +232,7 @@ def validate_draft_names(
     valid: List[str] = []
     for raw in names:
         normalised = normalize_draft_name(raw)
-        if not normalised.startswith("draft-"):
+        if not valid_draft_name(normalised):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; " "not persisting.",
                 verbose,
@@ -365,7 +400,7 @@ def process_extra_drafts(
     os.makedirs(out_dir, exist_ok=True)
     for raw in draft_names:
         name = normalize_draft_name(raw)
-        if not name.startswith("draft-"):
+        if not valid_draft_name(name):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; skipping.",
                 verbose,
@@ -390,6 +425,7 @@ def process_documents(
     verbose: Verbosity = Verbosity.STATUS,
     include_related: bool = False,
     include_rfc_bodies: bool = False,
+    note_fn: Optional[Callable[[str], None]] = None,
 ) -> List[str]:
     """Download the latest revision of each WG draft (and, opt-in, RFC
     bodies) as text.
@@ -411,8 +447,23 @@ def process_documents(
 
     When `include_related` is True, also pulls active individual
     `draft-<author>-<wg>-<topic>` drafts (see `get_wg_documents`).
+
+    If the Datatracker listing cannot be read in full, the manifest and the
+    downloaded files are left as they were and nothing is fetched.
     """
-    docs = get_wg_documents(wg_name, verbose, include_related=include_related)
+    try:
+        docs = get_wg_documents(wg_name, verbose, include_related=include_related)
+    except DatatrackerListingError as err:
+        # Writing the manifest or fetching from a short listing would drop
+        # drafts and RFCs the last good gather found; leave them as they are.
+        message = (
+            f"Datatracker document listing for {wg_name} failed ({err}); "
+            "keeping the existing documents manifest and drafts."
+        )
+        log(message, verbose, level=LogLevel.WARN)
+        if note_fn is not None:
+            note_fn(message)
+        return []
     out_dir = drafts_dir(destination)
     os.makedirs(out_dir, exist_ok=True)
 
@@ -430,7 +481,7 @@ def process_documents(
     # revision stacks the embedding index skips, and a concluded draft may
     # carry no expiry) plus the WG's published RFCs as bare `rfc` markers.
     # Recording RFC names here lets the overview list them without their
-    # bodies on disk. Saved unconditionally so the RFC listing is never lost.
+    # bodies on disk.
     manifest: Dict[str, DocumentRecord] = {
         str(d["name"]): {
             "expires": str(d.get("expires") or ""),

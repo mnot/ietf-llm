@@ -1556,6 +1556,34 @@ def _rank(
     return hits
 
 
+def embed_query(
+    model_id: str, query: str, verbose: Verbosity = Verbosity.STATUS
+) -> Optional["np.ndarray[Any, np.dtype[np.float32]]"]:
+    """Embed and L2-normalise `query` with `model_id` (instruction prefix
+    applied), or None if the model can't load or the embed fails."""
+    model = _get_embed_model(model_id, verbose)
+    if model is None:
+        return None
+    try:
+        # bge retrieval models want their instruction on the query side only.
+        # Empty string for models that take no instruction.
+        q_vec = np.asarray(
+            list(model.embed(query_prefix(model_id) + query)), dtype=np.float32
+        )
+    except Exception as err:  # noqa: BLE001
+        # Same provider-variability story as build_index().
+        log(
+            f"Query embedding failed: {type(err).__name__}: {err}",
+            verbose,
+            level=LogLevel.ERROR,
+        )
+        return None
+    q_norm = float(np.linalg.norm(q_vec))
+    if q_norm:
+        q_vec = q_vec / q_norm
+    return q_vec
+
+
 def search(  # noqa: PLR0913, PLR0917
     wg: str,
     query: str,
@@ -1572,6 +1600,8 @@ def search(  # noqa: PLR0913, PLR0917
     snippet_chars: Optional[int] = None,
     diversify: bool = True,
     verbose: Verbosity = Verbosity.STATUS,
+    q_vec: Optional["np.ndarray[Any, np.dtype[np.float32]]"] = None,
+    q_model: Optional[str] = None,
 ) -> List[Hit]:
     """Return top-k chunks for a query. Returns [] if no index exists.
 
@@ -1619,6 +1649,11 @@ def search(  # noqa: PLR0913, PLR0917
         thread crowding out the others). Pass False for the plain
         relevance top-k. Ignored under sort="date" (a timeline must keep
         topically-adjacent messages).
+      - q_vec, q_model: the query already embedded by `embed_query` with
+        model `q_model`, so a caller searching several indexes that share
+        a model embeds once. Used only when `q_model` is the model this
+        index records (a re-gather may have swapped it since the caller
+        looked); otherwise the query is embedded here.
     """
     conn = _open_query_db(wg, verbose)
     if conn is None:
@@ -1638,27 +1673,10 @@ def search(  # noqa: PLR0913, PLR0917
                 level=LogLevel.PROGRESS,
             )
 
-        model = _get_embed_model(indexed_model, verbose)
-        if model is None:
-            return []
-
-        try:
-            # bge retrieval models want their instruction on the query side
-            # only; keyed on the *index's* model, since that is the one being
-            # used here. Empty string for models that take no instruction.
-            q_text = query_prefix(indexed_model) + query
-            q_vec = np.asarray(list(model.embed(q_text)), dtype=np.float32)
-        except Exception as err:  # noqa: BLE001
-            # Same provider-variability story as build_index().
-            log(
-                f"Query embedding failed: {type(err).__name__}: {err}",
-                verbose,
-                level=LogLevel.ERROR,
-            )
-            return []
-        q_norm = float(np.linalg.norm(q_vec))
-        if q_norm:
-            q_vec = q_vec / q_norm
+        if q_vec is None or q_model != indexed_model:
+            q_vec = embed_query(indexed_model, query, verbose)
+            if q_vec is None:
+                return []
 
         where_clauses, where_args = _build_where(
             file_pattern, since, until, label, state, sort, author, role

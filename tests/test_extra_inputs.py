@@ -133,6 +133,62 @@ def test_validate_draft_names_drops_unresolved(
     assert valid == ["draft-real-thing"]
 
 
+def test_draft_names_with_path_or_query_make_no_request(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # A name that would not stay one path segment never reaches the network,
+    # from either the validator or the downloader.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    def boom(*_a: object, **_k: object) -> object:
+        raise AssertionError("should not request a malformed draft name")
+
+    monkeypatch.setattr(drafts, "fetch_resource", boom)  # type: ignore[attr-defined]
+    bad = [
+        "draft-x/../../y", "draft-x?a=b", "draft-x#frag", "draft-x/y",
+        "draft-x\\y", "draft-x%2fy", "draft-x y", "draft-x\ny", "draft-",
+    ]
+    assert drafts.validate_draft_names(bad, verbose=Verbosity.QUIET) == []
+    assert drafts.fetch_current_rev("draft-x/../../y") is None
+    assert drafts.process_extra_drafts(
+        bad, str(isolated_home), verbose=Verbosity.QUIET
+    ) == []
+
+
+def test_legacy_draft_names_are_still_looked_up(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # Real Datatracker names include uppercase, `_` and `+`; they must pass
+    # validation and reach the API percent-encoded as one path segment.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    urls: list[str] = []
+
+    class _Rev:
+        def json(self) -> dict[str, str]:
+            return {"rev": "03"}
+
+    def fake_fetch(url: str, *_a: object, **_k: object) -> _Rev:
+        urls.append(url)
+        return _Rev()
+
+    monkeypatch.setattr(drafts, "fetch_resource", fake_fetch)  # type: ignore[attr-defined]
+    legacy = [
+        "draft-ietf-dnsind-dynDNS",
+        "draft-ietf-kille-x_400mapping",
+        "draft-foo-c++-bar",
+    ]
+    assert drafts.validate_draft_names(legacy, verbose=Verbosity.QUIET) == legacy
+    base = "https://datatracker.ietf.org/api/v1/doc/document/"
+    assert urls == [
+        f"{base}draft-ietf-dnsind-dynDNS/?format=json",
+        f"{base}draft-ietf-kille-x_400mapping/?format=json",
+        f"{base}draft-foo-c%2B%2B-bar/?format=json",
+    ]
+
+
 class _StatusResp:
     def __init__(self, status: int) -> None:
         self.status_code = status
@@ -245,6 +301,25 @@ def test_validate_github_repos_drops_non_owner_repo(monkeypatch: object) -> None
 
     monkeypatch.setattr(github, "governed_get", boom)  # type: ignore[attr-defined]
     assert validate_github_repos(["just-a-name"], verbose=Verbosity.QUIET) == []
+
+
+def test_validate_github_repos_drops_path_and_query_values(
+    monkeypatch: object,
+) -> None:
+    # Traversal, query and extra-slash values would reach other api.github.com
+    # paths with the token attached; they are dropped without a request.
+    def boom(*_a: object, **_k: object) -> object:
+        raise AssertionError("should not probe a malformed value")
+
+    monkeypatch.setattr(github, "governed_get", boom)  # type: ignore[attr-defined]
+    bad = [
+        "x/../../user",
+        "a/b/../../../orgs/private-org/members?x=",
+        "owner/repo?x=1",
+        "owner/repo#frag",
+        "owner/repo/extra",
+    ]
+    assert validate_github_repos(bad, verbose=Verbosity.QUIET) == []
 
 
 def test_validate_github_repos_keeps_on_network_error(monkeypatch: object) -> None:

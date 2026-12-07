@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from .. import coverage
 from ..atomicio import TMP_SUFFIX
@@ -21,6 +21,12 @@ from ..gather.sources.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read
+from .drafts import (
+    _MAX_WINDOW_CHARS,
+    _cap_text,
+    _fitting_globs,
+    _partial_notice,
+)
 from .groups import tool_find_efforts
 from .common import (
     _DIGEST_KINDS,
@@ -368,6 +374,46 @@ def tool_list_labels(wg: str) -> str:
     return _with_freshness(wg, "\n".join(lines))
 
 
+#: Most globs the directory summary names for one directory.
+_MAX_SUMMARY_GLOBS = 20
+
+
+def _directory_summary(entries: List[Tuple[str, str]], rows: List[str]) -> str:
+    """A listing too long to show, as one row per top-level directory (file
+    count, total bytes). A directory whose own listing is still over budget
+    gets path-prefix globs that each fit, never itself; a file at the corpus
+    root is its own row."""
+    dirs: Dict[str, List[Tuple[str, int]]] = {}
+    sizes: Dict[str, int] = {}
+    root_rows: List[str] = []
+    for (relpath, path), row in zip(entries, rows, strict=True):
+        size = os.path.getsize(path)
+        if os.sep not in relpath:
+            root_rows.append(row)
+            continue
+        top = relpath.split(os.sep, 1)[0] + "/"
+        dirs.setdefault(top, []).append((relpath, len(row) + 1))
+        sizes[top] = sizes.get(top, 0) + size
+    summary: List[str] = []
+    for top in sorted(dirs):
+        items = dirs[top]
+        summary.append(f"{len(items):>8} files  {sizes[top]:>12} bytes  {top}")
+        groups = _fitting_globs(items)
+        if len(groups) == 1:  # the whole directory fits
+            groups = [(top + "*", len(items), groups[0][2])]
+        shown = groups[:_MAX_SUMMARY_GLOBS]
+        for glob, count, _size in shown:
+            summary.append(f'{count:>29} files in `pattern="{glob}"`')
+        if len(groups) > len(shown):
+            summary.append(f"{'':>29} … and {len(groups) - len(shown)} more globs")
+    notice = _partial_notice(
+        f"a summary by top-level directory of {len(entries):,} files",
+        "Pass `pattern=` with a glob below to list those files; each fits the "
+        "budget.",
+    )
+    return "\n".join([notice, "", *summary, *root_rows, "", notice])
+
+
 @_requires_corpus
 def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     cache = _files_dir(wg)
@@ -427,6 +473,22 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
             tag = "(not indexed)" if not index_built else "(no chunks)"
             rows.append(f"{size:>10}  {tag}  {relpath}")
     body = "\n".join(rows) or "(empty)"
+    if len(body) > _MAX_WINDOW_CHARS:
+        if pattern is None:
+            body = _directory_summary(entries, rows)
+        else:
+            examples = ", ".join(
+                f'`"{glob}"`'
+                for glob, _n, _size in _fitting_globs(
+                    [
+                        (rel, len(row) + 1)
+                        for (rel, _p), row in zip(entries, rows, strict=True)
+                    ]
+                )[:_MAX_SUMMARY_GLOBS]
+            )
+            body = _cap_text(
+                body, f"Narrow `pattern=`; each of these fits the budget: {examples}."
+            )
     body += (
         f'\n\n_Next: `read_file_section("{wg}", "<filename>", '
         "start_line=1)` for a bounded read · "
@@ -740,7 +802,12 @@ def register(server: "MCPServer") -> None:
         semantics), e.g. `"threads/*mlkem*"`, `"meetings/ietf125/*"`,
         `"issues/*/155.md"`. Use it instead of dumping the whole
         inventory when you already know roughly what you're after — a
-        long-running corpus can have 1000+ files.
+        long-running corpus can have 1000+ files. With no `pattern`, a
+        corpus whose full listing passes 40,000 characters is summarised by
+        top-level directory (file count, total bytes) under a `PARTIAL
+        RESULT` banner that names `pattern=` globs, each of which fits. A
+        long listing under a `pattern` is cut at the same budget and names
+        globs that fit.
 
         `(digest)` rows are the per-corpus summary digests — read them via
         `read_digest`, not `get_chunk_text`.

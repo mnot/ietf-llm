@@ -215,21 +215,11 @@ def build_cloud_store() -> "CloudCorpusStore":
     from ..config import service as service_config  # noqa: PLC0415
 
     store_url = service_config.store_url()
-    scratch = service_config.scratch_dir()
-    missing = [
-        env
-        for env, value in (
-            ("IETF_LLM_STORE_URL", store_url),
-            ("IETF_LLM_SCRATCH_DIR", scratch),
-        )
-        if not value
-    ]
-    if missing:
+    if not store_url:
         raise ValueError(
             "cloud corpus store selected but not configured: missing "
-            + ", ".join(missing)
+            "IETF_LLM_STORE_URL"
         )
-    assert store_url and scratch  # narrowed by the check above
     if not store_url.startswith("s3://"):
         raise ValueError(
             "the cloud store is object-store only: IETF_LLM_STORE_URL must be an "
@@ -242,12 +232,18 @@ def build_cloud_store() -> "CloudCorpusStore":
         from .kv_s3 import (  # noqa: PLC0415
             S3KvStore,
         )
+        from botocore.exceptions import BotoCoreError  # noqa: PLC0415
+
         from .s3 import S3Bucket  # noqa: PLC0415
     except ImportError as err:
         raise ValueError(
             "an s3:// store needs the 's3' extra (pip install ietf-llm[s3])"
         ) from err
-    bucket = S3Bucket(store_url)
+    try:
+        bucket = S3Bucket(store_url)
+    except BotoCoreError as err:
+        # e.g. AWS_PROFILE names a profile that does not exist.
+        raise ValueError(f"cannot set up the S3 client: {err}") from err
     # One KvStore over the bucket, shared by the control plane (pointer / lease /
     # slot / status) and the gather-cache sync (the auxiliary accelerator-cache
     # keys). The blob plane shares the same bucket via its own handle.
@@ -255,7 +251,7 @@ def build_cloud_store() -> "CloudCorpusStore":
     return CloudCorpusStore(
         KvControlPlane(kv),
         S3BlobStore(bucket),
-        scratch,
+        service_config.scratch_dir(),
         resolve_ttl=service_config.resolve_ttl(),
         retain_versions=service_config.retain_versions(),
         cache_key=store_url,
@@ -301,28 +297,37 @@ class CloudCorpusStore(CorpusStore):
         # a newer version simply replaces it. See `_version_files`.
         self._manifests: Dict[str, Tuple[str, FrozenSet[str]]] = {}
         self._manifests_lock = threading.Lock()
-        # The last corpus listing and its monotonic expiry; see `list_corpora`.
-        self._corpora: Optional[Tuple[List[str], float]] = None
+        # The last corpus listing and its monotonic expiry; see `_published`.
+        self._corpora: Optional[Tuple[Dict[str, str], float]] = None
         self._corpora_gen = 0
         self._corpora_lock = threading.Lock()
 
     def list_corpora(self) -> List[str]:
+        return list(self._published())
+
+    @override
+    def gathered_times(self) -> Dict[str, Optional[datetime]]:
+        # From the listing's pointer values, so a sweep over every corpus adds no
+        # requests of its own and stages nothing.
+        return {n: _version_time(v) for n, v in self._published().items()}
+
+    def _published(self) -> Dict[str, str]:
         # Cached for the resolve TTL: a new corpus shows within that bound, as a
         # new version does, and a publish here drops the entry so the publisher
         # sees its own first publish at once. Failures are never cached, and a
         # listing that overlapped a publish is not cached either: it may predate
         # the flip.
         if self._resolve_ttl <= 0:
-            return self._control.list_corpora()
+            return self._control.published_versions()
         with self._corpora_lock:
             cached, gen = self._corpora, self._corpora_gen
         if cached is not None and cached[1] > time.monotonic():
-            return list(cached[0])
-        names = self._control.list_corpora()
+            return dict(cached[0])
+        found = self._control.published_versions()
         with self._corpora_lock:
             if gen == self._corpora_gen:
-                self._corpora = (names, time.monotonic() + self._resolve_ttl)
-        return list(names)
+                self._corpora = (found, time.monotonic() + self._resolve_ttl)
+        return dict(found)
 
     def resolve_current(self, corpus: str) -> Optional[str]:
         # A short-TTL cache so a burst of reads coalesces to one control-plane

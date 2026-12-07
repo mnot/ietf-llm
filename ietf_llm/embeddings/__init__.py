@@ -32,7 +32,15 @@ from .models import (
     _get_embed_model,
     is_remote_embed_model,
 )
-from .search import Hit, build_index, index_model, related, search, stale_files
+from .search import (
+    Hit,
+    build_index,
+    embed_query,
+    index_model,
+    related,
+    search,
+    stale_files,
+)
 from .storage import (
     IndexUnreadable,
     any_indexed_wg,
@@ -61,6 +69,7 @@ __all__ = [
     "build_topics",
     "chunk_counts",
     "chunk_spans",
+    "embed_query",
     "find_chunks_by_url",
     "generate_topics",
     "has_topics",
