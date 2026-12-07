@@ -18,7 +18,7 @@ from ..config import check as config_check
 from ..embeddings import _get_embed_model, is_remote_embed_model
 from ..embeddings.storage import _open_ro
 from ..freshness import set_deployment_mode, set_gather_default
-from ..log import Verbosity, graceful_keyboard_interrupt
+from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
 from ..paths import get_index_dir
 from . import (
     chunks,
@@ -379,7 +379,9 @@ def _register_tools(server: Any) -> None:
 
 def _parse_args() -> None:
     """Handle `--help` and `--version`. The server is configured by environment
-    variables only, so any other argument is refused rather than ignored."""
+    variables only. Any other argument is ignored with a warning rather than
+    refused, because a client shows a server that exits at launch as a dead
+    tool with no error, and client configs may pass stray arguments."""
     parser = argparse.ArgumentParser(
         prog="ietf-llm-mcp",
         description=(
@@ -389,7 +391,9 @@ def _parse_args() -> None:
         ),
     )
     parser.add_argument("--version", action="version", version=__version__)
-    parser.parse_args()
+    _known, ignored = parser.parse_known_args()
+    if ignored:
+        log(f"Ignoring arguments: {' '.join(ignored)}", level=LogLevel.WARN)
 
 
 @graceful_keyboard_interrupt

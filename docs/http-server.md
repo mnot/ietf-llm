@@ -44,9 +44,9 @@ metered embedding call. Keep it behind a proxy you control.
    ietf-llm httpbis
    ```
 
-4. Start the server. `ietf-llm-mcp` takes only `--help` and `--version`; everything else is
-   environment variables. It binds `127.0.0.1:8000`. Run it under
-   [systemd](#run-it-under-systemd) or similar.
+4. Start the server. `ietf-llm-mcp` takes only `--help` and `--version`, and ignores other
+   arguments with a warning; everything else is environment variables. It binds `127.0.0.1:8000`.
+   Run it under [systemd](#run-it-under-systemd) or similar.
 
    ```bash
    IETF_LLM_MCP_TRANSPORT=http ietf-llm-mcp

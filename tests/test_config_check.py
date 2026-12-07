@@ -188,11 +188,16 @@ def test_mcp_flags_print_and_exit(
     assert __version__ in out if flag == "--version" else "IETF_LLM_" in out
 
 
-def test_mcp_refuses_an_unknown_argument(
+def test_mcp_ignores_an_unknown_argument_with_a_warning(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(sys, "argv", ["ietf-llm-mcp", "--stdio"])
+    # A bad store config stops main() at the check, which shows it got past
+    # argument parsing without starting a server.
+    expected = _cloud_without_url(monkeypatch)
+    monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
+    monkeypatch.setattr(sys, "argv", ["ietf-llm-mcp", "--stdio", "extra"])
     with pytest.raises(SystemExit) as exc:
         mcp.server.main()
-    assert exc.value.code == 2
-    assert "--stdio" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Ignoring arguments: --stdio extra" in err
+    _assert_refused(exc, err, expected)
