@@ -97,6 +97,28 @@ _RESOLVE_CACHE: Dict[Tuple[str, str], Tuple[Optional[str], float]] = {}
 _RESOLVE_LOCK = threading.Lock()
 
 
+_FLOCK_WARNED = False
+_FLOCK_WARNED_LOCK = threading.Lock()
+
+
+def _warn_flock_unavailable(err: Optional[OSError]) -> None:
+    """Say once per process that cross-process version pinning is off. It falls
+    back to in-process pins, which is all the reaper honoured before holds."""
+    global _FLOCK_WARNED  # noqa: PLW0603
+    with _FLOCK_WARNED_LOCK:
+        if _FLOCK_WARNED:
+            return
+        _FLOCK_WARNED = True
+    detail = f": {type(err).__name__}: {err}" if err is not None else ""
+    log(
+        "store: cross-process version pinning unavailable on this filesystem "
+        f"(flock refused){detail}; only this process's pins protect a version "
+        "from the scratch reaper",
+        Verbosity.STATUS,
+        level=LogLevel.WARN,
+    )
+
+
 def _clear_resolve_cache() -> None:
     """Drop every cached current-version entry (test seam / hard reset)."""
     with _RESOLVE_LOCK:
@@ -732,14 +754,8 @@ class CloudCorpusStore(CorpusStore):
             try:
                 stack.enter_context(shared_lock(self._use_lock_path(corpus, version)))
             except OSError as err:
-                # Degrades to the in-process pin alone: another process may
-                # reap this version, as it could before holds existed.
-                log(
-                    f"store: could not mark {corpus} {version} in use: "
-                    f"{type(err).__name__}: {err}",
-                    Verbosity.STATUS,
-                    level=LogLevel.WARN,
-                )
+                # Only the in-process pin protects this read from now on.
+                _warn_flock_unavailable(err)
             yield
 
     def _reap_scratch(self, corpus: str, current_version: str) -> None:
@@ -780,8 +796,10 @@ class CloudCorpusStore(CorpusStore):
                 continue
             lock = self._use_lock_path(corpus, name)
             with exclusive_if_free(lock) as free:
-                if not free:
+                if free is False:
                     continue
+                if free is None:
+                    _warn_flock_unavailable(None)
                 # Unlink first: a reader already waiting on this file sees the
                 # inode change and re-takes its hold on a fresh one.
                 try:
@@ -802,7 +820,7 @@ class CloudCorpusStore(CorpusStore):
             return
         lock = os.path.join(corpus_root, name)
         with exclusive_if_free(lock) as free:
-            if free:
+            if free is True:
                 try:
                     os.unlink(lock)
                 except OSError:

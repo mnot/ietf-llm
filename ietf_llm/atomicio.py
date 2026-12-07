@@ -78,30 +78,64 @@ def file_lock(lock_path: str, blocking: bool = True) -> "Generator[None, None, N
             _fcntl.flock(handle, _fcntl.LOCK_UN)
 
 
+#: How often `shared_lock` re-takes a lock whose file was replaced under it
+#: before it gives up and reports flock unusable.
+_LOCK_RETRIES = 10
+
+#: Open flags for a lock file: never inherited across an exec.
+_LOCK_FLAGS = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+
+
+class FlockUnavailable(OSError):
+    """flock cannot be relied on for this lock: the filesystem refuses it, or
+    the lock file keeps being replaced. Callers fall back to not locking."""
+
+
+def _same_file(fd: int, path: str) -> bool:
+    """Whether the open `fd` is still the file at `path`."""
+    try:
+        held, current = os.fstat(fd), os.stat(path)
+    except FileNotFoundError:
+        return False
+    return (held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+
+
+def _discard(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 @contextmanager
 def shared_lock(lock_path: str) -> "Generator[None, None, None]":
     """Hold a shared flock on `lock_path` for the `with` body, creating the file
     if absent. Pairs with `exclusive_if_free`, whose holder may unlink the file:
     the lock is only trusted once the open handle is still the file at the path,
-    else it is taken again on the replacement. A no-op without `fcntl`. OSError
-    (e.g. a filesystem without flock) propagates, before the body runs."""
+    else it is taken again on the replacement, a bounded number of times. A
+    no-op without `fcntl`. Raises OSError, before the body runs, when the lock
+    cannot be taken (`FlockUnavailable` for a refusing filesystem or a file that
+    keeps changing); a file this call created is not left behind."""
     if _fcntl is None:
         yield
         return
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    while True:
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    for _ in range(_LOCK_RETRIES):
+        fd = os.open(lock_path, _LOCK_FLAGS, 0o644)
         try:
             _fcntl.flock(fd, _fcntl.LOCK_SH)
-            try:
-                if os.fstat(fd).st_ino == os.stat(lock_path).st_ino:
-                    break
-            except FileNotFoundError:
-                pass
+        except OSError as err:
+            os.close(fd)
+            _discard(lock_path)
+            raise FlockUnavailable(str(err)) from err
         except BaseException:
             os.close(fd)
             raise
+        if _same_file(fd, lock_path):
+            break
         os.close(fd)
+    else:
+        raise FlockUnavailable(f"{lock_path} keeps being replaced")
     try:
         yield
     finally:
@@ -109,27 +143,30 @@ def shared_lock(lock_path: str) -> "Generator[None, None, None]":
 
 
 @contextmanager
-def exclusive_if_free(lock_path: str) -> "Generator[bool, None, None]":
-    """Try, without blocking, for an exclusive flock on `lock_path`; yield
-    whether it was taken. False when a `shared_lock` holder (in any process,
-    this one included) has it, or when it cannot be tried at all (no `fcntl`, a
-    filesystem without flock): callers treat False as 'leave it alone'. The
-    holder may unlink `lock_path` while it holds the lock."""
+def exclusive_if_free(lock_path: str) -> "Generator[Optional[bool], None, None]":
+    """Try, without blocking, for an exclusive flock on `lock_path`; yield True
+    if taken and False if a `shared_lock` holder (in any process, this one
+    included) has it. None when flock cannot be used at all (no `fcntl`, or the
+    filesystem refuses it), in which case no lock file is left behind. The holder
+    of a True may unlink `lock_path` while it holds the lock."""
     if _fcntl is None:
-        yield False
+        yield None
         return
     try:
         os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+        fd = os.open(lock_path, _LOCK_FLAGS, 0o644)
     except OSError:
-        yield False
+        yield None
         return
     try:
         try:
             _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
-            held = True
-        except OSError:
+            held: Optional[bool] = True
+        except BlockingIOError:
             held = False
+        except OSError:
+            held = None
+            _discard(lock_path)
         yield held
     finally:
         os.close(fd)

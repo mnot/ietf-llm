@@ -1000,9 +1000,15 @@ def test_reaper_keeps_a_version_another_process_has_pinned(tmp_path: Path) -> No
         holder.stdin.flush()
         assert holder.stdout.readline() == "read first\n"
     finally:
+        # No assert here: it would replace the failure that got us here.
         if holder.stdin is not None:
             holder.stdin.close()
-        assert holder.wait(timeout=60) == 0
+        try:
+            holder.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait()
+    assert holder.returncode == 0
 
     # Once the holder has exited nothing pins v1: the next reap takes it and its lock.
     store._reap_scratch("tls", "v2")
@@ -1057,3 +1063,72 @@ def test_reaper_removes_an_unheld_lock_file_with_no_staged_version(
         assert lock.exists()
     store._reap_scratch("tls", "v2")
     assert not lock.exists()
+
+
+@pytest.fixture
+def flock_refused(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    """flock raises ENOLCK (NFS without a lock manager); the log lines the cloud
+    store emits are collected. The warn-once flag is reset for the test."""
+    import errno
+
+    from ietf_llm import atomicio
+    from ietf_llm.store import cloud
+
+    def refuse(fd: int, op: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    lines: List[str] = []
+    monkeypatch.setattr(atomicio._fcntl, "flock", refuse)
+    monkeypatch.setattr(cloud, "_FLOCK_WARNED", False)
+    monkeypatch.setattr(cloud, "log", lambda message, *a, **k: lines.append(message))
+    return lines
+
+
+@_posix_only()
+def test_refused_flock_warns_once_leaves_no_lock_file_and_still_reaps(
+    tmp_path: Path, flock_refused: List[str]
+) -> None:
+    store = _two_versions(tmp_path)
+    store._staged_root("tls", "v1")
+    for _ in range(3):
+        with store.hold_version("tls", "v1"):
+            pass
+    assert len(flock_refused) == 1
+    assert "cross-process version pinning unavailable" in flock_refused[0]
+
+    store.local_cache_dir("tls")  # stages v2 and reaps with the previous rules
+    scratch = tmp_path / "scratch" / "tls"
+    assert not (scratch / "v1").exists()
+    assert sorted(p.name for p in scratch.iterdir()) == ["v2"]
+    assert len(flock_refused) == 1
+
+
+@_posix_only()
+def test_refused_flock_still_honours_in_process_pins(
+    tmp_path: Path, flock_refused: List[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _two_versions(tmp_path)
+    store._staged_root("tls", "v1")
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: store)
+    with pin_corpus_version("tls", "v1"):
+        store._reap_scratch("tls", "v2")
+        assert (tmp_path / "scratch" / "tls" / "v1").is_dir()
+
+
+@_posix_only()
+def test_shared_lock_gives_up_on_a_file_that_keeps_being_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm import atomicio
+
+    tries: List[int] = []
+
+    def replaced(fd: int, path: str) -> bool:
+        tries.append(fd)
+        return False
+
+    monkeypatch.setattr(atomicio, "_same_file", replaced)
+    with pytest.raises(atomicio.FlockUnavailable):
+        with atomicio.shared_lock(str(tmp_path / ".v1.use")):
+            raise AssertionError("body must not run")
+    assert len(tries) == 10
