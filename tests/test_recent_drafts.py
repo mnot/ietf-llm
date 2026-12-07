@@ -139,6 +139,35 @@ def test_failed_later_page_prunes_nothing(
     assert fetched == []
 
 
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}]
+)
+def test_listing_without_objects_prunes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, body: Dict[str, Any]
+) -> None:
+    fetched = _discover(monkeypatch, tmp_path, lambda url: body)
+    assert _remaining(tmp_path) == set(_SEEDED)
+    assert fetched == []
+
+
+def test_author_listing_without_objects_prunes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    window = {"objects": [{"name": "draft-foo-bar"}], "meta": {}}
+    notes: List[str] = []
+    fetched = _discover(
+        monkeypatch,
+        tmp_path,
+        lambda url: window,
+        authored=lambda url: {"detail": "throttled"},
+        author="A Person",
+        notes=notes,
+    )
+    assert fetched == [["draft-foo-bar"]]
+    assert _remaining(tmp_path) == set(_SEEDED)
+    assert len(notes) == 1 and "author draft lookup failed" in notes[0]
+
+
 def test_failed_new_draft_lookup_is_noted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

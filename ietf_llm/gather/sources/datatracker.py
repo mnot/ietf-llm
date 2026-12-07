@@ -23,6 +23,7 @@ from typing import Any, Dict, Generator, Iterable, Iterator, List, Optional, Tup
 
 import requests
 
+from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
 from ...paths import get_cache_dir
@@ -268,11 +269,12 @@ def iter_group_documents(wg_name: str, doc_type: str) -> Iterator[Dict[str, Any]
         f"&type={doc_type}&limit=200"
     )
     while path:
-        body = _get_json(path)
-        if not body:
+        page = listing_page(_get_json(path))
+        if page is None:
             raise DatatrackerListingError(f"could not read {path}")
-        yield from body.get("objects") or []
-        path = (body.get("meta") or {}).get("next") or None
+        objects, meta = page
+        yield from objects
+        path = meta.get("next") or None
 
 
 def draft_state_slugs() -> Dict[str, str]:
@@ -318,11 +320,12 @@ def iter_active_drafts_by_name(wg_name: str) -> Iterator[Dict[str, Any]]:
         f"&states__type__slug=draft&states__slug=active&limit=200"
     )
     while path:
-        body = _get_json(path)
-        if not body:
+        page = listing_page(_get_json(path))
+        if page is None:
             raise DatatrackerListingError(f"could not read {path}")
-        yield from body.get("objects") or []
-        path = (body.get("meta") or {}).get("next") or None
+        objects, meta = page
+        yield from objects
+        path = meta.get("next") or None
 
 
 def fetch_person_names(person_urls: Iterable[str]) -> Dict[str, str]:

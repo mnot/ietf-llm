@@ -137,7 +137,7 @@ def test_persisted_sources_count_on_rerun(
 
 class _Resp:
     def json(self) -> Dict[str, Any]:
-        return {"objects": [{"id": 1, "acronym": "httpbis"}]}
+        return {"objects": [{"id": 1, "acronym": "httpbis"}], "meta": {}}
 
 
 def _datatracker(monkeypatch: pytest.MonkeyPatch, *, up: List[bool]) -> None:

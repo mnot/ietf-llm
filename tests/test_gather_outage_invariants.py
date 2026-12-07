@@ -184,7 +184,6 @@ def test_documents_state_map_down_keeps_previous_states(upstream: Upstream) -> N
     [{"detail": "throttled"}, {"meta": {}}, {"objects": None}],
     ids=["detail", "meta", "null"],
 )
-@_xfail("#514: a 200 listing without `objects` reads as an empty listing")
 def test_documents_listing_without_objects_keeps_manifest_and_files(
     upstream: Upstream, body: Dict[str, Any]
 ) -> None:

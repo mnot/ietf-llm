@@ -8,7 +8,7 @@ import requests
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
-from ...datatracker_api import fetch_group_object, get_group_type
+from ...datatracker_api import fetch_group_object, get_group_type, listing_page
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, fetch_resource, governed_get, http_error_detail
 from ...paths import drafts_dir
@@ -230,12 +230,10 @@ def _parse_revs(body: Any) -> Optional[Dict[str, int]]:
     """Revisions from a `name__in` answer, or None unless the answer is one
     complete page: an error body or a paged reply omits names it never
     looked at, which must not read as "no such draft"."""
-    if not isinstance(body, dict):
+    page = listing_page(body)
+    if page is None:
         return None
-    objects = body.get("objects")
-    meta = body.get("meta")
-    if not isinstance(objects, list) or not isinstance(meta, dict):
-        return None
+    objects, meta = page
     if meta.get("next") is not None:
         return None
     found: Dict[str, int] = {}
