@@ -172,10 +172,14 @@ def not_available(what: str) -> str:
     if service_config.store_backend() == "cloud":
         how = (
             "it has not been published to this deployment's store; whoever "
-            "runs the gathers publishes it with `ietf-llm --init` (or any gather)"
+            "runs the gathers publishes it with `ietf-llm --init` "
+            "(about a 285 MB download)"
         )
     else:
-        how = "it is not installed on this server; `ietf-llm --init` installs it"
+        how = (
+            "it is not installed on this server; `ietf-llm --init` installs it "
+            "(about a 285 MB download)"
+        )
     return (
         f"The RFC full-text corpus is not available, so {what} cannot run: {how}. "
         "`search_rfc_index` searches titles and keywords either way."

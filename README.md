@@ -47,7 +47,7 @@ gathered into one queryable corpus, an LLM can help you:
 ## What you can ask
 
 The norms tools need nothing gathered. The RFC and chartered-group tools need the series data that
-`ietf-llm --init` or any gather installs; the rest read a corpus you've gathered. `draft_status`,
+`ietf-llm --init` or a gather run from the command line installs; the rest read a corpus you've gathered. `draft_status`,
 `review_record` and `meeting_schedule` also look up current state on the Datatracker. The full tool
 list is served to the client with the server's
 [instructions](https://github.com/mnot/ietf-llm/blob/main/ietf_llm/data/mcp-instructions.md).

@@ -40,7 +40,7 @@ and summariser settings are the exception: they apply to every corpus (see the
 
 The RFC tools (`search_rfc_index`, `search_rfc_text`, `get_rfc_info`, `get_rfc_section`, and
 `grep_corpus` on `rfcs`) cover every published RFC and belong to no corpus. Their data arrives as
-housekeeping after any gather: the RFC metadata mirror, the effort catalog, and the full text of the
+housekeeping after any gather run from the command line (not one started by the assistant through `start_gather`): the RFC metadata mirror, the effort catalog, and the full text of the
 series from the [seed store](seed-store.md).
 
 A machine that only reads never gathers, so it never gets that data. `--init` does the housekeeping
