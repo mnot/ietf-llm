@@ -16,6 +16,7 @@ Layout on the static host::
     index.json                              root index (+ compatibility tuple)
     <name>/manifest.json                    one per corpus (self-describing)
     <name>/<name>-<version>.tar.gz          one gzipped-tar bundle per corpus
+                                            (``-<version>-<n>`` on a republish)
 
 A bundle's arcnames are version-relative paths a consumer installs into
 ``<cache>/<corpus>/``: ``files/…`` (minus ``files/raw/``), the incremental-gather

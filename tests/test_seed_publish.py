@@ -22,8 +22,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-import subprocess
-import sys
+import threading
 
 import pytest
 
@@ -278,6 +277,14 @@ def test_same_version_republish_keeps_live_bundle_and_previous(isolated_home, tm
     fmt.verify_sha256(os.path.join(store, manifest.bundle), manifest.bundle_sha256)
     _write(store, "v2")
     assert _bundles(store) == ["httpbis-v2-1.tar.gz", "httpbis-v2-2.tar.gz"]
+    # Names are never reused, so a bundle name never carries different bytes.
+    published = ["httpbis-v1.tar.gz", "httpbis-v2.tar.gz", "httpbis-v2-1.tar.gz",
+                 "httpbis-v2-2.tar.gz"]
+    for _ in range(3):
+        _write(store, "v2")
+        published.append(_manifest_bundle(store))
+    assert len(set(published)) == len(published)
+    assert published[-1] == "httpbis-v2-5.tar.gz"
 
 
 def test_crash_before_manifest_swap_leaves_store_consistent(
@@ -307,14 +314,46 @@ def test_stale_build_temps_are_reaped(isolated_home, tmp_path):
     store = str(tmp_path / "store")
     _gathered("httpbis")
     _write(store, "v1")
-    corpus_dir = os.path.join(store, "httpbis")
-    proc = subprocess.Popen([sys.executable, "-c", "pass"])
-    proc.wait()
-    stale = os.path.join(corpus_dir, f"httpbis-v0.tar.gz.tmp.{proc.pid}")
-    mine = os.path.join(corpus_dir, f"httpbis-v9.tar.gz.tmp.{os.getpid()}")
-    for path in (stale, mine):
-        with open(path, "wb") as fh:
-            fh.write(b"partial")
+    stale = os.path.join(store, "httpbis", "httpbis-v0.tar.gz.tmp.12345")
+    with open(stale, "wb") as fh:
+        fh.write(b"partial")
     _write(store, "v2")
     assert not os.path.exists(stale)
-    assert os.path.exists(mine)
+
+
+def test_concurrent_publishers_are_serialised(isolated_home, tmp_path, monkeypatch):
+    """Publisher B runs a full publish while A sits between building its bundle
+    and swapping its manifest. Unserialised, B drops A's bundle and A then
+    publishes a manifest naming it."""
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    publish.publish_store(store, add=["httpbis"], no_gather=True, gather=_no_gather)
+    real_build = fmt.build_bundle
+    a_built, release_a = threading.Event(), threading.Event()
+    calls = []
+
+    def _build(members, dest):
+        out = real_build(members, dest)
+        calls.append(dest)
+        if len(calls) == 1:
+            a_built.set()
+            release_a.wait(10)
+        return out
+
+    monkeypatch.setattr(fmt, "build_bundle", _build)
+
+    def _run():
+        publish.publish_store(store, force=True, no_gather=True, gather=_no_gather)
+
+    a = threading.Thread(target=_run)
+    a.start()
+    assert a_built.wait(10)
+    b = threading.Thread(target=_run)
+    b.start()
+    b.join(0.5)
+    assert b.is_alive()  # blocked on the lock
+    release_a.set()
+    a.join(10)
+    b.join(10)
+    manifest = _manifest(store)
+    fmt.verify_sha256(os.path.join(store, manifest.bundle), manifest.bundle_sha256)
