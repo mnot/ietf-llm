@@ -1,29 +1,51 @@
 # ietf-llm documentation
 
-For an introduction to ietf-llm, see the [main README](../README.md).
+Answer three questions, then follow the link to the page that takes you from nothing to a working
+setup. Each page ends with next steps.
 
-## Using ietf-llm
+## 1. Who talks to the server?
 
-- **[Gathering a corpus](gathering.md)** — the first step for every workflow: gather an IETF corpus
-  into the local cache.
-- **[Running the MCP server locally](mcp-local.md)** — over stdio, for local agents. *Start here*
-- **[Running the MCP server over HTTP](mcp-server.md)** — serve many concurrent clients from one
-  process, including a [reference container image](mcp-server.md#reference-deployment).
-- **[Search from the CLI](search-cli.md)** — semantic search over the cache with `ietf-llm-search`.
+- **stdio**: one person, one machine. The MCP client starts `ietf-llm-mcp` itself.
+- **HTTP**: a shared server that many clients connect to over the network.
 
-## Reference and configuration
+## 2. Where do embeddings come from?
 
-- **[Command & gather reference](reference.md)** — every `ietf-llm` command and gather flag.
-- **[Shell completion](shell-completion.md)** — tab-complete commands, flags, and cached corpus
-  names.
-- **[Model backends](models.md)** — the embedding model and the summariser, on-device or remote,
-  and how the global model settings resolve.
-- **[Storage & locations](storage.md)** — the cache, config and index directories, and the cloud
-  object-store backend.
-- **[Seed store](seed-store.md)** — the public snapshot a gather seeds a corpus from, and how to
-  publish one.
+- **On-device**: the server's own CPU computes them. Needs the `local-embeddings` extra (which pulls
+  in torch), no API key, works offline.
+- **Remote**: an OpenAI-compatible `/v1/embeddings` endpoint that you supply. No torch, which the
+  container image requires.
 
-## Contributing
+[Embeddings](embeddings.md) compares them.
 
-- **[Architecture](architecture.md)** — the overview, corpus kinds, cache and config layout, data
-  flow, the operating rules for the network and the cache, and a map of the packages.
+## 3. Where does the data live?
+
+- **Local disk**: the default, and what almost everyone wants.
+- **S3-compatible bucket**: needed once more than one server reads the same corpora.
+
+[Storage](storage.md) compares them.
+
+## Your setup
+
+| You want | Transport | Embeddings | Storage | Start here |
+|---|---|---|---|---|
+| An assistant on your own machine | stdio | on-device | local | [Quick start](stdio.md) |
+| The same, without installing torch | stdio | remote | local | [Quick start](stdio.md), then [Embeddings](embeddings.md#use-a-remote-endpoint) |
+| One shared server for a team | HTTP | either | local | [HTTP server](http-server.md) |
+| A hosted service with several replicas | HTTP | remote | bucket | [Cloud deployment](cloud.md) |
+
+Combinations that don't fit:
+
+- **stdio with a bucket** works, and gains nothing unless several machines read the same corpora.
+- **Several HTTP replicas on local disk** need a shared filesystem that you manage. Use a bucket.
+- **A bucket with on-device embeddings** works only if every replica installs
+  `local-embeddings`. The container image doesn't.
+
+## Whichever you chose
+
+- [Gathering](gathering.md): add corpora and keep them fresh.
+- [Operating](operating.md): health, upgrades, backup, recovery.
+- [Troubleshooting](troubleshooting.md): symptom, cause, fix.
+- [Reference](reference.md): every command, flag and environment variable.
+- [Seed store](seed-store.md): the public snapshots that make a first gather fast.
+- [Search from the command line](search-cli.md): `ietf-llm-search`, no MCP client needed.
+- [Architecture](architecture.md): the design, for contributors.

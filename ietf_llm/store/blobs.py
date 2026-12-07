@@ -6,7 +6,7 @@ immutable store of the versioned corpus bytes (`files/` + `embeddings.db`).
 object-store backend (S3-compatible) can plug in behind the same interface. Keys
 are POSIX-style relative paths (e.g. `tls/<version>/digests/index.md`). The store
 uses only whole-object operations and no engine-special features, because all
-atomicity lives in the control-plane pointer, never here. See `docs/storage.md`.
+atomicity lives in the control-plane pointer, never here. See `docs/architecture.md`.
 """
 
 from __future__ import annotations

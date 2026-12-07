@@ -161,7 +161,7 @@ def _embed_device(verbose: Verbosity = Verbosity.QUIET) -> str:
     CPU held ~1–2 GB for the same work, at a ~15–30% time cost and
     numerically-equivalent vectors (max abs diff ~3e-7, min cosine 0.99999982,
     so no re-embed). CUDA has no such pathology, so it is kept. See
-    docs/architecture.md ("Embedding device") and the PyTorch MPS memory
+    docs/embeddings.md and the PyTorch MPS memory
     issues; revisit the default (drop back to MPS) if that is fixed.
 
     A recognised override (`cpu` / `mps` / `cuda`, optionally `:N`) is used

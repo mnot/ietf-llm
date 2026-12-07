@@ -8,7 +8,7 @@ config file, or mix the two. The cloud store is object-store only: one
 content and the compare-and-swap control keys. Its credentials are a secret,
 read from the standard AWS environment / instance-role chain only, never a file.
 This is the single place that reads these knobs; the table below is
-authoritative. See `docs/storage.md`.
+authoritative. See `docs/reference.md`.
 
 | key             | env var                    | global config.json | secret |
 |-----------------|----------------------------|--------------------|--------|

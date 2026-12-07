@@ -1,0 +1,102 @@
+# Operate a server
+
+**For:** whoever keeps an HTTP server ([single host](http-server.md) or [cloud](cloud.md)) running.
+**You end up with:** probes and alerts that mean something, an upgrade routine, a backup, and a way
+out of a stuck gather.
+
+## Watch it
+
+`GET /health` is the readiness probe. It returns `200` when the index directory is readable and one
+corpus index opens, and `503` otherwise; a server with no corpora yet is ready. It makes no call to
+the embedding endpoint, so an outage there doesn't flap readiness. The JSON body has:
+
+- `index_probe` (`ok`, `no-corpora` or `failed`) and `embed_endpoint_configured`;
+- `gathers_inflight`, the in-session gathers running now;
+- `corpora`: `count`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`. A stale
+  corpus on an otherwise healthy replica shows up in `oldest`.
+
+`GET /metrics` is a Prometheus scrape, with every series prefixed `ietf_llm_`. The ones to alert on:
+
+- `tool_errors_total` and `tool_timeouts_total`, per tool, against `tool_requests_total`;
+- `embed_errors_total`, for a remote endpoint;
+- `store_errors_total`, for the bucket;
+- `corpus_last_gathered_age_seconds`, per corpus, for a gather job that stopped.
+
+Neither path is authenticated, so probe and scrape them from inside your network. On a metered
+bucket, probe every 30-60 seconds rather than every few: each replica lists the bucket to check
+freshness.
+
+Logs go to stderr and carry no secrets. `IETF_LLM_LOG_FORMAT=json` gives one record per line, and each
+tool call logs `tool`, `status` and `duration_ms`. `IETF_LLM_LOG_LEVEL=verbose` adds gather progress,
+and `IETF_LLM_DEBUG_LOG=1` writes per-request timing under `_debug/` in the cache and adds a
+`get_session_log` tool.
+
+At startup the server logs a `serve posture:` line with its transport, embedding backend, store and
+gather settings. It exits 1 with the reason when:
+
+- in-session gather and an immutable index are both enabled;
+- in-session gather is on with an on-device model, no torch and embedding not disabled;
+- a remote model has no `IETF_LLM_EMBED_BASE_URL`;
+- the cloud backend lacks `IETF_LLM_STORE_URL` or `IETF_LLM_SCRATCH_DIR`.
+
+## Size it
+
+Measure resident size with your corpora loaded, then add room for:
+
+- Regex `grep_corpus` scans. Each runs in its own process with no memory limit, so allow for
+  `IETF_LLM_SCAN_CONCURRENCY` (4) of them at once.
+- In-session gathers, each a child process: `IETF_LLM_GATHER_MAX_INFLIGHT` (3).
+- The RFC full-text index, about 650 MB on disk.
+- Indexes on tmpfs, which count as memory.
+
+## Upgrade
+
+1. Install the new version: `pipx upgrade ietf-llm`, or a new image tag.
+2. Restart the server. Replicas can go one at a time.
+3. Re-gather if the release notes say a release changes what gather writes (thread files, digests,
+   group metadata). Existing caches keep the old content until then:
+
+   ```bash
+   ietf-llm --all
+   ```
+
+   On the cloud backend, replicas see the new content only after the gather publishes it.
+4. If a tool says its index needs a gather, gather that corpus. Indexes upgrade in place when they
+   can; a read-only or immutable index can't, and a changed embedding model re-embeds on the next
+   gather.
+
+Changes to how tools render results need no re-gather.
+
+## Back up
+
+- **Local:** the settings in `~/.config/ietf-llm/` are small, so keep a copy (`config.json`, and
+  each corpus's saved flags in `<corpus>/gather.json`). Everything in the cache can be gathered again
+  except mailing-list mail that has aged out of the `--months` window, which the IETF's servers
+  won't give back. Back up `imap-cache/` in the cache directory if that matters.
+- **Cloud:** back up the bucket prefix. It holds the published corpora, the saved flags for each, and
+  the stored mail. Scratch directories hold nothing that isn't in the bucket.
+
+## Recover
+
+Gathers on the cloud backend run under a one-hour lease per corpus, renewed while they work, and a
+publish is all or nothing, so a failed gather leaves the previous version serving, and recovery is
+usually a re-run:
+
+- **Another host holds the lease** (a CLI gather exits non-zero, `--all` skips the corpus,
+  `start_gather` says *already running*): wait, and poll `gather_status`.
+- **A gatherer died** (`gather_status` shows `interrupted`, which appears once the lease lapses, up to
+  an hour after the last renewal): re-run.
+- **The log says it lost the lease, or that nothing was published**: the lease was taken over, or the
+  version pointer moved, mid-gather. Re-run, and check bucket reachability if it recurs.
+- **`GatherCacheRestoreError`**: stored mailing-list mail couldn't be read from the bucket, and
+  publishing without it would drop threads. Re-run once the bucket is reachable.
+
+A host killed outright (SIGKILL, power loss) leaves its lease standing until it expires. To free it
+sooner, delete `corpora/<corpus>/lease` from the bucket, once you're sure nothing is gathering that
+corpus. The RFC-series data uses `fleet/singletons/<name>/lease` the same way, and `fleet/slots` holds
+the fleet-wide gather slots, which expire the same way.
+
+## Next steps
+
+- [Troubleshooting](troubleshooting.md).
+- [Reference](reference.md) for every setting named above.

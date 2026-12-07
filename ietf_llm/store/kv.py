@@ -11,7 +11,7 @@ loop.
 
 A value's version token is opaque (an object-store ETag, say). Pass the token
 from a prior `get` back as `expect` to make a write conditional on the value not
-having changed underneath you. See `docs/storage.md`.
+having changed underneath you. See `docs/architecture.md`.
 """
 
 from __future__ import annotations

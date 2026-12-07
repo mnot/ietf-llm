@@ -48,7 +48,7 @@ vendor-skills-check:
 	fi; \
 	exit $$code
 
-# Build the reference container image (see Dockerfile and docs/mcp-server.md).
+# Build the reference container image (see Dockerfile and docs/cloud.md).
 IMAGE ?= ietf-llm:ci
 # Extra `docker build` arguments, for example --build-arg VERSION=... (image.yml).
 IMAGE_ARGS ?=

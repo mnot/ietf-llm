@@ -21,7 +21,7 @@ the cloud backend. This module sits in front of it with two jobs:
     out entirely, for a deployment that wants the read path to make zero writes.
 
 This is the only write the read path makes, and it touches no version, blob, or
-pointer — see `docs/storage.md`.
+pointer — see `docs/cloud.md`.
 """
 
 from __future__ import annotations

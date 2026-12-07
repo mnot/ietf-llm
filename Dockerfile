@@ -1,7 +1,7 @@
-# Reference image for the shared HTTP MCP server (docs/mcp-server.md,
-# "Reference deployment"). It installs the `s3` extra for the cloud store
-# backend and deliberately not `local-embeddings`, so there is no torch: the
-# embedding backend is a remote `openai-embed/...` endpoint.
+# Reference image for the shared HTTP MCP server (docs/cloud.md). It installs
+# the `s3` extra for the cloud store backend and deliberately not
+# `local-embeddings`, so there is no torch: the embedding backend is a remote
+# `openai-embed/...` endpoint.
 #
 # The same image runs the scheduled gather job:
 #   docker run --entrypoint ietf-llm <image> --all --used-within 30
@@ -29,7 +29,7 @@ RUN groupadd --system --gid 10001 ietf-llm \
 COPY --from=build /opt/venv /opt/venv
 
 # The bind address has to be wide for the container's port to be reachable;
-# keep the published port off the public Internet (docs/mcp-server.md).
+# keep the published port off the public Internet (docs/cloud.md).
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
