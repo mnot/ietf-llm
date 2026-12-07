@@ -528,6 +528,42 @@ def test_an_ignored_sigint_stays_ignored(start: Callable[..., _Run]) -> None:
     _assert_gather_released(run, child)
 
 
+_OFF_MAIN = """
+import signal, threading, time
+import anyio
+from ietf_llm.mcp import shutdown
+
+def off_main():
+    time.sleep(0.3)  # until the loop sleeps in its selector
+    signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+
+async def idle():
+    threading.Thread(target=off_main, daemon=True).start()
+    await anyio.sleep_forever()
+
+shutdown.serve_stdio(idle)
+"""
+
+
+def test_a_sigterm_caught_off_the_main_thread_stops_an_idle_stdio_server(
+    tmp_path: Path,
+) -> None:
+    # The C handler can run on any thread (or on the main thread just before it
+    # blocks), and the Python one then waits for the main thread, here asleep in an
+    # event loop with nothing due.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IETF_LLM_", "SIG_"))}
+    env["HOME"] = str(tmp_path)
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", _OFF_MAIN], env=env, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert proc.wait(timeout=10.0) == 128 + signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def _assert_dead(pid: int) -> None:
     deadline = time.time() + 5.0
     while _alive(pid) and time.time() < deadline:
