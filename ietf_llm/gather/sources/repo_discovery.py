@@ -36,6 +36,7 @@ from ... import config
 from ...datatracker_api import get_group_resources
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
+from .datatracker import DatatrackerListingError
 from .drafts import get_wg_documents
 
 #: How recently a repo must have been pushed to (and have issue activity) to
@@ -319,7 +320,10 @@ def _live_wg_draft_keys(wg: str, verbose: Verbosity) -> "set[str]":
     active WG draft is almost certainly *the* repo. Expired / published /
     replaced drafts are excluded so a repo of finished work doesn't qualify.
     """
-    docs = get_wg_documents(wg, verbose=verbose)
+    try:
+        docs = get_wg_documents(wg, verbose=verbose)
+    except DatatrackerListingError:
+        return set()
     keys: "set[str]" = set()
     for draft in docs.get("drafts", []):
         # state None == API couldn't classify; keep it (embed-safe default).
