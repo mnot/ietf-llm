@@ -2,20 +2,25 @@
 
 Drives `process_meetings` twice with stubbed Datatracker I/O and real
 writers, so the headings the cleanup reads are the ones `_process_cluster`
-writes.
+writes. Removal is conservative: anything short of a complete replacement
+keeps the old dir.
 """
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import ietf_llm.gather.sources.meetings as meetings
 from ietf_llm.log import Verbosity
 
 NUMBER = "interim-2026-aipref-05"
-SLIDE = "slides-interim-2026-aipref-05-deck"
+OTHER = "interim-2026-aipref-06"
+AGENDA = "An agenda item.\n" * 20
+
+
+def _slide(number: str) -> str:
+    return f"slides-{number}-deck"
 
 
 def _row(number: str, date: str) -> Dict[str, Any]:
@@ -24,15 +29,27 @@ def _row(number: str, date: str) -> Dict[str, Any]:
         "date": date,
         "links": [
             {"type": "agenda", "url": f"https://x/agenda-{number}", "docname": "a"},
-            {"type": "slides", "url": f"https://x/{SLIDE}", "docname": SLIDE},
+            {
+                "type": "slides",
+                "url": f"https://x/{_slide(number)}",
+                "docname": _slide(number),
+            },
         ],
     }
 
 
-def _gather(monkeypatch: Any, dest: Path, rows: List[Dict[str, Any]]) -> None:
-    def fake_slide(url: str, out_dir: str, verbose: Verbosity) -> bool:
-        os.makedirs(out_dir, exist_ok=True)
-        (Path(out_dir) / (url.rsplit("/", 1)[-1] + ".pdf.txt")).write_text("deck")
+def _gather(
+    monkeypatch: Any,
+    dest: Path,
+    rows: List[Dict[str, Any]],
+    text: Optional[str] = AGENDA,
+) -> List[str]:
+    """One gather; returns the slide URLs actually downloaded."""
+    downloads: List[str] = []
+
+    def fake_download(url: str, dest_path: str, verbose: Verbosity) -> bool:
+        downloads.append(url)
+        Path(dest_path).write_bytes(b"%PDF deck " + url.encode())
         return True
 
     monkeypatch.setattr(meetings, "get_meeting_links", lambda wg, verbose: rows)
@@ -40,15 +57,18 @@ def _gather(monkeypatch: Any, dest: Path, rows: List[Dict[str, Any]]) -> None:
     monkeypatch.setattr(meetings, "load_manifest", lambda wg: {})
     monkeypatch.setattr(meetings, "save_manifest", lambda wg, manifest: None)
     monkeypatch.setattr(meetings, "process_session_polls", lambda *a, **k: None)
-    monkeypatch.setattr(meetings, "_download_slide", fake_slide)
-    monkeypatch.setattr(
-        meetings, "_fetch_text", lambda url, verbose: "An agenda item.\n" * 20
-    )
+    monkeypatch.setattr(meetings, "_download_if_pdf", fake_download)
+    monkeypatch.setattr(meetings, "_fetch_text", lambda url, verbose: text)
     meetings.process_meetings("aipref", str(dest), Verbosity.QUIET, months=0)
+    return downloads
 
 
 def _dirs(dest: Path) -> List[str]:
     return sorted(p.name for p in (dest / "meetings").iterdir())
+
+
+def _files(path: Path) -> List[str]:
+    return sorted(p.name for p in path.iterdir())
 
 
 def test_rescheduled_interim_replaces_its_old_dir(
@@ -56,16 +76,99 @@ def test_rescheduled_interim_replaces_its_old_dir(
 ) -> None:
     _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14")])
     assert _dirs(tmp_path) == ["interim20260414"]
-    poll = tmp_path / "meetings" / "interim20260414" / "polls"
-    poll.mkdir()
-    (poll / "p.md").write_text("poll")
+    old = tmp_path / "meetings" / "interim20260414"
+    (old / "polls").mkdir()
+    (old / "polls" / "202604141300.md").write_text("poll")
+    (old / "attendance.md").write_text("roster")
 
-    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
+    downloads = _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
     assert _dirs(tmp_path) == ["interim20260421"]
     new = tmp_path / "meetings" / "interim20260421"
     assert (new / "agenda.md").is_file()
-    assert (new / "slides" / f"{SLIDE}.pdf.txt").read_text() == "deck"
-    assert (new / "polls" / "p.md").read_text() == "poll"
+    # Moved, not fetched again, and not duplicated under a `-2` name.
+    assert downloads == []
+    assert _files(new / "slides") == [f"{_slide(NUMBER)}.pdf"]
+    assert (new / "polls" / "202604141300.md").read_text() == "poll"
+    assert (new / "attendance.md").read_text() == "roster"
+
+
+def test_flapping_dates_leave_no_duplicate_slides(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    both = [_row(NUMBER, "2026-04-14"), _row(OTHER, "2026-04-20")]
+    _gather(monkeypatch, tmp_path, both)
+    # Moved, then moved back: the decks must never pick up `-2` / `-3` copies.
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-15"), both[1]])
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14"), both[1]])
+    for name in _dirs(tmp_path):
+        for slide in _files(tmp_path / "meetings" / name / "slides"):
+            assert slide.endswith("-deck.pdf"), slide
+
+
+def test_failed_fetch_on_the_new_date_keeps_the_old_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14")])
+    old = tmp_path / "meetings" / "interim20260414"
+    (old / "attendance.json").write_text("[]")
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")], text=None)
+    assert _dirs(tmp_path) == ["interim20260414", "interim20260421"]
+    new = tmp_path / "meetings" / "interim20260421"
+    assert not (new / "agenda.md").exists()
+    # The old agenda stays; the roster and decks moved across, none lost.
+    assert _files(old) == ["agenda.md", "slides"]
+    assert (new / "attendance.json").read_text() == "[]"
+    assert _files(new / "slides") == [f"{_slide(NUMBER)}.pdf"]
+
+
+def test_next_good_gather_then_removes_the_old_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14")])
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")], text=None)
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
+    assert _dirs(tmp_path) == ["interim20260421"]
+
+
+def test_unknown_file_or_subdir_keeps_the_old_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14")])
+    old = tmp_path / "meetings" / "interim20260414"
+    (old / "chat").mkdir()
+    (old / "chat" / "log.txt").write_text("hello")
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
+    assert _dirs(tmp_path) == ["interim20260414", "interim20260421"]
+    assert (old / "chat" / "log.txt").read_text() == "hello"
+    assert (old / "slides").is_dir()  # nothing was moved either
+
+
+def test_split_across_clusters_leaves_the_dir_alone(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    _gather(
+        monkeypatch,
+        tmp_path,
+        [_row(NUMBER, "2026-04-14"), _row(OTHER, "2026-04-15")],
+    )
+    assert _dirs(tmp_path) == ["interim20260414"]
+    _gather(
+        monkeypatch,
+        tmp_path,
+        [_row(NUMBER, "2026-04-21"), _row(OTHER, "2026-04-15")],
+    )
+    old = tmp_path / "meetings" / "interim20260414"
+    assert old.is_dir()
+    assert _files(old / "slides") == [f"{_slide(NUMBER)}.pdf", f"{_slide(OTHER)}.pdf"]
+
+
+def test_body_text_headings_neither_pin_nor_misroute_a_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    body = AGENDA + "## Session 1 (Intro)\n## Session 2026-01-01 (interim-2026-x-99)\n"
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14")], text=body)
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")], text=body)
+    assert _dirs(tmp_path) == ["interim20260421"]
 
 
 def test_session_missing_from_the_listing_keeps_its_dir(
@@ -84,9 +187,8 @@ def test_one_unlisted_session_keeps_the_whole_dir(
     _gather(
         monkeypatch,
         tmp_path,
-        [_row(NUMBER, "2026-04-14"), _row("interim-2026-aipref-06", "2026-04-15")],
+        [_row(NUMBER, "2026-04-14"), _row(OTHER, "2026-04-15")],
     )
-    assert _dirs(tmp_path) == ["interim20260414"]
     # Only one of the two sessions is listed again, on a new date.
     _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
     assert _dirs(tmp_path) == ["interim20260414", "interim20260421"]
@@ -105,7 +207,7 @@ def test_numbered_and_orphan_dirs_are_left_alone(
     for code in ("ietf125", "_orphans"):
         (tmp_path / "meetings" / code).mkdir(parents=True)
         (tmp_path / "meetings" / code / "agenda.md").write_text(
-            f"## Session 2026-04-14 ({NUMBER})\n"
+            f"Sessions: 1\n\n## Session 2026-04-14 ({NUMBER})\nURL: u\n"
         )
     _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
     assert _dirs(tmp_path) == ["_orphans", "ietf125", "interim20260421"]
