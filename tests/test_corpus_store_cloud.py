@@ -262,18 +262,20 @@ def test_reap_deletes_the_manifest_before_the_files(tmp_path: Path) -> None:
     store, _ = _store(tmp_path)
     store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
     store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
-    real = store._blobs.delete_prefix
+    real = store._blobs.delete
     calls: List[str] = []
 
-    def _record(prefix: str) -> None:
-        calls.append(prefix)
-        if not prefix.endswith("manifest.json"):
-            raise OSError("died part-way")
-        real(prefix)
+    def _record(key: str) -> None:
+        calls.append(key)
+        real(key)
 
-    store._blobs.delete_prefix = _record  # type: ignore[method-assign]
+    def _die(_prefix: str) -> None:
+        raise OSError("died part-way")
+
+    store._blobs.delete = _record  # type: ignore[method-assign]
+    store._blobs.delete_prefix = _die  # type: ignore[method-assign]
     store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
-    assert calls[0] == "corpora/tls/versions/v1/manifest.json"
+    assert calls == ["corpora/tls/versions/v1/manifest.json"]
     # The half-reaped v1 is a manifest-less orphan, so it can never rank as
     # "previous".
     assert "v1" not in store._scan_versions("tls")[1]

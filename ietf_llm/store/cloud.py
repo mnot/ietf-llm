@@ -787,7 +787,7 @@ class CloudCorpusStore(CorpusStore):
             content = _content_prefix(corpus, version)
             # Manifest first: a reap that dies part-way must leave an orphan, not
             # a manifest-bearing prefix with its files gone.
-            self._blobs.delete_prefix(content + _MANIFEST)
+            self._blobs.delete(content + _MANIFEST)
             self._blobs.delete_prefix(content)
 
     def _discard_staged(self, prefix: str) -> None:

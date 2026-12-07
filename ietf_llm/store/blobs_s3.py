@@ -172,6 +172,13 @@ class S3BlobStore(BlobStore):
         # `overview` hydration stall). Raises on the first lost blob.
         parallel_each(_fetch, keys)
 
+    def delete(self, key: str) -> None:
+        bkt = self._b
+        bkt.call(
+            "delete an object",
+            lambda: self._s3.delete_object(Bucket=bkt.bucket, Key=bkt.key(key)),
+        )
+
     def delete_prefix(self, prefix: str) -> None:
         bkt = self._b
         keys = self.list_prefix(prefix)

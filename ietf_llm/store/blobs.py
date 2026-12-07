@@ -104,6 +104,10 @@ class BlobStore(ABC):
         from each key to form the destination-relative path."""
 
     @abstractmethod
+    def delete(self, key: str) -> None:
+        """Delete the one object at `key`. A no-op when it is absent."""
+
+    @abstractmethod
     def delete_prefix(self, prefix: str) -> None:
         """Delete every object under `prefix`. Used to reap a superseded version's
         whole content tree (and any failed-publish orphan prefix). A no-op when
@@ -168,12 +172,13 @@ class FileBlobStore(BlobStore):
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
                 shutil.copyfile(src, dest)
 
+    def delete(self, key: str) -> None:
+        try:
+            os.remove(self._path(key))
+        except FileNotFoundError:
+            pass
+
     def delete_prefix(self, prefix: str) -> None:
         root = os.path.join(self._base, _safe_key(prefix.rstrip("/")))
         if os.path.isdir(root):
             shutil.rmtree(root, ignore_errors=True)
-        elif os.path.isfile(root):
-            try:
-                os.remove(root)
-            except OSError:
-                pass
