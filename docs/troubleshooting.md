@@ -20,7 +20,7 @@ Find the symptom, then the fix. For stuck gathers on the cloud backend, see
 | Reads refuse because the corpus is being gathered | A first gather is still running | Poll `gather_status`; a re-gather stays readable |
 | A TLS certificate error | A TLS-inspecting proxy whose root isn't in the OS trust store | Point `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at the proxy's root PEM |
 | GitHub data is incomplete, with a rate-limit warning | Anonymous GitHub access allows 60 requests an hour | Set `GITHUB_TOKEN` |
-| `ietf-llm <name>` does nothing | The corpus was gathered within the last 6 hours | Pass `--force` |
+| `ietf-llm <name>` does nothing | The corpus was gathered within the last 6 hours (less after an upstream outage) | Pass `--force` |
 | `--months 0` is refused | All-history gathers are slow | Add `--force` |
 | A name is rejected as a likely typo | The name isn't a group or list, and no sources are saved | Check the name, or give `--draft`, `--mailing-list` or `--github` |
 | RFC or chartered-group tools say "not available" | Their data isn't installed | `ietf-llm --init`; on the cloud backend, run a scheduled `ietf-llm --all` |

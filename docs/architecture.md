@@ -192,7 +192,11 @@ are resolved in batches, material is refetched only when its revision changes, a
 isn't a PDF isn't requested again for 30 days. Concurrent requests per host are capped. A
 `Retry-After` over a minute is not waited out: that host gets nothing until it passes (at most 15
 minutes), and a stage that met the cool-down fails the gather, so a gather never publishes data with
-holes. A host that answers 429 twice running is paused for 30 seconds.
+holes. A host that answers 429 twice running is paused for 30 seconds. A gather that finishes after
+outage errors from a host a corpus is built from (the Datatracker, `www.ietf.org`, the mail archive,
+GitHub and its Pages) is stamped with a shorter freshness window, so what it missed is retried soon:
+30 minutes, doubling per consecutive degraded gather up to the normal window. Errors from other hosts
+don't count, so one flaky third party can't force frequent re-gathers.
 
 ### Mail outlives the corpus directory
 

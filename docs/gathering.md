@@ -37,7 +37,10 @@ ietf-llm httpbis
 
 The flags you've used are saved, so a bare re-run uses them. New flags add to the saved set;
 `--clear-config` starts over. A corpus gathered in the last 6 hours is skipped unless you pass
-`--force` (`IETF_LLM_GATHER_MIN_INTERVAL` changes the window, in hours).
+`--force` (`IETF_LLM_GATHER_MIN_INTERVAL` changes the window, in hours). A gather that hit an outage
+at the Datatracker, the mail archive, `www.ietf.org` or GitHub still publishes what it got, but its
+window is 30 minutes, doubling for each such gather in a row up to the full window; a clean gather
+resets it.
 
 ## Schedule
 

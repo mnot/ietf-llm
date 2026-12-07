@@ -41,7 +41,7 @@ The embedding and summary settings apply to every corpus, not only this one; see
 |---|---|
 | `--months N` | Months of mailing list, meeting and new-draft history (default 12). `0` is all history and requires `--force` |
 | `--github-label LABEL`, `--exclude-github-label LABEL` | Include only, or exclude, issues with this label. Repeatable |
-| `--force` | Gather even within the freshness window (6 hours; see `IETF_LLM_GATHER_MIN_INTERVAL`) |
+| `--force` | Gather even within the freshness window: 6 hours (see `IETF_LLM_GATHER_MIN_INTERVAL`), or 30 minutes after a gather that hit an upstream outage, doubling for each such gather in a row |
 | `--embed-model MODEL` | Embedding model id: the on-device default, or `openai-embed/<model>` |
 | `--no-embed`, `--embed` | Skip, or restore, the search index |
 | `--rebuild-embeddings` | Drop and re-embed everything rather than updating |
@@ -179,7 +179,7 @@ instance role).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `IETF_LLM_GATHER_MIN_INTERVAL` | `6` | Hours within which a corpus counts as fresh and isn't re-gathered; `0` disables |
+| `IETF_LLM_GATHER_MIN_INTERVAL` | `6` | Hours within which a corpus counts as fresh and isn't re-gathered; `0` disables. After a gather that hit an upstream outage, 0.5, doubling per such gather in a row up to this |
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | `3` | Gathers at once, per host and (cloud) across the fleet |
 | `IETF_LLM_GATHER_STALL_S` | `21600` on cloud, off locally | Seconds a running gather may make no progress before it's stopped and marked failed; `0` disables |
 | `IETF_LLM_GATHER_QUEUE_MAX` | `16` | Queued plus running in-session gathers per host before `start_gather` is refused |
