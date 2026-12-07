@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess  # nosec B404 — used only to invoke our own gather CLI
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
@@ -204,10 +205,11 @@ def _write_member(
         members = fmt.iter_index_members(index_dir)
     else:
         members = fmt.iter_bundle_members(corpus_dir, index_dir)
-    bundle_rel = fmt.bundle_relpath(corpus, version)
-    bundle_abs = os.path.join(store_dir, bundle_rel)
     manifest_abs = os.path.join(store_dir, fmt.manifest_relpath(corpus))
     previous = _published_bundle(manifest_abs)
+    bundle_rel = _free_bundle_relpath(store_dir, corpus, version)
+    bundle_abs = os.path.join(store_dir, bundle_rel)
+    _reap_stale_temps(os.path.dirname(bundle_abs))
     digest, size = fmt.build_bundle(members, bundle_abs)
     gathered = freshness.local_last_gathered(corpus)
     manifest = fmt.Manifest(
@@ -249,6 +251,47 @@ def _published_bundle(manifest_abs: str) -> Optional[str]:
             return fmt.manifest_from_json(handle.read()).bundle
     except (OSError, fmt.SeedFormatError):
         return None
+
+
+def _free_bundle_relpath(store_dir: str, corpus: str, version: str) -> str:
+    """The bundle path for `version`, suffixed (`-<n>`) if that name is taken.
+    A republish of the same version must not overwrite the live bundle (its
+    manifest holds the old sha256) or the retained previous one; the manifest
+    names the bundle, so clients never construct the path."""
+    rel = fmt.bundle_relpath(corpus, version)
+    n = 0
+    while os.path.exists(os.path.join(store_dir, rel)):
+        n += 1
+        rel = fmt.bundle_relpath(corpus, f"{version}-{n}")
+    return rel
+
+
+def _reap_stale_temps(corpus_store_dir: str) -> None:
+    """Remove `*.tar.gz.tmp.<pid>` left by a killed build: its pid is gone, or
+    the file is over a day old (pid reuse)."""
+    if not os.path.isdir(corpus_store_dir):
+        return
+    for name in os.listdir(corpus_store_dir):
+        base, _, pid = name.rpartition(".tmp.")
+        if not (base.endswith(".tar.gz") and pid.isdigit()):
+            continue
+        path = os.path.join(corpus_store_dir, name)
+        try:
+            stale = time.time() - os.path.getmtime(path) > 86400
+        except OSError:
+            continue
+        if stale or not _pid_alive(int(pid)):
+            _rm(path)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _drop_old_bundles(corpus_store_dir: str, keep: Set[str]) -> None:

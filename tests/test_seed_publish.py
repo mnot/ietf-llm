@@ -11,6 +11,10 @@ and dry-run, not a real gather. Covers:
 - --prune drops non-members; --dry-run writes nothing
 - an unknown positional corpus raises PublishError
 - the default gather step is invoked with (corpus, window)
+- a failed or interrupted build leaves the live bundle and manifest consistent;
+  the previous bundle is retained across a manifest swap, including a
+  same-version republish (which gets a distinct bundle name); temps left by a
+  killed build are reaped
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -246,3 +252,69 @@ def test_old_bundle_survives_manifest_swap_then_goes_a_publish_later(
     _write(store, "v3")
     assert _bundles(store) == ["httpbis-v2.tar.gz", "httpbis-v3.tar.gz"]
     assert _manifest_bundle(store) == "httpbis-v3.tar.gz"
+
+
+def _manifest(store):
+    with open(os.path.join(store, "httpbis", "manifest.json")) as fh:
+        return fmt.manifest_from_json(fh.read())
+
+
+def test_same_version_republish_keeps_live_bundle_and_previous(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    _write(store, "v1")
+    _write(store, "v2")
+    live = os.path.join(store, "httpbis", "httpbis-v2.tar.gz")
+    with open(live, "rb") as fh:
+        live_bytes = fh.read()
+    _write(store, "v2")  # --force, or a rerun after a crash
+    # The live bundle is untouched, the earlier one is retained, and the
+    # manifest names the new bundle with a matching sha256.
+    with open(live, "rb") as fh:
+        assert fh.read() == live_bytes
+    assert _bundles(store) == ["httpbis-v2-1.tar.gz", "httpbis-v2.tar.gz"]
+    manifest = _manifest(store)
+    assert os.path.basename(manifest.bundle) == "httpbis-v2-1.tar.gz"
+    fmt.verify_sha256(os.path.join(store, manifest.bundle), manifest.bundle_sha256)
+    _write(store, "v2")
+    assert _bundles(store) == ["httpbis-v2-1.tar.gz", "httpbis-v2-2.tar.gz"]
+
+
+def test_crash_before_manifest_swap_leaves_store_consistent(
+    isolated_home, tmp_path, monkeypatch
+):
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    _write(store, "v1")
+    before = _manifest(store)
+
+    def _crash(manifest):
+        raise RuntimeError("killed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fmt, "manifest_to_json", _crash)
+        with pytest.raises(RuntimeError):
+            _write(store, "v1")  # the bundle is built, then the process dies
+    # The manifest still verifies against the bundle it names.
+    assert _manifest(store) == before
+    fmt.verify_sha256(os.path.join(store, before.bundle), before.bundle_sha256)
+    # The next publish clears the orphan and keeps the live bundle.
+    _write(store, "v2")
+    assert _bundles(store) == ["httpbis-v1.tar.gz", "httpbis-v2.tar.gz"]
+
+
+def test_stale_build_temps_are_reaped(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    _write(store, "v1")
+    corpus_dir = os.path.join(store, "httpbis")
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    stale = os.path.join(corpus_dir, f"httpbis-v0.tar.gz.tmp.{proc.pid}")
+    mine = os.path.join(corpus_dir, f"httpbis-v9.tar.gz.tmp.{os.getpid()}")
+    for path in (stale, mine):
+        with open(path, "wb") as fh:
+            fh.write(b"partial")
+    _write(store, "v2")
+    assert not os.path.exists(stale)
+    assert os.path.exists(mine)
