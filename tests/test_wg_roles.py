@@ -6,8 +6,16 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from ietf_llm.digest.overview import _digest_path, _leadership_summary, _section_lines
 from ietf_llm.gather.sources import datatracker
 from ietf_llm.log import Verbosity
+from ietf_llm.paths import get_wg_file_cache_dir
+from ietf_llm.people import build as people_build
+from ietf_llm.people.build import build_registry
+from ietf_llm.people.digest import write_people_digest
+
+#: conftest stubs this out for every test; these tests drive the real one.
+_REAL_INGEST_ROLES = people_build._ingest_datatracker_roles
 
 
 def _row(n: int) -> Dict[str, Any]:
@@ -55,9 +63,49 @@ def test_a_failed_later_page_is_a_failed_fetch(monkeypatch: pytest.MonkeyPatch) 
         monkeypatch,
         [{"objects": [_row(1)], "meta": {"next": nxt}}, None],
     )
-    assert datatracker.fetch_wg_roles("big", Verbosity.QUIET) == []
+    assert datatracker.fetch_wg_roles("big", Verbosity.QUIET) is None
 
 
 def test_a_null_objects_page_is_a_failed_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub(monkeypatch, [{"objects": None, "meta": {"next": None}}])
-    assert datatracker.fetch_wg_roles("big", Verbosity.QUIET) == []
+    assert datatracker.fetch_wg_roles("big", Verbosity.QUIET) is None
+
+
+# --- an outage keeps the saved leadership ------------------------------------
+
+
+def _gather_people(monkeypatch: pytest.MonkeyPatch, pages: List[Optional[Dict[str, Any]]]) -> str:
+    """Build the registry and people digest as a gather does; return the
+    cache dir."""
+    _stub(monkeypatch, pages)
+    monkeypatch.setattr(people_build, "_ingest_datatracker_roles", _REAL_INGEST_ROLES)
+    cache = get_wg_file_cache_dir("wg")
+    registry = build_registry("wg", verbose=Verbosity.QUIET)
+    write_people_digest("wg", cache, registry, verbose=Verbosity.QUIET)
+    return cache
+
+
+def _leadership(cache: str) -> "tuple[str, str]":
+    people = _digest_path(cache, "wg", "people")
+    section = "\n".join(_section_lines(people, "Working Group leadership"))
+    return section, _leadership_summary(cache, "wg")
+
+
+@pytest.mark.parametrize("failed", [None, {"detail": "throttled"}], ids=["outage", "malformed"])
+def test_a_failed_roles_fetch_keeps_the_saved_leadership(
+    isolated_home: Any, monkeypatch: pytest.MonkeyPatch, failed: Optional[Dict[str, Any]]
+) -> None:
+    assert isolated_home
+    good = {"objects": [_row(1), _row(2)], "meta": {"next": None}}
+    before = _leadership(_gather_people(monkeypatch, [good]))
+    assert "**Chairs:** Person 1, Person 2" in before[1]
+    assert _leadership(_gather_people(monkeypatch, [failed])) == before
+
+
+def test_an_empty_roles_reply_clears_the_leadership(
+    isolated_home: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isolated_home
+    _gather_people(monkeypatch, [{"objects": [_row(1)], "meta": {"next": None}}])
+    cache = _gather_people(monkeypatch, [{"objects": [], "meta": {"next": None}}])
+    assert _leadership(cache)[1] == "_(no leadership recorded)_"

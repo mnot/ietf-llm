@@ -273,6 +273,12 @@ def group_path(cache_dir: str) -> str:
     return os.path.join(cache_dir, "group.md")
 
 
+def roles_data_path(cache_dir: str) -> str:
+    """The WG's Datatracker roles from the last good fetch, reused when a
+    later fetch fails."""
+    return os.path.join(cache_dir, "roles.json")
+
+
 def digest_path(cache_dir: str, kind: str) -> str:
     """Path to a digest file. `kind` is `index`, `issues`, etc."""
     return os.path.join(cache_dir, DIR_DIGESTS, f"{kind}.md")

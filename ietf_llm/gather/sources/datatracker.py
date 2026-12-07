@@ -300,13 +300,15 @@ def fetch_person_names(person_urls: Iterable[str]) -> Dict[str, str]:
     return out
 
 
-def fetch_wg_roles(wg: str, verbose: Verbosity = Verbosity.STATUS) -> List[Role]:
+def fetch_wg_roles(
+    wg: str, verbose: Verbosity = Verbosity.STATUS
+) -> Optional[List[Role]]:
     """Return the role assignments for a WG (chairs, ADs, advisors, …).
 
-    Returns an empty list if Datatracker is unreachable or the WG
-    isn't recognised. Best-effort: a missing person dereference yields
-    a Role with the raw email local-part as the name; we never block
-    the gather pipeline on this.
+    Returns None if the role listing can't be read, and an empty list if the
+    WG has no roles or isn't recognised. Best-effort: a missing person
+    dereference yields a Role with the raw email local-part as the name; we
+    never block the gather pipeline on this.
     """
     # Tastypie's default page is 20 rows; follow `meta.next` so a group with
     # more role rows than that keeps them all. A page that fails mid-way is a
@@ -323,7 +325,7 @@ def fetch_wg_roles(wg: str, verbose: Verbosity = Verbosity.STATUS) -> List[Role]
             verbose,
             level=LogLevel.PROGRESS,
         )
-        return []
+        return None
 
     # First parse every role row, then resolve all the people in one
     # batched query (instead of one GET per person).

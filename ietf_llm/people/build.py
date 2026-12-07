@@ -7,19 +7,22 @@ authorship. The model itself is in `registry`.
 
 from __future__ import annotations
 
+import dataclasses
 import email.policy
+import json
 import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set
 
-from ..gather.sources.datatracker import fetch_wg_roles
+from ..atomicio import write_if_changed
+from ..gather.sources.datatracker import Role, fetch_wg_roles
 from ..gather.sources.document_authors import fetch_document_authors
 from ..gather.sources.draft_authors import latest_draft_paths, parse_authors
 from ..gather.sources.github import iter_issue_archives
 from ..gather.sources.postal import parse_document_year
 from ..log import LogLevel, Verbosity, log
-from ..paths import get_cache_dir, get_wg_file_cache_dir
+from ..paths import get_cache_dir, get_wg_file_cache_dir, roles_data_path
 from ..text import _parse_date
 from .linking import (
     link_github_logins_by_name,
@@ -40,9 +43,9 @@ def build_registry(
 ) -> Registry:
     """Build a Registry by scanning IMAP, GitHub, Datatracker, and drafts.
 
-    The Datatracker step is best-effort: if the network call fails or
-    the WG isn't recognised, roles are silently omitted and the rest
-    of the registry stands. Pass `with_datatracker_roles=False` to
+    The Datatracker step is best-effort: if the network call fails, the
+    roles saved by the last good fetch are used (none if there are none),
+    and the rest of the registry stands. Pass `with_datatracker_roles=False` to
     skip it entirely (used for synthetic / `x-` corpora that have no
     WG record at Datatracker).
     """
@@ -170,9 +173,28 @@ def _ingest_github(wg: str, registry: Registry, verbose: Verbosity) -> None:
 
 
 def _ingest_datatracker_roles(wg: str, registry: Registry, verbose: Verbosity) -> None:
-    """Fetch chairs/ADs/advisors from Datatracker and add to the registry."""
-    for role in fetch_wg_roles(wg, verbose=verbose):
+    """Fetch chairs/ADs/advisors from Datatracker and add to the registry.
+
+    A good fetch is saved; a failed one reuses the saved roles, so an outage
+    doesn't drop the leadership from `people.md` and the overview."""
+    path = roles_data_path(get_wg_file_cache_dir(wg))
+    roles = fetch_wg_roles(wg, verbose=verbose)
+    if roles is None:
+        roles = _saved_roles(path)
+    else:
+        payload = [dataclasses.asdict(role) for role in roles]
+        write_if_changed(path, json.dumps(payload, indent=1, sort_keys=True) + "\n")
+    for role in roles:
         registry.add_datatracker_role(role.name, role.email, role.label)
+
+
+def _saved_roles(path: str) -> List[Role]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rows = json.load(fh)
+        return [Role(**row) for row in rows]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def _ingest_draft_authors(wg: str, registry: Registry, verbose: Verbosity) -> None:
