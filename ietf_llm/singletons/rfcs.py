@@ -277,15 +277,15 @@ def _read_json(root: str, name: str) -> Dict[str, Any]:
 
 
 _NOT_GATHERED = (
-    "The RFC index has not been gathered yet. Run `ietf-llm --init` in a "
-    "terminal to fetch it, then retry."
+    "The RFC index has not been gathered yet. Run `ietf-llm --init` (about "
+    "a 285 MB download) in a terminal to fetch it, then retry."
 )
 
 _NOT_PUBLISHED = (
     "The RFC index is not available: it has not been published to this "
     "deployment's store yet. Whoever runs the gathers publishes it with "
-    "`ietf-llm --init` (or any gather), and it appears here within a few "
-    "seconds of that."
+    "`ietf-llm --init` (about a 285 MB download), and it appears here within "
+    "a few seconds of that."
 )
 
 

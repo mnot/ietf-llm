@@ -60,3 +60,20 @@ def test_local_hint_names_init_and_init_runs_the_writer(
         cli_main.main()
     assert exc.value.code == 0
     assert writer in calls
+
+
+@pytest.mark.parametrize(("message", "writer"), _HINTS)
+def test_cloud_hint_names_init_not_any_gather(
+    isolated_home: Path,  # noqa: ARG001
+    monkeypatch: pytest.MonkeyPatch,
+    message: Callable[[], str],
+    writer: str,  # noqa: ARG001
+) -> None:
+    # An in-session gather on a cloud host skips the housekeeping that
+    # publishes these, so "any gather" would be wrong there too.
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+    text = message()
+    assert "published" in text
+    assert "`ietf-llm --init`" in text
+    assert "285 MB" in text
+    assert "any gather" not in text
