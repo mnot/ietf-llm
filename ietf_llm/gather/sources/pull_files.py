@@ -71,6 +71,7 @@ from .issue_files import (
     _canon_with_role,
     _format_iso_to_minute,
     _normalise_html,
+    _section_body,
 )
 
 # GitHub's closing keywords, as accepted in a PR title or body. GitHub
@@ -380,7 +381,7 @@ def _render_pull(repo: str, pull: Dict[str, Any], registry: Optional[Registry]) 
 
     out.append("## Description\n")
     out.append(f"### [1] {opened} — {author_name} _(opened pull request)_\n")
-    body = _normalise_html((pull.get("body") or "").strip())
+    body = _section_body(pull.get("body"))
     out.append(body or "_(no description provided)_")
     out.append("")
 
@@ -392,14 +393,14 @@ def _render_pull(repo: str, pull: Dict[str, Any], registry: Optional[Registry]) 
             if kind == "review":
                 verdict = (record.get("state") or "COMMENTED").upper()
                 out.append(f"### [{idx}] {e_when} — {e_author} _(review: {verdict})_\n")
-                review_body = _normalise_html((record.get("body") or "").strip())
+                review_body = _section_body(record.get("body"))
                 if review_body:
                     out.append(review_body)
                     out.append("")
                 out.extend(_render_inline_comments(record))
             else:
                 out.append(f"### [{idx}] {e_when} — {e_author}\n")
-                c_body = _normalise_html((record.get("body") or "").strip())
+                c_body = _section_body(record.get("body"))
                 out.append(c_body or "_(empty comment)_")
                 out.append("")
     return "\n".join(out) + "\n"
