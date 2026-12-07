@@ -193,6 +193,39 @@ def _reset_cloud_store_state() -> None:
     _clear_resolve_cache()
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _serialised_moto() -> Iterable[None]:
+    """Handle one moto request at a time, in-process (`mock_aws`) or served
+    (`ThreadedMotoServer`).
+
+    moto is not thread-safe: a conditional put checks its precondition and then
+    writes with nothing stopping another thread between the two, and replacing a
+    key closes the buffer a concurrent read of it is still using. S3 makes each
+    request atomic, so serialising moto's handling matches it, while the code
+    under test still issues its requests concurrently."""
+    import threading
+
+    from moto.core.botocore_stubber import BotocoreStubber
+    from moto.core.utils import convert_to_flask_response
+
+    lock = threading.RLock()
+    in_process = BotocoreStubber.process_request
+    served = convert_to_flask_response.__call__
+
+    def _in_process(self: BotocoreStubber, request: Any) -> Any:
+        with lock:
+            return in_process(self, request)
+
+    def _served(self: convert_to_flask_response, args: Any = None, **kwargs: Any) -> Any:
+        with lock:
+            return served(self, args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(BotocoreStubber, "process_request", _in_process)
+        patch.setattr(convert_to_flask_response, "__call__", _served)
+        yield
+
+
 @pytest.fixture
 def cloud_replica(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
