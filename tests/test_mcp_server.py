@@ -8,7 +8,9 @@ Only the no-network pieces:
 
 from __future__ import annotations
 from ietf_llm import mcp
+from ietf_llm.embeddings import find_chunks_by_url
 
+import re
 from pathlib import Path
 
 import pytest
@@ -1276,6 +1278,66 @@ def test_get_by_url_resolves_draft_datatracker_url(
     )
     assert "draft body line" in out
     assert "drafts/draft-ietf-wg-thing-02.txt" in out
+
+
+def test_get_by_url_draft_renders_latest_revision_only(
+    isolated_home: Path,
+) -> None:
+    # The doc URL is stamped on every revision's file; only the newest is
+    # rendered, under a header that matches it, with the rest listed.
+    for rev, word in (("00", "stale"), ("01", "current"), ("10", "newest")):
+        write_cache_file(
+            isolated_home, "wg", f"drafts/draft-ietf-wg-thing-{rev}.txt",
+            f"Internet-Draft  Thing  March 2026\n\n{word} marker\n"
+            + "\n".join(f"{word} body line {i}" for i in range(1, 120))
+            + "\n",
+        )
+    from test_search_filters import _build_with_stub  # noqa: F401
+
+    _build_with_stub("wg", isolated_home)
+    out = mcp.chunks.tool_get_by_url(
+        "wg", "https://datatracker.ietf.org/doc/draft-ietf-wg-thing/",
+    )
+    assert "newest body line" in out
+    assert "stale body line" not in out
+    assert "current body line" not in out
+    assert "_file:_ `drafts/draft-ietf-wg-thing-10.txt`" in out
+    assert "`drafts/draft-ietf-wg-thing-00.txt`" in out
+    assert "`drafts/draft-ietf-wg-thing-01.txt`" in out
+    assert "get_chunk_text" in out
+    n = sum(
+        1 for f, *_ in find_chunks_by_url(
+            "wg", "https://datatracker.ietf.org/doc/draft-ietf-wg-thing/"
+        ) if f.endswith("-10.txt")
+    )
+    assert f"_chunks:_ 0..{n - 1}\n" in out
+    assert "PARTIAL READ" not in out
+
+
+def test_get_by_url_long_file_is_budgeted_with_continuation(
+    isolated_home: Path,
+) -> None:
+    write_cache_file(
+        isolated_home, "wg", "drafts/draft-ietf-wg-long-00.txt",
+        "Internet-Draft  Long  March 2026\n\n"
+        + "\n".join(f"long body line {i:05d} " + "x" * 60 for i in range(1, 2000))
+        + "\n",
+    )
+    from test_search_filters import _build_with_stub  # noqa: F401
+
+    _build_with_stub("wg", isolated_home)
+    url = "https://datatracker.ietf.org/doc/draft-ietf-wg-long/"
+    out = mcp.chunks.tool_get_by_url("wg", url)
+    rows = find_chunks_by_url("wg", url)
+    assert len(rows) > 3
+    assert len(out) < 50_000
+    assert out.count("**PARTIAL READ") == 2
+    shown = len(re.findall(r"^## chunk \d+:", out, re.M))
+    assert 0 < shown < len(rows)
+    assert (
+        f"`get_chunk_text(corpus='wg', file='drafts/draft-ietf-wg-long-00.txt', "
+        f"chunk_idx={shown}, end_chunk_idx="
+    ) in out
 
 
 def test_get_by_url_resolves_w3_mid_archived_at(isolated_home: Path) -> None:

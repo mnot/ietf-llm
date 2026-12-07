@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
 from ..freshness import gather_enabled
@@ -177,7 +177,12 @@ def tool_get_by_url(wg: str, url: str) -> str:
       deliberately not embedded.
     - **Draft / charter URL** (file-level) → a draft's
       `https://datatracker.ietf.org/doc/<name>/` page or a charter's
-      `Source:` URL. Returned as the file's concatenated content.
+      `Source:` URL. Returned as the file's concatenated content. A draft
+      URL is stamped on every revision, so only the **latest revision** is
+      rendered, with the other revisions' files listed (fetch one with
+      `get_chunk_text` / `read_file_section`). Output is capped at about
+      40,000 characters; a longer file ends in a `PARTIAL READ` banner
+      naming the `get_chunk_text` call that continues it.
 
     One unbridged gap: a `mailarchive.ietf.org/arch/msg/<token>` link
     will not resolve against a message stored under its `www.w3.org/mid`
@@ -221,20 +226,76 @@ def tool_get_by_url(wg: str, url: str) -> str:
         where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
         header = f"# {title}{where}\n" f"_file:_ `{file}`  ·  _chunk:_ {chunk_idx}\n\n"
         return _with_freshness(wg, header + text)
-    # Multiple chunks → file-level URL. Concatenate by chunk order.
-    file = matches[0][0]
-    n_chunks = len(matches)
+    # Multiple chunks → file-level URL. A draft URL is stamped on every
+    # revision's file, so render only the newest and list the rest.
+    by_file: Dict[str, List[_UrlChunk]] = {}
+    for row in matches:
+        by_file.setdefault(row[0], []).append(row)
+    ordered = sorted(by_file, key=_revision_sort_key, reverse=True)
+    file = ordered[0]
+    rows = by_file[file]
     parts: List[str] = [
         f"# {url}\n",
-        f"_file:_ `{file}`  ·  _chunks:_ 0..{n_chunks - 1}\n",
-        "",
+        f"_file:_ `{file}`  ·  _chunks:_ {rows[0][1]}..{rows[-1][1]}\n",
     ]
-    for _f, idx, title, text, _s, _e in matches:
-        parts.append(f"## chunk {idx}: {title}")
-        parts.append("")
-        parts.append(text)
-        parts.append("")
-    return _with_freshness(wg, "\n".join(parts))
+    if len(ordered) > 1:
+        parts.append(_other_revisions_note(ordered[1:]))
+    shown: List[str] = []
+    used = 0
+    for k, (_f, idx, title, text, _s, _e) in enumerate(rows):
+        piece = f"## chunk {idx}: {title}\n\n{text}\n"
+        if k and used + len(piece) > _MAX_WINDOW_CHARS:
+            notice = _chunks_truncation_notice(wg, rows, k)
+            return _with_freshness(
+                wg, "\n".join([notice, ""] + parts + shown + [notice, ""])
+            )
+        shown.append(piece)
+        used += len(piece)
+    return _with_freshness(wg, "\n".join(parts + shown))
+
+
+_UrlChunk = Tuple[str, int, str, str, Optional[int], Optional[int]]
+
+_REVISION_RE = re.compile(r"-(\d+)\.txt$")
+
+
+def _revision_sort_key(file: str) -> Tuple[int, str]:
+    """Sort key for files stamped with one URL; the greatest is the newest.
+
+    Mirrors `drafts._find_latest_draft_file`: the `-NN` revision number is
+    compared as an integer, so `-10` outranks `-09`. A file with no revision
+    suffix ranks below any numbered one; ties break on the name.
+    """
+    match = _REVISION_RE.search(file)
+    return (int(match.group(1)) if match else -1, file)
+
+
+def _other_revisions_note(others: List[str]) -> str:
+    listing = "\n".join(f"- `{name}`" for name in others)
+    return (
+        f"_This URL is stamped on {len(others) + 1} files; the newest is "
+        "shown. Not rendered (read one with `get_chunk_text` or "
+        f"`read_file_section`):_\n{listing}\n"
+    )
+
+
+def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
+    """The banner for a file-level render cut after `cut` chunks.
+
+    Not in the document's voice, and emitted at both ends, as
+    `drafts._truncation_notice` does for line windows; it names the chunk
+    range to fetch next, capped at what one `get_chunk_text` call allows.
+    """
+    file = rows[0][0]
+    first, last = rows[0][1], rows[-1][1]
+    next_idx = rows[cut][1]
+    end_idx = min(last, next_idx + MAX_CHUNK_RANGE - 1)
+    return (
+        f"**PARTIAL READ — chunks {first}–{rows[cut - 1][1]} of {first}–{last} "
+        f"of `{file}` ({cut * 100 // len(rows)}% of the file).** Continue with "
+        f"`get_chunk_text(corpus='{wg}', file='{file}', chunk_idx={next_idx}, "
+        f"end_chunk_idx={end_idx})`."
+    )
 
 
 @_requires_corpus
