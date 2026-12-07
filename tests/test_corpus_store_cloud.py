@@ -205,6 +205,17 @@ def test_reap_keeps_previous_complete_version_past_a_manifestless_orphan(
     assert store._list_versions("tls") == ["v2", "v4"]
 
 
+def test_reap_leaves_a_newer_manifestless_prefix_alone(tmp_path: Path) -> None:
+    # A manifest-less prefix above the current id may be a peer's upload in
+    # progress; only older ones are dead orphans.
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    store._blobs.put("corpora/tls/versions/v7/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    assert store._list_versions("tls") == ["v2", "v3", "v7"]
+
+
 def test_reap_with_retain_three_skips_a_manifestless_orphan(tmp_path: Path) -> None:
     control = KvControlPlane(InMemoryKvStore())
     blobs = FileBlobStore(str(tmp_path / "bucket"))
