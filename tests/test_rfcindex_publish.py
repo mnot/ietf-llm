@@ -24,6 +24,7 @@ from ietf_llm.rfcindex import build, publish
 from ietf_llm.rfcindex.build import assembly_version
 from ietf_llm.rfcindex.fetch import IndexRelease
 from ietf_llm.rfcindex.format import RfcIndexError
+from ietf_llm.seed import fetch as seed_fetch
 from ietf_llm.seed.publish import (
     SOURCE_GATHER,
     SOURCE_RFC_INDEX,
@@ -290,8 +291,6 @@ def test_an_install_mid_build_keeps_the_installed_corpus(
 ) -> None:
     """A seed install swaps the index directory without the build lock. The
     build must then fail rather than swap its stray scratch over the install."""
-    from ietf_llm.seed import fetch as seed_fetch
-
     if split:
         monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "index"))
     good = _db(tmp_path)
@@ -312,7 +311,7 @@ def test_an_install_mid_build_keeps_the_installed_corpus(
         real(conn, batch)
 
     monkeypatch.setattr(build, "_flush", racing)
-    with pytest.raises(RfcIndexError, match="replaced during the build"):
+    with pytest.raises(RfcIndexError, match="not this build's"):
         publish.build_from_upstream(db, force=True)
     assert swapped
     assert Path(db).read_bytes() == installed

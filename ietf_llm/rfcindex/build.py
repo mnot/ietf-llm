@@ -349,16 +349,16 @@ def _check_scratch(path: str, made: Tuple[int, int], build: str) -> None:
     A seed install swaps the whole index directory without taking the build
     lock; the build's own file then goes with the old directory, and `path`
     names an empty file `_compact` created or a partial copy the install
-    carried over, either of which would replace the installed corpus."""
+    carried over, either of which would replace the installed corpus. The
+    content check is the guard; the identity check only fails fast."""
+    refused = f"{path}: build scratch is not this build's; leaving the live index alone"
     try:
         now = os.stat(path)
     except OSError as err:
-        raise RfcIndexError(f"{path}: build scratch vanished: {err}") from err
+        raise RfcIndexError(f"{refused} ({err})") from err
+    # Not sufficient alone: a freed inode number is reused, often at once.
     if (now.st_dev, now.st_ino) != made:
-        raise RfcIndexError(
-            f"{path}: build scratch replaced during the build (a concurrent "
-            "install?); leaving the live index alone"
-        )
+        raise RfcIndexError(f"{refused} (replaced during the build)")
     try:
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
@@ -368,9 +368,9 @@ def _check_scratch(path: str, made: Tuple[int, int], build: str) -> None:
         finally:
             conn.close()
     except sqlite3.Error as err:
-        raise RfcIndexError(f"{path}: build scratch unreadable: {err}") from err
+        raise RfcIndexError(f"{refused} ({err})") from err
     if not row or row[0] != build:
-        raise RfcIndexError(f"{path}: build scratch does not record build {build}")
+        raise RfcIndexError(f"{refused} (does not record build {build})")
 
 
 def _compact(db_path: str) -> None:
