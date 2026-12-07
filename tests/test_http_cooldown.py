@@ -148,19 +148,52 @@ def test_retry_after_within_limit_sets_no_block(
     assert net.governed_get(srv.url, timeout=5).status_code == 200
 
 
-def test_repeated_429s_without_a_header_set_a_short_block(
-    serve: Any, clock: List[float]
+def _advancing_sleep(
+    monkeypatch: pytest.MonkeyPatch, clock: List[float]
+) -> List[float]:
+    """Make `time.sleep` move the patched governor clock, as real time would."""
+    naps: List[float] = []
+
+    def nap(seconds: float) -> None:
+        naps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr("time.sleep", nap)
+    return naps
+
+
+def test_repeated_429s_pause_the_host_rather_than_refuse_it(
+    serve: Any, clock: List[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two 429 calls of four wire requests each, then success.
+    srv = serve([(429, {}, b"")] * 8 + [(200, {}, b"ok")])
+    naps = _advancing_sleep(monkeypatch, clock)
+    assert net.governed_get(srv.url, timeout=5).status_code == 429
+    assert http_governor.pause_remaining(srv.host) == 0
+    assert net.governed_get(srv.url, timeout=5).status_code == 429
+    assert http_governor.pause_remaining(srv.host) == transport.COOLDOWN_SHORT
+    assert http_governor.remaining(srv.host) == 0  # not a block
+    naps.clear()
+    # The next call waits out the pause (not the retry backoff), then is sent.
+    assert net.governed_get(srv.url, timeout=5).status_code == 200
+    assert transport.COOLDOWN_SHORT in naps
+    assert max(naps) <= transport.COOLDOWN_SHORT
+    assert http_governor.pause_remaining(srv.host) == 0
+
+
+def test_a_pause_does_not_count_as_a_cooldown(
+    serve: Any, clock: List[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     srv = serve([(429, {}, b"")])
-    assert net.governed_get(srv.url, timeout=5).status_code == 429
-    assert http_governor.remaining(srv.host) == 0
-    hits = srv.hits
-    assert net.governed_get(srv.url, timeout=5).status_code == 429
-    assert http_governor.remaining(srv.host) == transport.COOLDOWN_SHORT
-    sent = srv.hits
-    with pytest.raises(transport.HostCoolingDown):
-        net.governed_get(srv.url, timeout=5)
-    assert (hits, srv.hits) == (4, sent)  # the refused call sent nothing
+    _advancing_sleep(monkeypatch, clock)
+    m = http_metrics.reset()
+    tracker = _tracker()
+    tracker.begin("one")
+    net.governed_get(srv.url, timeout=5)
+    net.governed_get(srv.url, timeout=5)
+    net.governed_get(srv.url, timeout=5)
+    tracker.begin("two")  # no HostCoolingDownError
+    assert m.cooldown_events == 0
 
 
 def test_a_success_between_429s_ends_the_run(serve: Any, clock: List[float]) -> None:
@@ -169,7 +202,33 @@ def test_a_success_between_429s_ends_the_run(serve: Any, clock: List[float]) -> 
     srv = serve([bad] * 4 + [ok] + [bad] * 4 + [ok])
     codes = [net.governed_get(srv.url, timeout=5).status_code for _ in range(4)]
     assert codes == [429, 200, 429, 200]
-    assert http_governor.remaining(srv.host) == 0
+    assert http_governor.pause_remaining(srv.host) == 0
+
+
+def test_a_stale_429_does_not_make_a_run(clock: List[float]) -> None:
+    assert http_governor.count_429s("h", True) == 1
+    clock[0] += http_governor.RUN_WINDOW + 1
+    assert http_governor.count_429s("h", True) == 1
+    assert http_governor.count_429s("h", True) == 2
+
+
+def test_403_and_500_with_retry_after_set_nothing(
+    serve: Any, clock: List[float]
+) -> None:
+    for status in (403, 500):
+        srv = serve([(status, {"Retry-After": "3600"}, b"")])
+        net.governed_get(srv.url, retrying=False, timeout=5)
+        assert http_governor.remaining(srv.host) == 0
+
+
+def test_host_keys_are_normalised() -> None:
+    key = http_governor.host_of
+    assert key("https://Datatracker.IETF.org/x") == "datatracker.ietf.org"
+    assert key("https://datatracker.ietf.org:443/x") == "datatracker.ietf.org"
+    assert key("http://example.org:80/") == "example.org"
+    assert key("http://example.org:8080/") == "example.org:8080"
+    assert key("http://[::1]:9/") == "[::1]:9"
+    assert key("http://user@Example.org/") == "example.org"
 
 
 def test_pdf_download_respects_the_block(
@@ -245,6 +304,32 @@ def test_cooldown_is_in_the_metrics(serve: Any, clock: List[float]) -> None:
     }
     assert "1 requests skipped" in m.summary_line()
     assert "cooled_down" not in http_metrics.HttpMetrics().to_dict()
+
+
+def test_sweep_clears_cooldowns_between_corpora(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ietf_llm.cli import main as cli_main
+
+    for name in (
+        "ensure_rfc_index",
+        "ensure_rfc_corpus",
+        "ensure_catalog_index",
+        "ensure_groups_index",
+        "sync_if_pristine",
+    ):
+        monkeypatch.setattr(cli_main, name, lambda *a, **k: None)
+    monkeypatch.setattr(cli_main.cli_list, "all_corpora", lambda: ["a", "b"])
+    seen: List[Tuple[str, float]] = []
+
+    def fake_gather(args: Any, verbosity: Any) -> None:
+        seen.append((args.wg, http_governor.remaining("h")))
+        http_governor.block("h", 100)
+
+    monkeypatch.setattr(cli_main, "_gather", fake_gather)
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all"])
+    cli_main.main()
+    assert seen == [("a", 0.0), ("b", 0.0)]
 
 
 def test_governor_block_only_extends(clock: List[float]) -> None:

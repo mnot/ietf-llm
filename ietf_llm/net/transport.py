@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Dict, Optional, cast
 
@@ -28,7 +29,15 @@ from .. import __version__
 from ..log import LogLevel, log
 from ..tls import trust_store_adapter
 from . import http_metrics
-from .http_governor import block, count_429s, host_of, host_slot, remaining
+from .http_governor import (
+    block,
+    count_429s,
+    host_of,
+    host_slot,
+    pause,
+    pause_remaining,
+    remaining,
+)
 
 if TYPE_CHECKING:
     from urllib3.response import BaseHTTPResponse
@@ -40,15 +49,17 @@ if TYPE_CHECKING:
 #: per-host slot for however long upstream asked.
 RETRY_AFTER_MAX = 60
 
-#: Cool-down (seconds) after a host answers 429 to this many calls in a row.
-#: urllib3 has already retried each one, so the host is refusing, not blipping.
+#: Back-off for a host that answers 429 to this many calls in a row (each
+#: already retried by the adapter, so it is refusing, not blipping): the next
+#: request waits `COOLDOWN_SHORT` seconds before it is sent. A longer ask (a
+#: `Retry-After` over `RETRY_AFTER_MAX`) is a block instead, which refuses.
 COOLDOWN_AFTER_429S = 2
 COOLDOWN_SHORT = 30.0
 
 
 class HostCoolingDown(requests.ConnectionError):
-    """A request was refused without being sent: the host asked us to back off
-    (a long `Retry-After`, or repeated 429s) and the wait has not passed.
+    """A request was refused without being sent: the host asked for a long wait
+    (a `Retry-After` over `RETRY_AFTER_MAX`) and it has not passed.
 
     A `ConnectionError`, so every caller's existing outage handling covers it.
     """
@@ -193,7 +204,7 @@ def governed_get(
     latency matters more than riding out a blip.
     """
     with host_slot(url):
-        refuse_if_cooling_down(url)
+        await_cooldown(url)
         try:
             response = http_session(retrying=retrying).get(url, **kwargs)
         except requests.RequestException:
@@ -210,36 +221,43 @@ def governed_get(
     return response
 
 
-def refuse_if_cooling_down(url: str) -> None:
-    """Raise `HostCoolingDown`, sending nothing, while `url`'s host is serving
-    out a cool-down. Call it with the host slot held, so a caller that queued
-    for a slot behind the 429 also stops."""
+def await_cooldown(url: str) -> None:
+    """Hold a request back while `url`'s host is backing us off. Raises
+    `HostCoolingDown`, sending nothing, while it is blocked; sleeps out a short
+    pause (at most `COOLDOWN_SHORT`). Call it with the host slot held, so a
+    caller that queued for a slot behind the 429 is held back too."""
     host = host_of(url)
     left = remaining(host)
     if left > 0:
         http_metrics.record_skipped(url)
         raise HostCoolingDown(host, left)
+    wait = pause_remaining(host)
+    if wait > 0:
+        time.sleep(wait)
 
 
 def note_response(url: str, response: requests.Response) -> None:
-    """Start a cool-down for `url`'s host if `response` says it is refusing us:
-    a 429 / 503 whose `Retry-After` exceeds `RETRY_AFTER_MAX` (waited out by
-    nobody, so the wait is remembered instead), or `COOLDOWN_AFTER_429S` calls
-    in a row ending in 429 (each already retried by the adapter)."""
+    """Start a back-off for `url`'s host if `response` says it is refusing us.
+
+    A 429 / 503 whose `Retry-After` exceeds `RETRY_AFTER_MAX` blocks the host
+    (waited out by nobody, so the wait is remembered instead). Other statuses
+    carrying a `Retry-After` (403, 500) start nothing: only 429 and 503 are
+    defined as asking for one. `COOLDOWN_AFTER_429S` calls in a row ending in
+    429 pause the host briefly."""
     host = host_of(url)
     status = response.status_code
     if status in (429, 503):
         wait = _retry_after_wait(response.headers.get("Retry-After"))
         if wait > RETRY_AFTER_MAX:
             count_429s(host, False)
-            _start_cooldown(host, wait)
+            _start_block(host, wait)
             return
     if count_429s(host, status == 429) >= COOLDOWN_AFTER_429S:
         count_429s(host, False)
-        _start_cooldown(host, COOLDOWN_SHORT)
+        _start_pause(host)
 
 
-def _start_cooldown(host: str, seconds: float) -> None:
+def _start_block(host: str, seconds: float) -> None:
     already = remaining(host) > 0
     left = block(host, seconds)
     if already:
@@ -251,12 +269,22 @@ def _start_cooldown(host: str, seconds: float) -> None:
     )
 
 
+def _start_pause(host: str) -> None:
+    if pause_remaining(host) > 0:
+        return
+    pause(host, COOLDOWN_SHORT)
+    log(
+        f"{host}: repeated 429s; holding requests for {COOLDOWN_SHORT:.0f}s",
+        level=LogLevel.WARN,
+    )
+
+
 def meter_stream(url: str, response: requests.Response) -> None:
     """Meter a streamed response by its declared length, and feed it to the
     cool-down logic. For the one caller that holds the host slot itself across
     the whole transfer, and so cannot go through `governed_get`
-    (`meetings._download_if_pdf`), which must also call
-    `refuse_if_cooling_down` before its request."""
+    (`meetings._download_if_pdf`), which must also call `await_cooldown`
+    before its request."""
     http_metrics.record(
         url,
         response.status_code,

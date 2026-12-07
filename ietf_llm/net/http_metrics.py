@@ -38,6 +38,7 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 from ..atomicio import atomic_open
+from .http_governor import host_of
 
 #: How many URL patterns to surface in the summary / persisted file.
 _TOP_N = 8
@@ -130,8 +131,8 @@ class HttpMetrics:
 
     @property
     def cooldown_events(self) -> int:
-        """Cool-downs begun plus requests refused during one; a stage that sees
-        this grow ran against a host that told us to stop."""
+        """Blocks begun plus requests refused during one; a stage that sees this
+        grow ran against a host that asked for a long wait."""
         return sum(self.cooldowns.values()) + sum(self.skipped.values())
 
     def record_cooldown(self, host: str) -> None:
@@ -139,7 +140,7 @@ class HttpMetrics:
             self.cooldowns[host] += 1
 
     def record_skipped(self, url: str) -> None:
-        host = urlsplit(url).netloc or "?"
+        host = host_of(url)
         with self._lock:
             self.skipped[host] += 1
 
@@ -191,9 +192,8 @@ class HttpMetrics:
         if not self.cooldown_events:
             return ""
         hosts = ", ".join(sorted(set(self.cooldowns) | set(self.skipped)))
-        return (
-            f" Cooled down [{hosts}]: {sum(self.skipped.values())} requests " "skipped."
-        )
+        skipped = sum(self.skipped.values())
+        return f" Cooled down [{hosts}]: {skipped} requests skipped."
 
 
 def _humanize_bytes(num_bytes: int) -> str:

@@ -35,6 +35,7 @@ from ..gather.sources.rfc_corpus import ensure_rfc_corpus
 from ..gather.sources.rfcs import ensure_rfc_index
 from ..log import LogLevel, Verbosity, graceful_termination, log
 from ..months import months_request_error
+from ..net import http_governor
 from ..store.corpus import LeaseLost, get_corpus_store
 from . import list as cli_list
 from .completion import maybe_autocomplete, print_completion_snippet
@@ -384,6 +385,8 @@ def main() -> None:  # noqa: PLR0912
         for wg in targets:
             one = argparse.Namespace(**copy.deepcopy(base))
             one.wg = wg
+            # One corpus's host cool-down must not fail every corpus after it.
+            http_governor.clear_cooldowns()
             # A sweep refreshes what needs refreshing: a corpus another gatherer
             # is already refreshing (None) needs nothing from this run.
             try:

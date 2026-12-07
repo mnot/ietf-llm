@@ -23,7 +23,7 @@ from ...net import (
     http_session,
 )
 from ...net.http_governor import host_slot
-from ...net.transport import meter_stream, refuse_if_cooling_down
+from ...net.transport import meter_stream, await_cooldown
 from ...paths import (
     ORPHAN_MEETING_CODE,
     agenda_path,
@@ -933,7 +933,7 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> _Fetch:
     deadline = time.monotonic() + MAX_PDF_SECONDS
     try:
         with host_slot(url):
-            refuse_if_cooling_down(url)
+            await_cooldown(url)
             try:
                 res = http_session().get(
                     url, timeout=60, stream=True, headers=DEFAULT_HEADERS
