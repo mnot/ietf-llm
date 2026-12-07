@@ -127,7 +127,9 @@ def test_persisted_sources_count_on_rerun(
     ) == (False, False)
 
 
-def test_all_isolates_args_per_corpus(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_all_isolates_args_per_corpus(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Regression: `--all` must give each corpus its own args object. _gather_one
     # -> config.merge mutates args in place (folding a corpus's persisted
     # sources onto it), so a shared Namespace would leak corpus A's repos into

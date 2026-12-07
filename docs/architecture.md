@@ -235,8 +235,8 @@ Consumers reach the cache through `CorpusStore` (`ietf_llm/store/`), chosen by
 corpus's current version; gather hands it a finished tree to `publish`.
 
 - **local** — the live `~/.cache/ietf-llm/<corpus>` tree is the only version. Publish is a no-op
-  and the gather lease is always granted, so nothing stops two gathers of one corpus in separate
-  processes from overlapping.
+  and the gather lease is a file lock (`~/.cache/ietf-llm/.gather-locks/<corpus>.lock`), so a second
+  gather of one corpus on the same box is refused as already running.
 - **cloud** — versions are immutable and published into one S3-compatible bucket by a
   compare-and-swap pointer flip, under a per-corpus gather lease. Publish, retention, lease loss,
   accelerator caches and the bucket layout are in [storage.md](storage.md).
@@ -326,8 +326,9 @@ servers can run at once.
 - **Corpus files** are written atomically (above). The transcripts clone is guarded by a file
   lock; JSON side-caches (`.http-cache` index, `materials.json`, identity caches) are
   last-writer-wins, which at worst costs a refetch.
-- **Gathers of one corpus** are not excluded across processes on the local backend. Across hosts
-  (cloud backend) the per-corpus gather lease and the publish pointer compare-and-swap do that job,
+- **Gathers of one corpus** are excluded across processes on the local backend by a per-corpus file
+  lock. Across hosts (cloud backend) the per-corpus gather lease and the publish pointer
+  compare-and-swap do that job,
   and a fleet gather-slot semaphore caps concurrent gathers ([storage.md](storage.md)).
 
 ### The default embedding model is local; the backend is pluggable

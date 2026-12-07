@@ -1,15 +1,27 @@
 """The gather lease on the CorpusStore port: a real cross-host lease on the
-cloud backend, a no-op on the local backend."""
+cloud backend, a file lock on the local backend."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
+
+from ietf_llm.gather.lifecycle import GatherBusy, clear_local_state, held_gather
+from ietf_llm.paths import get_cache_dir
 from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.corpus import LocalCorpusStore
 from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.kv import InMemoryKvStore
+
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="flock is unavailable on Windows"
+)
 
 
 def _cloud(tmp_path: Path) -> CloudCorpusStore:
@@ -18,14 +30,91 @@ def _cloud(tmp_path: Path) -> CloudCorpusStore:
     return CloudCorpusStore(control, blobs, str(tmp_path / "scratch"))
 
 
-def test_local_lease_is_noop_always_granted() -> None:
+def test_local_lease_excludes_other_owner(isolated_home: Path) -> None:
     store = LocalCorpusStore()
-    # The local backend needs no distributed lease; every call is granted,
-    # even to a different owner, so the existing file lock stays in charge.
     assert store.acquire_lease("tls", "node-a", 100.0) is True
-    assert store.acquire_lease("tls", "node-b", 100.0) is True
-    assert store.renew_lease("tls", "node-b", 100.0) is True
+    # The same owner may re-acquire, as on the cloud backend; another may not.
+    assert store.acquire_lease("tls", "node-a", 100.0) is True
+    assert store.acquire_lease("tls", "node-b", 100.0) is False
+    assert store.renew_lease("tls", "node-a", 100.0) is True
+    # A corpus is locked on its own.
+    assert store.acquire_lease("quic", "node-b", 100.0) is True
+    # Only the holder can release.
     store.release_lease("tls", "node-b")
+    assert store.acquire_lease("tls", "node-c", 100.0) is False
+    store.release_lease("tls", "node-a")
+    assert store.acquire_lease("tls", "node-b", 100.0) is True
+    store.release_lease("tls", "node-b")
+    store.release_lease("quic", "node-b")
+    store.release_lease("quic", "node-b")  # releasing twice is harmless
+
+
+_HOLDER = """
+import sys
+from ietf_llm.store.corpus import LocalCorpusStore
+ok = LocalCorpusStore().acquire_lease(sys.argv[1], "other-process", 3600.0)
+print("held" if ok else "refused", flush=True)
+sys.stdin.read()
+"""
+
+
+def _spawn_holder(
+    corpus: str, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> "subprocess.Popen[str]":
+    monkeypatch.setenv("IETF_LLM_CACHE_DIR", str(cache))
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, corpus],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=dict(os.environ),
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+@posix_only
+def test_local_lease_excludes_another_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = _spawn_holder("tls", tmp_path / "cache", monkeypatch)
+    try:
+        store = LocalCorpusStore()
+        assert store.acquire_lease("tls", "me", 100.0) is False
+        assert store.acquire_lease("quic", "me", 100.0) is True  # another corpus
+        store.release_lease("quic", "me")
+        with pytest.raises(GatherBusy):
+            with held_gather(store, "tls", "me"):
+                pytest.fail("entered a gather another process holds")
+    finally:
+        assert holder.stdin is not None
+        holder.stdin.close()  # exit cleanly: the lock is released
+        holder.wait(timeout=10)
+    assert LocalCorpusStore().acquire_lease("tls", "me", 100.0) is True
+    LocalCorpusStore().release_lease("tls", "me")
+
+
+@posix_only
+def test_local_lease_from_a_killed_process_does_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    holder = _spawn_holder("tls", tmp_path / "cache", monkeypatch)
+    assert LocalCorpusStore().acquire_lease("tls", "me", 100.0) is False
+    holder.kill()  # no cleanup runs; the kernel drops the lock
+    holder.wait(timeout=10)
+    assert LocalCorpusStore().acquire_lease("tls", "me", 100.0) is True
+    LocalCorpusStore().release_lease("tls", "me")
+
+
+def test_local_lease_survives_clear_cache(isolated_home: Path) -> None:
+    store = LocalCorpusStore()
+    assert store.acquire_lease("tls", "node-a", 100.0) is True
+    workspace = os.path.join(get_cache_dir(), "tls")
+    os.makedirs(workspace)
+    clear_local_state("tls", workspace)  # --clear-cache removes the workspace
+    assert store.acquire_lease("tls", "node-b", 100.0) is False
+    store.release_lease("tls", "node-a")
 
 
 def test_cloud_lease_excludes_other_holder(tmp_path: Path) -> None:
