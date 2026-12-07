@@ -157,16 +157,22 @@ opens, and `503` otherwise. A server with no corpora is ready. It makes no upstr
 embedding endpoint does not flap readiness. The JSON body carries:
 
 - `status` (`ok` or `unavailable`), `index_probe` (`ok`, `no-corpora` or `failed`),
-  `index_dir_usable`, `embed_endpoint_configured` and `version`.
+  `index_dir_usable`, `embed_endpoint_configured` and `version`. On the cloud backend the index
+  directory is empty by design, so `index_dir_usable` reports that the scratch directory is
+  writable with at least 128 MiB free, and `index_probe` reports one pointer read (`failed` when
+  the store errors).
+- `store` — `unreachable` (with status `503`) when the corpora cannot be listed at all.
 - `gathers_inflight` — in-session gathers running now. A hosting layer with an idle timeout can read
   this to keep the container awake; prefer it to parsing `/metrics`.
-- `corpora` — `count`, `tracked` (those with a `last-gathered` sentinel), and `oldest` / `newest`,
-  each `{corpus, last_gathered, age_seconds}` or `null`. `oldest` exposes a stale corpus on an
-  otherwise healthy replica.
+- `corpora` — `count`, `tracked` (those with a `last-gathered` sentinel; on the cloud backend,
+  those whose pointer names a publish time), and `oldest` / `newest`, each
+  `{corpus, last_gathered, age_seconds}` or `null`. `oldest` exposes a stale corpus on an otherwise
+  healthy replica.
 
 The probe's store reads (an S3 LIST on the cloud backend) run off the event loop on a separate
 worker pool. The freshness sweep behind `/health` and `/metrics` is shared and reused for 5 seconds,
 and a probe arriving during a refresh, or after a failed one, is answered from the previous sweep.
+If the first sweep fails, `/metrics` omits the age gauge and keeps the rest.
 
 **Object-store operations per probe (cloud backend).** A sweep enumerates the corpora, which is one
 delimiter LIST. A process makes at most one such LIST per `IETF_LLM_RESOLVE_TTL` seconds (default
@@ -176,7 +182,8 @@ all of them on the first sweep after a start, every corpus once an hour (to catc
 out of band), and in between only corpora that have no pointer yet. A corpus with no pointer costs
 one GET per LIST for as long as it stays that way, so a first gather in flight is cheap and a failed
 first gather that left its keys behind is not; delete those keys. A replica makes these calls
-itself, so multiply by the replica count. The load balancer's probe and the Prometheus scrape share
+itself, so multiply by the replica count. Cloud readiness adds one pointer GET per
+`IETF_LLM_RESOLVE_TTL`. The load balancer's probe and the Prometheus scrape share
 one sweep per replica.
 
 At 75 corpora, all with pointers, a probe every 10 seconds is up to about 259,000 LISTs and 54,000

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import os
+import shutil
 import sys
 import threading
 import time
@@ -26,7 +27,13 @@ from ..freshness import last_gathered
 from ..log import LogLevel, log
 from ..paths import get_index_dir
 from . import debug_log, shutdown
-from .common import _gather_enabled, _list_wgs, _log_verbosity
+from .common import (
+    _gather_enabled,
+    _gathered_times,
+    _list_wgs,
+    _log_verbosity,
+    _resolve_current,
+)
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
 #: each load balancer and scraper; on the cloud backend an uncached sweep is an S3
@@ -46,6 +53,10 @@ DRAIN_TIMEOUT_S = 3
 
 #: What `uvicorn.run` exits with when the server never started.
 _UVICORN_STARTUP_FAILURE = 3
+
+#: Free space the cloud backend's scratch dir needs for readiness: a version is
+#: staged there before it can be read, so a full disk fails every cold read.
+_MIN_SCRATCH_FREE_BYTES = 128 * 1024 * 1024
 
 _Sweep = Tuple[int, List[Tuple[str, datetime.datetime]]]
 
@@ -99,20 +110,28 @@ def _refresh_sweep(stale: "Optional[_Sweep]") -> _Sweep:
     """Run the sweep (holding `_refresh_lock`); on failure remember the error and
     serve `stale` if there is one."""
     try:
-        wgs = _list_wgs()
-        tracked = serve_metrics.timed_store(
-            "freshness_sweep",
-            lambda: [
-                (wg, when) for wg in wgs if (when := last_gathered(wg)) is not None
-            ],
-        )
+        times = _gathered_times()
+        if times is None:
+            wgs = _list_wgs()
+            tracked = serve_metrics.timed_store(
+                "freshness_sweep",
+                lambda: [
+                    (wg, when) for wg in wgs if (when := last_gathered(wg)) is not None
+                ],
+            )
+            sweep = (len(wgs), tracked)
+        else:
+            sweep = (
+                len(times),
+                [(wg, when) for wg, when in times.items() if when is not None],
+            )
     except Exception as err:
+        log(f"freshness sweep failed: {err!r}", level=LogLevel.WARN)
         with _state_lock:
             _SWEEP_FAILURE[:] = [(time.monotonic(), err)]
         if stale is None:
             raise
         return stale
-    sweep = (len(wgs), tracked)
     with _state_lock:
         _SWEEP_CACHE[:] = [(time.monotonic(), sweep)]
         _SWEEP_FAILURE.clear()
@@ -180,6 +199,40 @@ def _corpora_freshness() -> "dict[str, Any]":
     return summary
 
 
+def _scratch_usable() -> bool:
+    """Whether the cloud backend's scratch dir can take a staged version:
+    creatable, writable, and with room to spare. Created here if absent (the
+    first read would), since a replica that cannot create it can serve nothing."""
+    path = service_config.scratch_dir()
+    if not path:
+        return False
+    try:
+        os.makedirs(path, exist_ok=True)
+        return (
+            os.access(path, os.W_OK | os.X_OK)
+            and shutil.disk_usage(path).free >= _MIN_SCRATCH_FREE_BYTES
+        )
+    except OSError:
+        return False
+
+
+def _cloud_probe(sample: "Optional[str]") -> "tuple[bool, str]":
+    """`(scratch usable, index_probe)` for the cloud backend, where an index
+    travels inside the version staged in scratch, so the local index dir says
+    nothing. One pointer read of `sample` proves the store answers with the
+    current credentials, which the sweep alone cannot: it serves the previous
+    sweep when a refresh fails."""
+    scratch_ok = _scratch_usable()
+    if sample is None:
+        return scratch_ok, "no-corpora"
+    try:
+        _resolve_current(sample)
+    except Exception as err:  # noqa: BLE001
+        log(f"readiness pointer read failed: {err!r}", level=LogLevel.WARN)
+        return scratch_ok, "failed"
+    return scratch_ok, "ok"
+
+
 def _readiness() -> "tuple[bool, dict[str, Any]]":
     """Readiness for the container, computed WITHOUT any upstream call (R18).
 
@@ -192,19 +245,37 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
     open. The embedding endpoint is reported as configured-or-not but its
     reachability is deliberately NOT probed: a slow / unreachable upstream
     must not flap readiness, and R18 forbids gating liveness on an embed.
+
+    On the cloud backend the index dir is empty by design, so the equivalent
+    checks are that the scratch dir is usable and a pointer read succeeds
+    (`_cloud_probe`). A store that cannot be listed at all is not ready,
+    reported as `store: unreachable` without the error text.
     """
-    index_dir = get_index_dir()
-    index_ok = os.path.isdir(index_dir) and os.access(index_dir, os.R_OK)
-    probe = "skipped"
-    if index_ok:
-        wg = any_indexed_wg()
-        if wg is None:
-            probe = "no-corpora"
-        else:
-            probe = "ok" if probe_index(wg) else "failed"
+    base: "dict[str, Any]" = {"version": __version__}
+    try:
+        corpora = _corpora_freshness()
+    except Exception:  # noqa: BLE001 -- the sweep logged it
+        return False, {
+            **base,
+            "store": "unreachable",
+            "gathers_inflight": serve_metrics.gathers_inflight(),
+        }
+    if service_config.store_backend() == "cloud":
+        newest = corpora["newest"]
+        index_ok, probe = _cloud_probe(newest["corpus"] if newest else None)
+    else:
+        index_dir = get_index_dir()
+        index_ok = os.path.isdir(index_dir) and os.access(index_dir, os.R_OK)
+        probe = "skipped"
+        if index_ok:
+            wg = any_indexed_wg()
+            if wg is None:
+                probe = "no-corpora"
+            else:
+                probe = "ok" if probe_index(wg) else "failed"
     ready = index_ok and probe != "failed"
     return ready, {
-        "version": __version__,
+        **base,
         "index_dir_usable": index_ok,
         "index_probe": probe,
         "embed_endpoint_configured": bool(
@@ -215,7 +286,7 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
         # past its window (a background gather publishes nothing until it
         # finishes) without scraping/parsing the `/metrics` text format.
         "gathers_inflight": serve_metrics.gathers_inflight(),
-        "corpora": _corpora_freshness(),
+        "corpora": corpora,
     }
 
 
@@ -247,7 +318,12 @@ def _corpus_ages() -> "List[Tuple[str, int]]":
 async def _metrics_endpoint(_request: Any) -> Any:
     from starlette.responses import PlainTextResponse  # noqa: PLC0415
 
-    ages = await anyio.to_thread.run_sync(_corpus_ages, limiter=_probe_limiter())
+    # A store that cannot be swept leaves the age gauge out; the rest of the
+    # scrape, including the store error counters, still goes out.
+    try:
+        ages = await anyio.to_thread.run_sync(_corpus_ages, limiter=_probe_limiter())
+    except Exception:  # noqa: BLE001 -- the sweep logged it
+        ages = None
     body = serve_metrics.render(ages, version=__version__)
     # Prometheus text exposition format v0.0.4.
     return PlainTextResponse(

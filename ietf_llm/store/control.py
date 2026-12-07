@@ -105,16 +105,23 @@ class KvControlPlane:
 
     def __init__(self, store: KvStore, *, recheck: float = _POINTER_RECHECK) -> None:
         self._kv = store
-        # corpus -> monotonic time its pointer was last seen; see `list_corpora`.
+        # corpus -> monotonic time its pointer was last seen, and the version it
+        # named then; see `published_versions`.
         self._recheck = recheck
         self._confirmed: Dict[str, float] = {}
+        self._versions: Dict[str, str] = {}
         self._confirmed_lock = threading.Lock()
 
     # --- current pointer ---------------------------------------------------
 
     def resolve_current(self, corpus: str) -> Optional[str]:
         record = self._kv.get(_pointer_key(corpus))
-        return record[0].decode("utf-8") if record else None
+        version = record[0].decode("utf-8") if record else None
+        if version is not None:
+            with self._confirmed_lock:
+                if corpus in self._versions:
+                    self._versions[corpus] = version
+        return version
 
     def pointer_token(self, corpus: str) -> object:
         """The pointer's version token — `ABSENT` when the corpus has none yet.
@@ -131,15 +138,21 @@ class KvControlPlane:
         if won is not None:
             with self._confirmed_lock:
                 self._confirmed[corpus] = time.monotonic()
+                self._versions[corpus] = version
         return won is not None
 
     def list_corpora(self) -> List[str]:
-        """Corpora that have a pointer, sorted. One delimiter LIST names the
-        children; the pointer GET is paid only for names not confirmed within
-        `_recheck` seconds, so a warm call is the LIST alone (a delimiter-less
-        listing would page through every version blob). A corpus with only a
-        lease, status or orphaned versions never enters the memo and is
-        re-read each call."""
+        return list(self.published_versions())
+
+    def published_versions(self) -> Dict[str, str]:
+        """Corpora that have a pointer, sorted, each with the version it names.
+        One delimiter LIST names the children; the pointer GET is paid only for
+        names not confirmed within `_recheck` seconds, so a warm call is the LIST
+        alone (a delimiter-less listing would page through every version blob).
+        A corpus with only a lease, status or orphaned versions never enters the
+        memo and is re-read each call. The version is as old as the pointer's
+        last read, which a `resolve_current` also refreshes, so it can trail a
+        publish elsewhere by up to `_recheck`."""
         # Stamped before the LIST: a pointer confirmed after this (by a publish
         # here) may postdate the listing, so this call must neither purge nor
         # unset it.
@@ -149,22 +162,29 @@ class KvControlPlane:
             for gone in set(self._confirmed) - set(names):
                 if self._confirmed[gone] < started:
                     del self._confirmed[gone]
+                    self._versions.pop(gone, None)
             unconfirmed = [
                 n
                 for n in names
                 if n not in self._confirmed
                 or started - self._confirmed[n] >= self._recheck
             ]
-        published = {
-            n for n in unconfirmed if self._kv.get(_pointer_key(n)) is not None
-        }
+        seen: Dict[str, str] = {}
+        for name in unconfirmed:
+            record = self._kv.get(_pointer_key(name))
+            if record is not None:
+                seen[name] = record[0].decode("utf-8")
         with self._confirmed_lock:
             for name in unconfirmed:
-                if name in published:
-                    self._confirmed[name] = started
+                if name in seen:
+                    # A publish here since `started` is newer than what was read.
+                    if self._confirmed.get(name, started) <= started:
+                        self._confirmed[name] = started
+                        self._versions[name] = seen[name]
                 elif self._confirmed.get(name, started) < started:
                     self._confirmed.pop(name, None)
-            return [n for n in names if n in self._confirmed]
+                    self._versions.pop(name, None)
+            return {n: self._versions[n] for n in names if n in self._confirmed}
 
     # --- gather lease ------------------------------------------------------
 
