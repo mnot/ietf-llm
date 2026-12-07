@@ -280,6 +280,13 @@ def test_child_skipped_corpus_maps_to_its_own_exit(
     assert rc == gather_pipeline.CHILD_EXIT_SKIPPED
 
 
+def test_child_unavailable_corpus_maps_to_its_own_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _lines, rc = _run_child_capturing(monkeypatch, GatherOutcome.UNAVAILABLE)
+    assert rc == gather_pipeline.CHILD_EXIT_UNAVAILABLE
+
+
 # --- the parent side: stream a fake child, map exit codes ------------------
 
 
@@ -347,6 +354,9 @@ def test_parent_maps_unusable_and_crash_exit_codes(
     monkeypatch.setenv("FAKE_EXIT", str(gather_pipeline.CHILD_EXIT_SKIPPED))
     outcome, _prog, _notes = _collect(GatherSpec(corpus="wg"))
     assert outcome is GatherOutcome.SKIPPED
+    monkeypatch.setenv("FAKE_EXIT", str(gather_pipeline.CHILD_EXIT_UNAVAILABLE))
+    outcome, _prog, _notes = _collect(GatherSpec(corpus="wg"))
+    assert outcome is GatherOutcome.UNAVAILABLE
     # Any other non-zero exit is an unexpected death -> RuntimeError.
     monkeypatch.setenv("FAKE_EXIT", "1")
     with pytest.raises(RuntimeError):

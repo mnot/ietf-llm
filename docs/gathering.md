@@ -93,12 +93,21 @@ another host is already gathering is skipped. A corpus that fails is logged and 
 on; the exit status is non-zero if any corpus failed or had an unusable name. `--clear-cache` and
 `--clear-config` are refused with `--all`.
 
+If Datatracker cannot be reached, a corpus that is due fails rather than being gathered as a custom
+corpus, because the name may be a Working Group. One that is inside the freshness window is skipped
+as usual, and a locally gathered custom corpus (persisted sources, no `group.md`) proceeds. On the
+cloud backend the CLI decides before it fetches the workspace, so the last case fails there too.
+
 `--used-within DAYS` limits the sweep to corpora read through the MCP tools in that many days, so a
 daily cron job keeps active corpora fresh and lets the rest go stale:
 
 ```bash
 ietf-llm --all --used-within 30
 ```
+
+A corpus nobody has read counts from its first gather, so it is skipped once it is older than the
+window, and the run lists what it skipped. Reads must be recorded for this: the option is refused
+with `IETF_LLM_RECORD_ACCESS=off`.
 
 On the cloud backend the RFC, group and catalog housekeeping runs at the end of every `--all`,
 including one that exits early because there is nothing to gather. The local backend skips it in

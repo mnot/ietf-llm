@@ -17,6 +17,7 @@ import sys
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from ..access_stamp import record_access_enabled
 from ..config import service as service_config
 from ..gather import lifecycle
 from ..gather.cli import build_parser
@@ -195,6 +196,11 @@ def _status_spec(args: argparse.Namespace) -> Dict[str, Any]:
     return spec
 
 
+#: Outcomes that make the process exit non-zero: a name that resolved to nothing,
+#: and one Datatracker could not be asked about.
+_FAILED_OUTCOMES = (GatherOutcome.UNUSABLE, GatherOutcome.UNAVAILABLE)
+
+
 def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOutcome]:
     """Gather `args.wg` through the store lifecycle: lease and fleet slot,
     seed/hydrate, the stages, then publish — which on the cloud backend is what
@@ -327,6 +333,11 @@ def main() -> None:  # noqa: PLR0912
             parser.error("--used-within is only valid with --all")
         if args.used_within < 1:
             parser.error("--used-within DAYS must be a positive integer")
+        if not record_access_enabled():
+            parser.error(
+                "--used-within needs read access to be recorded, but "
+                "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
+            )
 
     if args.all:
         targets = cli_list.all_corpora()
@@ -339,7 +350,12 @@ def main() -> None:  # noqa: PLR0912
             _idle_housekeeping(args, verbosity)
             sys.exit(1)
         if args.used_within is not None:
-            targets = cli_list.filter_recently_used(targets, args.used_within)
+            used = cli_list.filter_recently_used(targets, args.used_within)
+            if verbosity != Verbosity.QUIET:
+                note = cli_list.retired_note(targets, used, args.used_within)
+                if note:
+                    print(note, file=sys.stderr)
+            targets = used
             if not targets:
                 # A successful no-op for a cron: corpora exist, none were used
                 # recently, so there is nothing to refresh. Distinct from the
@@ -371,7 +387,7 @@ def main() -> None:  # noqa: PLR0912
             # A sweep refreshes what needs refreshing: a corpus another gatherer
             # is already refreshing (None) needs nothing from this run.
             try:
-                if _gather(one, verbosity) is GatherOutcome.UNUSABLE:
+                if _gather(one, verbosity) in _FAILED_OUTCOMES:
                     failed = True
             except Exception as exc:  # noqa: BLE001
                 # One corpus's publish or backend fault must not leave the rest
@@ -386,7 +402,7 @@ def main() -> None:  # noqa: PLR0912
     else:
         # A named gather is a request for *this* invocation to do the work, so
         # a corpus held elsewhere is a failure here, as is an unusable name.
-        failed = _gather(args, verbosity) in (None, GatherOutcome.UNUSABLE)
+        failed = _gather(args, verbosity) in (None, *_FAILED_OUTCOMES)
 
     model, embed = embed_settings(args)
     _housekeeping(verbosity, embed_model=model, embed=embed)

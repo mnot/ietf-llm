@@ -467,6 +467,19 @@ def test_start_records_failed_on_unusable_name(
     assert "not a recognized" in status["error"]
 
 
+def test_start_records_failed_when_datatracker_unavailable(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        main_mod, "run_gather", lambda *a, **k: GatherOutcome.UNAVAILABLE
+    )
+    gather_runner.start(gather_runner.GatherSpec(corpus="httpbis"))
+    status = _wait_terminal("httpbis")
+    assert status["state"] == "failed"
+    assert "Datatracker could not be reached" in status["error"]
+    assert "not a recognized" not in status["error"]
+
+
 def test_start_records_failed_on_exception(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
