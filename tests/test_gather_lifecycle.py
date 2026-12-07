@@ -299,6 +299,101 @@ def test_heartbeat_renews_slot_only_once_held(monkeypatch: pytest.MonkeyPatch) -
     assert "slot" in calls
 
 
+class _ReleaseFails(_SpyStore):
+    """A store whose slot and/or lease release raises on the way out."""
+
+    def __init__(self, *, slot: bool = False, lease: bool = False) -> None:
+        super().__init__()
+        self.slot_raises = slot
+        self.lease_raises = lease
+
+    def release_gather_slot(self, owner: str) -> None:
+        super().release_gather_slot(owner)
+        if self.slot_raises:
+            raise OSError("bucket unreachable")
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        super().release_lease(corpus, owner)
+        if self.lease_raises:
+            raise OSError("bucket unreachable")
+
+
+def test_held_gather_releases_the_lease_when_the_slot_release_raises(isolated_home: Path) -> None:
+    store = _ReleaseFails(slot=True)
+    with lifecycle.held_gather(store, "tls", "me"):
+        pass  # the exit's slot release raises; it must not escape
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
+
+
+def test_held_gather_swallows_a_lease_release_failure(isolated_home: Path) -> None:
+    store = _ReleaseFails(lease=True)
+    with lifecycle.held_gather(store, "tls", "me"):
+        pass
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
+
+
+def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises(isolated_home: Path) -> None:
+    store = _ReleaseFails(slot=True, lease=True)
+    with pytest.raises(RuntimeError, match="gather failed"):
+        with lifecycle.held_gather(store, "tls", "me"):
+            raise RuntimeError("gather failed")  # not masked by the release errors
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
+
+
+def test_held_gather_releases_a_slot_whose_acquire_raised(isolated_home: Path) -> None:
+    store = _SpyStore()
+
+    def acquire_raises(owner: str, corpus: str, ttl: float, max_inflight: int) -> bool:
+        store.calls.append("acquire_slot")
+        raise OSError("bucket unreachable")
+
+    store.acquire_gather_slot = acquire_raises  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        with lifecycle.held_gather(store, "tls", "me"):
+            pass
+    # The acquire may have landed before the error, so the slot is released too.
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
+
+
+class _SlotRenewStore:
+    """Records every call, lease ones included, so a test can see that a slot
+    renewal touches nothing else."""
+
+    def __init__(self, result: Optional[bool] = None) -> None:
+        self.calls: List[str] = []
+        self.result = result  # None: raise instead of answering
+
+    def renew_gather_slot(self, owner: str, ttl: float) -> bool:
+        self.calls.append("renew_slot")
+        if self.result is None:
+            raise OSError("bucket unreachable")
+        return self.result
+
+    def renew_lease(self, corpus: str, owner: str, ttl: float) -> bool:
+        self.calls.append("renew_lease")
+        return True
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        self.calls.append("release_lease")
+
+
+def test_renew_slot_ignores_a_slot_the_store_no_longer_holds(capsys: pytest.CaptureFixture[str]) -> None:
+    # The slot is a politeness cap: a refused renewal neither raises, logs, nor
+    # touches the lease.
+    store = _SlotRenewStore(result=False)
+    lifecycle.renew_slot(store, "me:tls")
+    assert store.calls == ["renew_slot"]
+    assert capsys.readouterr().err == ""
+
+
+def test_renew_slot_logs_and_swallows_a_store_error(capsys: pytest.CaptureFixture[str]) -> None:
+    store = _SlotRenewStore(result=None)
+    lifecycle.renew_slot(store, "me:tls")
+    assert store.calls == ["renew_slot"]
+    err = capsys.readouterr().err
+    assert "[WARN]" in err and "could not renew fleet slot me:tls" in err
+
+
 # --- read_status liveness for a foreign (CLI) record ----------------------
 
 

@@ -18,7 +18,7 @@ from ietf_llm.paths import get_cache_dir
 from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.corpus import LocalCorpusStore
 from ietf_llm.store.cloud import CloudCorpusStore
-from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.control import KvControlPlane, LeaseConflict
 from ietf_llm.store.kv import ABSENT, ANY, InMemoryKvStore
 
 
@@ -550,3 +550,58 @@ def test_a_botocore_retry_after_an_applied_put_still_acquires_the_lease(monkeypa
         assert control.acquire_lease("tls", "A", ttl=3600.0) is True
         assert seen == [1, 2]
         assert control.lease_holder("tls") == "A"
+
+
+# --- slot renewal and the publish error paths on the cloud store ------------
+
+
+def test_cloud_renew_gather_slot_extends_a_held_slot_only(tmp_path: Path) -> None:
+    store = _cloud(tmp_path)
+    assert store.acquire_gather_slot("A", "tls", 1000.0, 1) is True
+    assert store.renew_gather_slot("A", 1000.0) is True
+    assert store.renew_gather_slot("ZZZ", 1000.0) is False
+    store.release_gather_slot("A")
+    assert store.renew_gather_slot("A", 1000.0) is False
+
+
+class _LeaseLosing(InMemoryKvStore):
+    """Every conditional write to a lease record loses once `losing` is set."""
+
+    losing = False
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        if self.losing and key.endswith("/lease"):
+            return None
+        return super().put(key, value, expect=expect)
+
+
+def test_publish_whose_lease_confirmation_conflicts_removes_its_staged_version(tmp_path: Path) -> None:
+    kv = _LeaseLosing()
+    control = KvControlPlane(kv)
+    blobs = _HookedBlobs(str(tmp_path / "bucket"), "manifest.json")
+    store = CloudCorpusStore(control, blobs, str(tmp_path / "scratch"))
+    control.acquire_lease("tls", "A", ttl=3600.0, now=0.0)
+    control.set_current("tls", "v0")
+
+    def lose_every_lease_write(key: str) -> None:
+        kv.losing = True
+
+    blobs.hook = lose_every_lease_write
+    with pytest.raises(LeaseConflict):
+        store.publish("tls", _ws(tmp_path, "w", "x"), version="vA", lease_owner="A")
+    assert _versions(store) == []
+    assert store.resolve_current("tls") == "v0"
+
+
+def test_a_failing_reap_does_not_fail_the_publish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, control, blobs = _published_by_a(tmp_path)
+
+    def boom(prefix: str) -> None:
+        raise OSError("bucket unreachable")
+
+    monkeypatch.setattr(blobs, "delete_prefix", boom)
+    assert store.publish("tls", _ws(tmp_path, "w3", "three"), version="v3", lease_owner="A") == "v3"
+    assert store.resolve_current("tls") == "v3"
+    assert _served(store) == "three"
+    # Nothing was reaped; the next publish retries it.
+    assert _versions(store) == ["v1", "v2", "v3"]
