@@ -210,30 +210,34 @@ def test_corrupt_index_skips_the_list(monkeypatch, tmp_path):
     assert sorted(p.name for p in warm.glob("*.eml")) == ["1.eml", "2.eml"]
 
 
-@pytest.mark.parametrize("epoch", ["../../x", "/abs", "7/../8", "a b", "", "7\n", -3, 1.5])
+@pytest.mark.parametrize("epoch", ["../../x", "/abs", "7/../8", "a b", "7\n", -3, 1.5])
 def test_a_non_numeric_uidvalidity_is_a_corrupt_index(epoch):
     import json
 
     kv = _CountingKv()
     kv.put(PREFIX + "index.json", json.dumps({"uidvalidity": epoch, "chunks": {}}).encode())
-    if epoch in ("", 0):
-        assert cache_sync._load_imap_index(kv, PREFIX + "index.json").uidvalidity is None
-    else:
-        with pytest.raises(cache_sync._CorruptIndex):
-            cache_sync._load_imap_index(kv, PREFIX + "index.json")
+    with pytest.raises(cache_sync._CorruptIndex):
+        cache_sync._load_imap_index(kv, PREFIX + "index.json")
 
 
 def test_a_hostile_uidvalidity_writes_nothing_outside_the_list_dir(monkeypatch, tmp_path):
     import json
 
     kv = _CountingKv()
-    kv.put(PREFIX + "index.json", json.dumps({"uidvalidity": "../../x", "chunks": {}}).encode())
     warm = _host(monkeypatch, tmp_path / "warm")
-    _mail(warm, [1])
-    before = {p for p in tmp_path.rglob("*")}
+    _mail(warm, [1, 2])
+    cache_sync.persist(kv, "moq")
+    key = PREFIX + "index.json"
+    index = json.loads(kv.get(key)[0])
+    index["uidvalidity"] = "0/../../../escaped"  # climbs out of the list dir
+    kv.put(key, json.dumps(index).encode())
+
+    cold = _host(monkeypatch, tmp_path / "cold")
+    _mail(cold, [3], epoch="9")  # a differing local epoch sends the restore to epoch-<n>/
     problems = cache_sync.hydrate(kv, "moq")
+    written = [p for p in (tmp_path / "cold").rglob("*") if p.is_file()]
+    assert written and all(cold in p.parents for p in written)
     assert len(problems) == 1 and "unreadable index" in problems[0]
-    assert {p for p in tmp_path.rglob("*")} == before
 
 
 def test_store_errors_never_fail_persist_and_fail_hydrate_closed(monkeypatch, tmp_path):

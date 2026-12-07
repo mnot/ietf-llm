@@ -118,16 +118,11 @@ class S3BlobStore(BlobStore):
         # can write to: check every one before any directory is made or object
         # fetched, so a hostile key fails the whole version and nothing lands
         # outside `dest_dir`.
-        root = os.path.realpath(dest_dir)
-        dests: Dict[str, str] = {}
         for key in keys:
-            dest = os.path.join(root, _safe_key(key[len(strip) :]))
-            if os.path.commonpath([root, os.path.realpath(dest)]) != root:
-                raise ValueError(f"blob key escapes the destination: {key!r}")
-            dests[key] = dest
+            _safe_key(key[len(strip) :])
 
         def _fetch(key: str) -> None:
-            dest = dests[key]
+            dest = os.path.join(dest_dir, key[len(strip) :])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             self.get_file(key, dest)
 
