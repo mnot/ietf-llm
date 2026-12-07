@@ -464,18 +464,23 @@ def test_cloud_readiness_with_no_corpora_is_ready(isolated_home, tmp_path, monke
     assert detail["index_probe"] == "no-corpora"
 
 
-def test_cloud_readiness_goes_red_when_the_pointer_read_fails(
+def test_cloud_pointer_read_failure_is_reported_without_failing_readiness(
     isolated_home, tmp_path, monkeypatch
 ):
     """A credential revoked after the first sweep: the failed refresh is served
-    from the previous sweep, so the pointer read is what has to notice."""
+    from the previous sweep, so the pointer read is what has to notice. It is
+    reported, not made a 503: the replica still serves what it has staged."""
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
     assert mcp.serve._readiness()[0] is True
     monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
     kv.down = True
     ready, detail = mcp.serve._readiness()
-    assert ready is False
+    assert ready is True
     assert detail["index_probe"] == "failed"
+    assert detail["store"] == "unreachable"
+    resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["store"] == "unreachable"
 
 
 def test_cloud_readiness_reports_free_scratch_space_without_judging_it(
@@ -503,8 +508,9 @@ def test_cloud_readiness_probes_the_store_when_no_version_token_parses(
     monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
     kv.down = True
     ready, detail = mcp.serve._readiness()
-    assert ready is False
+    assert ready is True
     assert detail["index_probe"] == "failed"
+    assert detail["store"] == "unreachable"
 
 
 def test_cloud_readiness_goes_red_when_scratch_is_not_writable(

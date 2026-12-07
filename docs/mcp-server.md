@@ -156,14 +156,15 @@ store backend, host allow-list, log level). It exits 1, logging the reason, when
 `GET /health` returns `200` when the index directory is readable and one corpus `embeddings.db`
 opens, and `503` otherwise. A server with no corpora is ready. It makes no upstream call, so a down
 embedding endpoint does not flap readiness. On the cloud backend the index directory is empty by
-design, so `200` means the scratch directory is writable and one pointer read of the store
-succeeded; that read is the one store call readiness makes. The JSON body carries:
+design, so `200` means the scratch directory is writable; one pointer read of the store is the one
+store call readiness makes. The JSON body carries:
 
 - `status` (`ok` or `unavailable`), `index_probe` (`ok`, `no-corpora` or `failed`),
   `index_dir_usable`, `embed_endpoint_configured` and `version`. On the cloud backend
   `index_dir_usable` reports the scratch directory, `index_probe` the pointer read, and
   `scratch_free_bytes` the free space there (reported, not judged).
-- `store` — `unreachable` on the cloud backend when the corpora cannot be listed. Readiness is
+- `store` — `unreachable` on the cloud backend when the corpora cannot be listed or the pointer read
+  fails. Readiness is
   left alone, so the container health check does not recycle replicas during a bucket outage;
   alert on this field instead.
 - `gathers_inflight` — in-session gathers running now. A hosting layer with an idle timeout can read
@@ -540,8 +541,8 @@ that is not implemented; see [#384](https://github.com/mnot/ietf-llm/issues/384)
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Exits 1 at boot | A [boot validation](#boot-time-config-validation) failure | The log names the setting. |
-| `/health` is `503`, `index_probe: failed` | Local: a WAL `embeddings.db` on a read-only mount, or a truncated index. Cloud: the pointer read failed (credentials, endpoint or bucket) | Local: set `IETF_LLM_INDEX_IMMUTABLE=1` on a read-only mount; otherwise re-publish the index. The index must be on a local POSIX filesystem, never NFS or FUSE ([Storage](storage.md)). Cloud: check the credentials and the store URL; the log has the error. |
-| `/health` is `200`, `store: unreachable` (cloud) | The corpora cannot be listed | Check the endpoint and credentials; the replica still serves what it has staged. |
+| `/health` is `503`, `index_probe: failed` | A WAL `embeddings.db` on a read-only mount, or a truncated index | Set `IETF_LLM_INDEX_IMMUTABLE=1` on a read-only mount; otherwise re-publish the index. The index must be on a local POSIX filesystem, never NFS or FUSE ([Storage](storage.md)). |
+| `/health` is `200`, `store: unreachable` (cloud) | The corpora cannot be listed, or the pointer read failed (`index_probe: failed`) | Check the endpoint and credentials; the log has the error. The replica still serves what it has staged. |
 | `/health` is `503`, `index_dir_usable: false` (cloud) | The scratch directory is missing, read-only or unusable | Fix permissions on `IETF_LLM_SCRATCH_DIR`. |
 | `/health` is `200`, `index_probe: no-corpora` | No corpus gathered yet | Expected; gather on the write side. |
 | Search tools return nothing or say the query could not be embedded | The embedding endpoint is unreachable | Check `IETF_LLM_EMBED_BASE_URL` and the token. |

@@ -269,8 +269,8 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
     forbids gating liveness on an embed.
 
     Cloud backend: the index dir is empty by design, so ready means the
-    scratch dir is writable and one pointer read of the store succeeds. That
-    read is the one store call readiness makes. A listing that fails reports
+    scratch dir is writable. One pointer read of the store is the one store
+    call readiness makes. A failed listing or pointer read reports
     `store: unreachable` but leaves readiness alone: /health is also the
     container health check, and a bucket outage must not recycle replicas that
     can still serve what they have staged. Free scratch space is reported only.
@@ -306,6 +306,8 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
     if cloud:
         index_ok, free = _scratch_status()
         probe = _cloud_probe(sweep[2])
+        if probe == "failed":
+            extra["store"] = "unreachable"
         extra["scratch_free_bytes"] = free
     else:
         index_dir = get_index_dir()
@@ -317,7 +319,7 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
                 probe = "no-corpora"
             else:
                 probe = "ok" if probe_index(wg) else "failed"
-    ready = index_ok and probe != "failed"
+    ready = index_ok and (cloud or probe != "failed")
     return ready, {
         **base,
         "index_dir_usable": index_ok,
