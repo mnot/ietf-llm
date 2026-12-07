@@ -280,7 +280,5 @@ def test_download_github_archives_forwards_notes(
 ) -> None:
     _Net(monkeypatch, _archive("2025-11-09T00:00:00+00:00"))
     notes: List[str] = []
-    pending = github.download_github_archives(
-        ["o/r"], str(tmp_path), Q, suppress_raw=True, note_fn=notes.append
-    )
-    assert pending == [] and len(notes) == 1
+    github.download_github_archives(["o/r"], str(tmp_path), Q, note_fn=notes.append)
+    assert len(notes) == 1

@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import copy
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from datetime import timedelta
@@ -49,13 +50,15 @@ from ..freshness import (
 from ..log import LogLevel, Verbosity, log
 from ..months import DEFAULT_MONTHS, NEW_DRAFTS_UNBOUNDED, resolve_months
 from ..paths import (
+    DIR_RAW,
     INDEX_FILE_NAMES,
     get_cache_dir,
     get_index_dir,
     get_wg_file_cache_dir,
     is_synthetic_wg,
 )
-from ..people import build_registry, write_people_digest
+from ..people.build import build_registry
+from ..people.digest import write_people_digest
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
@@ -81,7 +84,6 @@ from .sources.drafts import (
 )
 from .sources.github import (
     download_github_archives,
-    process_github_issues,
     validate_github_repos,
 )
 from .sources.group_info import write_group_info
@@ -740,6 +742,47 @@ def _maybe_seed(  # noqa: PLR0911
         )
 
 
+#: Per-corpus settings that no longer do anything. A saved value is dropped with
+#: a warning rather than refused, so the corpus keeps gathering.
+_RETIRED_SETTINGS = ("github_label", "exclude_github_label")
+
+
+def _drop_retired_settings(args: argparse.Namespace, verbosity: Verbosity) -> None:
+    stored = config.load(args.wg, SCOPE)
+    saved = [key for key in _RETIRED_SETTINGS if key in stored]
+    for key in saved:
+        del stored[key]
+    if saved:
+        config.save(args.wg, SCOPE, stored)
+    if saved or any(getattr(args, key, None) for key in _RETIRED_SETTINGS):
+        log(
+            f"{args.wg}: --github-label / --exclude-github-label no longer have "
+            "any effect; ignoring them.",
+            verbosity,
+            level=LogLevel.WARN,
+        )
+
+
+def _remove_raw_dumps(cache_dir: str, verbosity: Verbosity) -> None:
+    """Delete the `raw/` text dumps an older gather wrote. Nothing writes or
+    refreshes them now, so left in place they go stale while `list_files` and
+    `read_file_section` still serve them, and a first cloud publish would
+    upload them. Best-effort."""
+    raw = os.path.join(cache_dir, DIR_RAW)
+    if not os.path.isdir(raw):
+        return
+    shutil.rmtree(raw, ignore_errors=True)
+    if os.path.lexists(raw):
+        log(
+            f"Could not fully remove {raw}; gather no longer writes it, so it is "
+            "safe to delete by hand.",
+            verbosity,
+            level=LogLevel.WARN,
+        )
+        return
+    log(f"Removed {raw}: gather no longer writes it.", verbosity, level=LogLevel.STATUS)
+
+
 def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
     """Reap `atomic_open` temps that a killed writer left behind (see
     `atomicio.sweep_stale_tmp`): across this corpus and its IMAP `.eml` cache,
@@ -929,7 +972,6 @@ def _gather_stages(  # noqa: PLR0915
     # version is never grepped locally). Computed once, threaded as a boolean.
     on_cloud = service_config.store_backend() == "cloud"
     suppress_pdf = bool(args.no_pdf) or on_cloud
-    suppress_raw = bool(args.no_raw) or on_cloud
 
     persisted, synth, group_backed = pre.persisted, pre.synth, pre.group_backed
 
@@ -941,6 +983,8 @@ def _gather_stages(  # noqa: PLR0915
         args, persisted, "mailing_list", validate_list_names, verbosity
     )
     _validate_new_sources(args, persisted, "github", validate_github_repos, verbosity)
+
+    _drop_retired_settings(args, verbosity)
 
     # First gather, no --github: auto-track the group's discovered draft repos
     # (before config.merge folds args.github into the persisted set).
@@ -959,8 +1003,6 @@ def _gather_stages(  # noqa: PLR0915
         ),
         lists=(
             "github",
-            "github_label",
-            "exclude_github_label",
             "draft",
             "mailing_list",
         ),
@@ -992,6 +1034,7 @@ def _gather_stages(  # noqa: PLR0915
     # opt-out; a no-op unless IETF_LLM_SEED_URL is configured.
     _maybe_seed(args, on_cloud, verbosity, note_fn)
     _sweep_leaked_temps(args.wg, verbosity)
+    _remove_raw_dumps(cache_dir, verbosity)
 
     # `synth` (x-) and `group_backed` were resolved above. A corpus
     # that's neither is "custom" (list/draft/github sources only).
@@ -1055,13 +1098,11 @@ def _gather_stages(  # noqa: PLR0915
 
     sync_mailing_list(
         args.wg,
-        cache_dir,
         months=args.months,
         extra_lists=args.mailing_list,
         auto_discover=group_backed,
         verbose=verbosity,
         on_progress=_mail_progress,
-        suppress_raw=suppress_raw,
         note_fn=note_fn,
     )
 
@@ -1109,36 +1150,21 @@ def _gather_stages(  # noqa: PLR0915
     tracker.begin("pdf text")
     extract_all_pdfs(cache_dir, verbose=verbosity, suppress_pdf=suppress_pdf)
 
-    # GitHub issues — download the raw JSON archives first, but defer
-    # rendering the .txt files until after the registry is built so the
-    # Author / Comment-by lines can use canonical names.
+    # GitHub issues — download the JSON archives; the per-issue and per-PR
+    # files are rendered from them after the registry is built.
     if args.github:
         tracker.begin("github archives")
-    gh_pending = download_github_archives(
-        args.github, cache_dir, verbosity, suppress_raw=suppress_raw, note_fn=note_fn
-    )
+    download_github_archives(args.github, cache_dir, verbosity, note_fn=note_fn)
 
     # Identity registry — consolidates mail/GitHub/Datatracker/draft
-    # surface forms into canonical actors. Built BEFORE the github .txt
-    # files are rendered so author lines come out canonical.
+    # surface forms into canonical actors. Built BEFORE the per-issue and
+    # per-PR files are rendered so author lines come out canonical.
     tracker.begin("identity registry")
     registry = build_registry(
         args.wg,
         verbose=verbosity,
         with_datatracker_roles=group_backed,
     )
-
-    if args.github:
-        tracker.begin("github issues")
-    for gh_json, gh_txt in gh_pending:
-        process_github_issues(
-            gh_json,
-            gh_txt,
-            include_labels=args.github_label,
-            exclude_labels=args.exclude_github_label,
-            verbose=verbosity,
-            registry=registry,
-        )
 
     # Per-issue and per-PR .md files — symmetric with per-thread mail
     # files; gives each GitHub issue and pull request a structured reading

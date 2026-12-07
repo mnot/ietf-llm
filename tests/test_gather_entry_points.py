@@ -2,8 +2,7 @@
 
 Each runs against canned upstream answers (`upstream_fake`), then the result is
 read back through the tool that serves it
-(`list_drafts`, `get_draft`, `list_meetings`, `read_file_section`,
-`grep_corpus`), so the writer and the reader are tested against each other.
+(`list_drafts`, `get_draft`, `list_meetings`, `read_file_section`), so the writer and the reader are tested against each other.
 The outage side is in `test_gather_outage_invariants.py`.
 """
 
@@ -19,7 +18,6 @@ from typing import Any, Dict, Iterator, List, Optional
 import pytest
 from dulwich import porcelain
 
-from conftest import write_eml
 from ietf_llm import config, mcp
 from ietf_llm.gather.sequencer import SCOPE, _gather_dynamic_drafts
 from ietf_llm.gather.sources import author, drafts, mbox, recent_drafts, transcripts
@@ -591,46 +589,7 @@ def test_an_orphaned_transcript_that_still_has_no_meeting_is_left_alone(
         assert fh.read() == "edited locally\n"
 
 
-# --- process_cache / _folder_freshness / the year dumps ----------------------
-
-
-def _eml(root: Path, uid: int, subject: str, date: str, body: str = "hello there") -> None:
-    write_eml(root, "mwg", "lst", uid, subject, "a@example.org", date, body)
-
-
-def _cache(root: Path) -> str:
-    return str(root / ".cache" / "ietf-llm" / "imap-cache" / "mwg" / "lst")
-
-
-def test_process_cache_groups_messages_by_the_year_of_their_date(isolated_home: Path) -> None:
-    _eml(isolated_home, 3, "later year", "Tue, 05 Jan 2027 10:00:00 +0000")
-    _eml(isolated_home, 10, "tenth", "Tue, 03 Mar 2026 10:00:00 +0000")
-    _eml(isolated_home, 2, "second", "Mon, 02 Mar 2026 10:00:00 +0000")
-
-    by_year = mbox.process_cache(_cache(isolated_home), verbose=Q)
-
-    assert sorted(by_year) == [2026, 2027]
-    # UID order, not filename order ("10.eml" sorts before "2.eml" as text).
-    assert by_year[2026].index("second") < by_year[2026].index("tenth")
-    assert "later year" in by_year[2027] and "later year" not in by_year[2026]
-    assert "From: a@example.org" in by_year[2027]
-
-
-def test_process_cache_honours_the_uid_list_and_skips_what_it_cannot_use(
-    isolated_home: Path,
-) -> None:
-    _eml(isolated_home, 1, "wanted", "Mon, 02 Mar 2026 10:00:00 +0000")
-    _eml(isolated_home, 2, "outside the window", "Mon, 02 Mar 2026 10:00:00 +0000")
-    _eml(isolated_home, 3, "undated", "not a date")
-    _eml(isolated_home, 4, "(No Subject)", "Mon, 02 Mar 2026 10:00:00 +0000", body="")
-
-    by_year = mbox.process_cache(_cache(isolated_home), ["1", "3", "4", "99"], Q)
-
-    assert list(by_year) == [2026]
-    assert "wanted" in by_year[2026]
-    assert "outside the window" not in by_year[2026]  # not in `uids`
-    assert "undated" not in by_year[2026]  # no year to file it under
-    assert by_year[2026].count("Subject:") == 1  # empty and subject-less: dropped; 99 absent
+# --- _folder_freshness ------------------------------------------------------
 
 
 class _Mail:
@@ -679,111 +638,3 @@ def test_folder_freshness(mail: _Mail, expected_total: Optional[int], has_date: 
         assert mail.fetched == [b"3"]  # the highest UID is the newest message
     else:
         assert result.newest is None
-
-
-def test_mail_year_dump_round_trips_through_grep_corpus(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def attempt(list_name: str, _months: Any, _cache_dir: str, *_rest: Any) -> Any:
-        for uid, subject, date in (
-            (1, "quicstream proposal", "Mon, 02 Mar 2026 10:00:00 +0000"),
-            (2, "year-end review", "Tue, 05 Jan 2027 10:00:00 +0000"),
-        ):
-            write_eml(isolated_home, "mwg", list_name, uid, subject, "a@example.org", date)
-        return ["1", "2"], 2, None
-
-    monkeypatch.setattr(mbox, "_imap_sync_attempt", attempt)
-
-    written = mbox.sync_mailing_list(
-        "mwg", files_dir("mwg"), extra_lists=["lst"], auto_discover=False, verbose=Q
-    )
-
-    assert sorted(os.path.basename(p) for p in written) == [
-        "mail-archive-2026.txt", "mail-archive-2027.txt",
-    ]
-    hit = mcp.grep.tool_grep_corpus("mwg", "quicstream", file_pattern="raw/*")
-    assert "mail-archive-2026.txt" in hit and "mail-archive-2027.txt" not in hit
-
-
-def test_mail_year_dumps_are_left_alone_until_new_mail_arrives(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    dated = "Mon, 02 Mar 2026 10:00:00 +0000"
-    messages = [(1, "first message", dated)]
-
-    def attempt(list_name: str, _months: Any, _cache_dir: str, *_rest: Any) -> Any:
-        for uid, subject, date in messages:
-            write_eml(isolated_home, "mwg", list_name, uid, subject, "a@example.org", date)
-        return [str(uid) for uid, _s, _d in messages], 0, None
-
-    monkeypatch.setattr(mbox, "_imap_sync_attempt", attempt)
-
-    def sync() -> List[str]:
-        return mbox.sync_mailing_list(
-            "mwg", files_dir("mwg"), extra_lists=["lst"], auto_discover=False, verbose=Q
-        )
-
-    dump = os.path.join(files_dir("mwg"), "raw", "mail-archive-2026.txt")
-    assert sync() == [dump]
-    with open(dump, "a", encoding="utf-8") as fh:
-        fh.write("kept as is\n")
-
-    assert sync() == []  # nothing new: no rebuild
-    with open(dump, encoding="utf-8") as fh:
-        assert "kept as is" in fh.read()
-
-    messages.append((2, "second message", dated))
-    assert sync() == [dump]
-    with open(dump, encoding="utf-8") as fh:
-        rebuilt = fh.read()
-    assert "second message" in rebuilt and "kept as is" not in rebuilt
-
-    # Mail that arrives but cannot be filed under a year rebuilds to the same
-    # bytes: a rebuild that changed nothing is not reported as a write.
-    messages.append((3, "undated message", "not a date"))
-    assert sync() == []
-    with open(dump, encoding="utf-8") as fh:
-        assert fh.read() == rebuilt
-
-
-def _two_list_attempt(isolated_home: Path) -> Any:
-    def attempt(list_name: str, _months: Any, _cache_dir: str, *_rest: Any) -> Any:
-        write_eml(
-            isolated_home, "mwg", list_name, 1, f"{list_name} subject", "a@example.org",
-            "Mon, 02 Mar 2026 10:00:00 +0000",
-        )
-        return ["1"], 1, None
-
-    return attempt
-
-
-def test_mail_year_dump_merges_lists_with_a_record_separator(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(mbox, "_imap_sync_attempt", _two_list_attempt(isolated_home))
-
-    mbox.sync_mailing_list(
-        "mwg", files_dir("mwg"), extra_lists=["one", "two"], auto_discover=False, verbose=Q
-    )
-
-    with open(os.path.join(files_dir("mwg"), "raw", "mail-archive-2026.txt")) as fh:
-        dump = fh.read()
-    assert dump.index("one subject") < dump.index("\n=====\n\n") < dump.index("two subject")
-
-
-def test_suppressing_raw_dumps_removes_only_the_mail_year_dumps(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(mbox, "_imap_sync_attempt", _two_list_attempt(isolated_home))
-    raw = os.path.join(files_dir("mwg"), "raw")
-    _write(os.path.join(raw, "mail-archive-2025.txt"), "stale dump\n")
-    _write(os.path.join(raw, "github-x-y.txt"), "kept\n")
-    _write(os.path.join(raw, "notes.md"), "kept\n")
-
-    written = mbox.sync_mailing_list(
-        "mwg", files_dir("mwg"), extra_lists=["one"], auto_discover=False, verbose=Q,
-        suppress_raw=True,
-    )
-
-    assert written == []
-    assert sorted(os.listdir(raw)) == ["github-x-y.txt", "notes.md"]

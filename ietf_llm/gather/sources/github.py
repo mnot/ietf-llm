@@ -5,7 +5,6 @@ import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (
-    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -25,9 +24,6 @@ from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
 from ...net.transport import RETRY_AFTER_MAX, rate_limited
 from .datatracker import active_http_cache
 from .github_schema import load_archive, normalise_archive, valid_repo
-
-if TYPE_CHECKING:
-    from ...people import Registry
 
 
 def iter_issue_archives(archives_dir: str) -> "Iterator[Dict[str, Any]]":
@@ -75,122 +71,6 @@ def label_descriptions(archives_dir: str) -> Dict[str, str]:
             description = label.get("description")
             out[name] = description.strip() if isinstance(description, str) else ""
     return out
-
-
-def format_date(iso_date: Optional[str]) -> str:
-    """Convert ISO date to a more readable format."""
-    if not iso_date:
-        return "(Unknown Date)"
-    try:
-        dt = datetime.fromisoformat(iso_date.replace("Z", "+00:00"))
-        return dt.strftime("%Y-%m-%d %H:%M:%S %Z")
-    except (ValueError, TypeError):
-        return iso_date
-
-
-def process_github_issues(
-    input_file: str,
-    output_file: str,
-    include_labels: Optional[List[str]] = None,
-    exclude_labels: Optional[List[str]] = None,
-    verbose: Verbosity = Verbosity.STATUS,
-    registry: "Optional[Registry]" = None,
-) -> List[str]:
-    """Process a GitHub issues JSON archive and write cleaned text to output_file.
-
-    If `registry` is supplied (an `ietf_llm.people.Registry`), the
-    Author / Comment-by lines are written using canonical names —
-    so the agent reading this file sees "Mark Nottingham" instead
-    of the raw `mnot` GitHub login.
-    """
-
-    def _canon(login: str) -> str:
-        if registry is None or not login:
-            return login
-        resolved = registry.canonical_for_github(login)
-        return resolved or login
-
-    log(f"Opening {input_file}...", verbose, level=LogLevel.PROGRESS)
-    try:
-        with open(input_file, "r", encoding="utf-8") as json_fh:
-            data = json.load(json_fh)
-    except (ValueError, RecursionError, OSError) as err:
-        log(f"Error parsing GitHub JSON: {err}", verbose, level=LogLevel.ERROR)
-        return []
-    # Only displayed here (no path is built from it), so keep what it claims.
-    claimed = data.get("repo") if isinstance(data, dict) else None
-    repo_name = claimed if isinstance(claimed, str) else "Unknown Repo"
-    data = normalise_archive(data, repo_name, os.path.basename(input_file), verbose)
-    if data is None:
-        return []
-
-    issues = data.get("issues", [])
-
-    processed_count = 0
-    filtered_count = 0
-
-    with atomic_open(output_file) as out_fh:
-        out_fh.write(f"Repository: {repo_name}\n")
-        out_fh.write(f"Archive Export Date: {format_date(data.get('timestamp'))}\n")
-        out_fh.write("=" * 80 + "\n\n")
-
-        for issue in issues:
-            title = issue.get("title", "(No Title)")
-            number = issue.get("number", "?")
-            state = issue.get("state", "(Unknown State)")
-            author = issue.get("author") or "(Unknown Author)"
-            created_at = format_date(issue.get("createdAt"))
-            # A third-party gh-pages archive is ingested verbatim; coerce
-            # labels to a list of strings so a malformed shape (objects, a
-            # dict) degrades to no labels rather than raising on join/membership.
-            issue_labels = [
-                lbl for lbl in (issue.get("labels") or []) if isinstance(lbl, str)
-            ]
-            labels_str = ", ".join(issue_labels)
-            body = (issue.get("body") or "").strip()
-
-            # Inclusion filter: at least one label must match if include_labels is provided
-            if include_labels:
-                if not any(label in issue_labels for label in include_labels):
-                    filtered_count += 1
-                    continue
-
-            # Exclusion filter: no label must match if exclude_labels is provided
-            if exclude_labels:
-                if any(label in issue_labels for label in exclude_labels):
-                    filtered_count += 1
-                    continue
-
-            out_fh.write(f"Issue #{number}: {title}\n")
-            out_fh.write(f"State: {state}\n")
-            out_fh.write(f"Date: {created_at}\n")
-            out_fh.write(f"Author: {_canon(author)}\n")
-            if labels_str:
-                out_fh.write(f"Labels: {labels_str}\n")
-            out_fh.write("\n")
-
-            out_fh.write((body or "(No description provided)") + "\n")
-
-            comments = issue.get("comments", [])
-            if comments:
-                out_fh.write("\n" + "-" * 40 + "\n")
-                out_fh.write(f"Comments ({len(comments)}):\n\n")
-                for comment in comments:
-                    c_author = comment.get("author") or "(Unknown)"
-                    c_date = format_date(comment.get("createdAt"))
-                    c_body = (comment.get("body") or "").strip()
-
-                    out_fh.write(f"--- Comment by {_canon(c_author)} on {c_date} ---\n")
-                    out_fh.write(c_body + "\n\n")
-
-            out_fh.write("=" * 80 + "\n\n")
-            processed_count += 1
-
-    msg = f"Done! Extracted {processed_count} issues to {output_file}."
-    if filtered_count > 0:
-        msg += f" ({filtered_count} issues filtered out by labels)"
-    log(msg, verbose, level=LogLevel.STATUS)
-    return [output_file]
 
 
 def normalize_repo_short(value: str) -> str:
@@ -847,43 +727,24 @@ def download_github_archives(
     repos: "Optional[List[str]]",
     cache_dir: str,
     verbosity: Verbosity,
-    suppress_raw: bool = False,
     note_fn: Optional[Callable[[str], None]] = None,
-) -> "List[tuple[str, str]]":
-    """Download each configured repo's issue archive JSON. Returns
-    `[(json_path, raw_txt_path)]` for the ones that downloaded, deferred
-    so the .txt is rendered after the registry exists (canonical names).
-    The `github/<repo>.json` archive (used by the issues digest) is always
-    written; under `suppress_raw` the regenerable `raw/github-<repo>.txt`
-    dump is not, so those entries drop from the returned list — and any
-    such dump an earlier non-suppressed gather left behind is swept.
+) -> None:
+    """Download each configured repo's issue archive JSON
+    (`github/<repo>.json`), which the issues digest and the per-issue and
+    per-PR files read.
 
-    Finally, any archive / raw dump / per-issue / per-PR dir belonging to a
-    repo *not* in `repos` is pruned, so a corpus that drops a repo (or
-    inherited files an older / leaked gather wrote for one it never tracked)
-    heals on the next gather — symmetric with the thread and ballot stages.
+    Finally, any archive / per-issue / per-PR dir belonging to a repo *not* in
+    `repos` is pruned, so a corpus that drops a repo (or inherited files an
+    older / leaked gather wrote for one it never tracked) heals on the next
+    gather — symmetric with the thread and ballot stages.
     """
-    pending: List[tuple[str, str]] = []
     normalized = [_normalize_repo(r) for r in repos or []]
     if normalized:
         os.makedirs(paths.github_dir(cache_dir), exist_ok=True)
-        if not suppress_raw:
-            os.makedirs(paths.raw_dir(cache_dir), exist_ok=True)
     for repo_short in normalized:
         gh_json = paths.github_archive_path(cache_dir, repo_short)
-        gh_txt = paths.raw_github_text_path(cache_dir, repo_short)
-        if suppress_raw and os.path.exists(gh_txt):
-            # Sweep a dump an earlier non-suppressed gather left behind
-            # so a cache migrated to the cloud backend doesn't carry
-            # stale raw/ bulk forward (mirrors the .pdf sweep).
-            _remove_quietly(gh_txt)
-        if download_github_issues(
-            repo_short, gh_json, verbose=verbosity, note_fn=note_fn
-        ):
-            if not suppress_raw:  # raw/ text dump only; the JSON is kept
-                pending.append((gh_json, gh_txt))
+        download_github_issues(repo_short, gh_json, verbose=verbosity, note_fn=note_fn)
     _prune_github_orphans(normalized, cache_dir, verbosity)
-    return pending
 
 
 def _normalize_repo(repo: str) -> str:
@@ -904,7 +765,7 @@ def _remove_quietly(path: str) -> None:
 def _prune_github_orphans(
     repos: "List[str]", cache_dir: str, verbose: Verbosity
 ) -> None:
-    """Remove archive JSONs, raw dumps, and per-issue / per-PR dirs for repos
+    """Remove archive JSONs and per-issue / per-PR dirs for repos
     this corpus no longer tracks. Keyed off the tracked `repos` set (already
     URL-normalised). An empty `repos` is a valid "track nothing": persisted
     repos survive config.merge and a throttled discovery never clears them,
@@ -913,9 +774,6 @@ def _prune_github_orphans(
     """
     keep_json = {
         os.path.basename(paths.github_archive_path(cache_dir, r)) for r in repos
-    }
-    keep_raw = {
-        os.path.basename(paths.raw_github_text_path(cache_dir, r)) for r in repos
     }
     keep_issue_dir = {
         os.path.basename(paths.issue_repo_dir(cache_dir, r)) for r in repos
@@ -927,16 +785,6 @@ def _prune_github_orphans(
         for name in os.listdir(gh_dir):
             if name.endswith(".json") and name not in keep_json:
                 _remove_quietly(os.path.join(gh_dir, name))
-                removed += 1
-    raw = paths.raw_dir(cache_dir)
-    if os.path.isdir(raw):
-        for name in os.listdir(raw):
-            if (
-                name.startswith("github-")
-                and name.endswith(".txt")
-                and name not in keep_raw
-            ):
-                _remove_quietly(os.path.join(raw, name))
                 removed += 1
     for root, keep_dirs in (
         (paths.issues_dir(cache_dir), keep_issue_dir),

@@ -15,7 +15,6 @@ import pytest
 from ietf_llm.atomicio import STALE_TMP_SECONDS, _atomic_tmp_path, atomic_open
 from ietf_llm.gather import sequencer
 from ietf_llm.gather.sources import _mirror, identity_cache, pdf_extract
-from ietf_llm.gather.sources.github import process_github_issues
 from ietf_llm.gather.sources.pdf_extract import extract_all_pdfs
 from ietf_llm.log import Verbosity
 from ietf_llm.mcp import corpus as mcp_corpus
@@ -27,7 +26,7 @@ from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.kv import InMemoryKvStore
 
-from conftest import make_issue, write_cache_file, write_github_archive
+from conftest import write_cache_file
 from test_pdf_extract import MINIMAL_PDF
 
 
@@ -269,27 +268,6 @@ def test_pdf_needs_extraction_when_txt_cannot_be_statted(tmp_path: Path) -> None
     assert pdf_extract._needs_extraction(
         str(pdf), str(dangling)
     )
-
-
-class _ExplodingRegistry:
-    def canonical_for_github(self, login: str) -> str:
-        raise RuntimeError("registry blew up")
-
-
-def test_issues_txt_failing_mid_write_keeps_old_file(
-    isolated_home: Path, tmp_path: Path
-) -> None:
-    archive = write_github_archive(
-        isolated_home, "wg", "org/repo", [make_issue(1, "Title", author="mnot")]
-    )
-    outdir = tmp_path / "raw"
-    outdir.mkdir()
-    out = outdir / "out.txt"
-    out.write_text("OLD ISSUES TEXT")
-    with pytest.raises(RuntimeError):
-        process_github_issues(str(archive), str(out), registry=_ExplodingRegistry())
-    assert out.read_text() == "OLD ISSUES TEXT"
-    assert os.listdir(outdir) == ["out.txt"]
 
 
 # --- the temp sweep ---------------------------------------------------------

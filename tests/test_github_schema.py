@@ -24,7 +24,8 @@ from ietf_llm.gather.sources.issue_files import write_issue_files
 from ietf_llm.gather.sources.pull_files import write_pull_files
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
-from ietf_llm.people import Registry, _ingest_github
+from ietf_llm.people import Registry
+from ietf_llm.people.build import _ingest_github
 
 from conftest import make_issue, make_pull
 
@@ -47,8 +48,6 @@ def _everything_reads(wg: str, cache: str) -> None:
     _ingest_github(wg, Registry(), Q)
     _build_issues_digest(cache, wg, _Summarizer(None, Q), Q)
     _build_pulls_digest(cache, wg, _Summarizer(None, Q), Q)
-    out = os.path.join(cache, "out.txt")
-    github.process_github_issues(os.path.join(cache, "github", "owner-repo.json"), out)
     assert not list(github.iter_issue_archives(os.path.join(cache, "nonexistent")))
 
 

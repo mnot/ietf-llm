@@ -1,10 +1,9 @@
 """Reconstruct real email threads from the IMAP cache and write one
 markdown file per thread to the WG's files/ cache.
 
-This turns the mailing list from a flat year-dump into navigable
-conversations. The per-thread .md files are what an LLM agent should
-actually read when following a discussion — orders of magnitude more
-legible than grepping through `<wg>-mailing-list-YYYY.txt`.
+This turns the mailing list into navigable conversations. The
+per-thread .md files are what an LLM agent should read when following
+a discussion.
 
 Threading uses the same approach every mail client does:
 
@@ -735,7 +734,7 @@ _THREAD_MEMO: Dict[str, Tuple[Registry, List[Thread]]] = {}
 def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
     """Reconstruct threads from the WG's IMAP cache.
 
-    Pass `registry` (from `people.build_registry()`) to render senders
+    Pass `registry` (from `people.build.build_registry()`) to render senders
     using consolidated canonical names instead of raw display strings.
     """
     if registry is not None:

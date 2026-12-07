@@ -136,8 +136,6 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     months: Optional[int] = None,
     add_mentioned_drafts: bool = False,
     include_related_drafts: bool = False,
-    github_label: Optional[List[str]] = None,
-    exclude_github_label: Optional[List[str]] = None,
     force: bool = False,
     wait: Optional[float] = None,
 ) -> str:
@@ -161,8 +159,6 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
         mailing_list=list(mailing_list or []),
         draft=list(draft or []),
         github=list(github or []),
-        github_label=list(github_label or []),
-        exclude_github_label=list(exclude_github_label or []),
         author=author,
         new_drafts=new_drafts,
         months=months,
@@ -437,8 +433,6 @@ def register(server: "MCPServer") -> None:
         months: Optional[int] = None,
         add_mentioned_drafts: bool = False,
         include_related_drafts: bool = False,
-        github_label: Optional[List[str]] = None,
-        exclude_github_label: Optional[List[str]] = None,
         force: bool = False,
         wait: Optional[float] = None,
     ) -> str:
@@ -556,8 +550,6 @@ def register(server: "MCPServer") -> None:
                 but doesn't already have.
             include_related_drafts: Also gather related (un-adopted)
                 drafts the WG follows. Can be large.
-            github_label: Include only issues with these labels.
-            exclude_github_label: Exclude issues with these labels.
             force: Re-gather even if the corpus is within the freshness
                 window (and mint a near-duplicate custom corpus despite an
                 overlap hint). Overrides the freshness debounce only — it
@@ -583,8 +575,6 @@ def register(server: "MCPServer") -> None:
             months,
             add_mentioned_drafts,
             include_related_drafts,
-            github_label,
-            exclude_github_label,
             force,
             wait,
         )
@@ -599,7 +589,7 @@ def register(server: "MCPServer") -> None:
         marked as the CLI's.
 
         With `corpus`, returns that corpus's state: `running` (with the
-        current stage, e.g. `stage 7/17 (github issues)`, and elapsed
+        current stage, e.g. `stage 7/17 (github archives)`, and elapsed
         time), `done`, `failed` (with the error), or `interrupted` (the
         gathering process ended mid-gather — re-run `start_gather`). With no
         argument, lists every recorded gather, most-recently-active

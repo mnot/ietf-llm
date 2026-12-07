@@ -430,7 +430,7 @@ def test_get_issue_resolves_a_pull_by_number(isolated_home: Path) -> None:
 def test_registry_ingests_pull_reviewers(isolated_home: Path) -> None:
     """Someone who reviews steadily but never files an issue was invisible
     to the people registry while it walked `issues` alone."""
-    from ietf_llm.people import _ingest_github
+    from ietf_llm.people.build import _ingest_github
     from conftest import make_issue
 
     write_github_archive(

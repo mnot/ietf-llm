@@ -1,7 +1,7 @@
 """An upstream failure must never delete what a gather already holds.
 
 The gather sources that decide what a corpus keeps (the draft listing, new-draft
-and author discovery, transcript sync, the mail year dumps) call the network,
+and author discovery, transcript sync, the mail thread files) call the network,
 read an empty or short answer as "nothing there", then write or prune. Each
 test seeds a corpus, makes the upstream fail in one way, runs the entry point,
 and asserts nothing seeded was lost or emptied. The functions' return types are
@@ -28,6 +28,7 @@ from ietf_llm.gather.sources.documents_manifest import (
     load_documents_manifest,
     save_documents_manifest,
 )
+from ietf_llm.gather.sources.mail_threads import write_thread_files
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_cache_dir
 from upstream_fake import Upstream, files_dir, forget_groups, install, page
@@ -482,23 +483,26 @@ def test_transcripts_symlink_in_repo_is_not_copied(
     assert b"hunter2" not in b"".join(_tree(files_dir(TWG)).values())
 
 
-# --- sync_mailing_list: the merged year dumps --------------------------------
+# --- sync_mailing_list, then the per-thread files ---------------------------
 
 MWG = "mwg"
 
 
-def _mail_dump(year: int = 2026) -> str:
-    path = os.path.join(files_dir(MWG), "raw", f"mail-archive-{year}.txt")
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
+def _threads() -> Dict[str, bytes]:
+    return _tree(os.path.join(files_dir(MWG), "threads"))
+
+
+def _thread_text() -> str:
+    return b"".join(_threads().values()).decode("utf-8")
 
 
 def _sync_lists(
     monkeypatch: pytest.MonkeyPatch, isolated_home: Path, arrivals: Dict[str, Any]
 ) -> None:
-    """Run `sync_mailing_list` over lists a and b. `arrivals` maps a list name
-    to the messages `(uid, subject)` its IMAP sync delivers this run, or to an
-    exception its sync raises."""
+    """Run `sync_mailing_list` over lists a and b, then write the thread files
+    from what it cached. `arrivals` maps a list name to the messages
+    `(uid, subject)` its IMAP sync delivers this run, or to an exception its
+    sync raises."""
 
     def attempt(list_name: str, _months: Any, _cache_dir: str, *_rest: Any) -> Any:
         outcome = arrivals[list_name]
@@ -512,23 +516,23 @@ def _sync_lists(
         return [str(uid) for uid, _ in outcome], len(outcome), None
 
     monkeypatch.setattr(mbox, "_imap_sync_attempt", attempt)
-    mbox.sync_mailing_list(
-        MWG, files_dir(MWG), extra_lists=["a", "b"], auto_discover=False, verbose=Q
-    )
+    mbox.sync_mailing_list(MWG, extra_lists=["a", "b"], auto_discover=False, verbose=Q)
+    write_thread_files(MWG, files_dir(MWG), verbose=Q)
 
 
-def test_mail_outage_with_no_new_mail_keeps_the_year_dumps(
+def test_mail_outage_with_no_new_mail_keeps_the_thread_files(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _sync_lists(monkeypatch, isolated_home, {"a": [(1, "alpha thread")], "b": [(1, "beta thread")]})
-    before = _mail_dump()
+    before = _threads()
+    assert len(before) == 2
 
     _sync_lists(monkeypatch, isolated_home, {"a": OSError("down"), "b": OSError("down")})
 
-    assert _mail_dump() == before
+    assert _threads() == before
 
 
-def test_mail_one_list_down_while_another_has_new_mail_keeps_the_dump_whole(
+def test_mail_one_list_down_while_another_has_new_mail_keeps_its_threads(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _sync_lists(monkeypatch, isolated_home, {"a": [(1, "alpha thread")], "b": [(1, "beta thread")]})
@@ -539,6 +543,6 @@ def test_mail_one_list_down_while_another_has_new_mail_keeps_the_dump_whole(
         {"a": OSError("down"), "b": [(1, "beta thread"), (2, "beta again")]},
     )
 
-    dump = _mail_dump()
-    assert "alpha thread" in dump
-    assert "beta again" in dump
+    text = _thread_text()
+    assert "alpha thread" in text
+    assert "beta again" in text

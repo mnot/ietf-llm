@@ -17,7 +17,7 @@ from .affiliation import TABLE_CAP, capped, group_affiliations, overflow_note
 from .names import is_role_account
 
 if TYPE_CHECKING:
-    from . import Person, Registry
+    from .registry import Person, Registry
 
 
 def write_people_digest(

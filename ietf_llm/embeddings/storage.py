@@ -71,8 +71,8 @@ def _db_building_path(wg: str) -> str:
 
 
 def _remove_db_files(path: str) -> None:
-    """Delete a SQLite DB and any WAL/SHM sidecars, ignoring absence."""
-    for suffix in ("", "-wal", "-shm"):
+    """Delete a SQLite DB and any sidecars, ignoring absence."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
         try:
             os.remove(path + suffix)
         except OSError:
@@ -160,8 +160,11 @@ def promote_build_db(wg: str) -> None:
     and a reader sees the whole old index or the whole new one, never an
     intermediate. Stale sidecars from the previous (possibly WAL-era) inode
     are cleared so a reader never pairs the new DB with an old WAL."""
-    live = _db_path(wg)
-    building = _db_building_path(wg)
+    replace_db(_db_building_path(wg), _db_path(wg))
+
+
+def replace_db(building: str, live: str) -> None:
+    """`promote_build_db` for an explicit pair of paths."""
     os.replace(building, live)
     for suffix in ("-wal", "-shm"):
         try:

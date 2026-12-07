@@ -37,7 +37,7 @@ from ..log import LogLevel, Verbosity, log
 from .names import login_as_name, name_key
 
 if TYPE_CHECKING:
-    from . import Person, Registry
+    from .registry import Person, Registry
 
 
 def _consolidate_groups(

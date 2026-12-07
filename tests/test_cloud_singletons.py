@@ -1269,6 +1269,30 @@ def test_a_failed_download_releases_the_lease(
     assert cloud.store.acquire_lease("rfcs", "next", 60.0)
 
 
+def test_an_unreadable_local_copy_is_reinstalled_not_published(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #513, the client side: junk left on the host reads as no build, so
+    the lease holder downloads a good copy rather than publishing the junk."""
+    from ietf_llm.gather.sources import rfc_corpus
+
+    db = rfc_corpus._db_path()
+    os.makedirs(os.path.dirname(db), exist_ok=True)
+    with open(db, "wb") as fh:
+        fh.write(b"not a sqlite database" * 100)
+    downloads: List[str] = []
+
+    def install(*_a: Any, **_k: Any) -> None:
+        downloads.append("x")
+        os.remove(db)  # the real install swaps the whole directory
+        _write_rfc_db(_BUILD)
+
+    _seed_offers(monkeypatch, install)
+    assert rfc_corpus.ensure_rfc_corpus(Verbosity.QUIET, interval=0.0) is None
+    assert downloads == ["x"]
+    assert rfc_corpus.installed_build() == _BUILD
+
+
 def test_a_local_fault_in_the_install_is_logged_and_not_blamed_on_the_store(
     cloud: Cloud, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

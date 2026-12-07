@@ -704,8 +704,6 @@ _SOURCE_CHANGE_FLAGS = (
     "draft",
     "mailing_list",
     "github",
-    "github_label",
-    "exclude_github_label",
     "author",
     "new_drafts",
     "add_mentioned_drafts",

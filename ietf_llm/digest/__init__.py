@@ -109,7 +109,7 @@ def generate_digests(
         generated.append(threads_path)
 
     # Index last so it can reference the others.
-    # people.md is written by ietf_llm.people.write_people_digest from
+    # people.md is written by ietf_llm.people.digest.write_people_digest from
     # the gather pipeline (it needs a Registry); we just detect its
     # presence on disk here.
     has_people = os.path.exists(digest_path(cache_dir, "people"))
