@@ -166,7 +166,11 @@ async def _woken_by_signals(main: Callable[[], Awaitable[None]]) -> None:
     Python runs a handler only when the main thread next executes bytecode. When the
     C handler runs on another thread, or on the main thread just before it blocks in
     the selector, a loop with nothing due sleeps on and the handler waits for the
-    next line on stdin. Bytes on a wakeup fd that the loop watches end that sleep."""
+    next line on stdin. Bytes on a wakeup fd that the loop watches end that sleep.
+
+    `main` must not add an asyncio signal handler (`loop.add_signal_handler`, anyio's
+    `open_signal_receiver`): the loop takes the wakeup fd for it and sets it to -1
+    when the handler is removed, which silently undoes this wake."""
     if not _can_register():
         await main()
         return
