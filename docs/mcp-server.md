@@ -147,7 +147,7 @@ store backend, host allow-list, log level). It exits 1, logging the reason, when
 - Gather is enabled with a local `sentence-transformers/` model, no importable torch, and no
   `IETF_LLM_NO_EMBED`.
 - A remote `openai-embed/...` model has no `IETF_LLM_EMBED_BASE_URL`.
-- `IETF_LLM_STORE_BACKEND=cloud` lacks `IETF_LLM_STORE_URL` or `IETF_LLM_SCRATCH_DIR`, or the
+- `IETF_LLM_STORE_BACKEND=cloud` lacks `IETF_LLM_STORE_URL`, or the
   backend name is unrecognised.
 
 ## Health and metrics

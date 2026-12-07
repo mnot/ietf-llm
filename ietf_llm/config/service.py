@@ -51,6 +51,7 @@ from __future__ import annotations
 import os
 from typing import Optional, Tuple
 
+from ..paths import get_cache_dir
 from . import fs
 
 #: (environment variable, global-config key) for each non-secret service knob.
@@ -117,9 +118,23 @@ def store_url() -> Optional[str]:
     return _resolve(STORE_URL, None)
 
 
-def scratch_dir() -> Optional[str]:
-    """Local directory where the cloud backend materialises versions."""
-    return _resolve(SCRATCH_DIR, None)
+def scratch_dir() -> str:
+    """Local directory where the cloud backend materialises versions:
+    `<cache dir>/.scratch` unless overridden. The dot prefix keeps it out of
+    the corpus enumerations."""
+    return _resolve(SCRATCH_DIR, None) or os.path.join(get_cache_dir(), ".scratch")
+
+
+def store_url_ignored_warning() -> Optional[str]:
+    """A boot warning when a cloud store URL is set but the backend resolves to
+    local, which would otherwise start an empty local server that looks healthy."""
+    if store_backend() == "local" and store_url():
+        return (
+            "IETF_LLM_STORE_URL is set but IETF_LLM_STORE_BACKEND is not 'cloud', "
+            "so the local store is in use and the URL is ignored. Set "
+            "IETF_LLM_STORE_BACKEND=cloud to use it."
+        )
+    return None
 
 
 def seed_url() -> Optional[str]:
