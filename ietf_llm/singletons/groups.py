@@ -118,9 +118,11 @@ def _path(name: str) -> Optional[str]:
     return singleton.join(GROUPS, f"files/{name}")
 
 
-# --- Memoised loads (mtime-keyed so a refresh is picked up live) -----------
+# --- Memoised loads (path+mtime-checked so a refresh is picked up live) ----
 
-_CACHE: Dict[str, Tuple[float, Any]] = {}
+# Keyed by file name, not path: each cloud version stages into its own
+# directory, so a path key would keep every published version.
+_CACHE: Dict[str, Tuple[str, float, Any]] = {}
 
 
 def _load(name: str) -> Any:
@@ -130,17 +132,20 @@ def _load(name: str) -> Any:
     try:
         mtime = os.path.getmtime(path)
     except OSError:
-        _CACHE.pop(path, None)
+        # A call pinned to a retired version must not evict the current one.
+        hit = _CACHE.get(name)
+        if hit is not None and hit[0] == path:
+            del _CACHE[name]
         return None
-    hit = _CACHE.get(path)
-    if hit is not None and hit[0] == mtime:
-        return hit[1]
+    hit = _CACHE.get(name)
+    if hit is not None and hit[0] == path and hit[1] == mtime:
+        return hit[2]
     try:
         with open(path, "r", encoding="utf-8") as handle:
             loaded = json.load(handle)
     except (OSError, ValueError):
         return None
-    _CACHE[path] = (mtime, loaded)
+    _CACHE[name] = (path, mtime, loaded)
     return loaded
 
 

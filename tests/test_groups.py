@@ -10,6 +10,7 @@ writer->reader round trip is what catches format drift.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -465,6 +466,41 @@ def test_unmirrored_cache_reports_not_gathered(isolated_home: Path) -> None:  # 
     assert reader.render_group("httpbis") == reader.NOT_GATHERED
     assert reader.render_milestones() == reader.NOT_GATHERED
     assert reader.render_timeline("httpbis") == reader.NOT_GATHERED
+
+
+def test_memo_holds_one_entry_per_file_across_published_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader._CACHE.clear()  # noqa: SLF001
+    current: List[Optional[str]] = [None]
+    monkeypatch.setattr(reader, "_path", lambda name: current[0] and f"{current[0]}/{name}")
+    for version in ("v1", "v2", "v3"):
+        directory = tmp_path / version
+        directory.mkdir()
+        file = directory / reader.GROUPS_FILE
+        file.write_text(json.dumps([{"acronym": version}]))
+        os.utime(file, (1_000_000, 1_000_000))  # only the path tells versions apart
+        current[0] = str(directory)
+        assert reader.load_groups() == [{"acronym": version}]
+        assert len(reader._CACHE) == 1  # noqa: SLF001
+    (tmp_path / "v3" / reader.GROUPS_FILE).unlink()
+    assert reader.load_groups() is None
+    assert reader._CACHE == {}  # noqa: SLF001
+
+
+def test_retired_version_does_not_evict_the_current_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader._CACHE.clear()  # noqa: SLF001
+    current: List[str] = [str(tmp_path / "old")]
+    monkeypatch.setattr(reader, "_path", lambda name: f"{current[0]}/{name}")
+    (tmp_path / "new").mkdir()
+    (tmp_path / "new" / reader.GROUPS_FILE).write_text(json.dumps([{"acronym": "new"}]))
+    current[0] = str(tmp_path / "new")
+    assert reader.load_groups() == [{"acronym": "new"}]
+    current[0] = str(tmp_path / "old")  # a request pinned to a deleted version
+    assert reader.load_groups() is None
+    assert len(reader._CACHE) == 1  # noqa: SLF001
 
 
 # --- chunker -----------------------------------------------------------------
