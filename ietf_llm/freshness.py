@@ -81,6 +81,13 @@ STALE_AFTER_DAYS = 7
 #: (float hours; 0 disables the debounce).
 GATHER_MIN_INTERVAL_DEFAULT_HOURS = 6.0
 
+#: Debounce window, in hours, after a gather that hit an upstream outage (see
+#: `record_degraded`), so what it missed is retried soon. It doubles with each
+#: consecutive degraded gather, up to the normal window: a blip is retried after
+#: 30 minutes, but a six-hour Datatracker or GitHub outage costs three retries
+#: rather than twelve, and each retry is mostly ETag revalidations.
+DEGRADED_MIN_INTERVAL_HOURS = 0.5
+
 _GATHERED_SENTINEL = "last-gathered"
 _ACCESSED_SENTINEL = "last-accessed"  # legacy, in the corpus tree
 _ACCESS_SCOPE = "access"
@@ -360,6 +367,69 @@ def record_created(wg: str) -> None:
         pass
 
 
+#: Consecutive gathers, ending with the current one, that hit an upstream
+#: outage; absent after a clean gather.
+_DEGRADED_KEY = "degraded"
+
+
+def _degraded_count(cfg: Dict[str, Any]) -> int:
+    value = cfg.get(_DEGRADED_KEY)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(value, 0)
+
+
+def record_degraded(wg: str, degraded: bool) -> int:
+    """Record whether the gather just stamped hit an upstream outage, and
+    return how many consecutive gathers have (0 after a clean one).
+
+    Kept in the gather config beside `created`, so on the cloud backend it is a
+    control-plane key the gather lease already serialises, and the debounce
+    reads it without fetching a version. Best-effort, like `record_created`."""
+    try:
+        cfg = config.load(wg, _GATHER_SCOPE)
+        before = _degraded_count(cfg)
+        cap = _degraded_cap(gather_min_interval_hours())
+        after = min(before + 1, cap) if degraded else 0
+        if after != before:
+            if after:
+                cfg[_DEGRADED_KEY] = after
+            else:
+                cfg.pop(_DEGRADED_KEY, None)
+            config.save(wg, _GATHER_SCOPE, cfg)
+        return after
+    except Exception:  # noqa: BLE001
+        return int(degraded)
+
+
+def degraded_window_hours(count: int, hours: float) -> float:
+    """The debounce window after `count` consecutive degraded gathers, given
+    the normal window `hours`."""
+    if count <= 0:
+        return hours
+    return min(hours, DEGRADED_MIN_INTERVAL_HOURS * 2 ** min(count - 1, 16))
+
+
+def _degraded_cap(hours: float) -> int:
+    """The count at which the window is back to the normal `hours`; counting
+    further would change nothing."""
+    count = 1
+    while count <= 16 and degraded_window_hours(count, hours) < hours:
+        count += 1
+    return count
+
+
+def _degraded_window(wg: str, hours: float) -> float:
+    """`wg`'s debounce window: `hours`, shortened if its last gather was
+    degraded. A config that cannot be read keeps the normal window, the
+    direction that spares the upstreams."""
+    try:
+        count = _degraded_count(config.load(wg, _GATHER_SCOPE))
+    except Exception:  # noqa: BLE001
+        return hours
+    return degraded_window_hours(count, hours)
+
+
 def _earliest_known(wg: str) -> Optional[datetime]:
     """The earliest time this host has any record of `wg` being gathered or
     read. A seeded corpus carries the snapshot's gather time, which says nothing
@@ -588,7 +658,8 @@ def debounce_reason(
     (`<= 0`), or when the cache is already older than the window.
     `--force` / `force=True` bypass the debounce by simply not calling
     this. A returned string is a success state, not an error: the existing
-    snapshot is fresh enough to query as-is.
+    snapshot is fresh enough to query as-is. After a gather that hit an
+    upstream outage the window is shorter (`DEGRADED_MIN_INTERVAL_HOURS`).
 
     By default local-only: it guards a gather about to write the local
     workspace, so it reads what's actually there regardless of the ambient
@@ -611,11 +682,17 @@ def debounce_reason(
     age = datetime.now(timezone.utc) - when
     if age >= timedelta(hours=hours):
         return None
+    window = _degraded_window(wg, hours)
+    if age >= timedelta(hours=window):
+        return None
+    shortened = (
+        " (shortened: that gather hit upstream errors)" if window < hours else ""
+    )
     return (
         f"{wg} was gathered {_humanize_delta(age)} ago "
         f"({when.strftime('%Y-%m-%d %H:%M UTC')}), within the "
-        f"{_format_hours(hours)} freshness window — skipped. Query the "
-        "existing snapshot, or force a re-gather to override."
+        f"{_format_hours(window)} freshness window{shortened} — skipped. Query "
+        "the existing snapshot, or force a re-gather to override."
     )
 
 

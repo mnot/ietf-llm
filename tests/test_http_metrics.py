@@ -245,3 +245,57 @@ def test_304_with_lost_body_refetch_counts_both_requests(
     m = http_metrics.current()
     # The unconditional refetch is a second request, counted once more.
     assert (m.ok, m.revalidated, m.errors) == (1, 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "unavailable"),
+    [
+        (503, {}, 1),
+        (429, {}, 1),
+        (403, {"X-RateLimit-Remaining": "0"}, 1),  # GitHub's spent primary limit
+        (403, {"Retry-After": "5", "X-RateLimit-Remaining": "4000"}, 1),  # secondary
+        (403, {}, 0),
+        (404, {}, 0),
+    ],
+)
+def test_governed_get_counts_outages_apart_from_answers(
+    monkeypatch: pytest.MonkeyPatch, status: int, headers: Dict[str, str], unavailable: int
+) -> None:
+    # A 404 says the resource is missing; a 5xx / 429 / rate-limit 403 says
+    # the host could not answer, which is what marks a gather as degraded.
+    http_metrics.reset()
+    resp = _FakeResp(status, b"x")
+    resp.headers = headers
+    monkeypatch.setattr(net.http_session(), "get", lambda *a, **k: resp)
+    net.fetch_resource("https://api.github.com/r")
+    m = http_metrics.current()
+    assert (m.errors, m.corpus_outages()) == (1, unavailable)
+    assert m.to_dict()["corpus_outages"] == unavailable
+
+
+def test_corpus_outages_ignore_hosts_a_corpus_is_not_built_from() -> None:
+    m = http_metrics.HttpMetrics()
+    m.record("https://www.rfc-editor.org/x", 503, 0, error=True, unavailable=True)
+    m.record("https://example.org/extra", 0, 0, error=True, unavailable=True)
+    assert m.corpus_outages() == 0
+    m.record("https://owner.github.io/repo/archive.json", 503, 0, error=True, unavailable=True)
+    m.record_skipped("https://datatracker.ietf.org/api/v1/doc/")
+    m.record_skipped("https://www.rfc-editor.org/y")
+    m.record("https://www.ietf.org/archive/id/draft-x-00.txt", 0, 0, error=True, unavailable=True)
+    assert m.corpus_outages() == 3
+    assert m.to_dict()["unavailable"] == {
+        "example.org": 1, "owner.github.io": 1, "www.ietf.org": 1, "www.rfc-editor.org": 1,
+    }
+
+
+def test_governed_get_counts_a_transport_failure_as_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise requests.ConnectionError("down")
+
+    http_metrics.reset()
+    monkeypatch.setattr(net.http_session(), "get", boom)
+    assert net.fetch_resource("https://api.github.com/x") is None
+    m = http_metrics.current()
+    assert (m.errors, m.corpus_outages()) == (1, 1)

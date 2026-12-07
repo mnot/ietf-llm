@@ -509,7 +509,10 @@ def register(server: "MCPServer") -> None:
         don't retry or `force` (which overrides only the freshness
         debounce below, never these limits).
 
-        A corpus gathered within the freshness window (default 6h) is
+        A corpus gathered within the freshness window (default 6h; 30
+        minutes after a gather that hit IETF (Datatracker, draft text,
+        mail archive) or GitHub errors, doubling for each such gather in a
+        row) is
         **not** re-gathered — the call returns a "fresh, skipped" note.
         That is success: query the existing snapshot, don't retry. Only
         pass `force=True` when the user explicitly wants fresh data. (A call

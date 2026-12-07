@@ -37,10 +37,13 @@ from ..embeddings import (
 from ..freshness import (
     GatheredAt,
     cli_debounce_skip,
+    degraded_window_hours,
+    gather_min_interval_hours,
     local_last_gathered,
     local_seed_source,
     parse_iso,
     record_created,
+    record_degraded,
     record_gather,
 )
 from ..log import LogLevel, Verbosity, log
@@ -323,6 +326,35 @@ def _note_discovery_failure(
     note_fn: Optional[Callable[[str], None]],
 ) -> None:
     message = f"{what} failed; leaving the corpus's drafts as they are."
+    log(f"{wg}: {message}", verbosity, level=LogLevel.WARN)
+    if note_fn is not None:
+        note_fn(message)
+
+
+def _stamp_gathered(
+    wg: str,
+    verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]] = None,
+) -> None:
+    """Stamp a finished gather fresh (best-effort; never fatal). A gather that
+    saw an upstream outage still publishes what it got, but is stamped with a
+    shorter debounce window so what it missed is retried soon."""
+    record_created(wg)  # before record_gather, which overwrites what it reads
+    record_gather(wg)
+    failed = http_metrics.current().corpus_outages()
+    count = record_degraded(wg, failed > 0)
+    if not failed:
+        return
+    normal = gather_min_interval_hours()
+    hours = degraded_window_hours(count, normal)
+    message = (
+        f"{failed} request(s) to IETF hosts or GitHub failed "
+        "(server error, rate limit, unreachable or cooling down), so this "
+        "gather may be incomplete"
+    )
+    if hours < normal:
+        message += f"; it can be re-gathered after {hours:g}h, not {normal:g}h"
+    message += "."
     log(f"{wg}: {message}", verbosity, level=LogLevel.WARN)
     if note_fn is not None:
         note_fn(message)
@@ -1212,10 +1244,7 @@ def _gather_stages(  # noqa: PLR0915
 
     tracker.finish_stage()  # a host that cooled down mid-stage fails the gather
 
-    # Record successful gather so freshness checks (the MCP
-    # staleness banner) know when to nag. Best-effort; never fatal.
-    record_created(args.wg)  # before record_gather, which overwrites what it reads
-    record_gather(args.wg)
+    _stamp_gathered(args.wg, verbosity, note_fn)
     http_metrics.persist(wg_cache_dir)  # baseline for cross-run comparison
 
     if verbosity != Verbosity.QUIET:

@@ -208,17 +208,40 @@ def governed_get(
         try:
             response = http_session(retrying=retrying).get(url, **kwargs)
         except requests.RequestException:
-            http_metrics.record(url, 0, 0, error=True)
+            http_metrics.record(url, 0, 0, error=True, unavailable=True)
             raise
     if kwargs.get("stream"):
         n_bytes = _declared_length(response)
     else:
         n_bytes = len(response.content)
     http_metrics.record(
-        url, response.status_code, n_bytes, error=response.status_code >= 400
+        url,
+        response.status_code,
+        n_bytes,
+        error=response.status_code >= 400,
+        unavailable=_unavailable(response),
     )
     note_response(url, response)
     return response
+
+
+def rate_limited(response: Any) -> bool:
+    """Whether `response` is a throttle: a 429, or GitHub's 403 for a spent
+    primary limit (`X-RateLimit-Remaining: 0`) or a secondary one
+    (`Retry-After`)."""
+    status = response.status_code
+    if status == 429:
+        return True
+    headers = getattr(response, "headers", None) or {}
+    return status == 403 and (
+        "Retry-After" in headers or headers.get("X-RateLimit-Remaining") == "0"
+    )
+
+
+def _unavailable(response: requests.Response) -> bool:
+    """Whether a response says the host is unwell (5xx or a throttle) rather
+    than answering about the resource, as a 404 does."""
+    return response.status_code >= 500 or rate_limited(response)
 
 
 def await_cooldown(url: str) -> None:
@@ -290,6 +313,7 @@ def meter_stream(url: str, response: requests.Response) -> None:
         response.status_code,
         _declared_length(response),
         error=response.status_code >= 400,
+        unavailable=_unavailable(response),
     )
     note_response(url, response)
 

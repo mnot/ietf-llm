@@ -56,8 +56,9 @@ A name that is none of these and has no configured sources is rejected as a like
 - `--months N` — months of mailing list, meeting and new-draft history (default 12). `0` means all
   history and requires `--force`.
 - `--github-label LABEL` / `--exclude-github-label LABEL` — include or exclude issues by label.
-- `--force` — gather even if the corpus was gathered within the last 6 hours
-  (`IETF_LLM_GATHER_MIN_INTERVAL` sets the window, in hours).
+- `--force` — gather even if the corpus was gathered within the freshness window: 6 hours
+  (`IETF_LLM_GATHER_MIN_INTERVAL` sets it, in hours), or 30 minutes after a gather that hit
+  IETF (Datatracker, draft text, mail archive) or GitHub errors, doubling for each such gather in a row.
 
 **Digests and search index** (all but `--rebuild-embeddings` are
 [global settings](models.md#global-settings)):

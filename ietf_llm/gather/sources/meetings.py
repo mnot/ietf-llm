@@ -939,7 +939,7 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> _Fetch:
                     url, timeout=60, stream=True, headers=DEFAULT_HEADERS
                 )
             except requests.RequestException:
-                http_metrics.record(url, 0, 0, error=True)
+                http_metrics.record(url, 0, 0, error=True, unavailable=True)
                 raise
             meter_stream(url, res)
             try:
