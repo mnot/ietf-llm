@@ -21,10 +21,11 @@ import os
 import shutil
 import subprocess  # nosec B404 — used only to invoke our own gather CLI
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, ContextManager, Dict, List, Optional, Set, Tuple
 
-from .. import freshness
+from .. import atomicio, freshness
 from ..corpus import identity
 from ..months import DEFAULT_MONTHS
 from ..paths import get_cache_dir, get_index_dir
@@ -33,6 +34,9 @@ from . import generation as seed_generation
 
 #: Operator-side membership file at the store root (not consumed by clients).
 MEMBERS_NAME = "members.json"
+
+#: Lock file at the store root serialising publishers (not consumed by clients).
+PUBLISH_LOCK_NAME = ".publish.lock"
 
 #: A gather step: run an incremental gather of `corpus` on `months`. Raises on
 #: failure. Injectable so tests can stub it; the default shells out to the CLI.
@@ -204,11 +208,12 @@ def _write_member(
         members = fmt.iter_index_members(index_dir)
     else:
         members = fmt.iter_bundle_members(corpus_dir, index_dir)
-    bundle_rel = fmt.bundle_relpath(corpus, version)
+    manifest_abs = os.path.join(store_dir, fmt.manifest_relpath(corpus))
+    previous = _published_bundle(manifest_abs)
+    os.makedirs(os.path.join(store_dir, corpus), exist_ok=True)
+    _reap_stale_temps(os.path.join(store_dir, corpus))
+    bundle_rel = _new_bundle_relpath(store_dir, corpus, version, previous)
     bundle_abs = os.path.join(store_dir, bundle_rel)
-    # Drop any older bundle(s) for this corpus before writing the new one, so the
-    # corpus dir holds only the current version's payload.
-    _drop_old_bundles(os.path.dirname(bundle_abs), keep=os.path.basename(bundle_abs))
     digest, size = fmt.build_bundle(members, bundle_abs)
     gathered = freshness.local_last_gathered(corpus)
     manifest = fmt.Manifest(
@@ -221,11 +226,16 @@ def _write_member(
         bundle_sha256=digest,
         bundle_bytes=size,
     )
-    manifest_abs = os.path.join(store_dir, fmt.manifest_relpath(corpus))
     manifest_tmp = manifest_abs + ".tmp"
     with open(manifest_tmp, "w", encoding="utf-8") as handle:
         handle.write(fmt.manifest_to_json(manifest))
     os.replace(manifest_tmp, manifest_abs)
+    # The old bundle stays until the next publish, so a client holding the old
+    # manifest can finish its download; anything older goes now.
+    _drop_old_bundles(
+        os.path.dirname(bundle_abs),
+        keep={os.path.basename(bundle_abs), os.path.basename(previous or "")},
+    )
     return fmt.IndexEntry(
         name=corpus,
         kind=identity.kind_status(corpus)[0],
@@ -238,11 +248,51 @@ def _write_member(
     )
 
 
-def _drop_old_bundles(corpus_store_dir: str, keep: str) -> None:
+def _published_bundle(manifest_abs: str) -> Optional[str]:
+    """The bundle path the manifest at `manifest_abs` names, if it is readable."""
+    try:
+        with open(manifest_abs, "r", encoding="utf-8") as handle:
+            return fmt.manifest_from_json(handle.read()).bundle
+    except (OSError, fmt.SeedFormatError):
+        return None
+
+
+def _new_bundle_relpath(
+    store_dir: str, corpus: str, version: str, previous: Optional[str]
+) -> str:
+    """A bundle path for `version` that has never been published: the plain
+    name the first time, then `-<n>` above the highest suffix in use. Bundles
+    are served as immutable, so a name must never carry different bytes; the
+    manifest names the bundle, so clients never construct the path."""
+    stem = os.path.basename(fmt.bundle_relpath(corpus, version))[: -len(".tar.gz")]
+    names = os.listdir(os.path.join(store_dir, corpus))
+    names += [os.path.basename(previous)] if previous else []
+    used = [-1]
+    for name in names:
+        if name == f"{stem}.tar.gz":
+            used.append(0)
+        elif name.startswith(f"{stem}-") and name.endswith(".tar.gz"):
+            n = name[len(stem) + 1 : -len(".tar.gz")]
+            if n.isdigit():
+                used.append(int(n))
+    n = max(used) + 1
+    return fmt.bundle_relpath(corpus, version if n == 0 else f"{version}-{n}")
+
+
+def _reap_stale_temps(corpus_store_dir: str) -> None:
+    """Remove `*.tar.gz.tmp.<pid>` left by a killed build. The publish lock
+    means no other build is running."""
+    for name in os.listdir(corpus_store_dir):
+        base, _, pid = name.rpartition(".tmp.")
+        if base.endswith(".tar.gz") and pid.isdigit():
+            _rm(os.path.join(corpus_store_dir, name))
+
+
+def _drop_old_bundles(corpus_store_dir: str, keep: Set[str]) -> None:
     if not os.path.isdir(corpus_store_dir):
         return
     for name in os.listdir(corpus_store_dir):
-        if name.endswith(".tar.gz") and name != keep:
+        if name.endswith(".tar.gz") and name not in keep:
             _rm(os.path.join(corpus_store_dir, name))
 
 
@@ -274,7 +324,43 @@ def publish_store(
     """Gather (unless `no_gather`), bundle, and publish members of the seed store
     at `store_dir`; rebuild `index.json`. `process` scopes the run to a subset of
     members (default: all). `add`/`remove` edit membership first. Returns a
-    `PublishReport`; raises `PublishError` only on an unusable request."""
+    `PublishReport`; raises `PublishError` only on an unusable request.
+
+    Holds an exclusive lock on the store for the whole run: two publishers
+    interleaving would each drop the bundle the other's manifest names."""
+    lock: ContextManager[None] = (
+        nullcontext()
+        if dry_run
+        else atomicio.file_lock(os.path.join(store_dir, PUBLISH_LOCK_NAME))
+    )
+    with lock:
+        return _publish_store(
+            store_dir,
+            process=process,
+            add=add,
+            remove=remove,
+            months=months,
+            no_gather=no_gather,
+            force=force,
+            prune=prune,
+            dry_run=dry_run,
+            gather=gather,
+        )
+
+
+def _publish_store(
+    store_dir: str,
+    *,
+    process: Optional[List[str]],
+    add: Optional[List[str]],
+    remove: Optional[List[str]],
+    months: Optional[int],
+    no_gather: bool,
+    force: bool,
+    prune: bool,
+    dry_run: bool,
+    gather: Optional[GatherFn],
+) -> PublishReport:
     gather = gather or _default_gather
     report = PublishReport()
     members = load_members(store_dir)

@@ -33,6 +33,8 @@ A store is a directory any static host can serve; clients need only anonymous HT
 <base>/rfcs/v<schema>/...                        the RFC full-text store, same layout
 ```
 
+A same-version republish writes `<name>-<version>-<n>.tar.gz`; a bundle name is never reused, and clients take it from the manifest.
+
 Each store lives under a generation segment derived from the schema version (`v11` at present), so
 after a schema bump old and new clients keep seeding from their own generation. `IETF_LLM_SEED_URL`
 is the **base**; clients append the generation themselves, and `publish_seeds.py` writes into the
