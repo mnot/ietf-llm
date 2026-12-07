@@ -244,6 +244,23 @@ def test_gather_removes_a_leftover_raw_dir(
     assert os.path.exists(os.path.join(files, "charter.txt"))
 
 
+def test_a_raw_dir_that_survives_is_not_reported_as_removed(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_pipeline(monkeypatch, (False, True))
+    files = get_wg_file_cache_dir("myorg")
+    target = isolated_home / "elsewhere"
+    target.mkdir()
+    os.makedirs(files, exist_ok=True)
+    os.symlink(target, os.path.join(files, "raw"))  # rmtree refuses a symlink
+    args = main_mod.build_parser().parse_args(["myorg"])
+    main_mod._gather_one(args, Verbosity.STATUS)
+    err = capsys.readouterr().err
+    assert "Removed " not in err
+    assert err.count("Could not fully remove") == 1
+    assert target.is_dir()
+
+
 def test_first_cloud_publish_carries_no_raw_dir(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

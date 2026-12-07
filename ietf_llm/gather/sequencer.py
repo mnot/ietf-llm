@@ -771,6 +771,14 @@ def _remove_raw_dumps(cache_dir: str, verbosity: Verbosity) -> None:
     if not os.path.isdir(raw):
         return
     shutil.rmtree(raw, ignore_errors=True)
+    if os.path.lexists(raw):
+        log(
+            f"Could not fully remove {raw}; gather no longer writes it, so it is "
+            "safe to delete by hand.",
+            verbosity,
+            level=LogLevel.WARN,
+        )
+        return
     log(f"Removed {raw}: gather no longer writes it.", verbosity, level=LogLevel.STATUS)
 
 
