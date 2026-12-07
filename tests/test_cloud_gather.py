@@ -449,7 +449,7 @@ def test_cli_clear_cache_wipes_the_stores_copy_of_the_mail_too(
     container gets it back, and what the gather fetched afresh is what persists."""
     from ietf_llm.cli import main as cli_main
     from ietf_llm.gather.lifecycle import GatherOutcome
-    from ietf_llm.gather.sources import cache_sync
+    from ietf_llm.store import cache_sync
 
     _quiet_cli_housekeeping(monkeypatch)
 

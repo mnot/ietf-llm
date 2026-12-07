@@ -244,7 +244,7 @@ def _cache_path() -> str:
 
 def cache_path() -> str:
     """Public alias of the cache-file path, for the cloud gather-cache sync
-    (`gather.cache_sync`), which round-trips this shared identity map to durable
+    (`store.cache_sync`), which round-trips this shared identity map to durable
     storage across a scale-to-zero wipe (issue #82)."""
     return _cache_path()
 

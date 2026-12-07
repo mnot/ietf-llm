@@ -71,10 +71,7 @@ import tarfile
 import zlib
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from ...paths import get_cache_dir
-from ...store.corpus import GatherCacheRestoreError
-from ...store.kv import ABSENT, KvStore
-from . import (
+from ..gather.sources import (
     datatracker,
     datatracker_github,
     datatracker_people,
@@ -82,6 +79,9 @@ from . import (
     http_cache,
     mbox,
 )
+from ..paths import get_cache_dir
+from .corpus import GatherCacheRestoreError
+from .kv import ABSENT, KvStore
 
 #: Per-corpus key — lease-serialised single writer, so a plain RMW is safe.
 _HTTP_CACHE_KEY = "corpora/{corpus}/gather-cache/http-cache.tar"

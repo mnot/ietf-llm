@@ -15,7 +15,8 @@ from typing import List, Optional
 import pytest
 
 from ietf_llm.gather import lifecycle, sequencer
-from ietf_llm.gather.sources import cache_sync, datatracker, mbox
+from ietf_llm.gather.sources import datatracker, mbox
+from ietf_llm.store import cache_sync
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.store.cloud import CloudCorpusStore

@@ -109,7 +109,7 @@ def active_http_cache() -> HttpCache:
 def http_cache_path(corpus: Optional[str] = None) -> str:
     """Local directory of the conditional-GET/ETag store for `corpus` (or the
     process-default store when None). Public so the cloud gather-cache sync
-    (`gather.cache_sync`) can round-trip it to durable storage across a
+    (`store.cache_sync`) can round-trip it to durable storage across a
     scale-to-zero wipe (issue #82). It lives *outside* any corpus workspace (a
     dot-prefixed sibling dir), so it is never published as version content nor
     mistaken for a corpus by the cache lister. Corpus names start with an
