@@ -7,12 +7,14 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..freshness import gather_suggestion
+from ..config.service import gather_suggestion
 from ..gather.sources.citations import normalize_draft_name
 from ..paths import digest_path
 from .annotations import offline_read
-from .common import _files_dir, _offload, _requires_corpus, _with_freshness
+from .banners import _with_freshness
 from .drafts import _MAX_WINDOW_CHARS, _fitting_globs, _partial_notice
+from .guards import _files_dir, _requires_corpus
+from .offload import _offload
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

@@ -226,7 +226,7 @@ def test_http_server_refuses(
 ) -> None:
     expected = _cloud_without_url(monkeypatch)
     with pytest.raises(SystemExit) as exc:
-        mcp.serve._validate_serve_config("127.0.0.1", 8000)
+        mcp.http_app._validate_serve_config("127.0.0.1", 8000)
     _assert_refused(exc, capsys.readouterr().err, expected)
 
 
@@ -234,8 +234,8 @@ def test_http_posture_reports_the_derived_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://b/p")
-    assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
-    assert mcp.serve._serve_posture("127.0.0.1", 8000)["store_backend"] == "cloud"
+    assert mcp.http_app._serve_config_problems("127.0.0.1") == ([], [])
+    assert mcp.http_app._serve_posture("127.0.0.1", 8000)["store_backend"] == "cloud"
 
 
 # --- ietf-llm-mcp flags ------------------------------------------------------

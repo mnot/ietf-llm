@@ -46,6 +46,10 @@ than `config` — because `config`'s per-WG path is now store-routed and the sto
 backend is selected *here* (`store_backend()`), so importing `config` would be a
 cycle (`config` → `config.store` → `config.service`). Global config stays
 filesystem-bound for exactly that reason.
+
+The in-session gather gate (`gather_enabled`) and the deployment mode are here
+too, outside the table: the gate resolves env > a default the MCP server sets
+from its transport at startup, and the mode is set at startup only.
 """
 
 from __future__ import annotations
@@ -288,3 +292,100 @@ def retain_versions() -> int:
     except ValueError:
         return _DEFAULT_RETAIN_VERSIONS
     return value if value >= 1 else _DEFAULT_RETAIN_VERSIONS
+
+
+#: Fallback for `gather_enabled()` when `IETF_LLM_ENABLE_GATHER` is unset.
+#: The MCP server sets this once at startup from the resolved transport
+#: (stdio -> True, http -> False, via `set_gather_default`); every other
+#: context (the CLI's freshness hints, import time) leaves it at the
+#: conservative off. Kept here, beside `gather_enabled`, so the tool
+#: registration gate and the user-facing "go gather" hints read one
+#: resolved value and can't drift apart.
+_GATHER_DEFAULT = False
+
+_GATHER_TRUTHY = ("1", "true", "yes", "on")
+_GATHER_FALSY = ("0", "false", "no", "off")
+
+
+def set_gather_default(enabled: bool) -> None:
+    """Set the fallback `gather_enabled()` uses when `IETF_LLM_ENABLE_GATHER`
+    is unset.
+
+    Called once at MCP-server startup with the resolved transport so a local
+    stdio server defaults in-session gather on and a shared HTTP server
+    defaults it off. An explicit env value still overrides either way, so
+    this only moves the *default* — it is not a second on-switch.
+    """
+    global _GATHER_DEFAULT  # noqa: PLW0603
+    _GATHER_DEFAULT = enabled
+
+
+#: The MCP transport this server runs, set once at startup via
+#: `set_deployment_mode`: 'stdio' (local, single-user) or 'http' (possibly
+#: shared / hosted). Defaults to 'stdio' — the local single-user case, and the
+#: one that must NOT trigger shared-cost hedging; the HTTP entry point sets it
+#: explicitly. Read so the server can state its topology authoritatively, rather
+#: than leaving a client to infer it from transport-flavoured tool wording.
+_DEPLOYMENT_MODE = "stdio"
+
+
+def set_deployment_mode(mode: str) -> None:
+    """Record the resolved MCP transport ('stdio' or 'http') at server startup,
+    so tool output can state whether the deployment is local single-user or
+    possibly shared (which is what scopes the 'a wide gather costs everyone'
+    cautions). Anything but 'http' normalises to 'stdio'."""
+    global _DEPLOYMENT_MODE  # noqa: PLW0603
+    _DEPLOYMENT_MODE = "http" if mode == "http" else "stdio"
+
+
+def deployment_mode() -> str:
+    """The resolved MCP transport: 'stdio' (local, single-user) or 'http'."""
+    return _DEPLOYMENT_MODE
+
+
+def _gather_env_override() -> Optional[bool]:
+    """The explicit `IETF_LLM_ENABLE_GATHER` setting as a bool, or None when
+    unset (or unrecognised) so the caller falls back to `_GATHER_DEFAULT`."""
+    raw = os.environ.get("IETF_LLM_ENABLE_GATHER", "").strip().lower()
+    if raw in _GATHER_TRUTHY:
+        return True
+    if raw in _GATHER_FALSY:
+        return False
+    return None
+
+
+def gather_enabled() -> bool:
+    """True when in-session gather (the `start_gather` MCP tool) is enabled.
+
+    `IETF_LLM_ENABLE_GATHER` is an explicit override in *both* directions: a
+    truthy value (`1`/`true`/`yes`/`on`) forces gather on, a falsy value
+    (`0`/`false`/`no`/`off`) forces it off. When unset (or unrecognised) the
+    result is `_GATHER_DEFAULT` — which the MCP server sets from the transport
+    (stdio on, http off) via `set_gather_default`, and which every other
+    context leaves at the conservative off.
+
+    Lives here, not only in `ietf_llm.mcp`, so any module that emits a
+    "go gather this" hint can name the gather path the caller actually has:
+    an MCP client can call `start_gather` but cannot run a shell command, so
+    pointing it at `ietf-llm` is a dead end.
+    """
+    override = _gather_env_override()
+    return _GATHER_DEFAULT if override is None else override
+
+
+def gather_suggestion(corpus: str, *, purpose: str = "", force: bool = False) -> str:
+    """One imperative clause telling the caller how to (re-)gather `corpus`,
+    phrased for the environment.
+
+    With in-session gather enabled it names the `start_gather` tool;
+    otherwise the `ietf-llm <corpus>` shell command. `purpose` is an
+    optional trailing clause (`"to refresh"`, `"to gather it"`); `force=True`
+    adds the `force` argument for a deliberate re-gather of an already-cached
+    corpus (no-op on the shell form, where the bare command re-gathers).
+    """
+    if gather_enabled():
+        arg = ", force=True" if force else ""
+        cmd = f'call `start_gather(corpus="{corpus}"{arg})`'
+    else:
+        cmd = f"run `ietf-llm {corpus}`"
+    return f"{cmd} {purpose}".rstrip() if purpose else cmd

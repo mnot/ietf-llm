@@ -47,7 +47,7 @@ from ietf_llm.store.kv import InMemoryKvStore
 _BINDERS = (
     "ietf_llm.store",
     "ietf_llm.store.corpus",
-    "ietf_llm.mcp.common",
+    "ietf_llm.mcp.guards",
     "ietf_llm.mcp.rfcs",
     "ietf_llm.gather.sources.singleton_sync",
     "ietf_llm.gather.sources.documents_manifest",
@@ -488,7 +488,7 @@ def test_revalidation_is_refused_on_cloud_even_with_the_gate_open(
     # The networked-read gate is on, so only the backend check stands between a
     # stale miss and a fetch into a scratch directory nobody reads.
     _gather_rfc_index(cloud.monkeypatch)
-    cloud.monkeypatch.setattr("ietf_llm.freshness.gather_enabled", lambda: True)
+    cloud.monkeypatch.setattr("ietf_llm.config.service.gather_enabled", lambda: True)
     os.makedirs(rfcs.rfc_index_dir(), exist_ok=True)
     fetched: List[str] = []
     cloud.monkeypatch.setattr(

@@ -142,7 +142,7 @@ def revalidate_index() -> None:
     fetching and the caller falls back to the stale answer, which
     `singletons.rfcs.no_such_rfc` reports honestly.
     """
-    from ...freshness import gather_enabled  # noqa: PLC0415
+    from ...config.service import gather_enabled  # noqa: PLC0415
 
     # On the cloud backend a write here lands in this host's scratch, which no
     # reader looks at, so there is nothing a revalidation could persist. The

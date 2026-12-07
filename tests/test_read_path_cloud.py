@@ -33,8 +33,8 @@ def test_read_tools_serve_cloud_backend(cloud_replica: Path, isolated_home: Path
     _publish_tls(get_corpus_store(), isolated_home / "cloud")
 
     # Existence + enumeration resolve through the cloud control plane...
-    assert mcp.common._corpus_exists("tls") is True
-    assert mcp.common._list_wgs() == ["tls"]
+    assert mcp.guards._corpus_exists("tls") is True
+    assert mcp.guards._list_wgs() == ["tls"]
     # ...and a read tool materialises the version onto scratch and lists its
     # published files through the existing path helpers.
     out = mcp.corpus.tool_list_files("tls")
@@ -45,8 +45,8 @@ def test_read_tools_serve_cloud_backend(cloud_replica: Path, isolated_home: Path
 def test_freshness_reads_the_published_sentinel(
     cloud_replica: Path, isolated_home: Path
 ) -> None:
-    """`freshness` resolves the store itself, not through `mcp.common`. A test
-    that patched only `mcp.common` left it on the local store, so the cloud
+    """`freshness` resolves the store itself, not through `mcp.guards`. A test
+    that patched only `mcp.guards` left it on the local store, so the cloud
     freshness path (issue #223) was never exercised."""
     root = isolated_home / "cloud"
     ws = root / "ws"
@@ -160,9 +160,9 @@ def test_files_dir_raises_without_current_version(cloud_replica: Path) -> None:
     # An empty cloud store: no corpus has a current version. _files_dir
     # surfaces the error rather than fabricating a path (the _requires_corpus
     # guard normally prevents a tool from ever reaching it for an absent corpus).
-    assert mcp.common._corpus_exists("ghost") is False
+    assert mcp.guards._corpus_exists("ghost") is False
     with pytest.raises(FileNotFoundError):
-        mcp.common._files_dir("ghost")
+        mcp.guards._files_dir("ghost")
 
 
 _DRAFT_TEXT = """\

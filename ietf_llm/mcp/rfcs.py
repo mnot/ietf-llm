@@ -19,7 +19,9 @@ from ..singletons.rfcs import (
     working_group,
 )
 from .annotations import gated_read, offline_read
-from .common import LooseStr, _list_wgs, _offload, loose_str
+from .common import LooseStr, loose_str
+from .guards import _list_wgs
+from .offload import _offload
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

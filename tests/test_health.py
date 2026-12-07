@@ -44,47 +44,47 @@ class _FakeServer:
 
 
 def test_readiness_ready(isolated_home):
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is True
     assert detail["index_dir_usable"] is True
     assert "embed_endpoint_configured" in detail
 
 
 def test_readiness_not_ready_when_index_dir_missing(monkeypatch):
-    monkeypatch.setattr(mcp.serve, "get_index_dir", lambda: "/no/such/dir/xyzzy")
-    ready, detail = mcp.serve._readiness()
+    monkeypatch.setattr(mcp.http_app, "get_index_dir", lambda: "/no/such/dir/xyzzy")
+    ready, detail = mcp.http_app._readiness()
     assert ready is False
     assert detail["index_dir_usable"] is False
 
 
 def test_readiness_reports_remote_endpoint(monkeypatch, isolated_home):
     monkeypatch.setenv("IETF_LLM_EMBED_BASE_URL", "https://host/v1")
-    _, detail = mcp.serve._readiness()
+    _, detail = mcp.http_app._readiness()
     assert detail["embed_endpoint_configured"] is True
 
 
 def test_health_route_ok(isolated_home):
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     resp = client.get("/health")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
 
 
 def test_health_route_unavailable(monkeypatch):
-    monkeypatch.setattr(mcp.serve, "get_index_dir", lambda: "/no/such/dir/xyzzy")
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    monkeypatch.setattr(mcp.http_app, "get_index_dir", lambda: "/no/such/dir/xyzzy")
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     resp = client.get("/health")
     assert resp.status_code == 503
     assert resp.json()["status"] == "unavailable"
 
 
 def test_readiness_reports_version(isolated_home):
-    _, detail = mcp.serve._readiness()
+    _, detail = mcp.http_app._readiness()
     assert detail["version"] == __version__
 
 
 def test_corpora_freshness_empty(isolated_home):
-    summary = mcp.serve._corpora_freshness()
+    summary = mcp.http_app._corpora_freshness()
     assert summary == {"count": 0, "tracked": 0, "oldest": None, "newest": None}
 
 
@@ -95,7 +95,7 @@ def test_corpora_freshness_summary(isolated_home):
     _seed_corpus(isolated_home, "httpbis", "2026-01-01T00:00:00Z")
     _seed_corpus(isolated_home, "quic", None)
 
-    summary = mcp.serve._corpora_freshness()
+    summary = mcp.http_app._corpora_freshness()
     assert summary["count"] == 3
     assert summary["tracked"] == 2
     assert summary["oldest"]["corpus"] == "tls"
@@ -107,11 +107,11 @@ def test_corpora_freshness_summary(isolated_home):
 
 def test_readiness_reports_gathers_inflight(isolated_home):
     serve_metrics.reset()
-    _, detail = mcp.serve._readiness()
+    _, detail = mcp.http_app._readiness()
     assert detail["gathers_inflight"] == 0
     serve_metrics.record_gather_started()
     try:
-        _, detail = mcp.serve._readiness()
+        _, detail = mcp.http_app._readiness()
         assert detail["gathers_inflight"] == 1
     finally:
         serve_metrics.reset()
@@ -121,7 +121,7 @@ def test_health_route_includes_gathers_inflight(isolated_home):
     serve_metrics.reset()
     serve_metrics.record_gather_started()
     try:
-        body = TestClient(mcp.serve._http_app(_FakeServer())).get("/health").json()
+        body = TestClient(mcp.http_app._http_app(_FakeServer())).get("/health").json()
         assert body["gathers_inflight"] == 1
     finally:
         serve_metrics.reset()
@@ -129,7 +129,7 @@ def test_health_route_includes_gathers_inflight(isolated_home):
 
 def test_health_route_includes_freshness(isolated_home):
     _seed_corpus(isolated_home, "tls", "2025-01-01T00:00:00Z")
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     body = client.get("/health").json()
     assert body["version"] == __version__
     assert body["corpora"]["count"] == 1
@@ -167,10 +167,10 @@ def test_corpora_freshness_never_materialises_on_cloud_backend(
     store.publish("tls", str(ws), version="20260604T000000Z-aaaaaaaa")
     assert not scratch.exists()  # publish uploads; it never stages locally
 
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
+    monkeypatch.setattr(mcp.guards, "get_corpus_store", lambda: store)
     monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: store)
 
-    summary = mcp.serve._corpora_freshness()
+    summary = mcp.http_app._corpora_freshness()
     assert summary["count"] == 1
     assert summary["tracked"] == 1  # read from the pointer, not a staged sentinel
     # The regression this guards against: no fetch happened just to answer.
@@ -190,33 +190,33 @@ def _runs_on_loop() -> bool:
 
 def test_health_runs_readiness_off_the_event_loop(isolated_home, monkeypatch):
     seen: list[bool] = []
-    real = mcp.serve._readiness
+    real = mcp.http_app._readiness
 
     def _spy() -> Any:
         seen.append(_runs_on_loop())
         return real()
 
-    monkeypatch.setattr(mcp.serve, "_readiness", _spy)
-    TestClient(mcp.serve._http_app(_FakeServer())).get("/health")
+    monkeypatch.setattr(mcp.http_app, "_readiness", _spy)
+    TestClient(mcp.http_app._http_app(_FakeServer())).get("/health")
     assert seen == [False]
 
 
 def test_metrics_reads_corpus_ages_off_the_event_loop(isolated_home, monkeypatch):
     seen: list[bool] = []
-    real = mcp.serve._corpus_ages
+    real = mcp.http_app._corpus_ages
 
     def _spy() -> Any:
         seen.append(_runs_on_loop())
         return real()
 
-    monkeypatch.setattr(mcp.serve, "_corpus_ages", _spy)
-    resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/metrics")
+    monkeypatch.setattr(mcp.http_app, "_corpus_ages", _spy)
+    resp = TestClient(mcp.http_app._http_app(_FakeServer())).get("/metrics")
     assert resp.status_code == 200
     assert seen == [False]
 
 
 def test_health_body_does_not_disclose_the_index_path(isolated_home):
-    body = TestClient(mcp.serve._http_app(_FakeServer())).get("/health").json()
+    body = TestClient(mcp.http_app._http_app(_FakeServer())).get("/health").json()
     assert "index_dir" not in body
     assert body["index_dir_usable"] is True
 
@@ -226,26 +226,26 @@ def test_freshness_sweep_is_shared_between_probes(isolated_home, monkeypatch):
     seconds rather than listing the store on every probe."""
     _seed_corpus(isolated_home, "tls", "2025-01-01T00:00:00Z")
     calls: list[int] = []
-    real = mcp.serve._list_wgs
+    real = mcp.http_app._list_wgs
 
     def _counting() -> Any:
         calls.append(1)
         return real()
 
-    monkeypatch.setattr(mcp.serve, "_list_wgs", _counting)
-    mcp.serve._corpora_freshness()
-    mcp.serve._corpora_freshness()
-    assert [name for name, _ in mcp.serve._corpus_ages()] == ["tls"]
+    monkeypatch.setattr(mcp.http_app, "_list_wgs", _counting)
+    mcp.http_app._corpora_freshness()
+    mcp.http_app._corpora_freshness()
+    assert [name for name, _ in mcp.http_app._corpus_ages()] == ["tls"]
     assert len(calls) == 1
 
 
 def test_freshness_sweep_refreshes_after_the_ttl(isolated_home, monkeypatch):
     _seed_corpus(isolated_home, "tls", "2025-01-01T00:00:00Z")
-    assert mcp.serve._corpora_freshness()["count"] == 1
+    assert mcp.http_app._corpora_freshness()["count"] == 1
     _seed_corpus(isolated_home, "quic", "2025-01-01T00:00:00Z")
-    assert mcp.serve._corpora_freshness()["count"] == 1  # still cached
-    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
-    assert mcp.serve._corpora_freshness()["count"] == 2
+    assert mcp.http_app._corpora_freshness()["count"] == 1  # still cached
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)
+    assert mcp.http_app._corpora_freshness()["count"] == 2
 
 
 # --- a stalled or failing store must not queue probes behind it ---
@@ -255,23 +255,23 @@ def test_probe_serves_the_stale_sweep_while_a_refresh_is_in_flight(
     isolated_home, monkeypatch
 ):
     _seed_corpus(isolated_home, "tls", "2025-01-01T00:00:00Z")
-    assert mcp.serve._corpora_freshness()["count"] == 1
-    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)  # force a refresh
+    assert mcp.http_app._corpora_freshness()["count"] == 1
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)  # force a refresh
     entered, release = threading.Event(), threading.Event()
-    real = mcp.serve._list_wgs
+    real = mcp.http_app._list_wgs
 
     def _blocked() -> Any:
         entered.set()
         release.wait(5)
         return real()
 
-    monkeypatch.setattr(mcp.serve, "_list_wgs", _blocked)
-    refresher = threading.Thread(target=mcp.serve._corpus_ages)
+    monkeypatch.setattr(mcp.http_app, "_list_wgs", _blocked)
+    refresher = threading.Thread(target=mcp.http_app._corpus_ages)
     refresher.start()
     try:
         assert entered.wait(5)
         started = time.monotonic()
-        assert [name for name, _ in mcp.serve._corpus_ages()] == ["tls"]
+        assert [name for name, _ in mcp.http_app._corpus_ages()] == ["tls"]
         assert time.monotonic() - started < 1.0  # did not wait for the refresh
     finally:
         release.set()
@@ -287,45 +287,45 @@ def test_a_failed_sweep_is_remembered_not_rerun_by_each_probe(
         calls.append(1)
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(mcp.serve, "_list_wgs", _failing)
+    monkeypatch.setattr(mcp.http_app, "_list_wgs", _failing)
     for _ in range(3):
         with pytest.raises(RuntimeError, match="store down"):
-            mcp.serve._corpus_ages()
+            mcp.http_app._corpus_ages()
     assert len(calls) == 1
     # Once the failure is forgotten the store is asked again.
-    monkeypatch.setattr(mcp.serve, "_SWEEP_FAILURE_TTL", 0.0)
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_FAILURE_TTL", 0.0)
     with pytest.raises(RuntimeError):
-        mcp.serve._corpus_ages()
+        mcp.http_app._corpus_ages()
     assert len(calls) == 2
 
 
 def test_a_failed_refresh_serves_the_previous_sweep(isolated_home, monkeypatch):
     _seed_corpus(isolated_home, "tls", "2025-01-01T00:00:00Z")
-    assert mcp.serve._corpora_freshness()["count"] == 1
-    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    assert mcp.http_app._corpora_freshness()["count"] == 1
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)
 
     def _failing() -> Any:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(mcp.serve, "_list_wgs", _failing)
-    assert mcp.serve._corpora_freshness()["count"] == 1
+    monkeypatch.setattr(mcp.http_app, "_list_wgs", _failing)
+    assert mcp.http_app._corpora_freshness()["count"] == 1
 
 
 def test_probes_use_their_own_limiter(isolated_home, monkeypatch):
     seen: list[Any] = []
-    real = mcp.serve.anyio.to_thread.run_sync
+    real = mcp.http_app.anyio.to_thread.run_sync
 
     async def _spy(fn: Any, *args: Any, **kwargs: Any) -> Any:
         seen.append(kwargs.get("limiter"))
         return await real(fn, *args, **kwargs)
 
-    monkeypatch.setattr(mcp.serve.anyio.to_thread, "run_sync", _spy)
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    monkeypatch.setattr(mcp.http_app.anyio.to_thread, "run_sync", _spy)
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     client.get("/health")
     client.get("/metrics")
     assert len(seen) == 2
     assert all(
-        limiter is not None and limiter.total_tokens == mcp.serve._PROBE_SLOTS
+        limiter is not None and limiter.total_tokens == mcp.http_app._PROBE_SLOTS
         for limiter in seen
     )
 
@@ -372,11 +372,11 @@ def _cloud_replica(
     for name, version in published.items():
         publisher.publish(name, str(ws), version=version)
     store = CloudCorpusStore(KvControlPlane(kv), blobs, str(tmp_path / "scratch"))
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
+    monkeypatch.setattr(mcp.guards, "get_corpus_store", lambda: store)
     monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: store)
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
     monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(tmp_path / "scratch"))
-    mcp.serve._reset_sweep_cache()
+    mcp.http_app._reset_sweep_cache()
     kv.gets.clear()
     return kv
 
@@ -385,13 +385,13 @@ def test_cloud_freshness_is_reported_on_a_cold_replica(
     isolated_home, tmp_path, monkeypatch
 ):
     _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW, "quic": _V_OLD})
-    summary = mcp.serve._corpora_freshness()
+    summary = mcp.http_app._corpora_freshness()
     assert summary["count"] == 2
     assert summary["tracked"] == 2
     assert summary["oldest"]["corpus"] == "quic"
     assert summary["oldest"]["last_gathered"] == "2025-01-01T00:00:00Z"
     assert summary["newest"]["corpus"] == "tls"
-    assert sorted(name for name, _ in mcp.serve._corpus_ages()) == ["quic", "tls"]
+    assert sorted(name for name, _ in mcp.http_app._corpus_ages()) == ["quic", "tls"]
     assert not (tmp_path / "scratch").exists()
 
 
@@ -399,11 +399,11 @@ def test_cloud_sweep_costs_no_gets_once_the_pointers_are_known(
     isolated_home, tmp_path, monkeypatch
 ):
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW, "quic": _V_OLD})
-    mcp.serve._corpora_freshness()
+    mcp.http_app._corpora_freshness()
     assert len(kv.gets) == 2  # the first sweep reads each pointer once
     kv.gets.clear()
-    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
-    assert mcp.serve._corpora_freshness()["tracked"] == 2
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)
+    assert mcp.http_app._corpora_freshness()["tracked"] == 2
     assert kv.gets == []
 
 
@@ -414,7 +414,7 @@ def test_health_reports_an_unreachable_store_without_failing_readiness(
     recycle replicas that can still serve what they have staged."""
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
     kv.down = True
-    resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/health")
+    resp = TestClient(mcp.http_app._http_app(_FakeServer())).get("/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["store"] == "unreachable"
@@ -428,17 +428,17 @@ def test_a_store_outage_is_logged_once(isolated_home, tmp_path, monkeypatch):
     logged: list[str] = []
     # The sweep record read logs its own failure, with its own once-only state.
     monkeypatch.setattr(
-        mcp.serve, "log",
+        mcp.http_app, "log",
         lambda msg, **_kw: None if msg.startswith("sweep record") else logged.append(msg),
     )
-    monkeypatch.setattr(mcp.serve, "_SWEEP_FAILURE_TTL", 0.0)
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_FAILURE_TTL", 0.0)
     for _ in range(3):
-        mcp.serve._readiness()
+        mcp.http_app._readiness()
     assert len(logged) == 1
     kv.down = False
-    mcp.serve._readiness()
+    mcp.http_app._readiness()
     kv.down = True
-    mcp.serve._readiness()
+    mcp.http_app._readiness()
     assert len(logged) == 2
 
 
@@ -446,7 +446,7 @@ def test_metrics_survives_an_unreachable_store(isolated_home, tmp_path, monkeypa
     serve_metrics.reset()
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
     kv.down = True
-    resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/metrics")
+    resp = TestClient(mcp.http_app._http_app(_FakeServer())).get("/metrics")
     assert resp.status_code == 200
     assert "ietf_llm_corpus_last_gathered_age_seconds{" not in resp.text
     assert 'ietf_llm_store_errors_total{op="list_corpora"} 1' in resp.text
@@ -455,7 +455,7 @@ def test_metrics_survives_an_unreachable_store(isolated_home, tmp_path, monkeypa
 
 def test_cloud_readiness_reads_a_pointer(isolated_home, tmp_path, monkeypatch):
     _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is True
     assert detail["index_probe"] == "ok"
     assert detail["index_dir_usable"] is True
@@ -463,7 +463,7 @@ def test_cloud_readiness_reads_a_pointer(isolated_home, tmp_path, monkeypatch):
 
 def test_cloud_readiness_with_no_corpora_is_ready(isolated_home, tmp_path, monkeypatch):
     _cloud_replica(tmp_path, monkeypatch, {})
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is True
     assert detail["index_probe"] == "no-corpora"
 
@@ -474,10 +474,10 @@ def test_cloud_readiness_goes_red_when_the_pointer_read_fails(
     """A credential revoked after the first sweep: the failed refresh is served
     from the previous sweep, so the pointer read is what has to notice."""
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
-    assert mcp.serve._readiness()[0] is True
-    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    assert mcp.http_app._readiness()[0] is True
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)
     kv.down = True
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is False
     assert detail["index_probe"] == "failed"
 
@@ -487,11 +487,11 @@ def test_cloud_readiness_reports_free_scratch_space_without_judging_it(
 ):
     _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
     monkeypatch.setattr(
-        mcp.serve.shutil,
+        mcp.http_app.shutil,
         "disk_usage",
         lambda _path: SimpleNamespace(total=10, used=9, free=1),
     )
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is True
     assert detail["scratch_free_bytes"] == 1
 
@@ -500,13 +500,13 @@ def test_cloud_readiness_probes_the_store_when_no_version_token_parses(
     isolated_home, tmp_path, monkeypatch
 ):
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": "v1"})
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is True
     assert detail["corpora"]["tracked"] == 0
     assert detail["index_probe"] == "ok"
-    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)
     kv.down = True
-    ready, detail = mcp.serve._readiness()
+    ready, detail = mcp.http_app._readiness()
     assert ready is False
     assert detail["index_probe"] == "failed"
 
@@ -519,7 +519,7 @@ def test_cloud_readiness_goes_red_when_scratch_is_not_writable(
     scratch.mkdir()
     scratch.chmod(0o500)
     try:
-        ready, detail = mcp.serve._readiness()
+        ready, detail = mcp.http_app._readiness()
     finally:
         scratch.chmod(0o700)
     assert ready is False

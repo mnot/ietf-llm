@@ -286,7 +286,7 @@ class IndexUnreadable(sqlite3.OperationalError):
     corruption, a lock that outlasts the busy timeout).
 
     Distinct from "no index", which readers answer with an empty result: this
-    one propagates to the tool boundary (`mcp.common._offload`), which says the
+    one propagates to the tool boundary (`mcp.offload._offload`), which says the
     index is unreadable. A `sqlite3.OperationalError` so it stays typed for
     callers that distinguish a miss from a failure; `__cause__` is the
     underlying `OSError` / `sqlite3.Error`.

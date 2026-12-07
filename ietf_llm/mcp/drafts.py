@@ -7,24 +7,17 @@ import os
 import re
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
-from ..freshness import gather_suggestion
+from ..config.service import gather_suggestion
 from ..log import LogLevel, log
 from ..gather.sources.citations import normalize_draft_name
 from ..gather.sources.documents_manifest import load_documents_manifest
 from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, pulls_dir
 from ..store.blobs import parallel_each
 from .annotations import live_read, offline_read
-from .common import (
-    LooseStr,
-    _files_dir,
-    _list_corpus_files,
-    _list_wgs,
-    _offload,
-    _requires_corpus,
-    _with_freshness,
-    float_section_note,
-    loose_str,
-)
+from .banners import _with_freshness
+from .common import LooseStr, float_section_note, loose_str
+from .guards import _files_dir, _list_corpus_files, _list_wgs, _requires_corpus
+from .offload import _offload
 from .rfc_text import normalise_section
 
 if TYPE_CHECKING:

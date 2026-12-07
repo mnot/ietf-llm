@@ -43,13 +43,7 @@ from ..regexscan import (
     split_lines,
 )
 from .annotations import offline_read
-from .common import (
-    _append_participation_nudge,
-    _files_dir,
-    _offload_scan,
-    _requires_corpus,
-    _with_freshness,
-)
+from .banners import _append_participation_nudge, _with_freshness
 from .grep_common import (
     _MAX_GREP_LIMIT,
     _REGEX_SCAN_BUDGET_S,
@@ -59,6 +53,8 @@ from .grep_common import (
     _note_scan_stop,
 )
 from .grep_rfc import _grep_rfc_corpus
+from .guards import _files_dir, _requires_corpus
+from .offload import _offload_scan
 from .rfc_text import RFC_CORPUS
 
 if TYPE_CHECKING:

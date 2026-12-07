@@ -6,6 +6,7 @@ import re
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..config.service import gather_enabled
 from ..embeddings import (
     IndexUnreadable,
     embed_query,
@@ -14,19 +15,18 @@ from ..embeddings import (
     related,
     search,
 )
-from ..freshness import gather_enabled, staleness_warning
 from ..log import Verbosity
 from .annotations import offline_read
-from .common import (
-    _corpus_exists,
-    _date_refusal,
+from .banners import (
     _grounding_frame,
     _index_rebuilding_note,
-    _offload,
-    _regather_call,
-    _requires_corpus,
     _with_freshness,
+    staleness_warning,
 )
+from .common import _date_refusal
+from .guards import _corpus_exists, _requires_corpus
+from .offload import _offload
+from .session import _regather_call
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

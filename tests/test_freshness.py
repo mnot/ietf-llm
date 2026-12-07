@@ -16,15 +16,11 @@ from typing import Optional
 import pytest
 
 from ietf_llm import freshness
-from ietf_llm.freshness import (
-    _sentinel_path,
-    debounce_reason,
-    freshness_line,
-    gather_min_interval_hours,
-    last_gathered,
-    record_gather,
-    staleness_warning,
-)
+from ietf_llm.mcp import banners
+from ietf_llm.gather import debounce
+from ietf_llm.freshness import _sentinel_path, last_gathered, record_gather
+from ietf_llm.gather.debounce import debounce_reason, gather_min_interval_hours
+from ietf_llm.mcp.banners import freshness_line, staleness_warning
 
 
 def _backdate(wg: str, days: int) -> None:
@@ -108,13 +104,13 @@ def test_no_warning_when_fresh(isolated_home: Path) -> None:
 
 def test_no_warning_just_under_threshold(isolated_home: Path) -> None:
     record_gather("wg")
-    _backdate("wg", days=freshness.STALE_AFTER_DAYS - 1)
+    _backdate("wg", days=banners.STALE_AFTER_DAYS - 1)
     assert staleness_warning("wg") is None
 
 
 def test_warning_fires_at_or_past_threshold(isolated_home: Path) -> None:
     record_gather("wg")
-    _backdate("wg", days=freshness.STALE_AFTER_DAYS + 1)
+    _backdate("wg", days=banners.STALE_AFTER_DAYS + 1)
     warning = staleness_warning("wg")
     assert warning is not None
     # The warning names the WG, the age in days, and how to refresh.
@@ -161,7 +157,7 @@ def test_freshness_line_humanizes_age(isolated_home: Path) -> None:
 
 def test_freshness_line_escalates_to_warning_when_stale(isolated_home: Path) -> None:
     record_gather("wg")
-    _backdate("wg", days=freshness.STALE_AFTER_DAYS + 1)
+    _backdate("wg", days=banners.STALE_AFTER_DAYS + 1)
     line = freshness_line("wg")
     assert line is not None
     # Same escalated text as staleness_warning.
@@ -174,17 +170,17 @@ def test_freshness_line_escalates_to_warning_when_stale(isolated_home: Path) -> 
 
 
 def test_min_interval_default_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(freshness._MIN_INTERVAL_ENV, raising=False)
-    assert gather_min_interval_hours() == freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS
+    monkeypatch.delenv(debounce._MIN_INTERVAL_ENV, raising=False)
+    assert gather_min_interval_hours() == debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS
 
 
 def test_min_interval_reads_float_hours(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(freshness._MIN_INTERVAL_ENV, "0.5")
+    monkeypatch.setenv(debounce._MIN_INTERVAL_ENV, "0.5")
     assert gather_min_interval_hours() == 0.5
 
 
 def test_min_interval_zero_disables(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(freshness._MIN_INTERVAL_ENV, "0")
+    monkeypatch.setenv(debounce._MIN_INTERVAL_ENV, "0")
     assert gather_min_interval_hours() == 0.0
 
 
@@ -193,8 +189,8 @@ def test_min_interval_falls_back_to_default_on_bad_value(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     # Malformed or negative -> default, never an exception that aborts a gather.
-    monkeypatch.setenv(freshness._MIN_INTERVAL_ENV, value)
-    assert gather_min_interval_hours() == freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS
+    monkeypatch.setenv(debounce._MIN_INTERVAL_ENV, value)
+    assert gather_min_interval_hours() == debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS
 
 
 # --- debounce_reason: the gather-entry freshness gate ----------------------
@@ -217,7 +213,7 @@ def test_debounce_fires_within_window(isolated_home: Path) -> None:
 
 def test_debounce_none_once_past_window(isolated_home: Path) -> None:
     record_gather("wg")
-    _backdate_hours("wg", hours=freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
+    _backdate_hours("wg", hours=debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
     assert debounce_reason("wg") is None
 
 
@@ -225,7 +221,7 @@ def test_debounce_disabled_when_window_zero(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     record_gather("wg")
-    monkeypatch.setenv(freshness._MIN_INTERVAL_ENV, "0")
+    monkeypatch.setenv(debounce._MIN_INTERVAL_ENV, "0")
     assert debounce_reason("wg") is None
 
 
@@ -235,10 +231,10 @@ def test_debounce_honours_env_window(
     record_gather("wg")
     _backdate_hours("wg", hours=2)
     # 1h window: a 2h-old cache is now past it.
-    monkeypatch.setenv(freshness._MIN_INTERVAL_ENV, "1")
+    monkeypatch.setenv(debounce._MIN_INTERVAL_ENV, "1")
     assert debounce_reason("wg") is None
     # 6h window: still fresh.
-    monkeypatch.setenv(freshness._MIN_INTERVAL_ENV, "6")
+    monkeypatch.setenv(debounce._MIN_INTERVAL_ENV, "6")
     assert debounce_reason("wg") is not None
 
 

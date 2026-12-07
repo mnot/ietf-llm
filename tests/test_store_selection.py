@@ -108,7 +108,7 @@ def test_boot_validation_flags_cloud_misconfig(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
-    errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
+    errors, _warnings = mcp.http_app._serve_config_problems("127.0.0.1")
     assert any("IETF_LLM_STORE_URL" in e for e in errors)
 
 
@@ -116,7 +116,7 @@ def test_boot_validation_unknown_backend(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "bogus")
-    errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
+    errors, _warnings = mcp.http_app._serve_config_problems("127.0.0.1")
     assert any("not recognised" in e for e in errors)
 
 
@@ -125,7 +125,7 @@ def test_store_url_with_local_backend_refuses(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "local")
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
-    errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
+    errors, _warnings = mcp.http_app._serve_config_problems("127.0.0.1")
     assert any("IETF_LLM_STORE_BACKEND is 'local'" in e for e in errors)
 
 
@@ -133,7 +133,7 @@ def test_cloud_backend_with_store_url_does_not_warn(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _select_cloud(isolated_home / "store", monkeypatch)
-    assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
+    assert mcp.http_app._serve_config_problems("127.0.0.1") == ([], [])
 
 
 def test_scratch_dir_defaults_under_the_cache_dir(
@@ -146,7 +146,7 @@ def test_scratch_dir_defaults_under_the_cache_dir(
     monkeypatch.delenv("IETF_LLM_SCRATCH_DIR")
     expected = str(Path(get_cache_dir()) / ".scratch")
     assert service_config.scratch_dir() == expected
-    assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
+    assert mcp.http_app._serve_config_problems("127.0.0.1") == ([], [])
     assert build_cloud_store()._scratch == expected  # pyright: ignore
 
 
@@ -234,11 +234,11 @@ def test_boot_validation_flags_an_unwritable_default_scratch_dir(
     try:
         _select_cloud(isolated_home / "store", monkeypatch)
         monkeypatch.delenv("IETF_LLM_SCRATCH_DIR")
-        errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
+        errors, _warnings = mcp.http_app._serve_config_problems("127.0.0.1")
         assert any("IETF_LLM_SCRATCH_DIR" in e for e in errors)
         # The override is the fix.
         monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(isolated_home / "scratch"))
-        assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
+        assert mcp.http_app._serve_config_problems("127.0.0.1") == ([], [])
     finally:
         cache.chmod(0o755)
 

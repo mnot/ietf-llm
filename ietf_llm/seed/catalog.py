@@ -110,7 +110,7 @@ def reset_state() -> None:
 
 def _seed_url_if_enabled() -> Optional[str]:
     from ..config import service  # noqa: PLC0415
-    from ..freshness import gather_enabled  # noqa: PLC0415
+    from ..config.service import gather_enabled  # noqa: PLC0415
 
     from . import generation  # noqa: PLC0415
 

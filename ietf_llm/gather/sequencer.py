@@ -36,15 +36,10 @@ from ..embeddings import (
     topics_stale,
 )
 from ..freshness import (
-    GatheredAt,
-    cli_debounce_skip,
-    degraded_window_hours,
-    gather_min_interval_hours,
     local_last_gathered,
     local_seed_source,
     parse_iso,
     record_created,
-    record_degraded,
     record_gather,
 )
 from ..log import LogLevel, Verbosity, log
@@ -63,6 +58,13 @@ from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
 from .cli import build_parser
+from .debounce import (
+    GatheredAt,
+    cli_debounce_skip,
+    degraded_window_hours,
+    gather_min_interval_hours,
+    record_degraded,
+)
 from .lifecycle import GatherOutcome, clear_local_state
 from .plan import _gather_plan_summary
 from .sources import datatracker

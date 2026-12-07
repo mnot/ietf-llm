@@ -14,7 +14,8 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from starlette.testclient import TestClient
 
-from ietf_llm import __version__, freshness
+from ietf_llm import __version__
+from ietf_llm.config import service as service_config
 
 
 _HEADERS = {
@@ -53,16 +54,16 @@ _DISCOVER = {
 
 def test_csv_env_splits_and_strips(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_X", " a.example , , b.example:* ")
-    assert mcp.serve._csv_env("IETF_LLM_X") == ["a.example", "b.example:*"]
+    assert mcp.http_app._csv_env("IETF_LLM_X") == ["a.example", "b.example:*"]
     monkeypatch.delenv("IETF_LLM_X", raising=False)
-    assert mcp.serve._csv_env("IETF_LLM_X") == []
+    assert mcp.http_app._csv_env("IETF_LLM_X") == []
 
 
 def test_transport_security_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     # Unset must EXPLICITLY disable protection, overriding the MCP library's
     # loopback-only default (which 421s a fronted public-hostname deployment).
     monkeypatch.delenv("IETF_LLM_MCP_ALLOWED_HOSTS", raising=False)
-    settings = mcp.serve._transport_security_settings()
+    settings = mcp.http_app._transport_security_settings()
     assert settings is not None
     assert settings.enable_dns_rebinding_protection is False
 
@@ -76,7 +77,7 @@ def test_any_host_accepted_when_unset_end_to_end(
     # Built through `_http_app`: in the 2.x SDK the security settings are
     # arguments to `streamable_http_app()`, so dropping them there 421s every
     # fronted deployment while the settings function itself still passes.
-    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    app = mcp.http_app._http_app(MCPServer("ietf-llm", instructions="x"))
     with TestClient(app) as client:
         resp = client.post(
             "/mcp", json=_INITIALIZE, headers={**_HEADERS, "Host": "public.example.org"}
@@ -87,7 +88,7 @@ def test_any_host_accepted_when_unset_end_to_end(
 def test_transport_security_on_when_hosts_set(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", "mcp.example.org, localhost:*")
     monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_ORIGINS", "https://app.example.org")
-    settings = mcp.serve._transport_security_settings()
+    settings = mcp.http_app._transport_security_settings()
     assert settings is not None
     assert settings.enable_dns_rebinding_protection is True
     assert settings.allowed_hosts == ["mcp.example.org", "localhost:*"]
@@ -96,13 +97,13 @@ def test_transport_security_on_when_hosts_set(monkeypatch: pytest.MonkeyPatch) -
 
 def test_posture_reports_host_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", "mcp.example.org")
-    assert mcp.serve._serve_posture("0.0.0.0", 8000)["host_allowlist"] == (
+    assert mcp.http_app._serve_posture("0.0.0.0", 8000)["host_allowlist"] == (
         "mcp.example.org"
     )
     monkeypatch.delenv("IETF_LLM_MCP_ALLOWED_HOSTS", raising=False)
-    assert mcp.serve._serve_posture("0.0.0.0", 8000)["host_allowlist"] == "off"
+    assert mcp.http_app._serve_posture("0.0.0.0", 8000)["host_allowlist"] == "off"
     monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", "loopback")
-    loopback = mcp.serve._serve_posture("127.0.0.1", 8000)["host_allowlist"]
+    loopback = mcp.http_app._serve_posture("127.0.0.1", 8000)["host_allowlist"]
     assert "localhost:8000" in loopback.split(",")
 
 
@@ -115,7 +116,7 @@ def test_http_app_is_always_stateless(
         monkeypatch.delenv("IETF_LLM_MCP_STATELESS", raising=False)
     else:
         monkeypatch.setenv("IETF_LLM_MCP_STATELESS", value)
-    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    app = mcp.http_app._http_app(MCPServer("ietf-llm", instructions="x"))
     with TestClient(app) as client:
         resp = client.post("/mcp", json=_INITIALIZE, headers=_HEADERS)
     assert resp.status_code == 200
@@ -124,10 +125,10 @@ def test_http_app_is_always_stateless(
 
 def test_retired_stateless_setting_warns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_MCP_STATELESS", raising=False)
-    warnings = mcp.serve._serve_config_problems("127.0.0.1")[1]
+    warnings = mcp.http_app._serve_config_problems("127.0.0.1")[1]
     assert not any("IETF_LLM_MCP_STATELESS" in w for w in warnings)
     monkeypatch.setenv("IETF_LLM_MCP_STATELESS", "0")
-    warnings = mcp.serve._serve_config_problems("127.0.0.1")[1]
+    warnings = mcp.http_app._serve_config_problems("127.0.0.1")[1]
     assert [w for w in warnings if "IETF_LLM_MCP_STATELESS" in w] == [
         "IETF_LLM_MCP_STATELESS is ignored: the HTTP transport is always stateless."
     ]
@@ -136,13 +137,13 @@ def test_retired_stateless_setting_warns(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_log_verbosity_default_quiet_on_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_LOG_LEVEL", raising=False)
     monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
-    assert mcp.common._log_verbosity() is mcp.common.Verbosity.QUIET
+    assert mcp.env._log_verbosity() is mcp.env.Verbosity.QUIET
 
 
 def test_log_verbosity_default_status_on_http(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_LOG_LEVEL", raising=False)
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
-    assert mcp.common._log_verbosity() is mcp.common.Verbosity.STATUS
+    assert mcp.env._log_verbosity() is mcp.env.Verbosity.STATUS
 
 
 @pytest.mark.parametrize(
@@ -162,7 +163,7 @@ def test_log_verbosity_explicit_override(
     # An explicit level overrides the transport default in either direction.
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
     monkeypatch.setenv("IETF_LLM_LOG_LEVEL", value)
-    assert mcp.common._log_verbosity().name == expected
+    assert mcp.env._log_verbosity().name == expected
 
 
 def test_log_verbosity_unrecognised_falls_back_to_transport_default(
@@ -170,14 +171,14 @@ def test_log_verbosity_unrecognised_falls_back_to_transport_default(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_LOG_LEVEL", "loud")
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
-    assert mcp.common._log_verbosity() is mcp.common.Verbosity.STATUS
+    assert mcp.env._log_verbosity() is mcp.env.Verbosity.STATUS
     monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
-    assert mcp.common._log_verbosity() is mcp.common.Verbosity.QUIET
+    assert mcp.env._log_verbosity() is mcp.env.Verbosity.QUIET
 
 
 def test_posture_reports_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_LOG_LEVEL", "verbose")
-    assert mcp.serve._serve_posture("0.0.0.0", 8000)["log_level"] == "verbose"
+    assert mcp.http_app._serve_posture("0.0.0.0", 8000)["log_level"] == "verbose"
 
 
 @pytest.mark.parametrize(
@@ -208,14 +209,14 @@ def test_startup_gather_default_off_when_index_immutable(
 
 def test_posture_reports_gather(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_ENABLE_GATHER", raising=False)
-    saved = freshness._GATHER_DEFAULT
+    saved = service_config._GATHER_DEFAULT
     try:
-        freshness.set_gather_default(True)
-        assert mcp.serve._serve_posture("0.0.0.0", 8000)["gather"] == "on"
-        freshness.set_gather_default(False)
-        assert mcp.serve._serve_posture("0.0.0.0", 8000)["gather"] == "off"
+        service_config.set_gather_default(True)
+        assert mcp.http_app._serve_posture("0.0.0.0", 8000)["gather"] == "on"
+        service_config.set_gather_default(False)
+        assert mcp.http_app._serve_posture("0.0.0.0", 8000)["gather"] == "off"
     finally:
-        freshness.set_gather_default(saved)
+        service_config.set_gather_default(saved)
 
 
 def test_handshake_reports_ietf_llm_version() -> None:
@@ -237,7 +238,7 @@ def test_disallowed_host_is_rejected_end_to_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", "good.example.org")
-    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    app = mcp.http_app._http_app(MCPServer("ietf-llm", instructions="x"))
     # The session manager validates inside its lifespan task group, so drive
     # the app as a context manager (which runs the lifespan).
     with TestClient(app) as client:
@@ -254,7 +255,7 @@ def test_disallowed_host_is_rejected_end_to_end(
 def test_2026_07_28_discover_end_to_end() -> None:
     # The request Claude clients open with, and the one mcp 1.x answered with a
     # 400 (#259). The version and routing brain must arrive without `initialize`.
-    app = mcp.serve._http_app(
+    app = mcp.http_app._http_app(
         MCPServer("ietf-llm", instructions="ROUTING-BRAIN", version=__version__)
     )
     with TestClient(app) as client:
@@ -271,7 +272,7 @@ def test_disallowed_host_is_rejected_on_the_2026_07_28_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", "good.example.org")
-    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    app = mcp.http_app._http_app(MCPServer("ietf-llm", instructions="x"))
     with TestClient(app) as client:
         bad = client.post(
             "/mcp", json=_DISCOVER, headers={**_MODERN_HEADERS, "Host": "evil.example.org"}
@@ -307,7 +308,7 @@ def test_loopback_bind_unchecked_without_configuration(
     _env: "Callable[..., None]",
 ) -> None:
     _env("127.0.0.1")
-    assert mcp.serve._transport_security_settings().enable_dns_rebinding_protection is False
+    assert mcp.http_app._transport_security_settings().enable_dns_rebinding_protection is False
 
 
 @pytest.mark.parametrize("bind", ["127.0.0.1", "localhost", "::1", "0.0.0.0"])
@@ -315,7 +316,7 @@ def test_loopback_keyword_expands_to_loopback_names(
     _env: "Callable[..., None]", bind: str
 ) -> None:
     _env(bind, hosts="loopback")
-    settings = mcp.serve._transport_security_settings()
+    settings = mcp.http_app._transport_security_settings()
     assert settings.enable_dns_rebinding_protection is True
     assert set(settings.allowed_hosts) == {
         "localhost:8000",
@@ -330,14 +331,14 @@ def test_loopback_keyword_adds_another_loopback_bind_address(
     _env: "Callable[..., None]",
 ) -> None:
     _env("127.0.0.2", hosts="loopback")
-    assert "127.0.0.2:8000" in mcp.serve._transport_security_settings().allowed_hosts
+    assert "127.0.0.2:8000" in mcp.http_app._transport_security_settings().allowed_hosts
 
 
 def test_loopback_keyword_combines_with_names_and_origins(
     _env: "Callable[..., None]",
 ) -> None:
     _env("127.0.0.1", hosts="mcp.example.org, loopback", origins="https://app.example.org")
-    settings = mcp.serve._transport_security_settings()
+    settings = mcp.http_app._transport_security_settings()
     assert "mcp.example.org" in settings.allowed_hosts
     assert "localhost:8000" in settings.allowed_hosts
     assert "loopback" not in settings.allowed_hosts
@@ -354,7 +355,7 @@ def test_loopback_keyword_refuses_foreign_host_and_origin_end_to_end(
     _env("127.0.0.1", hosts="loopback")
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
     monkeypatch.setenv("IETF_LLM_LOG_FORMAT", "json")
-    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    app = mcp.http_app._http_app(MCPServer("ietf-llm", instructions="x"))
 
     def post(**headers: str) -> int:
         resp = client.post("/mcp", json=_INITIALIZE, headers={**_HEADERS, **headers})
@@ -388,10 +389,10 @@ def test_loopback_keyword_refuses_foreign_host_and_origin_end_to_end(
 def test_allowed_origins_without_hosts_warns(_env: "Callable[..., None]") -> None:
     _env("127.0.0.1", origins="https://app.example.org")
     for bind in ("127.0.0.1", "0.0.0.0"):
-        warnings = mcp.serve._serve_config_problems(bind)[1]
+        warnings = mcp.http_app._serve_config_problems(bind)[1]
         assert any("IETF_LLM_MCP_ALLOWED_ORIGINS" in w for w in warnings)
     _env("127.0.0.1", hosts="loopback", origins="https://app.example.org")
-    warnings = mcp.serve._serve_config_problems("127.0.0.1")[1]
+    warnings = mcp.http_app._serve_config_problems("127.0.0.1")[1]
     assert not any("IETF_LLM_MCP_ALLOWED_ORIGINS" in w for w in warnings)
 
 
@@ -408,7 +409,7 @@ def test_boot_notes_the_loopback_setting_once(
     noted: bool,
 ) -> None:
     _env(bind, hosts=hosts)
-    mcp.serve._validate_serve_config(bind, 8000)
+    mcp.http_app._validate_serve_config(bind, 8000)
     err = capsys.readouterr().err
     assert err.count("IETF_LLM_MCP_ALLOWED_HOSTS=loopback") == (1 if noted else 0)
 
@@ -420,7 +421,7 @@ def test_loopback_keyword_uses_the_port_an_ephemeral_bind_got(
     # built before that, so they must pick it up from the requests.
     _env("127.0.0.1", hosts="loopback")
     monkeypatch.setenv("IETF_LLM_MCP_PORT", "0")
-    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    app = mcp.http_app._http_app(MCPServer("ietf-llm", instructions="x"))
 
     def post(**headers: str) -> int:
         resp = client.post("/mcp", json=_INITIALIZE, headers={**_HEADERS, **headers})

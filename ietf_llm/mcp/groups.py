@@ -18,7 +18,7 @@ from ..singletons import groups as mirror
 from ..singletons.catalog import render_efforts
 from ..store.singleton import CATALOG, GROUPS, pins_singletons
 from .annotations import offline_read
-from .common import _offload
+from .offload import _offload
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

@@ -29,7 +29,7 @@ def test_session_log_is_not_registered_on_http(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_offload_error_is_redacted_in_the_log(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ietf_llm.mcp import common
+    from ietf_llm.mcp import offload
 
     events: list[dict] = []
     monkeypatch.setattr(
@@ -42,7 +42,7 @@ def test_offload_error_is_redacted_in_the_log(monkeypatch: pytest.MonkeyPatch) -
         raise RuntimeError("Max retries for https://u:p@h/v1/embeddings")
 
     with pytest.raises(RuntimeError):
-        asyncio.run(common._offload(boom))
+        asyncio.run(offload._offload(boom))
     (err,) = [e for e in events if e["event"] == "thread_error"]
     assert err["error"] == "Max retries for https://***@h/v1/embeddings"
 

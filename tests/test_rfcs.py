@@ -871,12 +871,12 @@ class _RecordingStore:
 def _install_store(
     monkeypatch: pytest.MonkeyPatch, corpora: List[str]
 ) -> _RecordingStore:
-    from ietf_llm.mcp import common
+    from ietf_llm.mcp import guards
 
     store = _RecordingStore(corpora)
-    # `_list_wgs` reaches the store through `common`, the body lookup through
+    # `_list_wgs` reaches the store through `guards`, the body lookup through
     # `mcp_rfcs`'s own import.
-    monkeypatch.setattr(common, "get_corpus_store", lambda: store)
+    monkeypatch.setattr(guards, "get_corpus_store", lambda: store)
     monkeypatch.setattr(mcp_rfcs, "get_corpus_store", lambda: store)
     return store
 
@@ -1046,7 +1046,7 @@ def test_a_cold_cloud_replica_finds_a_published_body_without_staging(
 ) -> None:
     # End to end through a real CloudCorpusStore: the body is published, the
     # replica has staged nothing, and the note still points at it.
-    from ietf_llm.mcp import common
+    from ietf_llm.mcp import guards
     from ietf_llm.store.blobs import FileBlobStore
     from ietf_llm.store.cloud import CloudCorpusStore
     from ietf_llm.store.control import KvControlPlane
@@ -1064,7 +1064,7 @@ def test_a_cold_cloud_replica_finds_a_published_body_without_staging(
         str(scratch),
     )
     store.publish("other", str(ws), version="v1")
-    monkeypatch.setattr(common, "get_corpus_store", lambda: store)
+    monkeypatch.setattr(guards, "get_corpus_store", lambda: store)
     monkeypatch.setattr(mcp_rfcs, "get_corpus_store", lambda: store)
 
     out = mcp_rfcs._render_rfc_live("300")

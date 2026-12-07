@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from .. import coverage
 from ..atomicio import TMP_SUFFIX
+from ..config.service import gather_enabled, gather_suggestion
 from ..corpus import describe, kind_status, status_cell
 from ..digest.overview import (
     _label_frequencies,
@@ -16,11 +17,12 @@ from ..digest.overview import (
     build_overview,
 )
 from ..embeddings import chunk_counts
-from ..freshness import gather_enabled, gather_suggestion, seed_source
+from ..freshness import seed_source
 from ..gather.sources.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read
+from .banners import _with_freshness
 from .drafts import (
     _MAX_WINDOW_CHARS,
     _cap_text,
@@ -28,17 +30,15 @@ from .drafts import (
     _partial_notice,
 )
 from .groups import tool_find_efforts
-from .common import (
+from .guards import (
     _DIGEST_KINDS,
-    _deployment_phrase,
     _files_dir,
-    _gather_brief,
-    _materialised_files_dir,
     _list_wgs,
-    _offload,
+    _materialised_files_dir,
     _requires_corpus,
-    _with_freshness,
 )
+from .offload import _offload
+from .session import _deployment_phrase, _gather_brief
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

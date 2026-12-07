@@ -38,7 +38,6 @@ from test_search_filters import _build_with_stub
 from ietf_llm.mcp import (
     chunks,
     citations,
-    common,
     corpus,
     debug_log,
     digest,
@@ -48,6 +47,7 @@ from ietf_llm.mcp import (
     groups,
     meetings,
     norms,
+    offload,
     rfc_text,
     rfcs,
     search,
@@ -604,7 +604,7 @@ def _recorded(
 ) -> List[Tuple[Callable[..., str], Dict[str, Any]]]:
     """Stub the offload hop: record what each closure passes to `tool_*`
     instead of running it, so the network and write tools can be exercised.
-    `_offload` and `_offload_scan` both end in `common._run_offloaded`."""
+    `_offload` and `_offload_scan` both end in `offload._run_offloaded`."""
     calls: List[Tuple[Callable[..., str], Dict[str, Any]]] = []
 
     async def spy(
@@ -615,7 +615,7 @@ def _recorded(
         calls.append((fn, dict(bound.arguments)))
         return ""
 
-    monkeypatch.setattr(common, "_run_offloaded", spy)
+    monkeypatch.setattr(offload, "_run_offloaded", spy)
     return calls
 
 

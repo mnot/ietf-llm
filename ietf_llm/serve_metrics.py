@@ -128,7 +128,7 @@ _tools: Dict[str, _Histogram] = {}
 _store: Dict[str, _Histogram] = {}
 #: the remote /embeddings backend (a single unlabelled series)
 _embed = _Histogram()
-#: in-session gather lifecycle (see `mcp.common._gather_enabled`). The gather
+#: in-session gather lifecycle (see `config.service.gather_enabled`). The gather
 #: is the server's one write+network path and runs for minutes in the
 #: background, so its liveness is invisible to the per-tool RED above. We track
 #: how many run concurrently, how many have started, the terminal outcomes by
@@ -155,7 +155,7 @@ def record_tool(
 ) -> None:
     """Record one MCP tool invocation: its latency and whether it errored.
 
-    Called from `_offload` in `mcp/common.py` for every tool, on the way
+    Called from `_offload` in `mcp/offload.py` for every tool, on the way
     out (the `finally`), so a timeout or exception is still counted. A
     deadline hit passes `timeout=True` (and `error=True`): it lands in
     both the errors total and the separate timeouts total."""

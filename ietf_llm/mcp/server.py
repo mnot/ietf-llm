@@ -14,9 +14,9 @@ import anyio
 
 from .. import __version__
 from ..config import check as config_check
+from ..config.service import gather_enabled, set_deployment_mode, set_gather_default
 from ..embeddings import _get_embed_model, is_remote_embed_model
 from ..embeddings.storage import _open_ro
-from ..freshness import set_deployment_mode, set_gather_default
 from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
 from ..paths import get_index_dir
 from . import (
@@ -38,13 +38,10 @@ from . import (
     stdio,
     topic,
 )
-from .common import (
-    _gather_enabled,
-    _resolve_transport,
-    _session_section,
-    _strip_frontmatter,
-)
-from .serve import _index_immutable_enabled, _run_http
+from .common import _strip_frontmatter
+from .env import _resolve_transport
+from .http_app import _index_immutable_enabled, _run_http
+from .session import _session_section
 
 
 def _prewarm_one(model_name: str) -> None:
@@ -370,7 +367,7 @@ def _register_tools(server: Any) -> None:
     # IETF_LLM_ENABLE_GATHER overrides either way. `meeting_schedule` and
     # `draft_status` / `review_record` reach Datatracker live, so they ride
     # the same gate.
-    if _gather_enabled():
+    if gather_enabled():
         gather.register(server)
         meetings.register_live(server)
         drafts.register_live(server)
@@ -471,7 +468,7 @@ def main() -> None:
     # queued response invisibly. Our transport hands serialized bytes
     # to a daemon thread via a bounded in-process queue, so the loop
     # never awaits a kernel write. See ietf_llm/mcp/stdio.py.
-    if _gather_enabled():
+    if gather_enabled():
         shutdown.serve_stdio(lambda: _run_with_threaded_writer(server))
         return
     anyio.run(_run_with_threaded_writer, server)

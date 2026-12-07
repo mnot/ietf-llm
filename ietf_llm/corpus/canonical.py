@@ -9,7 +9,7 @@ resolved name and don't need this; only custom + synthetic kinds do.
 
 This is a read of existing cache metadata (each corpus's persisted gather
 config); the only write is the gather the caller then (maybe) declines to
-start. The freshness debounce (`freshness.cli_debounce_skip`) is the sibling
+start. The freshness debounce (`gather.debounce.cli_debounce_skip`) is the sibling
 guard for an *already-cached* corpus; this one is for a not-yet-minted name.
 """
 
@@ -17,7 +17,8 @@ from __future__ import annotations
 
 from typing import Any, List, Optional, Tuple
 
-from .. import config, freshness
+from .. import config
+from ..gather import debounce
 from ..paths import cached_wg_names, is_synthetic_wg
 
 SCOPE = "gather"
@@ -157,7 +158,7 @@ def cli_gather_skip(
     *,
     synthetic: bool,
     group_backed: bool,
-    gathered_at: Optional[freshness.GatheredAt] = None,
+    gathered_at: Optional[debounce.GatheredAt] = None,
 ) -> Optional[str]:
     """The skip message for a CLI gather invocation, or None to proceed.
 
@@ -180,7 +181,7 @@ def cli_gather_skip(
     )
     if hint is not None:
         return hint
-    return freshness.cli_debounce_skip(args, gathered_at=gathered_at)
+    return debounce.cli_debounce_skip(args, gathered_at=gathered_at)
 
 
 def mcp_canonicalize_skip(spec: Any) -> Optional[str]:

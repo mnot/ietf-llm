@@ -29,7 +29,7 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
 - **Open-world follows the gather gate.** `list_corpora` (seed catalogue
   refresh), `overview` (`live=True`) and `get_rfc_info` (a stale miss
   revalidates the RFC mirror) are always registered but reach the network
-  only behind `freshness.gather_enabled`, and only sometimes. The gate is
+  only behind `config.service.gather_enabled`, and only sometimes. The gate is
   fixed for the server's lifetime and `_register_tools` runs after it is
   resolved, so `gated_read` picks the hint at registration: open-world where
   gather is enabled (the superset, since a given call may stay offline),
@@ -71,7 +71,7 @@ from __future__ import annotations
 from mcp.types import ToolAnnotations
 from typing_extensions import TypedDict
 
-from ..freshness import gather_enabled
+from ..config.service import gather_enabled
 
 
 class ToolHints(TypedDict, closed=True):

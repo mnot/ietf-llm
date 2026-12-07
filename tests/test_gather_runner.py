@@ -22,6 +22,7 @@ import pytest
 
 from ietf_llm.gather import sequencer as main_mod
 from ietf_llm import config, freshness, months, serve_metrics
+from ietf_llm.gather import debounce
 from ietf_llm.gather import runner as gather_runner
 from ietf_llm.paths import valid_corpus_name
 from ietf_llm.gather.lifecycle import GatherOutcome
@@ -319,7 +320,7 @@ def test_label_flags_are_accepted_and_do_not_bypass_the_debounce() -> None:
         ["myorg", "--github-label", "a", "--exclude-github-label", "b", "--no-raw"]
     )
     assert args.github_label == ["a"]
-    assert "github_label" not in freshness._SOURCE_CHANGE_FLAGS
+    assert "github_label" not in debounce._SOURCE_CHANGE_FLAGS
 
 
 @pytest.mark.parametrize("outcome", list(GatherOutcome))
@@ -873,7 +874,7 @@ def test_start_not_debounced_once_stale(
 ) -> None:
     monkeypatch.setattr(main_mod, "run_gather", lambda *a, **k: GatherOutcome.GATHERED)
     freshness.record_gather("tls")
-    _backdate_hours("tls", freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
+    _backdate_hours("tls", debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
     result = gather_runner.start(gather_runner.GatherSpec(corpus="tls"))
     assert result["started"] is True
     _wait_terminal("tls")
@@ -938,7 +939,7 @@ def test_cli_gathers_when_stale(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     freshness.record_gather("tls")
-    _backdate_hours("tls", freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
+    _backdate_hours("tls", debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
     assert _ran_stages(monkeypatch, ["tls"], (False, True)) is True
 
 

@@ -66,7 +66,7 @@ def test_scan_resolves_classifies_and_skips_self_and_quoted(
 ) -> None:
     write_cache_file(isolated_home, "wg", "threads/2026-01-01-origin.md", _origin())
     write_cache_file(isolated_home, "wg", "threads/2026-02-01-fork.md", _fork())
-    cache = mcp.common._files_dir("wg")
+    cache = mcp.guards._files_dir("wg")
     cits = scan_message_citations(cache)
 
     resolved = [c for c in cits if c.target]
@@ -91,7 +91,7 @@ def test_scan_resolves_classifies_and_skips_self_and_quoted(
 def test_digest_and_tool_roundtrip(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "threads/2026-01-01-origin.md", _origin())
     write_cache_file(isolated_home, "wg", "threads/2026-02-01-fork.md", _fork())
-    cache = mcp.common._files_dir("wg")
+    cache = mcp.guards._files_dir("wg")
     write_message_citations_digest(cache, scan_message_citations(cache))
 
     # Outbound for Bob's message: the resolved Alice target + the external.
@@ -126,7 +126,7 @@ def test_write_digest_removes_stale_on_empty(isolated_home: Path) -> None:
     # tool reports the no-digest message.
     write_cache_file(isolated_home, "wg", "threads/2026-01-01-origin.md", _origin())
     write_cache_file(isolated_home, "wg", "threads/2026-02-01-fork.md", _fork())
-    cache = mcp.common._files_dir("wg")
+    cache = mcp.guards._files_dir("wg")
     path = write_message_citations_digest(cache, scan_message_citations(cache))
     assert path is not None and Path(path).is_file()
     # Re-gather with nothing cited (narrower window / quotes only).
@@ -140,7 +140,7 @@ def test_tool_no_citations_for_file(isolated_home: Path) -> None:
     # Digest exists but the queried file is not in the graph.
     write_cache_file(isolated_home, "wg", "threads/2026-01-01-origin.md", _origin())
     write_cache_file(isolated_home, "wg", "threads/2026-02-01-fork.md", _fork())
-    cache = mcp.common._files_dir("wg")
+    cache = mcp.guards._files_dir("wg")
     write_message_citations_digest(cache, scan_message_citations(cache))
     out = mcp.citations.tool_find_message_citations("wg", "threads/nope.md")
     assert "No message citations recorded" in out

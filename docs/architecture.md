@@ -133,7 +133,7 @@ process at once and a repeated SIGTERM is ignored, because wrappers often send t
 
 ### The networked read exception
 
-A narrower break, behind the same gate (`freshness.gather_enabled`): `meeting_schedule`,
+A narrower break, behind the same gate (`config.service.gather_enabled`): `meeting_schedule`,
 `draft_status`, `review_record` and `overview(live=True)` read the Datatracker directly, because
 schedules and draft states change daily. Results are cached briefly and carry their fetch time, and
 an outage is never reported as absence: a 404 means "no such document", and any other failure falls

@@ -136,7 +136,7 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   the only writer. Keep that boundary. (`get_wg_file_cache_dir` *creates*
   the dir — use a read-only existence check at the tool boundary so a
   mistyped corpus name doesn't materialise a junk cache.)
-  - **The exceptions, all behind one gate.** `freshness.gather_enabled` is
+  - **The exceptions, all behind one gate.** `config.service.gather_enabled` is
     the project's sanctioned networked-read gate: a networked *read* belongs
     on the same side of the line as the networked *writer*, so both default on
     for stdio and off for the HTTP replica, which keeps that deployment

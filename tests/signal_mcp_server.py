@@ -121,7 +121,7 @@ def main() -> None:
     scale = float(os.environ.get("SIG_TIME_SCALE", "1"))
     if scale != 1:
         from ietf_llm.gather import runner  # noqa: PLC0415
-        from ietf_llm.mcp import serve as mcp_serve  # noqa: PLC0415
+        from ietf_llm.mcp import http_app as mcp_serve  # noqa: PLC0415
 
         runner.SHUTDOWN_WAIT_S *= scale
         runner._RELEASE_RESERVE_S *= scale
