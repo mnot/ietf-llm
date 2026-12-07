@@ -514,11 +514,10 @@ class CorpusStore(ABC):
     def gathered_at(self, corpus: str) -> Optional[datetime]:
         """When `corpus`'s current version was gathered, or None if unknown.
 
-        The `--used-within` fallback when a corpus has no recorded access yet
-        (freshly gathered, never read), so it gets a grace period rather than
-        being treated as a zombie on day one. Default None; the local backend
-        reads the `last-gathered` sentinel, the cloud backend parses the publish
-        timestamp embedded in the version token."""
+        The `--used-within` fallback for a corpus gathered before `created` was
+        recorded (`freshness.corpus_created`) and never read. Default None; the
+        local backend reads the `last-gathered` sentinel, the cloud backend
+        parses the publish timestamp embedded in the version token."""
         return None
 
     def gathered_times(self) -> Optional[Dict[str, Optional[datetime]]]:

@@ -92,7 +92,7 @@ A name that is none of these and has no configured sources is rejected as a like
   [Storage & locations](storage.md#the-cloud-backend). On the cloud backend it also runs the RFC,
   group and catalog housekeeping when there is nothing to gather, without changing the exit status.
 - `--all --used-within DAYS` — only corpora read within the last DAYS days through the MCP read
-  tools. A corpus with no recorded access counts from its last-gathered time. Set
+  tools. A corpus with no recorded access counts from its first gather. Set
   `IETF_LLM_RECORD_ACCESS=off` on the read deployment to stop recording access.
 - `--clear-cache` — wipe everything cached for this corpus and re-download: its gathered files and
   index, its cached mailing-list mail, and on the cloud backend the copies of that mail and of the

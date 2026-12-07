@@ -339,7 +339,12 @@ def main() -> None:  # noqa: PLR0912
             _idle_housekeeping(args, verbosity)
             sys.exit(1)
         if args.used_within is not None:
-            targets = cli_list.filter_recently_used(targets, args.used_within)
+            used = cli_list.filter_recently_used(targets, args.used_within)
+            if verbosity != Verbosity.QUIET:
+                note = cli_list.retired_note(targets, used, args.used_within)
+                if note:
+                    print(note, file=sys.stderr)
+            targets = used
             if not targets:
                 # A successful no-op for a cron: corpora exist, none were used
                 # recently, so there is nothing to refresh. Distinct from the

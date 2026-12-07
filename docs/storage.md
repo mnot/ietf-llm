@@ -192,7 +192,7 @@ corpus per process: a `last-accessed` file in `<cache>/<corpus>/` locally, the
 `corpora/<corpus>/access` key on cloud. A rejected write never fails a read.
 
 If the serve fleet's role is read-only, either allow `s3:PutObject` on `…/corpora/*/access` or set
-`IETF_LLM_RECORD_ACCESS=off` on the serve side; the filter then falls back to gather times.
+`IETF_LLM_RECORD_ACCESS=off` on the serve side; the filter then counts every corpus from its first gather, so each is skipped once it is older than the window.
 
 ### Gather accelerator caches
 

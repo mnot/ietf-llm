@@ -60,6 +60,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
+from . import config
 from .paths import checked_corpus, get_cache_dir, readable_corpus_name
 
 #: Cache older than this prompts the warning. Picked to be long enough
@@ -318,6 +319,31 @@ def record_gather(wg: str) -> None:
     """Stamp the WG's `last-gathered` sentinel (best-effort; see
     `_write_sentinel`)."""
     _write_sentinel(wg, _GATHERED_SENTINEL)
+
+
+#: Per-corpus gather config holds `created`, so it follows the corpus on both
+#: backends. A gather renews `last-gathered`, so only `created` can say how long
+#: a corpus has gone unread.
+_CREATED_KEY = "created"
+_GATHER_SCOPE = "gather"
+
+
+def corpus_created(wg: str) -> Optional[datetime]:
+    """When `wg`'s first successful gather was recorded, or None for a corpus
+    gathered before `created` existed."""
+    return parse_iso(str(config.load(wg, _GATHER_SCOPE).get(_CREATED_KEY) or ""))
+
+
+def record_created(wg: str) -> None:
+    """Stamp `wg`'s `created` time, once (best-effort, like `record_gather`).
+    A corpus gathered before this existed gets it on its next gather."""
+    try:
+        cfg = config.load(wg, _GATHER_SCOPE)
+        if parse_iso(str(cfg.get(_CREATED_KEY) or "")) is None:
+            cfg[_CREATED_KEY] = iso_now()
+            config.save(wg, _GATHER_SCOPE, cfg)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def last_gathered(wg: str) -> Optional[datetime]:
