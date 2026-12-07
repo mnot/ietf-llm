@@ -309,7 +309,8 @@ during the release ends the process at once with whatever is unreleased left to 
 what SIGKILL, power loss and the kernel's out-of-memory kill leave: the lease lapses after an hour
 and `gather_status` then shows the gather as `interrupted`. During the HTTP drain a second Ctrl-C
 makes uvicorn stop waiting for connections instead, and the release then runs, so a SIGTERM
-followed by Ctrl-C still releases. On stdio, a signal the process was started with ignored stays
+followed by Ctrl-C still releases. The exit status of that sequence follows uvicorn and Python: the
+process dies of SIGTERM on Python 3.11 and later, and exits 0 on 3.10. On stdio, a signal the process was started with ignored stays
 ignored; under HTTP uvicorn takes both signals over at startup. A server with gather off is
 unchanged.
 

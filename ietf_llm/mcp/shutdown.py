@@ -22,8 +22,9 @@ not a person, a supervisor may send it twice a few milliseconds apart, and a cli
 following the MCP stdio sequence closes stdin and then sends it, so acting on it
 would abandon the release the first stop asked for. The runtime's SIGKILL after its
 grace period is the backstop. This is the rule the `ietf-llm` CLI follows. On stdio a
-signal whose disposition was `SIG_IGN` when the server started is left ignored; under
-HTTP uvicorn replaces every disposition at startup, so the rule applies to both.
+signal whose disposition was `SIG_IGN` when the server started is left ignored. Under
+HTTP uvicorn replaces both dispositions at startup, so an inherited `SIG_IGN` does not
+survive there and the signal rule above always applies.
 
 POSIX only; Windows delivers no SIGTERM to a Python process, so nothing is
 registered there. Only a server with gather enabled reaches any of this; one without

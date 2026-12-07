@@ -421,8 +421,10 @@ hints in tool output.
   a second Ctrl-C makes uvicorn skip the lifespan shutdown and re-raise every signal it captured,
   last first, so SIGTERM then Ctrl-C would end in a SIGTERM death with nothing released; `_run_http`
   therefore subclasses `uvicorn.Server` and releases at the end of its `shutdown`, before any
-  re-raise (a no-op when the lifespan shutdown already did). `shutdown` runs once: a later call
-  returns at once, so a second path to the same stop does not repeat its 5 seconds. A stdio server
+  re-raise (a no-op when the lifespan shutdown already did). `shutdown` runs once: a call made while it
+  runs waits for it, so the process cannot exit mid-release, and a call after it returns at once,
+  so a second path to the same stop does not repeat its 5 seconds. `_run_http` also releases in a
+  `finally`, for an exception out of uvicorn's main loop, which skips its `shutdown`. A stdio server
   has no uvicorn to defer to: it registers a handler for SIGTERM and SIGINT, and also stops the
   gathers when the client closes stdin. The handler only starts a thread, since it runs between two
   bytecodes and could land inside a lock the release needs. While the release runs, a second SIGINT

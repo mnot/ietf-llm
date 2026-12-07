@@ -251,6 +251,37 @@ def test_one_corpus_that_cannot_be_released_does_not_hold_the_others(
     assert control.acquire_lease("tls", "another-host", 60.0)
 
 
+def test_a_release_that_returns_after_the_deadline_writes_no_status(
+    cloud: Tuple[KvControlPlane, CloudCorpusStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    control, _ = cloud
+    started, _proceed = _run_that_blocks(monkeypatch, polite=False)
+    assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
+    assert started.wait(timeout=10.0)
+    _wait_state("tls", ("running",))
+
+    stuck = threading.Event()
+    _GATES.append(stuck)
+    release_lease = control.release_lease
+
+    def release(corpus: str, owner: str) -> None:
+        stuck.wait(timeout=30.0)
+        release_lease(corpus, owner)
+
+    monkeypatch.setattr(control, "release_lease", release)
+    gather_runner.shutdown(timeout=1.0)  # gives up on tls
+    before = control.get_gather_status("tls")
+
+    # The store answers late. The lease may be another host's by now, so the
+    # abandoned thread must not write the record it read before the wait.
+    stuck.set()
+    for thread in threading.enumerate():
+        if thread.name == "gather-release-tls":
+            thread.join(timeout=10.0)
+    assert control.acquire_lease("tls", "another-host", 60.0)
+    assert control.get_gather_status("tls") == before
+
+
 def test_shutdown_runs_once() -> None:
     gather_runner.shutdown()
     begun = time.monotonic()

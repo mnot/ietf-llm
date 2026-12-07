@@ -507,6 +507,9 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
         try:
             _shutdown_once(timeout)
         finally:
+            # Set even if `_shutdown_once` raised: the process is stopping, and a
+            # second attempt would spend another full deadline on the same stuck
+            # state. The error reaches the caller, which is what reports it.
             _shutdown_ran.set()
 
 
@@ -549,7 +552,10 @@ def _shutdown_once(timeout: float) -> None:
 
 def log_quietly(message: str, *, level: LogLevel) -> None:
     """`log`, for the stop path: a stderr that is closed or whose reader has gone
-    must not keep the gathers from being released or change the exit status."""
+    must not keep the gathers from being released or change the exit status. A
+    failed write points `sys.stderr` at the null device for the rest of the
+    process (see `log._say`), which is not undone: the stream that failed would
+    fail again, and the process is on its way out."""
     _say(lambda: log(message, Verbosity.STATUS, level=level))
 
 

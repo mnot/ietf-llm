@@ -70,6 +70,11 @@ def _until(what: str, done: Callable[[], bool], proc: "subprocess.Popen[Any]") -
         time.sleep(0.02)
 
 
+def _ignore_sigint() -> None:
+    """A background job in a non-interactive shell starts with SIGINT ignored."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -141,9 +146,8 @@ class _Run:
             stderr=target,
             text=True,
             # A background job in a non-interactive shell starts with SIGINT ignored.
-            preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-            if ignore_sigint
-            else None,
+            # Only signal.signal runs between fork and exec, so threads here are safe.
+            preexec_fn=_ignore_sigint if ignore_sigint else None,  # noqa: PLW1509
         )
         if dead_stderr:
             os.close(target)
@@ -234,11 +238,13 @@ class _Run:
 
     def gathering(self, corpus: str = "tls") -> int:
         """Wait until the gather's child is in its stage; return the child's pid."""
-        _until("the gather never started", lambda: (self.home / f"ready-{corpus}").exists(), self.proc)
+        ready = self.home / f"ready-{corpus}"
+        _until("the gather never started", ready.exists, self.proc)
         return int((self.home / f"child-{corpus}.pid").read_text())
 
     def releasing(self) -> None:
-        _until("the release never began", lambda: (self.home / "releasing").exists(), self.proc)
+        marker = self.home / "releasing"
+        _until("the release never began", marker.exists, self.proc)
 
     # --- stopping it and seeing what is left -----------------------------
 
@@ -526,10 +532,12 @@ def test_sigterm_then_ctrl_c_during_the_drain_still_releases(
         run.proc.send_signal(signal.SIGTERM)
         run.logged("Waiting for connections to close")
         run.proc.send_signal(signal.SIGINT)
-        # The status depends on what raising SIGINT does first: on macOS asyncio
-        # turns it into a cancel and SIGTERM then kills the process, on Linux it
-        # raises KeyboardInterrupt at once and SIGTERM is never re-raised.
-        assert run.wait(timeout=15.0) in (0, -signal.SIGTERM)
+        # uvicorn re-raises SIGINT first. From Python 3.11 asyncio.Runner turns it
+        # into a cancel and SIGTERM is then re-raised and kills the process; below
+        # that uvicorn's own `asyncio_run` has no such handler, so the SIGINT raises
+        # KeyboardInterrupt at once and SIGTERM is never re-raised.
+        expected = 0 if sys.version_info < (3, 11) else -signal.SIGTERM
+        assert run.wait(timeout=15.0) == expected
     finally:
         stalled.close()
     _assert_gather_released(run, child)

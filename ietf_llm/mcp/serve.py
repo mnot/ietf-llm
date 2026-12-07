@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
 from anyio.lowlevel import RunVar
+from typing_extensions import override
 
 from .. import __version__, config, serve_metrics
 from ..config import service as service_config
@@ -548,6 +549,51 @@ def _validate_serve_config(host: str, port: int) -> None:
         raise SystemExit(1)
 
 
+def _releasing_server_class() -> Any:
+    """`uvicorn.Server` that releases the in-session gathers at the end of its own
+    `shutdown`, whichever way that ends."""
+    import uvicorn  # noqa: PLC0415
+
+    class ReleasingServer(uvicorn.Server):
+        @override
+        async def shutdown(self, sockets: Any = None) -> None:
+            try:
+                await super().shutdown(sockets)
+            finally:
+                # The lifespan shutdown released the gathers, and this is then a
+                # no-op. A second Ctrl-C makes uvicorn skip the lifespan shutdown,
+                # and uvicorn then re-raises the signals it captured, which for
+                # SIGTERM kills the process, so this is the last point to release
+                # before that.
+                await shutdown.stop_gathers_in_loop()
+
+    return ReleasingServer
+
+
+def _serve_and_release(app: Any, host: str, port: int) -> None:
+    """Run `app` under uvicorn with gather on, releasing the gathers however it
+    stops: by a signal (the server's `shutdown`), or by an exception out of
+    uvicorn's main loop, which skips `shutdown` altogether (the `finally`)."""
+    import uvicorn  # noqa: PLC0415
+
+    # uvicorn waits for open connections before it runs the lifespan shutdown, with
+    # no limit by default, so one stalled client (a half-sent request) would keep
+    # the gathers from being released until the runtime's SIGKILL.
+    uv_config = uvicorn.Config(
+        app, host=host, port=port, timeout_graceful_shutdown=DRAIN_TIMEOUT_S
+    )
+    instance = _releasing_server_class()(uv_config)
+    try:
+        instance.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # Runs once: a no-op when `shutdown` already released.
+        shutdown.stop_gathers_guarded()
+    if not instance.started:
+        sys.exit(_UVICORN_STARTUP_FAILURE)
+
+
 def _run_http(server: Any) -> None:
     """Serve the MCP server over Streamable HTTP (R8).
 
@@ -558,7 +604,6 @@ def _run_http(server: Any) -> None:
     threaded-writer transport is stdio-specific and does not apply here.
     """
     import uvicorn  # noqa: PLC0415
-    from typing_extensions import override  # noqa: PLC0415
 
     host, port = _resolve_bind()
     # Boot-time config validation + posture banner (issue #46): fail fast
@@ -583,30 +628,4 @@ def _run_http(server: Any) -> None:
     if not _gather_enabled():
         uvicorn.run(_http_app(server), host=host, port=port)
         return
-    # uvicorn waits for open connections before it runs the lifespan shutdown, with
-    # no limit by default, so one stalled client (a half-sent request) would keep
-    # the gathers from being released until the runtime's SIGKILL.
-    uv_config = uvicorn.Config(
-        _http_app(server),
-        host=host,
-        port=port,
-        timeout_graceful_shutdown=DRAIN_TIMEOUT_S,
-    )
-
-    class ReleasingServer(uvicorn.Server):
-        @override
-        async def shutdown(self, sockets: Any = None) -> None:
-            await super().shutdown(sockets)
-            # The lifespan shutdown released the gathers, and this is then a
-            # no-op. A second Ctrl-C makes uvicorn skip the lifespan shutdown, and
-            # uvicorn then re-raises the signals it captured, which for SIGTERM
-            # kills the process, so this is the last point to release before that.
-            await shutdown.stop_gathers_in_loop()
-
-    instance = ReleasingServer(uv_config)
-    try:
-        instance.run()
-    except KeyboardInterrupt:
-        pass
-    if not instance.started:
-        sys.exit(_UVICORN_STARTUP_FAILURE)
+    _serve_and_release(_http_app(server), host, port)
