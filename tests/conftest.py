@@ -282,7 +282,7 @@ def _no_datatracker(monkeypatch: pytest.MonkeyPatch) -> None:
     the relevant Registry method (for roles) or stub `_get_json` in
     `datatracker_history` (for governance events).
     """
-    from ietf_llm import people
+    from ietf_llm.people import build as people
     from ietf_llm.gather.sources import (
         ballots,
         datatracker,

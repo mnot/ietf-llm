@@ -209,7 +209,7 @@ def test_build_registry_upgrades_login_to_real_name(
     email gets their canonical_name upgraded from `kmadhavan-msft` to
     a real name after build_registry runs."""
     from conftest import write_github_archive
-    from ietf_llm.people import build_registry
+    from ietf_llm.people.build import build_registry
 
     write_github_archive(
         isolated_home, "wg", "org/repo",
@@ -242,7 +242,7 @@ def test_build_registry_leaves_login_when_no_name(
     """If the GitHub user has no `name` set, we leave the canonical
     name as the login rather than emitting a placeholder."""
     from conftest import write_github_archive
-    from ietf_llm.people import build_registry
+    from ietf_llm.people.build import build_registry
 
     write_github_archive(
         isolated_home, "wg", "org/repo",
@@ -274,7 +274,7 @@ def test_build_registry_skips_users_with_email_match(
     found a canonical name don't need a GitHub API lookup. Avoid the
     wasted request."""
     from conftest import write_eml, write_github_archive
-    from ietf_llm.people import build_registry
+    from ietf_llm.people.build import build_registry
 
     # Mail-list message gives us "Mark Nottingham <mnot@mnot.net>".
     write_eml(

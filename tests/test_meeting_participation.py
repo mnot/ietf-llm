@@ -24,7 +24,8 @@ from ietf_llm.paths import (
     get_wg_file_cache_dir,
     transcripts_dir,
 )
-from ietf_llm.people import Person, Registry, ingest_meeting_participation
+from ietf_llm.people import Person, Registry
+from ietf_llm.people.meetings import ingest_meeting_participation
 
 WG = "httpbis"
 _PERSON1 = "https://datatracker.ietf.org/api/v1/person/person/1"

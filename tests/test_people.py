@@ -18,13 +18,13 @@ from typing import Any, Optional
 
 import pytest
 
-from ietf_llm.people import (
-    Registry,
+from ietf_llm.people import Registry
+from ietf_llm.people.build import build_registry
+from ietf_llm.people.digest import write_people_digest
+from ietf_llm.people.registry import (
     _normalise_email,
     _normalise_name,
-    build_registry,
     parse_from_header,
-    write_people_digest,
 )
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
@@ -754,7 +754,7 @@ def test_format_affiliations_shows_source_provenance(
         "draft:draft-foo": "Cloudflare",
     }
     # _format_affiliations is the digest-rendering helper.
-    from ietf_llm.people import _format_affiliations
+    from ietf_llm.people.digest import _format_affiliations
     rendered = _format_affiliations(person)
     # Both sources agreed → Cloudflare appears once with both source tags.
     assert "Cloudflare" in rendered
@@ -776,7 +776,7 @@ def test_format_affiliations_shows_disagreement(isolated_home: Path) -> None:
     )
     person = r.person_for_name("Mark Nottingham")
     assert person is not None
-    from ietf_llm.people import _format_affiliations
+    from ietf_llm.people.digest import _format_affiliations
     rendered = _format_affiliations(person)
     # Both orgs present, each with its own source tag.
     assert "Cloudflare (draft)" in rendered

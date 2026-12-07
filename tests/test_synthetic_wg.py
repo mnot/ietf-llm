@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from ietf_llm.gather.sources.mbox import sync_mailing_list
-from ietf_llm.people import Registry, build_registry
+from ietf_llm.people import Registry
+from ietf_llm.people.build import build_registry
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import is_synthetic_wg
 
@@ -47,7 +48,7 @@ def test_build_registry_skips_datatracker_when_with_dt_roles_false(
     isolated_home: Path, monkeypatch: Any,
 ) -> None:
     # Capture whether _ingest_datatracker_roles ever runs.
-    from ietf_llm import people as people_mod
+    from ietf_llm.people import build as people_mod
     calls: list[str] = []
 
     def fake_dt_ingest(wg: str, _r: Registry, _v: Verbosity) -> None:
