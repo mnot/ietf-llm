@@ -1,0 +1,193 @@
+"""Store capabilities, the factory that reports them, and the read-only
+inspection group the admin commands build on."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import List, Optional
+
+import pytest
+
+from ietf_llm.store import corpus as store_corpus
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.paths import get_cache_dir
+from ietf_llm.store.capabilities import CLOUD, LOCAL, LeaseInfo, VersionInfo
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.corpus import LocalCorpusStore, store_capabilities
+from ietf_llm.store.kv import ANY, InMemoryKvStore, KvStore, Record
+
+
+@pytest.fixture(autouse=True)
+def _clear_store_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in ("IETF_LLM_STORE_BACKEND", "IETF_LLM_STORE_URL"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_local_is_the_default(isolated_home: Path) -> None:
+    assert store_capabilities() == LOCAL
+    assert LocalCorpusStore.capabilities == LOCAL
+    assert not LocalCorpusStore().holds_singletons()
+
+
+def test_cloud_capabilities_come_from_config_without_building_the_store(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://bucket/prefix")
+    before = dict(store_corpus._CLOUD_STORE)
+    assert store_capabilities() == CLOUD
+    assert store_corpus._CLOUD_STORE == before
+    assert CloudCorpusStore.capabilities == CLOUD
+
+
+def test_unknown_backend_raises(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "Cloud")
+    with pytest.raises(ValueError, match="unrecognised IETF_LLM_STORE_BACKEND"):
+        store_capabilities()
+    with pytest.raises(ValueError, match="unrecognised IETF_LLM_STORE_BACKEND"):
+        store_corpus.get_corpus_store()
+
+
+def test_only_config_and_the_factory_read_the_backend_name() -> None:
+    """Everything else asks a capability, so a caller says what it depends on
+    rather than which backend it assumes."""
+    root = Path(store_corpus.__file__).parent.parent
+    readers = sorted(
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if re.search(r"\bstore_backend\(\)", path.read_text(encoding="utf-8"))
+    )
+    assert [r for r in readers if not r.startswith("config/")] == ["store/corpus.py"]
+
+
+# --- inspection ---------------------------------------------------------------
+
+
+def _cloud(tmp_path: Path) -> CloudCorpusStore:
+    return CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(tmp_path / "bucket")),
+        str(tmp_path / "scratch"),
+    )
+
+
+def _workspace(tmp_path: Path, name: str) -> str:
+    ws = tmp_path / name
+    (ws / "files").mkdir(parents=True)
+    (ws / "files" / "a.md").write_text(name)
+    return str(ws)
+
+
+def test_cloud_list_versions_marks_current_and_orphans(tmp_path: Path) -> None:
+    store = _cloud(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "one"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "two"), version="v2")
+    orphan = tmp_path / "bucket" / "corpora" / "tls" / "versions" / "v3" / "files"
+    orphan.mkdir(parents=True)
+    (orphan / "a.md").write_text("half an upload")
+    assert store.list_versions("tls") == [
+        VersionInfo("v1", complete=True, current=False),
+        VersionInfo("v2", complete=True, current=True),
+        VersionInfo("v3", complete=False, current=False),
+    ]
+    assert store.list_versions("ghost") == []
+
+
+def test_cloud_lease_and_slots_are_read_as_stored(tmp_path: Path) -> None:
+    store = _cloud(tmp_path)
+    assert store.lease("tls") is None
+    assert store.gather_slots() == {}
+    assert store.acquire_lease("tls", "host-a", 60.0)
+    assert store.acquire_gather_slot("host-a:tls", "tls", 60.0, 2)
+    lease = store.lease("tls")
+    assert lease is not None
+    assert lease.owner == "host-a"
+    assert lease.expires_at == pytest.approx(lease.acquired_at + 60.0)
+    slots = store.gather_slots()
+    assert list(slots) == ["host-a:tls"]
+    assert slots["host-a:tls"].corpus == "tls"
+    store.release_lease("tls", "host-a")
+    assert store.lease("tls") == LeaseInfo("host-a", lease.acquired_at, 0.0)
+    store.release_gather_slot("host-a:tls")
+    assert store.gather_slots() == {}
+
+
+def test_local_inspection(isolated_home: Path) -> None:
+    store = LocalCorpusStore()
+    assert store.list_versions("tls") == []
+    (Path(get_cache_dir()) / "tls" / "files").mkdir(parents=True)
+    assert store.list_versions("tls") == [VersionInfo("local", True, True)]
+    assert store.acquire_lease("tls", "me", 60.0)
+    try:
+        assert store.lease("tls") is None
+    finally:
+        store.release_lease("tls", "me")
+    assert store.gather_slots() == {}
+    assert store.conditional_write_problems() == []
+
+
+# --- conditional-write self-test ---------------------------------------------
+
+
+class _IgnoresPreconditions(InMemoryKvStore):
+    """A bucket that accepts every write, whatever its precondition says."""
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        return super().put(key, value)
+
+
+class _RefusesEverything(InMemoryKvStore):
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        return None
+
+
+def _probe_keys(kv: InMemoryKvStore) -> List[str]:
+    return kv.list_children("doctor/")
+
+
+def test_conditional_writes_pass_on_a_store_that_enforces_them(tmp_path: Path) -> None:
+    kv = InMemoryKvStore()
+    store = CloudCorpusStore(
+        KvControlPlane(kv), FileBlobStore(str(tmp_path / "b")), str(tmp_path / "s")
+    )
+    assert store.conditional_write_problems() == []
+    assert _probe_keys(kv) == []
+
+
+def test_conditional_writes_fail_on_a_store_that_ignores_them() -> None:
+    kv = _IgnoresPreconditions()
+    problems = KvControlPlane(kv).conditional_write_problems()
+    assert len(problems) == 3
+    assert any("If-None-Match" in p for p in problems)
+    assert any("stale If-Match" in p for p in problems)
+    assert any("2 winner(s)" in p for p in problems)
+    assert _probe_keys(kv) == []
+
+
+def test_conditional_writes_report_a_store_that_refuses_a_fresh_create() -> None:
+    problems = KvControlPlane(_RefusesEverything()).conditional_write_problems()
+    assert len(problems) == 1
+    assert "was refused" in problems[0]
+
+
+def test_conditional_write_probe_errors_propagate() -> None:
+    class _Down(KvStore):
+        def get(self, key: str) -> Optional[Record]:
+            raise RuntimeError("bucket unreachable")
+
+        def put(
+            self, key: str, value: bytes, *, expect: object = ANY
+        ) -> Optional[str]:
+            raise RuntimeError("bucket unreachable")
+
+        def delete(self, key: str) -> None:
+            pass
+
+        def list_children(self, prefix: str) -> List[str]:
+            return []
+
+    with pytest.raises(RuntimeError, match="unreachable"):
+        KvControlPlane(_Down()).conditional_write_problems()

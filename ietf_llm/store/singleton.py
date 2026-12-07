@@ -20,7 +20,7 @@ from contextlib import ExitStack
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, TypeVar, cast
 
 if TYPE_CHECKING:
-    from .corpus import SingletonCheck  # pragma: no cover
+    from .capabilities import SingletonCheck  # pragma: no cover
 
 #: The rfc.fyi metadata mirror (`rfcs.json`, `refs.json`, `tags.json`).
 RFC_META = "_rfc"

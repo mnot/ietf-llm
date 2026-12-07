@@ -64,11 +64,17 @@ from ..atomicio import (
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
+from .capabilities import (
+    CLOUD,
+    LeaseInfo,
+    SingletonCheck,
+    SlotInfo,
+    VersionInfo,
+)
 from .control import KvControlPlane, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,
-    SingletonCheck,
     VersionVanished,
     clean_relpath,
     pinned_version,
@@ -260,10 +266,10 @@ def build_cloud_store() -> "CloudCorpusStore":
 
 
 class CloudCorpusStore(CorpusStore):
-    """CorpusStore over a transactional control plane + an immutable blob store,
-    materialising versions onto `scratch_dir`. Implements the full (wide)
-    CorpusStore seam, so the public-method count runs past the default lint
-    cap — see `CorpusStore`."""
+    """CorpusStore over a compare-and-swap control plane + an immutable blob
+    store, materialising versions onto `scratch_dir`."""
+
+    capabilities = CLOUD
 
     def __init__(
         self,
@@ -874,6 +880,24 @@ class CloudCorpusStore(CorpusStore):
         including failed-publish orphans. Used by tests."""
         return self._scan_versions(corpus)[0]
 
+    @override
+    def list_versions(self, corpus: str) -> List[VersionInfo]:
+        versions, complete = self._scan_versions(checked_corpus(corpus))
+        current = self._control.resolve_current(corpus)
+        return [VersionInfo(v, v in complete, v == current) for v in versions]
+
+    @override
+    def lease(self, corpus: str) -> Optional[LeaseInfo]:
+        return self._control.lease_info(checked_corpus(corpus))
+
+    @override
+    def gather_slots(self) -> Dict[str, SlotInfo]:
+        return self._control.gather_slots()
+
+    @override
+    def conditional_write_problems(self) -> List[str]:
+        return self._control.conditional_write_problems()
+
     def _reap_versions(self, corpus: str, current_version: str) -> None:
         """Delete the blob content of `corpus`'s superseded versions, keeping the
         current one plus the next-newest `retain_versions - 1` complete ones.
@@ -1170,10 +1194,6 @@ class CloudCorpusStore(CorpusStore):
     def gathered_at(self, corpus: str) -> Optional[datetime]:
         version = self.resolve_current(corpus)
         return _version_time(version) if version else None
-
-    @override
-    def holds_singletons(self) -> bool:
-        return True
 
     @override
     def singleton_checked(self, name: str) -> Optional[SingletonCheck]:

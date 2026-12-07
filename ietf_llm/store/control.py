@@ -32,16 +32,21 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..last_run import declined
 from ..paths import checked_corpus
+from .capabilities import LeaseInfo, SlotInfo
 from .kv import ABSENT, ANY, KvStore, Record
 from .singleton import is_singleton
 
 _CORPORA = "corpora/"
 _SLOTS_KEY = "fleet/slots"
 _LAST_RUN_KEY = "fleet/last-run"
+#: Where `conditional_write_problems` writes its throwaway probe: outside
+#: `corpora/` and `fleet/`, so no listing ever sees it.
+_PROBE_PREFIX = "doctor/"
 #: Bounded retries for a multi-writer compare-and-swap loop: `fleet/slots`, the
 #: lease record and `fleet/last-run`.
 _CAS_RETRIES = 8
@@ -319,6 +324,16 @@ class KvControlPlane:
         held, _ = _loads(record)
         return held["owner"] if expired_ok or held["expires_at"] > clock else None
 
+    def lease_info(self, corpus: str) -> Optional[LeaseInfo]:
+        """The lease record as stored, whether live, lapsed or released."""
+        record = self._kv.get(_lease_key(corpus))
+        if record is None:
+            return None
+        held, _ = _loads(record)
+        return LeaseInfo(
+            str(held["owner"]), float(held["acquired_at"]), float(held["expires_at"])
+        )
+
     # --- fleet-wide gather slots (cross-corpora concurrency cap) -----------
 
     def acquire_gather_slot(
@@ -358,6 +373,17 @@ class KvControlPlane:
             if self._kv.put(_SLOTS_KEY, _dumps(slots), expect=token) is not None:
                 return True
         return False
+
+    def gather_slots(self) -> Dict[str, SlotInfo]:
+        """Every entry in the slot semaphore, lapsed ones included."""
+        record = self._kv.get(_SLOTS_KEY)
+        if record is None:
+            return {}
+        slots, _ = _loads(record)
+        return {
+            owner: SlotInfo(str(slot["corpus"]), float(slot["expires_at"]))
+            for owner, slot in slots.items()
+        }
 
     def release_gather_slot(self, owner: str) -> None:
         for _ in range(_CAS_RETRIES):
@@ -459,3 +485,40 @@ class KvControlPlane:
         for scope in scopes:
             self._kv.delete(_config_key(corpus, scope))
         return bool(scopes)
+
+    # --- conditional-write self-test --------------------------------------
+
+    def conditional_write_problems(self) -> List[str]:
+        """Check that the KvStore enforces the preconditions every
+        compare-and-swap above depends on, using a throwaway key it deletes
+        afterwards. Returns what it found wrong; empty when all hold. A bucket
+        that ignores them lets two hosts hold one lease (issue #533). Errors
+        from the store itself (credentials, permissions) propagate."""
+        key = f"{_PROBE_PREFIX}{uuid.uuid4().hex}/probe"
+        problems: List[str] = []
+        try:
+            if self._kv.put(key, b"create", expect=ABSENT) is None:
+                return [f"a create-only write to a fresh key ({key}) was refused"]
+            if self._kv.put(key, b"recreate", expect=ABSENT) is not None:
+                problems.append(
+                    "a create-only write (If-None-Match: *) replaced an existing "
+                    "object"
+                )
+            if self._kv.put(key, b"stale", expect='"stale-token"') is not None:
+                problems.append("a write with a stale If-Match token was accepted")
+            record = self._kv.get(key)
+            if record is None:
+                return problems + ["the probe object vanished after it was written"]
+            # Two writers holding the same token: exactly one may win.
+            wins = [
+                self._kv.put(key, body, expect=record[1]) is not None
+                for body in (b"first", b"second")
+            ]
+            if wins != [True, False]:
+                problems.append(
+                    "two writes with the same If-Match token gave "
+                    f"{sum(wins)} winner(s), not exactly one"
+                )
+        finally:
+            self._kv.delete(key)
+        return problems

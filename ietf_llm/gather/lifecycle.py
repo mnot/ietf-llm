@@ -38,7 +38,13 @@ from ..config import service as service_config
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, get_cache_dir, get_index_dir
 from ..redact import redact_record, redact_userinfo
-from ..store.corpus import GatherCacheRestoreError, LeaseLost
+from ..store.capabilities import GatherCoordination
+from ..store.corpus import (
+    CorpusStore,
+    GatherCacheRestoreError,
+    LeaseLost,
+    store_capabilities,
+)
 
 #: Cross-host gather-lease TTL (cloud backend). The lease is held for the whole
 #: gather and renewed periodically (see `LEASE_HEARTBEAT_S`), so even a gather
@@ -173,7 +179,7 @@ class LeaseWatch:
             level=LogLevel.ERROR,
         )
 
-    def renew(self, store: Any, owner: str) -> None:
+    def renew(self, store: GatherCoordination, owner: str) -> None:
         """Renew once. Never raises: a store error must not kill the heartbeat
         thread, which would let the lease lapse unnoticed."""
         if self.lost.is_set():
@@ -209,7 +215,7 @@ class LeaseWatch:
             self._lose("another gatherer now holds it")
 
 
-def renew_slot(store: Any, slot: str) -> None:
+def renew_slot(store: GatherCoordination, slot: str) -> None:
     """Renew a fleet slot, logging rather than raising: the slot is a politeness
     cap, so a missed renewal is not worth stopping the heartbeat (or the gather)."""
     try:
@@ -223,7 +229,7 @@ def renew_slot(store: Any, slot: str) -> None:
 
 
 def heartbeat(
-    store: Any,
+    store: GatherCoordination,
     corpus: str,
     owner: str,
     stop: threading.Event,
@@ -252,7 +258,7 @@ def lease_lost_error(watch: LeaseWatch) -> LeaseLost:
 
 @contextmanager
 def held_lease(
-    store: Any, name: str, owner: str, ttl: float
+    store: GatherCoordination, name: str, owner: str, ttl: float
 ) -> Generator[bool, None, None]:
     """Take `name`'s lease for the block, release it however the block ends, and
     yield whether it was taken. The holders that run inside one block use it (a
@@ -290,7 +296,7 @@ def held_lease(
 
 @contextmanager
 def held_gather(
-    store: Any,
+    store: GatherCoordination,
     corpus: str,
     owner: str,
     *,
@@ -407,7 +413,7 @@ def clear_local_state(corpus: str, workspace: str) -> None:
 
 
 def prepare_workspace(
-    store: Any, corpus: str, workspace: str, note: NoteFn, *, seed: bool = True
+    store: CorpusStore, corpus: str, workspace: str, note: NoteFn, *, seed: bool = True
 ) -> None:
     """Seed `workspace` from the current published version and restore the
     gather accelerator caches, so an incremental gather on a fresh replica skips
@@ -442,7 +448,7 @@ def prepare_workspace(
 
 
 def publish_workspace(
-    store: Any,
+    store: CorpusStore,
     corpus: str,
     workspace: str,
     note: NoteFn,
@@ -476,7 +482,7 @@ def publish_workspace(
             note(problem)
     except Exception as err:  # noqa: BLE001
         note(f"gather-cache persist skipped ({type(err).__name__}: {err})")
-    return str(version)
+    return version
 
 
 # --- the status record -----------------------------------------------------
@@ -521,7 +527,9 @@ def status_error(err: BaseException) -> str:
     return error_text(f"{type(err).__name__}: {err}")
 
 
-def write_status(store: Any, status: Dict[str, Any], *, publish: bool = True) -> None:
+def write_status(
+    store: GatherCoordination, status: Dict[str, Any], *, publish: bool = True
+) -> None:
     """Persist a status record locally and publish it to the store so it is
     fleet-visible (G-8). Never fails the gather on a write/publish error.
     `publish=False` keeps the record local: a gather that lost its lease must not
@@ -564,7 +572,7 @@ class StatusRecorder:
     the terminal state. `status` is the live dict, shared with the driver so it
     can add its own fields (the runner's cancel token) between writes."""
 
-    def __init__(self, store: Any, status: Dict[str, Any]) -> None:
+    def __init__(self, store: GatherCoordination, status: Dict[str, Any]) -> None:
         self._store = store
         self.status = status
         self._last_detail_write = 0.0
@@ -611,7 +619,7 @@ class StatusRecorder:
 
 
 def gather_and_publish(
-    store: Any,
+    store: CorpusStore,
     corpus: str,
     run: Callable[[ProgressFn, NoteFn], GatherOutcome],
     *,
@@ -684,7 +692,7 @@ def gather_and_publish(
                 version = publish_workspace(
                     store, corpus, workspace, recorder.note, owner=owner, lease=lease
                 )
-                if service_config.store_backend() == "cloud":
+                if store_capabilities().publishes_remotely:
                     log(
                         f"Published {corpus} to the store as version {version}.",
                         verbosity,

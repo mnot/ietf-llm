@@ -30,10 +30,10 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..config import service as service_config
 from ..corpus import kind_status
 from ..paths import get_cache_dir
 from ..store import singleton
+from ..store.corpus import store_capabilities
 from ..store.singleton import CATALOG
 from . import groups as group_mirror
 
@@ -131,9 +131,7 @@ _NOT_PUBLISHED = (
 
 
 def not_gathered() -> str:
-    return (
-        _NOT_PUBLISHED if service_config.store_backend() == "cloud" else _NOT_GATHERED
-    )
+    return _NOT_PUBLISHED if store_capabilities().publishes_remotely else _NOT_GATHERED
 
 
 # --- Ranking ---------------------------------------------------------------

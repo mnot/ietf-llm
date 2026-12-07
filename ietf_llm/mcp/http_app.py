@@ -29,6 +29,7 @@ from ..freshness import last_gathered
 from ..last_run import CLOCK_SKEW, COUNTS, ended_at
 from ..log import LogLevel, log
 from ..paths import get_index_dir
+from ..store.corpus import store_capabilities
 from . import debug_log, shutdown
 from .env import _log_verbosity
 from .guards import _gathered_times, _last_run, _list_wgs, _resolve_current
@@ -331,7 +332,7 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
     container health check, and a bucket outage must not recycle replicas that
     can still serve what they have staged. Free scratch space is reported only.
     """
-    cloud = service_config.store_backend() == "cloud"
+    cloud = store_capabilities().stages_versions
     base: "dict[str, Any]" = {"version": __version__}
     tail: "dict[str, Any]" = {
         "embed_endpoint_configured": bool(
@@ -695,6 +696,11 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
     model = _effective_embed_model()
     backend = "remote" if is_remote_embed_model(model) else "local"
     lists = _host_origin_allow_lists(host, port)
+    try:
+        store_backend = store_capabilities().name
+    except ValueError:
+        # Logged before the config check, which names the bad value and refuses.
+        store_backend = "unrecognised"
     return {
         "transport": "http",
         "bind": f"{host}:{port}",
@@ -704,7 +710,7 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
         "no_embed": "yes" if _effective_no_embed() else "no",
         "index_dir": get_index_dir(),
         "index_immutable": "yes" if _index_immutable_enabled() else "no",
-        "store_backend": service_config.store_backend(),
+        "store_backend": store_backend,
         "host_allowlist": ",".join(lists[0]) if lists else "off",
         "log_level": _log_verbosity().name.lower(),
     }

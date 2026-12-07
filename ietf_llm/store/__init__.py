@@ -6,11 +6,20 @@ object-store blob plane and a compare-and-swap control plane on top. See
 `docs/architecture.md` ("The storage layer").
 """
 
-from .corpus import CorpusStore, LocalCorpusStore, VersionVanished, get_corpus_store
+from .capabilities import StoreCapabilities
+from .corpus import (
+    CorpusStore,
+    LocalCorpusStore,
+    VersionVanished,
+    get_corpus_store,
+    store_capabilities,
+)
 
 __all__ = [
     "CorpusStore",
     "LocalCorpusStore",
+    "StoreCapabilities",
     "VersionVanished",
     "get_corpus_store",
+    "store_capabilities",
 ]

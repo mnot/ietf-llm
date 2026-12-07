@@ -57,6 +57,7 @@ from ..people.digest import write_people_digest
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
+from ..store.corpus import store_capabilities
 from .cli import build_parser
 from .debounce import (
     GatheredAt,
@@ -956,8 +957,8 @@ def _gather_one(
         pre = preflight(args, verbosity)
     if pre.outcome is not None:
         return pre.outcome
-    on_cloud = service_config.store_backend() == "cloud"
-    with datatracker.gather_http_cache(args.wg if on_cloud else None):
+    synced = store_capabilities().syncs_gather_caches
+    with datatracker.gather_http_cache(args.wg if synced else None):
         return _gather_stages(args, verbosity, progress, note_fn, pre)
 
 
@@ -972,7 +973,7 @@ def _gather_stages(  # noqa: PLR0915
     # Suppress regenerable / non-served bulk when the CLI flag (always set by
     # an MCP gather via to_argv) OR a cloud backend asks for it (a cloud-served
     # version is never grepped locally). Computed once, threaded as a boolean.
-    on_cloud = service_config.store_backend() == "cloud"
+    on_cloud = store_capabilities().publishes_remotely
     suppress_pdf = bool(args.no_pdf) or on_cloud
 
     persisted, synth, group_backed = pre.persisted, pre.synth, pre.group_backed
