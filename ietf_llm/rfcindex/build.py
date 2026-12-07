@@ -59,12 +59,15 @@ from ..embeddings.storage import (
     META_SOURCE_MODEL,
     VectorCodec,
     _open_db,
+    _remove_db_files,
+    replace_db,
     write_codec,
 )
 from ..log import LogLevel, Verbosity, log
 from .format import (
     ChunkMeta,
     IndexManifest,
+    RfcIndexError,
     iter_clusters,
     read_centroids,
     read_manifest,
@@ -287,20 +290,17 @@ def build_rfc_index(
     building = db_path + ".building"
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     with file_lock(db_path + ".lock"):
-        _discard(building)
+        _remove_db_files(building)
         try:
-            _write_corpus(building, index_dir, mirror_dir, manifest, grouped, stats)
+            made = _write_corpus(
+                building, index_dir, mirror_dir, manifest, grouped, stats
+            )
             _compact(building)
-            os.replace(building, db_path)
+            _check_scratch(building, made, assembly_version(manifest.build))
+            replace_db(building, db_path)
         except BaseException:
-            _discard(building)
+            _remove_db_files(building)
             raise
-        # A WAL left by the replaced file must not be replayed onto the new one.
-        for suffix in ("-wal", "-shm"):
-            try:
-                os.remove(db_path + suffix)
-            except OSError:
-                pass
     log(f"rfc index: {stats.summary()}", verbosity, LogLevel.STATUS)
     return stats
 
@@ -312,8 +312,11 @@ def _write_corpus(
     manifest: IndexManifest,
     grouped: Dict[str, List[Tuple[ChunkMeta, bytes, int]]],
     stats: BuildStats,
-) -> None:
+) -> Tuple[int, int]:
+    """Write the corpus to `path`; returns the `(st_dev, st_ino)` it was
+    created with, for `_check_scratch`."""
     conn = _open_db("", path=path)
+    made = os.stat(path)
     try:
         write_codec(conn, VectorCodec(ENCODING_INT8, manifest.scale))
         _write_meta(conn, manifest)
@@ -337,14 +340,37 @@ def _write_corpus(
         conn.commit()
     finally:
         conn.close()
+    return made.st_dev, made.st_ino
 
 
-def _discard(path: str) -> None:
-    for suffix in ("", "-wal", "-shm", "-journal"):
+def _check_scratch(path: str, made: Tuple[int, int], build: str) -> None:
+    """Refuse to swap in a scratch that is not the one this build wrote.
+
+    A seed install swaps the whole index directory without taking the build
+    lock; the build's own file then goes with the old directory, and `path`
+    names an empty file `_compact` created or a partial copy the install
+    carried over, either of which would replace the installed corpus."""
+    try:
+        now = os.stat(path)
+    except OSError as err:
+        raise RfcIndexError(f"{path}: build scratch vanished: {err}") from err
+    if (now.st_dev, now.st_ino) != made:
+        raise RfcIndexError(
+            f"{path}: build scratch replaced during the build (a concurrent "
+            "install?); leaving the live index alone"
+        )
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
         try:
-            os.remove(path + suffix)
-        except OSError:
-            pass
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key=?", (META_SOURCE_BUILD,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as err:
+        raise RfcIndexError(f"{path}: build scratch unreadable: {err}") from err
+    if not row or row[0] != build:
+        raise RfcIndexError(f"{path}: build scratch does not record build {build}")
 
 
 def _compact(db_path: str) -> None:

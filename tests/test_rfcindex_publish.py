@@ -273,7 +273,7 @@ def test_a_build_that_fails_partway_leaves_the_live_db_alone(
     assert not os.path.exists(db + ".building")
 
 
-def test_a_killed_builds_scratch_does_not_block_the_next(
+def test_a_killed_builds_scratch_is_cleared_by_the_next(
     tmp_path: Path, upstream: Upstream
 ) -> None:
     db = _db(tmp_path)
@@ -281,6 +281,41 @@ def test_a_killed_builds_scratch_does_not_block_the_next(
     result = publish.build_from_upstream(db)
     assert result is not None and result.rebuilt
     assert len(_rows(db)) == 2
+    assert not os.path.exists(db + ".building")
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["one-dir", "split-index"])
+def test_an_install_mid_build_keeps_the_installed_corpus(
+    tmp_path: Path, upstream: Upstream, monkeypatch: pytest.MonkeyPatch, split: bool
+) -> None:
+    """A seed install swaps the index directory without the build lock. The
+    build must then fail rather than swap its stray scratch over the install."""
+    from ietf_llm.seed import fetch as seed_fetch
+
+    if split:
+        monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "index"))
+    good = _db(tmp_path)
+    publish.build_from_upstream(good)
+    installed = Path(good).read_bytes()
+
+    db = _db_path("rfcs")
+    real = build._flush
+    swapped: List[bool] = []
+
+    def racing(conn: sqlite3.Connection, batch: List[Any]) -> None:
+        if not swapped:
+            swapped.append(True)
+            staging = tmp_path / "staging"
+            staging.mkdir()
+            (staging / "embeddings.db").write_bytes(installed)
+            seed_fetch._install_tree("rfcs", str(staging))
+        real(conn, batch)
+
+    monkeypatch.setattr(build, "_flush", racing)
+    with pytest.raises(RfcIndexError, match="replaced during the build"):
+        publish.build_from_upstream(db, force=True)
+    assert swapped
+    assert Path(db).read_bytes() == installed
     assert not os.path.exists(db + ".building")
 
 
