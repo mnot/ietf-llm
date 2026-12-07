@@ -25,6 +25,12 @@ from ietf_llm.log import Verbosity
 model = _get_embed_model("openai-embed/probe-model", Verbosity.QUIET)
 assert model is not None, "remote backend should construct with a base URL set"
 
+# Embedding a query through the remote model must not pull torch in either.
+from ietf_llm.embeddings.search import embed_query
+
+model.embed = lambda text: [1.0, 0.0]
+assert embed_query("openai-embed/probe-model", "q", Verbosity.QUIET) is not None
+
 leaked = sorted(
     name
     for name in ("torch", "sentence_transformers", "llm_sentence_transformers")

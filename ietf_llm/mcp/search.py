@@ -6,7 +6,14 @@ import re
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..embeddings import IndexUnreadable, index_model, probe_index, related, search
+from ..embeddings import (
+    IndexUnreadable,
+    embed_query,
+    index_model,
+    probe_index,
+    related,
+    search,
+)
 from ..freshness import gather_enabled, staleness_warning
 from ..log import Verbosity
 from .annotations import offline_read
@@ -493,11 +500,22 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     empty: List[str] = []
     dropped_versions = 0
     unreadable: List[Tuple[str, BaseException]] = []
+    # One embedding per distinct model: remote embeds are metered round trips.
+    # A model whose embed fails is not retried per corpus (each retry can cost
+    # the full timeout while pinning a worker); its corpora are reported as
+    # skipped rather than as having no hits.
+    q_vecs: Dict[str, Any] = {}
+    embed_failed: Dict[str, List[str]] = {}
     for corpus in known:
         try:
             model = index_model(corpus)
             if model is None:
                 no_index.append(corpus)
+                continue
+            if model not in q_vecs:
+                q_vecs[model] = embed_query(model, query, Verbosity.QUIET)
+            if q_vecs[model] is None:
+                embed_failed.setdefault(model, []).append(corpus)
                 continue
             # Over-fetch when collapsing draft revisions so each corpus can
             # still contribute k distinct items to the merge.
@@ -514,6 +532,8 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
                 role=role,
                 snippet_chars=snippet_chars,
                 verbose=Verbosity.QUIET,
+                q_vec=q_vecs[model],
+                q_model=model,
             )
         except IndexUnreadable as err:
             # One bad index must not take the other corpora's results with it.
@@ -540,6 +560,11 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
             else "run `ietf-llm <name>`"
         )
         skip_notes.append(f"no embedding index — {how}: " + ", ".join(no_index))
+    for model, members in embed_failed.items():
+        skip_notes.append(
+            f"query could not be embedded with `{model}` (model unavailable or "
+            f"embedding request failed; see the server log): {', '.join(members)}"
+        )
     if empty:
         skip_notes.append(f"no matching hits: {', '.join(empty)}")
     if dropped_for_cap:
