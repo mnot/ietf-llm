@@ -381,7 +381,7 @@ def test_build_registry_links_github_via_datatracker(
                 "meta": {"next": None},
             }
         if "/email/" in path_or_url:
-            return {"objects": [{"address": "robipolli@gmail.com"}]}
+            return {"objects": [{"address": "robipolli@gmail.com"}], "meta": {}}
         if "/person/person/1/" in path_or_url:
             return {"name": "Roberto Polli"}
         return None
@@ -425,7 +425,7 @@ def test_build_registry_reconciles_mail_via_datatracker_person(
             {"address": unquote(raw).lower(), "person": "/api/v1/person/person/1/"}
             for raw in joined.split(",")
         ]
-        return {"objects": objects}
+        return {"objects": objects, "meta": {}}
 
     monkeypatch.setattr(dtp, "_get_json", fake_get_json)
     registry = build_registry("wg", verbose=Verbosity.QUIET)
