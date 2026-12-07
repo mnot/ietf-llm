@@ -40,7 +40,7 @@ from ..atomicio import TMP_SUFFIX, scratch_sibling_name, stage_split_dir, swap_d
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
-from .control import KvControlPlane, LeaseConflict, key_prefix
+from .control import KvControlPlane, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,
@@ -728,24 +728,33 @@ class CloudCorpusStore(CorpusStore):
             if os.path.isdir(full):
                 shutil.rmtree(full, ignore_errors=True)
 
-    def _list_versions(self, corpus: str) -> List[str]:
+    def _scan_versions(self, corpus: str) -> Tuple[List[str], Set[str]]:
         """Every version id that has content staged under `corpus`'s versions
         prefix, sorted ascending (the id embeds a UTC timestamp, so sort order is
-        publish order). Includes failed-publish prefixes that were never pointed
-        to — they carry a version id too, and the reaper treats them like any
-        other non-retained version."""
+        publish order), plus the subset that lists a manifest. The manifest is
+        written after the last file and before the pointer flip, so a prefix
+        without one is a failed publish's orphan: it carries a version id but
+        was never complete or pointed to."""
         prefix = _versions_prefix(corpus)
         seen: Set[str] = set()
+        complete: Set[str] = set()
         for key in self._blobs.list_prefix(prefix):
             rest = key[len(prefix) :] if key.startswith(prefix) else ""
-            head = rest.split("/", 1)[0]
+            head, _, tail = rest.partition("/")
             if head:
                 seen.add(head)
-        return sorted(seen)
+                if tail == _MANIFEST:
+                    complete.add(head)
+        return sorted(seen), complete
+
+    def _list_versions(self, corpus: str) -> List[str]:
+        """Every version id with content staged under `corpus`, ascending,
+        including failed-publish orphans. Used by tests."""
+        return self._scan_versions(corpus)[0]
 
     def _reap_versions(self, corpus: str, current_version: str) -> None:
         """Delete the blob content of `corpus`'s superseded versions, keeping the
-        current one plus the next-newest `retain_versions - 1` by sort order.
+        current one plus the next-newest `retain_versions - 1` complete ones.
 
         Run on the write path **after** the pointer flip, under the gather lease,
         so no other publish is staging a prefix for this corpus concurrently —
@@ -758,17 +767,28 @@ class CloudCorpusStore(CorpusStore):
         (not its id age): a version that stayed current for months then got
         superseded has an ancient id but its predecessor is the one a stale
         replica might still read, so the rule is `current + next-newest`, never
-        `anything newer than X`."""
-        versions = self._list_versions(corpus)
+        `anything newer than X`. Only versions with a manifest count as
+        "next-newest": a half-uploaded orphan's newer id would otherwise take the
+        slot of the real previous version, which is what a stale replica needs.
+        A prefix that has a manifest but was never flipped (a hard kill between
+        the manifest write and the flip) is indistinguishable here without extra
+        requests, and can still take that slot once."""
+        versions, complete = self._scan_versions(corpus)
         keep = {current_version}
         # Next-newest first; current may or may not be the lexically-highest
         # (it usually is), so exclude it before taking the previous ones.
-        others = [v for v in reversed(versions) if v != current_version]
+        others = [
+            v for v in reversed(versions) if v != current_version and v in complete
+        ]
         keep.update(others[: max(0, self._retain_versions - 1)])
         for version in versions:
             if version in keep:
                 continue
-            self._blobs.delete_prefix(_content_prefix(corpus, version))
+            content = _content_prefix(corpus, version)
+            # Manifest first: a reap that dies part-way must leave an orphan, not
+            # a manifest-bearing prefix with its files gone.
+            self._blobs.delete(content + _MANIFEST)
+            self._blobs.delete_prefix(content)
 
     def _discard_staged(self, prefix: str) -> None:
         """Best-effort removal of a refused publish's own staged version. Only
@@ -783,6 +803,18 @@ class CloudCorpusStore(CorpusStore):
                 Verbosity.STATUS,
                 level=LogLevel.WARN,
             )
+
+    def _discard_unless_flipped(self, corpus: str, version: str, prefix: str) -> None:
+        """Remove a staged version after a pointer write that raised. The write may
+        have landed before the error, so discard only if the pointer is readable
+        and names something else; otherwise keep the prefix, since a leftover
+        orphan costs storage but a deleted live version loses data."""
+        try:
+            if self._control.resolve_current(corpus) == version:
+                return
+        except Exception:  # noqa: BLE001
+            return
+        self._discard_staged(prefix)
 
     def publish(
         self,
@@ -883,7 +915,7 @@ class CloudCorpusStore(CorpusStore):
         if lease_owner is not None:
             try:
                 confirmed = self._control.confirm_lease(corpus, lease_owner)
-            except LeaseConflict:
+            except BaseException:
                 self._discard_staged(prefix)
                 raise
             if not confirmed:
@@ -891,7 +923,12 @@ class CloudCorpusStore(CorpusStore):
                 raise LeaseLost(
                     corpus, "taken over during the upload; nothing published"
                 )
-        if not self._control.set_current(corpus, version, expect=expect_pointer):
+        try:
+            flipped = self._control.set_current(corpus, version, expect=expect_pointer)
+        except BaseException:
+            self._discard_unless_flipped(corpus, version, prefix)
+            raise
+        if not flipped:
             # A transport retry of a flip that already landed fails its own
             # precondition, so a refusal is only a lost race if the pointer
             # names something else. Generated ids carry a random suffix, so

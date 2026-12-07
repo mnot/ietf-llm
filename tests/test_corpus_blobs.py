@@ -63,6 +63,16 @@ def test_delete_prefix(tmp_path: Path) -> None:
     assert store.exists("tls/v2/c.md") is True
 
 
+def test_delete_removes_only_that_key(tmp_path: Path) -> None:
+    store = FileBlobStore(str(tmp_path / "bucket"))
+    store.put("tls/v1/manifest.json", b"m")
+    store.put("tls/v1/manifest.json.bak", b"b")
+    store.put("tls/v1/a.md", b"a")
+    store.delete("tls/v1/manifest.json")
+    store.delete("tls/v1/manifest.json")  # already gone: a no-op
+    assert store.list_prefix("tls/v1") == ["tls/v1/a.md", "tls/v1/manifest.json.bak"]
+
+
 def test_delete_prefix_absent_is_noop(tmp_path: Path) -> None:
     store = FileBlobStore(str(tmp_path / "bucket"))
     # Nothing stored under the prefix — must not raise.

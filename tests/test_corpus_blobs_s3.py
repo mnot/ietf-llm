@@ -51,6 +51,15 @@ def test_materialise_prefix(s3_bucket: None, tmp_path: Path) -> None:
     assert (dest / "group.md").read_bytes() == b"grp"
 
 
+def test_delete_removes_only_that_key(s3_bucket: None) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    store.put("tls/v1/manifest.json", b"m")
+    store.put("tls/v1/manifest.json.bak", b"b")
+    store.delete("tls/v1/manifest.json")
+    store.delete("tls/v1/manifest.json")  # already gone: a no-op
+    assert store.list_prefix("tls/v1") == ["tls/v1/manifest.json.bak"]
+
+
 def test_delete_prefix(s3_bucket: None) -> None:
     store = S3BlobStore("s3://test-bucket/base")
     store.put("tls/v1/a.md", b"1")

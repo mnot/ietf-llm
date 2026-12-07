@@ -192,6 +192,115 @@ def test_publish_reaps_failed_publish_orphan(tmp_path: Path) -> None:
     assert store._list_versions("tls") == ["v2"]
 
 
+def test_reap_keeps_previous_complete_version_past_a_manifestless_orphan(
+    tmp_path: Path,
+) -> None:
+    # A publish that died mid-upload leaves a prefix with no manifest and an id
+    # newer than the previous version. It must not take the "previous" slot.
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    store._blobs.put("corpora/tls/versions/v3/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w4", "4"), version="v4")
+    assert store._list_versions("tls") == ["v2", "v4"]
+
+
+def test_reap_with_retain_three_skips_a_manifestless_orphan(tmp_path: Path) -> None:
+    control = KvControlPlane(InMemoryKvStore())
+    blobs = FileBlobStore(str(tmp_path / "bucket"))
+    store = CloudCorpusStore(
+        control, blobs, str(tmp_path / "scratch"), retain_versions=3
+    )
+    for n in (1, 2, 3):
+        store.publish("tls", _workspace(tmp_path, f"w{n}", str(n)), version=f"v{n}")
+    store._blobs.put("corpora/tls/versions/v4/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w5", "5"), version="v5")
+    assert store._list_versions("tls") == ["v2", "v3", "v5"]
+
+
+def test_failed_pointer_write_does_not_leave_an_orphan_that_displaces_previous(
+    tmp_path: Path,
+) -> None:
+    # The manifest is written before the flip, so a publish whose pointer write
+    # raises leaves a manifest-bearing prefix newer than the previous version.
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+
+    real = control.set_current
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    control.set_current = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    control.set_current = real  # type: ignore[method-assign]
+    store.publish("tls", _workspace(tmp_path, "w4", "4"), version="v4")
+    assert store._list_versions("tls") == ["v2", "v4"]
+
+
+def test_lease_confirm_error_discards_the_staged_version_and_keeps_current(
+    tmp_path: Path,
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    assert store.acquire_lease("tls", "A", 60.0)
+    control.confirm_lease = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish(
+            "tls", _workspace(tmp_path, "w2", "2"), version="v2", lease_owner="A"
+        )
+    # The pointer was never written, so v1 stays live and v2 leaves no orphan.
+    assert control.resolve_current("tls") == "v1"
+    assert store._list_versions("tls") == ["v1"]
+
+
+def test_pointer_write_that_landed_before_the_error_keeps_its_version(
+    tmp_path: Path,
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    real = control.set_current
+
+    def _lands_then_raises(*args: Any, **kwargs: Any) -> bool:
+        real(*args, **kwargs)
+        raise OSError("timed out reading the response")
+
+    control.set_current = _lands_then_raises  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    assert control.resolve_current("tls") == "v2"
+    assert "v2" in store._list_versions("tls")
+
+
+def test_reap_deletes_the_manifest_before_the_files(tmp_path: Path) -> None:
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    real = store._blobs.delete
+    calls: List[str] = []
+
+    def _record(key: str) -> None:
+        calls.append(key)
+        real(key)
+
+    def _die(_prefix: str) -> None:
+        raise OSError("died part-way")
+
+    store._blobs.delete = _record  # type: ignore[method-assign]
+    store._blobs.delete_prefix = _die  # type: ignore[method-assign]
+    store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    assert calls == ["corpora/tls/versions/v1/manifest.json"]
+    # The half-reaped v1 is a manifest-less orphan, so it can never rank as
+    # "previous".
+    assert "v1" not in store._scan_versions("tls")[1]
+
+
 def test_reap_failure_never_fails_an_already_succeeded_publish(tmp_path: Path) -> None:
     store, _ = _store(tmp_path)
     store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
