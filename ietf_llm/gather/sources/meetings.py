@@ -666,13 +666,14 @@ def _skip_key(pdf_name: str) -> str:
 
 
 def _skip_is_live(recorded: Optional[str]) -> bool:
-    """True if a recorded `YYYY-MM-DD` is younger than `NEGATIVE_TTL_DAYS`;
-    an unreadable value counts as expired."""
+    """True if a recorded `YYYY-MM-DD` is no more than `NEGATIVE_TTL_DAYS`
+    old; an unreadable or future-dated value (a skewed clock on another
+    host) counts as expired."""
     try:
         when = date.fromisoformat(recorded or "")
     except ValueError:
         return False
-    return date.today() - when < timedelta(days=NEGATIVE_TTL_DAYS)
+    return timedelta(0) <= date.today() - when < timedelta(days=NEGATIVE_TTL_DAYS)
 
 
 def _download_slide(

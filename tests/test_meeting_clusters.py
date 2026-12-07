@@ -581,3 +581,13 @@ def test_negative_marker_leaves_nothing_to_chunk(
     meetings._process_cluster(cluster, "httpbis", dest, Verbosity.QUIET, {}, manifest)
     assert "skip:slides/slides-125-httpbis-deck.pdf" in manifest
     assert _eligible_files(dest, "httpbis") == []
+
+
+def test_future_dated_marker_counts_as_expired(tmp_path: Path, monkeypatch) -> None:
+    key = "skip:slides/slides-125-wg-deck.pdf"
+    session, manifest = _Gets(200, _PPTX), {key: "2099-01-01"}
+    monkeypatch.setattr(meetings, "http_session", lambda *a, **k: session)
+    meetings._download_slide(
+        "https://example.test/slides-125-wg-deck", str(tmp_path), Verbosity.QUIET, manifest
+    )
+    assert len(session.asked) == 1 and manifest[key] == date.today().isoformat()
