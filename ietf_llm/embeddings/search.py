@@ -21,6 +21,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -940,6 +941,18 @@ _MMR_LAMBDA = 0.7
 _MMR_POOL = 50
 
 
+_BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _until_clause(until: str) -> Tuple[str, str]:
+    """WHERE clause and bind arg for an `until` bound. `chunk_date` is a full
+    UTC timestamp, so a bare `YYYY-MM-DD` compared with `<=` would drop that
+    whole day; it is widened to the last second of the day. A value that
+    carries a time stays an inclusive instant."""
+    bound = f"{until}T23:59:59Z" if _BARE_DATE.fullmatch(until) else until
+    return "chunk_date IS NOT NULL AND chunk_date <= ?", bound
+
+
 def _build_where(
     file_pattern: Optional[str],
     since: Optional[str],
@@ -962,8 +975,9 @@ def _build_where(
         where_clauses.append("chunk_date IS NOT NULL AND chunk_date >= ?")
         where_args.append(since)
     if until:
-        where_clauses.append("chunk_date IS NOT NULL AND chunk_date <= ?")
-        where_args.append(until)
+        clause, bound = _until_clause(until)
+        where_clauses.append(clause)
+        where_args.append(bound)
     if label:
         # Substring match on the comma-separated label column. Lowercased
         # at index time so the caller doesn't have to match case.
@@ -1423,7 +1437,8 @@ def search(  # noqa: PLR0913, PLR0917
     Optional facets:
       - file_pattern: SQL LIKE pattern matched against the file column
         (e.g. "%-thread-%" or "%-issue-%"). % is wildcard.
-      - since / until: ISO 8601 date strings; only chunks whose
+      - since / until: ISO 8601 date strings, both inclusive (a bare
+        `until` date includes that whole day); only chunks whose
         chunk_date falls in the range are considered. Chunks with
         chunk_date NULL (e.g. windowed draft chunks) are excluded when
         either bound is set, since they have no time semantics.

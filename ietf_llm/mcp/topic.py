@@ -751,7 +751,8 @@ def register(server: "MCPServer") -> None:
         there.
 
         Filters compose with the semantic match:
-          - `since` / `until` (ISO dates): time-window the candidates
+          - `since` / `until` (ISO dates, both inclusive): time-window the
+            candidates
           - `file_pattern` (SQL LIKE on the relative path): scope to
             one issue (`issues/org-repo/155.md`) or one thread cluster
             (`threads/2026-04-%mlkem%`)
