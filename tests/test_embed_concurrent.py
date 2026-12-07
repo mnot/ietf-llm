@@ -23,7 +23,7 @@ import requests
 from ietf_llm import embeddings
 from ietf_llm.embeddings.models import _OpenAICompatEmbeddingModel
 from ietf_llm.embeddings.oai_compat import RETRY_AFTER_MAX, UpstreamRateLimited
-from ietf_llm.embeddings.search import build_index
+from ietf_llm.embeddings.search import EmbeddingIncomplete, build_index
 from ietf_llm.embeddings.storage import _db_path
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
@@ -160,7 +160,8 @@ def test_concurrent_one_file_failure_isolated(
     cache = get_wg_file_cache_dir("wg")
 
     embeddings._MODEL_CACHE[_REMOTE] = _FlakyStub("draft 2")  # noqa: SLF001
-    build_index("wg", cache, _REMOTE, verbose=Verbosity.QUIET)
+    with pytest.raises(EmbeddingIncomplete, match="1 file"):
+        build_index("wg", cache, _REMOTE, verbose=Verbosity.QUIET)
     files = {r[0] for r in _chunk_rows("wg")}
     assert "drafts/draft-02.txt" not in files  # the failer is absent
     assert len(files) == 4  # the other four indexed
