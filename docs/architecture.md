@@ -151,8 +151,9 @@ a writer's workspace ([below](#singletons-on-the-cloud-backend)).
   `raw/mail-archive-<YYYY>.txt`, a flat year dump kept for grep. The dump is not indexed, and
   `grep_corpus` skips it unless asked. A thread's date is its first message.
 - **GitHub issues and PRs** are sibling trees built from the repo's published `archive.json` (REST
-  API as fallback). `pulls/` is written but **not embedded**, so `search_corpus`, `read_topic` and
-  `find_related` do not see PR text; reach it through `get_issue`, `read_digest(kind="pulls")`,
+  API as fallback when there is no archive: a 404 or 410. If Pages is merely unavailable, a copy
+  written from the archive is kept for seven days, then re-fetched over the API). `pulls/` is written but
+  **not embedded**, so `search_corpus`, `read_topic` and `find_related` do not see PR text; reach it through `get_issue`, `read_digest(kind="pulls")`,
   `grep_corpus` and `get_by_url`. On the REST fallback, an issue whose comment paging fails keeps its
   previous cached copy instead of being written truncated. A complete copy written by the API
   (`apiFullFetchAt`) is refreshed with `since=` and only the returned issues' comments; a full fetch
@@ -280,10 +281,10 @@ the API cannot answer.
 
 Gather is built to be a light client of its upstreams:
 
-- **Conditional GET.** Datatracker responses are stored with their ETag (`.http-cache/`) and
-  revalidated with `If-None-Match`; a 304 reuses the stored body. The store is evicted by age
-  (90 days), entry count (10,000) and size (256 MB). Two local processes sharing the directory may
-  lose each other's new entries, which costs a refetch.
+- **Conditional GET.** Datatracker responses and each repo's GitHub Pages `archive.json` are stored
+  with their ETag (`.http-cache/`) and revalidated with `If-None-Match`; a 304 reuses the stored
+  body. The store is evicted by age (90 days), entry count (10,000) and size (256 MB). Two local
+  processes sharing the directory may lose each other's new entries, which costs a refetch.
 - **Batching.** Meetings are resolved in one `id__in` request; document listings follow
   `meta.next`.
 - **Revision-gated content.** Material content cannot be fetched conditionally, so `materials.json`

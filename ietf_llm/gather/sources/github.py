@@ -1,9 +1,19 @@
 import json
 import os
 import shutil
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Literal,
+    Optional,
+)
 
 import requests
 
@@ -498,9 +508,16 @@ def _fetch_via_api(
         return False
 
 
+#: How long a copy written from the archive is kept while Pages is unavailable,
+#: before the issues are refreshed through the API instead.
+_ARCHIVE_KEEP_FOR = timedelta(days=7)
+
+ArchiveState = Literal["ok", "missing", "unavailable"]
+
+
 def _fetch_archive(
     url: str, verbose: Verbosity, revalidate: bool = True
-) -> "tuple[str, Any]":
+) -> "tuple[ArchiveState, Any]":
     """Request the repo's published `archive.json`, revalidating a stored copy by
     ETag so an unchanged archive is not downloaded again.
 
@@ -530,8 +547,9 @@ def _fetch_archive(
         try:
             data = json.loads(cache.body(url) or "")
         except (ValueError, RecursionError):
-            # The stored body is gone or unreadable (and now dropped): ask again
-            # unconditionally.
+            # The stored body is gone, unreadable or not JSON: drop it and ask
+            # again unconditionally.
+            cache.discard(url)
             return _fetch_archive(url, verbose, revalidate=False)
     elif status != 200:
         log(
@@ -550,6 +568,46 @@ def _fetch_archive(
         if etag:
             cache.store(url, etag, response.text)
     return "ok", data
+
+
+def _archive_unavailable(
+    owner: str,
+    repo: str,
+    dest_path: str,
+    headers: Dict[str, str],
+    verbose: Verbosity,
+    report: Callable[[str], None],
+) -> bool:
+    """Handle an archive request that failed for a reason other than "no archive".
+
+    True when `dest_path` is dealt with: a copy written from the archive is kept
+    while it is younger than `_ARCHIVE_KEEP_FOR` (its mtime is the last time the
+    archive was fetched or confirmed), then refreshed through the API with its
+    PRs and labels carried over, falling back to the old copy if that fails. False
+    for a copy written by the API, or none: the caller fetches through the API
+    as it would for a repo with no archive.
+    """
+    name = f"{owner}/{repo}"
+    cached = _read_cached(dest_path, verbose)
+    if cached is None or not cached.get("fromArchive"):
+        return False
+    try:
+        age = timedelta(seconds=time.time() - os.path.getmtime(dest_path))
+    except OSError:
+        return False
+    if age < _ARCHIVE_KEEP_FOR:
+        report(f"{name}: archive temporarily unavailable; kept the cached copy.")
+        return True
+    # The API fetch sets its own completeness keys; the old copy's must not outlive it.
+    base = {k: v for k, v in cached.items() if k not in ("partial", "staleIssues")}
+    if _fetch_via_api(owner, repo, dest_path, headers, verbose, cached, base):
+        report(
+            f"{name}: archive unavailable for over {_ARCHIVE_KEEP_FOR.days} days; "
+            "issues re-fetched via the API, PRs are as of the archive."
+        )
+    else:
+        report(f"{name}: archive unavailable and the API failed; kept the cached copy.")
+    return True
 
 
 def download_github_issues(
@@ -594,17 +652,10 @@ def download_github_issues(
     )
     try:
         state, archive_data = _fetch_archive(archive_url, verbose)
-        if state == "unavailable":
-            if _read_cached(dest_path, verbose) is not None:
-                report(
-                    f"{repo_short}: archive temporarily unavailable; kept the cached copy."
-                )
-                return True
-            log(
-                "Archive unavailable and nothing cached.",
-                verbose,
-                level=LogLevel.STATUS,
-            )
+        if state == "unavailable" and _archive_unavailable(
+            owner, repo, dest_path, headers, verbose, report
+        ):
+            return True
         if state == "ok":
             log("Archive found; downloading...", verbose, level=LogLevel.STATUS)
             try:
@@ -631,6 +682,7 @@ def download_github_issues(
                     # Ours alone: a published archive must not pass as an API fetch.
                     archive_data.pop("apiFullFetchAt", None)
                     archive_data.pop("staleIssues", None)
+                    archive_data["fromArchive"] = True
                     latest = _stale_archive_activity(archive_data, owner, repo, headers)
                     if latest is not None and github_token:
                         return _refresh_stale_archive(
@@ -661,7 +713,7 @@ def download_github_issues(
             log("No archive found on gh-pages.", verbose, level=LogLevel.PROGRESS)
     except (requests.RequestException, OSError) as err:
         log(
-            f"Error checking gh-pages archive: {err}",
+            f"Error checking gh-pages archive: {http_error_detail(err)}",
             verbose,
             level=LogLevel.STATUS,
         )

@@ -6,6 +6,8 @@ starting a full API crawl.
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -40,7 +42,7 @@ def _archive(title: str = "an issue") -> Dict[str, Any]:
     return {
         "repo": "o/r",
         "issues": [{"number": 1, "title": title, "state": "open"}],
-        "pulls": [],
+        "pulls": [{"number": 2, "title": "a pr", "state": "open"}],
     }
 
 
@@ -65,13 +67,21 @@ class _Net:
         return reply
 
 
-def _run(tmp_path: Path, notes: Optional[List[str]] = None) -> bool:
+def _run(
+    tmp_path: Path, notes: Optional[List[str]] = None, token: Optional[str] = None
+) -> bool:
     return github.download_github_issues(
         "o/r",
         str(tmp_path / "o-r.json"),
+        token=token,
         verbose=Q,
         note_fn=notes.append if notes is not None else None,
     )
+
+
+def _age(tmp_path: Path, days: float) -> None:
+    then = time.time() - days * 86400
+    os.utime(tmp_path / "o-r.json", (then, then))
 
 
 def _saved(tmp_path: Path) -> Dict[str, Any]:
@@ -159,3 +169,70 @@ def test_an_unavailable_archive_with_nothing_cached_goes_to_the_api(
     net = _Net(monkeypatch, _Resp(503))
     assert _run(tmp_path)
     assert net.api and _saved(tmp_path)["issues"] == []
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [requests.ConnectionError("down"), _Resp(200, "<html>catch-all</html>"), _Resp(503)],
+    ids=["connection", "html", "503"],
+)
+def test_a_copy_written_by_the_api_is_refreshed_through_it_when_pages_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reply: Any
+) -> None:
+    net = _Net(monkeypatch, _Resp(404), reply)
+    assert _run(tmp_path)
+    assert len(net.api) == 1
+    notes: List[str] = []
+    assert _run(tmp_path, notes)
+    assert len(net.api) == 2
+    assert notes == []
+
+
+def test_an_archive_copy_older_than_a_week_is_refreshed_through_the_api_keeping_prs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    net = _Net(monkeypatch, _Resp(200, _archive(), ETAG), _Resp(503))
+    assert _run(tmp_path, token="tok")
+    _age(tmp_path, 8)
+    notes: List[str] = []
+    assert _run(tmp_path, notes, token="tok")
+    assert len(net.api) == 1
+    saved = _saved(tmp_path)
+    assert saved["issues"] == [] and [p["number"] for p in saved["pulls"]] == [2]
+    assert len(notes) == 1 and "over 7 days" in notes[0]
+
+
+def test_an_archive_copy_under_a_week_old_is_kept_even_with_a_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    net = _Net(monkeypatch, _Resp(200, _archive(), ETAG), _Resp(503))
+    assert _run(tmp_path, token="tok")
+    _age(tmp_path, 6)
+    assert _run(tmp_path, token="tok")
+    assert net.api == [] and [i["title"] for i in _saved(tmp_path)["issues"]] == ["an issue"]
+
+
+def test_a_failed_api_refresh_of_an_old_archive_copy_keeps_the_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    net = _Net(monkeypatch, _Resp(200, _archive(), ETAG), _Resp(503))
+    assert _run(tmp_path)
+    _age(tmp_path, 8)
+    monkeypatch.setattr(github, "_fetch_via_api", lambda *a, **k: False)
+    notes: List[str] = []
+    assert _run(tmp_path, notes)
+    assert [i["title"] for i in _saved(tmp_path)["issues"]] == ["an issue"]
+    assert "API failed" in notes[0] and net.api == []
+
+
+def test_a_stored_body_that_is_not_json_is_dropped_so_the_next_gather_asks_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = datatracker._active_http_cache()  # noqa: SLF001
+    store.store(ARCHIVE_URL, ETAG, "<html>junk</html>")
+    net = _Net(monkeypatch, _Resp(304), _Resp(200, _archive()), _Resp(200, _archive()))
+    assert _run(tmp_path)
+    assert len(net.archive_headers) == 2
+    assert store.get(ARCHIVE_URL) is None
+    assert _run(tmp_path)
+    assert len(net.archive_headers) == 3
