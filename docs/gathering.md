@@ -105,6 +105,10 @@ daily cron job keeps active corpora fresh and lets the rest go stale:
 ietf-llm --all --used-within 30
 ```
 
+A corpus nobody has read counts from its first gather, so it is skipped once it is older than the
+window, and the run lists what it skipped. Reads must be recorded for this: the option is refused
+with `IETF_LLM_RECORD_ACCESS=off`.
+
 On the cloud backend the RFC, group and catalog housekeeping runs at the end of every `--all`,
 including one that exits early because there is nothing to gather. The local backend skips it in
 that case, so `ietf-llm --all` on a machine with no corpora doesn't start a 285 MB download.

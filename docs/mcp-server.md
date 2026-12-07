@@ -458,8 +458,8 @@ with `200` and `index_probe: no-corpora`, which is what CI checks.
 
 **Serving replicas** run the default entrypoint with in-session gather off, which is the default on
 HTTP; leave `IETF_LLM_ENABLE_GATHER` unset. A replica reads the bucket and writes only the access
-marker, so it needs read access plus `s3:PutObject` on `corpora/*/access`, or
-`IETF_LLM_RECORD_ACCESS=off` ([Read-path access recording](storage.md#read-path-access-recording)).
+marker, so it needs read access plus `s3:PutObject` on `corpora/*/access`
+([Read-path access recording](storage.md#read-path-access-recording)).
 Replicas share no state, so run as many as you need.
 
 **A scheduled gather job** publishes new corpus versions. It runs the same image with the CLI as

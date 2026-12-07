@@ -40,6 +40,7 @@ from ..freshness import (
     local_last_gathered,
     local_seed_source,
     parse_iso,
+    record_created,
     record_gather,
 )
 from ..log import LogLevel, Verbosity, log
@@ -1204,6 +1205,7 @@ def _gather_stages(  # noqa: PLR0915
 
     # Record successful gather so freshness checks (the MCP
     # staleness banner) know when to nag. Best-effort; never fatal.
+    record_created(args.wg)  # before record_gather, which overwrites what it reads
     record_gather(args.wg)
     http_metrics.persist(wg_cache_dir)  # baseline for cross-run comparison
 

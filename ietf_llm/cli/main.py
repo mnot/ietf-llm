@@ -17,6 +17,7 @@ import sys
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from ..access_stamp import record_access_enabled
 from ..config import service as service_config
 from ..gather import lifecycle
 from ..gather.cli import build_parser
@@ -332,6 +333,11 @@ def main() -> None:  # noqa: PLR0912
             parser.error("--used-within is only valid with --all")
         if args.used_within < 1:
             parser.error("--used-within DAYS must be a positive integer")
+        if not record_access_enabled():
+            parser.error(
+                "--used-within needs read access to be recorded, but "
+                "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
+            )
 
     if args.all:
         targets = cli_list.all_corpora()
@@ -344,7 +350,12 @@ def main() -> None:  # noqa: PLR0912
             _idle_housekeeping(args, verbosity)
             sys.exit(1)
         if args.used_within is not None:
-            targets = cli_list.filter_recently_used(targets, args.used_within)
+            used = cli_list.filter_recently_used(targets, args.used_within)
+            if verbosity != Verbosity.QUIET:
+                note = cli_list.retired_note(targets, used, args.used_within)
+                if note:
+                    print(note, file=sys.stderr)
+            targets = used
             if not targets:
                 # A successful no-op for a cron: corpora exist, none were used
                 # recently, so there is nothing to refresh. Distinct from the
