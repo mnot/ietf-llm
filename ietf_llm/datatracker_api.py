@@ -51,32 +51,44 @@ def fetch_group_object(wg_name: str) -> Optional[Dict[str, Any]]:
     return objects[0] if objects else None
 
 
-@lru_cache(maxsize=128)
-def get_group_resources(wg_name: str) -> Tuple[Tuple[str, str, str], ...]:
+#: Definitive answers only: a failed lookup is not stored, so the next call retries.
+_resources_cache: Dict[str, Tuple[Tuple[str, str, str], ...]] = {}
+
+
+def clear_group_resources_cache() -> None:
+    _resources_cache.clear()
+
+
+def get_group_resources(wg_name: str) -> Optional[Tuple[Tuple[str, str, str], ...]]:
     """A group's "Additional Resources" as `((slug, label, value), …)`.
 
     `slug` is the resource type from the extresourcename URI
     (`github_org`, `webpage`, `zulip`, `mailing_list_archive`, …);
     `label` is the human display name ("repositories", "alternate
     list archives", …), falling back to the slug; `value` is its
-    URL / string. Empty for synthetic corpora or groups with no
-    resources. Read from `/api/v1/group/groupextresource/`, cached
-    per run. Returns a tuple so it stays hashable for the cache.
+    URL / string. `()` means the group records none; None means they
+    could not be read (the group or resource request failed), which is not
+    the same answer. Read from `/api/v1/group/groupextresource/`; a
+    definitive answer is cached per process, a failure is not. Returns a
+    tuple so the value is immutable.
     """
+    cached = _resources_cache.get(wg_name)
+    if cached is not None:
+        return cached
     group = fetch_group_object(wg_name)
     if not group or group.get("id") is None:
-        return ()
+        return None
     url = (
         "https://datatracker.ietf.org/api/v1/group/groupextresource/"
         f"?group={group['id']}&format=json&limit=200"
     )
     res = fetch_resource(url)
     if not res:
-        return ()
+        return None
     try:
         objects = res.json().get("objects") or []
     except ValueError:
-        return ()
+        return None
     out: List[Tuple[str, str, str]] = []
     for obj in objects:
         slug = (obj.get("name") or "").rstrip("/").rsplit("/", 1)[-1]
@@ -86,7 +98,9 @@ def get_group_resources(wg_name: str) -> Tuple[Tuple[str, str, str], ...]:
     # Sort for deterministic output: group.md is write-if-changed, so a
     # non-deterministic API ordering would churn the file (and re-embed)
     # on every gather.
-    return tuple(sorted(out))
+    result = tuple(sorted(out))
+    _resources_cache[wg_name] = result
+    return result
 
 
 #: List name embedded in a mailarchive.ietf.org browse URL.
@@ -95,7 +109,7 @@ _MAILARCHIVE_BROWSE_RE = re.compile(
 )
 
 
-def get_mailing_list_name(wg_name: str) -> str:
+def get_mailing_list_name(wg_name: str) -> Optional[str]:
     """Return the WG's mailing list name for the IMAP archive.
 
     Normally the local part of the Datatracker `list_email` (e.g.
@@ -105,7 +119,9 @@ def get_mailing_list_name(wg_name: str) -> str:
     Resource points at `mailarchive.ietf.org/arch/browse/<name>/`,
     which is what the IMAP server exposes, so we prefer that `<name>`
     (httpbis → `httpbisa`). Falls back to the WG shortname when no
-    record / address is found.
+    record / address is found. None when an off-IETF list's resources
+    cannot be read: the local part would name a folder the IMAP server
+    does not have.
     """
     group = fetch_group_object(wg_name)
     if not group:
@@ -115,7 +131,10 @@ def get_mailing_list_name(wg_name: str) -> str:
         return wg_name
     primary, domain = list_email.split("@", 1)
     if domain.lower() not in ("ietf.org", "irtf.org"):
-        for slug, _label, value in get_group_resources(wg_name):
+        resources = get_group_resources(wg_name)
+        if resources is None:
+            return None
+        for slug, _label, value in resources:
             if slug == "mailing_list_archive":
                 match = _MAILARCHIVE_BROWSE_RE.search(value)
                 if match:

@@ -35,7 +35,7 @@ def _stub_api(
     """Stub datatracker_api.fetch_resource: group record by acronym, extresources
     by group id. Clears the per-process caches first."""
     datatracker_api.fetch_group_object.cache_clear()
-    datatracker_api.get_group_resources.cache_clear()
+    datatracker_api.clear_group_resources_cache()
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
@@ -120,6 +120,83 @@ def test_group_resources_parses_slug_label_and_value(
     assert by_slug["zulip"][1].endswith("225-httpbis")
 
 
+def _stub_failing_resources(
+    monkeypatch: pytest.MonkeyPatch, group: Dict[str, Any]
+) -> List[str]:
+    """Group lookup succeeds; the extresource request fails. Returns the URLs asked."""
+    datatracker_api.fetch_group_object.cache_clear()
+    datatracker_api.clear_group_resources_cache()
+    asked: List[str] = []
+
+    def fake_fetch(
+        url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
+    ) -> Optional[_FakeResp]:
+        asked.append(url)
+        if "/group/group/" in url:
+            return _FakeResp({"objects": [group]})
+        return None
+
+    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    return asked
+
+
+def test_failed_resources_request_is_not_an_empty_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_failing_resources(monkeypatch, {"id": 1718})
+    assert datatracker_api.get_group_resources("httpbis") is None
+
+
+def test_failed_resources_request_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_failing_resources(monkeypatch, {"id": 1718})
+    assert datatracker_api.get_group_resources("httpbis") is None
+    resources = [
+        {
+            "name": "/api/v1/name/extresourcename/webpage/",
+            "value": "https://httpwg.org/",
+        }
+    ]
+
+    def fake_fetch(
+        url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
+    ) -> Optional[_FakeResp]:
+        if "/group/groupextresource/" in url:
+            return _FakeResp({"objects": resources})
+        return None
+
+    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    assert datatracker_api.get_group_resources("httpbis") == (
+        ("webpage", "webpage", "https://httpwg.org/"),
+    )
+
+
+def test_group_with_no_resources_is_an_empty_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_api(monkeypatch, {"id": 1718}, [])
+    assert datatracker_api.get_group_resources("httpbis") == ()
+
+
+def test_mailing_list_name_unknown_when_off_ietf_resources_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # httpbis's list is at w3.org; guessing the local part syncs a folder the
+    # IMAP server does not have.
+    _stub_failing_resources(
+        monkeypatch, {"id": 1718, "list_email": "ietf-http-wg@w3.org"}
+    )
+    assert datatracker_api.get_mailing_list_name("httpbis") is None
+
+
+def test_mailing_list_name_ietf_list_needs_no_resources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_failing_resources(monkeypatch, {"id": 1, "list_email": "tls@ietf.org"})
+    assert datatracker_api.get_mailing_list_name("tls") == "tls"
+
+
 def test_group_state_and_area(monkeypatch: pytest.MonkeyPatch) -> None:
     # State comes off the group record; area resolves the parent link.
     datatracker_api.fetch_group_object.cache_clear()
@@ -184,6 +261,23 @@ def test_write_group_info_renders_file(
     assert "**Status:** active" in text
     assert "**Area:** Web and Internet Transport (wit)" in text
     assert "- repositories: https://github.com/httpwg/" in text
+
+
+def test_write_group_info_keeps_file_when_resources_unreadable(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ietf_llm.gather.sources import group_info
+    from ietf_llm.paths import group_path
+
+    path = group_path(str(tmp_path))
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# httpbis\n\n## Resources\n- repositories: https://github.com/httpwg/\n")
+    monkeypatch.setattr(group_info, "get_group_name", lambda wg: "HTTP")
+    monkeypatch.setattr(group_info, "get_group_state", lambda wg: "active")
+    monkeypatch.setattr(group_info, "get_group_area", lambda wg: None)
+    monkeypatch.setattr(group_info, "get_group_resources", lambda wg: None)
+    assert group_info.write_group_info("httpbis", str(tmp_path), log.Verbosity.QUIET) == []
+    assert "https://github.com/httpwg/" in open(path, encoding="utf-8").read()
 
 
 def test_write_group_info_noop_when_empty(
