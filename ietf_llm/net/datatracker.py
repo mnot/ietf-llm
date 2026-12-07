@@ -63,6 +63,11 @@ def json_url(path_or_url: str) -> str:
     return url + ("&format=json" if "?" in url else "?format=json")
 
 
+def _uri_id(uri: str) -> str:
+    """Trailing numeric id of an API resource URI (`/…/meeting/4278/` → `4278`)."""
+    return uri.rstrip("/").rsplit("/", maxsplit=1)[-1]
+
+
 def get_json(
     url: str,
     *,

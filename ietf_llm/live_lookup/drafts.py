@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..gather.sources.citations import normalize_draft_name
+from ..formats.citations import normalize_draft_name
 from ..net.datatracker import API_BASE, SITE
 from .cache import (
     LiveUnavailable,

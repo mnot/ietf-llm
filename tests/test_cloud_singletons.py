@@ -50,7 +50,7 @@ _BINDERS = (
     "ietf_llm.mcp.guards",
     "ietf_llm.mcp.rfcs",
     "ietf_llm.gather.sources.singleton_sync",
-    "ietf_llm.gather.sources.documents_manifest",
+    "ietf_llm.formats.documents_manifest",
     "ietf_llm.access_stamp",
     "ietf_llm.corpus.identity",
     "ietf_llm.cli.list",

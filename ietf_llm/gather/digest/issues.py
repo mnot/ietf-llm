@@ -10,7 +10,7 @@ import os
 from typing import Any, Dict, List, Optional, TextIO
 
 from ...atomicio import atomic_open
-from ..sources.github_schema import archive_slug, load_archive
+from ...formats.github_schema import archive_slug, load_archive
 from ..sources.issue_files import _detect_duplicate_of, _participants
 from ...log import LogLevel, Verbosity, log
 from ...paths import digest_path, github_dir, issue_path, remove_stale_digest

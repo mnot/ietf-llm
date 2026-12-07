@@ -130,7 +130,7 @@ def test_rebuild_prunes_chunks_for_now_ineligible_draft(
     pruned on the next build even though its file is unchanged (mtime
     skip can't catch it — _eligible_files no longer returns it)."""
     from ietf_llm.embeddings.storage import chunk_counts
-    from ietf_llm.gather.sources.documents_manifest import save_documents_manifest
+    from ietf_llm.formats.documents_manifest import save_documents_manifest
 
     write_cache_file(
         isolated_home, "wg", "drafts/draft-ietf-wg-foo-00.txt",

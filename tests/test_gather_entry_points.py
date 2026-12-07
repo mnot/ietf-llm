@@ -21,7 +21,7 @@ from dulwich import porcelain
 from ietf_llm import config, mcp
 from ietf_llm.gather.sequencer import SCOPE, _gather_dynamic_drafts
 from ietf_llm.gather.sources import author, drafts, mbox, recent_drafts, transcripts
-from ietf_llm.gather.sources.documents_manifest import load_documents_manifest
+from ietf_llm.formats.documents_manifest import load_documents_manifest
 from ietf_llm.gather.sources.meetings import MeetingCluster
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_cache_dir

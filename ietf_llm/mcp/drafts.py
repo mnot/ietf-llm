@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from ..config.service import gather_suggestion
 from ..log import LogLevel, log
-from ..gather.sources.citations import normalize_draft_name
-from ..gather.sources.documents_manifest import load_documents_manifest
+from ..formats.citations import normalize_draft_name
+from ..formats.documents_manifest import load_documents_manifest
 from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, pulls_dir
 from ..store.blobs import parallel_each
 from .annotations import live_read, offline_read
@@ -126,7 +126,7 @@ def tool_draft_authors(name: str) -> str:
     network. Returns what the draft itself records; a chair may know a better
     working address from mail and can override.
     """
-    from ..gather.sources.draft_authors import (  # noqa: PLC0415
+    from ..formats.draft_authors import (  # noqa: PLC0415
         parse_authors,
     )
 

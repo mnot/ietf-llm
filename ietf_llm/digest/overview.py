@@ -21,7 +21,7 @@ from typing import List, NamedTuple, Optional, Tuple
 
 from ..config.service import gather_suggestion
 from ..embeddings.storage import read_topics
-from ..gather.sources.documents_manifest import load_documents_manifest
+from ..formats.documents_manifest import load_documents_manifest
 from ..paths import ballots_dir, charter_path, group_path, threads_dir
 from ..corpus.routing import generic_theme_flags
 from .query import (

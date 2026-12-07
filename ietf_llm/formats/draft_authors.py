@@ -22,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import List, Optional
 
-from ...paths import drafts_dir
+from ..paths import drafts_dir
 from .postal import looks_like_postal_line
 
 

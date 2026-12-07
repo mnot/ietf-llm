@@ -18,9 +18,9 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from ..atomicio import write_if_changed
 from ..gather.sources.datatracker import Role, fetch_wg_roles
 from ..gather.sources.document_authors import fetch_document_authors
-from ..gather.sources.draft_authors import latest_draft_paths, parse_authors
-from ..gather.sources.github import iter_issue_archives
-from ..gather.sources.postal import parse_document_year
+from ..formats.draft_authors import latest_draft_paths, parse_authors
+from ..formats.github import iter_issue_archives
+from ..formats.postal import parse_document_year
 from ..log import LogLevel, Verbosity, log
 from ..paths import get_cache_dir, get_wg_file_cache_dir, roles_data_path
 from ..text import _parse_date

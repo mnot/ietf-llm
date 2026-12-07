@@ -25,7 +25,7 @@ below) ride along in the published version like any other corpus-root
 artifact, so their *readers* resolve the current version through the
 `CorpusStore` seam (`_read_sentinel_path`) rather than composing a path from
 the cache root — the same split `documents.json` uses (see
-`gather.sources.documents_manifest`). That resolution is deliberately the
+`formats.documents_manifest`). That resolution is deliberately the
 *non-fetching* accessor (`materialised_corpus_dir`, not `local_corpus_dir`):
 freshness is read from `/health`, `/metrics`, and other per-corpus sweeps
 that must never trigger a blob download, so a replica that hasn't already
@@ -87,7 +87,7 @@ def _read_sentinel_path(wg: str, name: str = _GATHERED_SENTINEL) -> Optional[str
     on this replica* (`CorpusStore.materialised_corpus_dir`), or None.
 
     Sentinels live in the corpus root beside `files/`, so — like
-    `documents.json` (`gather.sources.documents_manifest`) — they ride along in
+    `documents.json` (`formats.documents_manifest`) — they ride along in
     a published version, and composing the path from `get_cache_dir()` finds
     nothing on the cloud backend (issue #223). Deliberately the *non-fetching*
     accessor, not `local_corpus_dir`: freshness is read from `/health`,

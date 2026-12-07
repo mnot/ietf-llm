@@ -43,9 +43,9 @@ import json
 import os
 from typing import Dict, Mapping, Optional
 
-from ...atomicio import atomic_open
-from ...paths import get_cache_dir
-from ...store.corpus import get_corpus_store
+from ..atomicio import atomic_open
+from ..paths import get_cache_dir
+from ..store.corpus import get_corpus_store
 
 #: A single draft's record: ISO expiry (or "") and Datatracker state slug
 #: (or None when unknown — e.g. captured during an API outage).

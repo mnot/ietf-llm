@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from ietf_llm.gather.sources import drafts as drafts_mod
-from ietf_llm.gather.sources.documents_manifest import (
+from ietf_llm.formats.documents_manifest import (
     load_documents_manifest,
     save_documents_manifest,
 )
@@ -52,7 +52,7 @@ def test_skip_embed_draft_names(isolated_home: Path) -> None:
     """Only drafts whose state is in SKIP_EMBED_STATES (rfc / repl) are
     returned; active / expired stay embeddable, as do unknown-state
     drafts."""
-    from ietf_llm.gather.sources.documents_manifest import skip_embed_draft_names
+    from ietf_llm.formats.documents_manifest import skip_embed_draft_names
 
     save_documents_manifest(
         "httpbis",
@@ -78,7 +78,7 @@ def test_embedding_skip_reads_the_workspace_not_the_published_version(
     just written and not yet published — so it must read the local workspace.
     Reading the store's current version would gate embedding on the *previous*
     gather's states."""
-    from ietf_llm.gather.sources import documents_manifest as dm
+    from ietf_llm.formats import documents_manifest as dm
 
     save_documents_manifest(  # what this gather just wrote
         "httpbis", {"draft-ietf-httpbis-new": {"expires": "", "state": "rfc"}}

@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from ..digest.query import parse_md_tables
-from ..gather.sources.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.mail_threads import THREAD_MSG_HEADER_RE
 from ..paths import digest_path
 from .poll_choice import (
     HEDGE_RE,

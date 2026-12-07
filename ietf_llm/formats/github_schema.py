@@ -21,7 +21,7 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from ...log import LogLevel, Verbosity, log
+from ..log import LogLevel, Verbosity, log
 
 # GitHub owners carry no dots, and neither `.` nor `..` is a repository name.
 _REPO_RE = re.compile(r"[A-Za-z0-9_-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+")

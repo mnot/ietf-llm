@@ -77,10 +77,10 @@ from .sources.citations import (
     write_citations_digest,
 )
 from ..net.datatracker import DatatrackerUnavailable
+from ..formats.drafts import normalize_draft_name
 from .sources.drafts import (
     confirm_draft_names,
     fetch_current_revs,
-    normalize_draft_name,
     process_documents,
     process_extra_drafts,
     validate_draft_names,

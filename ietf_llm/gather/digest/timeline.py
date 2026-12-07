@@ -50,7 +50,7 @@ from ..sources.datatracker_history import (
     fetch_doc_events,
     fetch_group_events,
 )
-from ..sources.github import iter_issue_archives
+from ...formats.github import iter_issue_archives
 from ..sources.mail_threads import Thread, build_threads, thread_slug
 from ..sources.session_polls import discover_local_polls
 from ..sources.transcript_context import transcript_context

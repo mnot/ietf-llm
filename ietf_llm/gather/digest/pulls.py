@@ -16,7 +16,7 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...atomicio import atomic_open
-from ..sources.github_schema import archive_slug, load_archive
+from ...formats.github_schema import archive_slug, load_archive
 from ..sources.pull_files import _closes
 from ...log import LogLevel, Verbosity, log
 from ...paths import digest_path, github_dir, pull_path, remove_stale_digest

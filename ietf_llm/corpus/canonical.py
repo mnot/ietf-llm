@@ -27,7 +27,7 @@ SCOPE = "gather"
 def _norm_draft(name: str) -> str:
     # Lazy import keeps the gather pipeline's deps off the read-only path;
     # this module is only consulted at the gather entry point.
-    from ..gather.sources.drafts import (  # noqa: PLC0415
+    from ..formats.drafts import (  # noqa: PLC0415
         normalize_draft_name,
     )
 

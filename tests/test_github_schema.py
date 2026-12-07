@@ -19,7 +19,8 @@ from ietf_llm.gather.digest.pulls import _build_pulls_digest
 from ietf_llm.gather.digest.summarizer import _Summarizer
 from ietf_llm.gather.sources import github
 from ietf_llm.gather.sources.github_records import write_record_files
-from ietf_llm.gather.sources.github_schema import normalise_archive, normalise_cached
+from ietf_llm.formats.github import iter_issue_archives
+from ietf_llm.formats.github_schema import normalise_archive, normalise_cached
 from ietf_llm.gather.sources.issue_files import write_issue_files
 from ietf_llm.gather.sources.pull_files import write_pull_files
 from ietf_llm.log import Verbosity
@@ -48,7 +49,7 @@ def _everything_reads(wg: str, cache: str) -> None:
     _ingest_github(wg, Registry(), Q)
     _build_issues_digest(cache, wg, _Summarizer(None, Q), Q)
     _build_pulls_digest(cache, wg, _Summarizer(None, Q), Q)
-    assert not list(github.iter_issue_archives(os.path.join(cache, "nonexistent")))
+    assert not list(iter_issue_archives(os.path.join(cache, "nonexistent")))
 
 
 # --- traversal --------------------------------------------------------------
@@ -272,7 +273,7 @@ def test_a_pathological_archive_on_disk_is_skipped_not_fatal(isolated_home: Path
      ("a/.", False), ("ö/ü", False), ("a/b/c", False), ("../b", False), ("a b/c", False), ("a", False)],
 )
 def test_valid_repo(name: str, ok: bool) -> None:
-    from ietf_llm.gather.sources.github_schema import valid_repo
+    from ietf_llm.formats.github_schema import valid_repo
 
     assert valid_repo(name) is ok
 

@@ -11,9 +11,9 @@ from ietf_llm import mcp
 
 from pathlib import Path
 
+from ietf_llm.formats.citations import normalize_draft_name
 from ietf_llm.gather.sources.citations import (
     citation_counts,
-    normalize_draft_name,
     scan_citations,
     write_citations_digest,
 )

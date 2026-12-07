@@ -26,6 +26,7 @@ from ...net.datatracker import (
     API_BASE,
     API_PATH,
     DatatrackerUnavailable,
+    _uri_id,
     iter_objects,
 )
 from ...net.http_governor import host_slot
@@ -181,11 +182,6 @@ def _material_url(meeting_number: str, docname: str) -> str:
     return (
         "https://datatracker.ietf.org/meeting/" f"{meeting_number}/materials/{docname}"
     )
-
-
-def _uri_id(uri: str) -> str:
-    """Trailing numeric id of an API resource URI (`/…/meeting/4278/` → `4278`)."""
-    return uri.rstrip("/").rsplit("/", maxsplit=1)[-1]
 
 
 def _batch_fetch_meetings(

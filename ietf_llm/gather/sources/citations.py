@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from ...atomicio import atomic_open
+from ...formats.citations import normalize_draft_name
 from ...log import LogLevel, Verbosity, log
 from ...paths import digest_path, iter_thread_issue_md_files, remove_stale_digest
 
@@ -59,22 +60,10 @@ _DRAFT_RE = re.compile(
     r"\bdraft-[a-z][a-z0-9]+(?:-[a-z0-9]+)+\b",
     re.IGNORECASE,
 )
-_VERSION_SUFFIX_RE = re.compile(r"-\d{2}(?:\.txt)?$|\.txt$")
 
 # Per-thread / per-issue section header — `### [N] DATE — Sender`.
 # Used to map a citation's offset to the message it lives in.
 _SECTION_RE = re.compile(r"^### \[(\d+)\]", re.MULTILINE)
-
-
-def normalize_draft_name(raw: str) -> str:
-    """Lowercase + strip version suffix and `.txt` extension.
-
-    `draft-Foo-Bar-07`       → `draft-foo-bar`
-    `draft-foo-bar-07.txt`   → `draft-foo-bar`
-    `draft-foo-bar.txt`      → `draft-foo-bar`
-    `draft-foo-bar`          → `draft-foo-bar`
-    """
-    return _VERSION_SUFFIX_RE.sub("", raw.strip().lower())
 
 
 def _strip_quoted(text: str) -> str:
