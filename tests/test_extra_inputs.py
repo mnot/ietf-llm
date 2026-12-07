@@ -381,6 +381,9 @@ class _Resp:
     def __init__(self, status_code: int) -> None:
         self.status_code = status_code
 
+    def close(self) -> None:
+        pass
+
 
 def test_validate_github_repos_keeps_real_drops_missing(
     monkeypatch: object,

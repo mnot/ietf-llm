@@ -34,6 +34,9 @@ class _Resp:
     def raise_for_status(self) -> None:
         assert self.status_code < 400
 
+    def close(self) -> None:
+        pass
+
 
 def _issue(number: int, **overrides: Any) -> Dict[str, Any]:
     issue: Dict[str, Any] = {

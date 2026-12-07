@@ -31,6 +31,12 @@ class _Resp:
     def raise_for_status(self) -> None:
         pass
 
+    def iter_content(self, chunk_size: int = 1) -> "list[bytes]":
+        return [self.text.encode()]
+
+    def close(self) -> None:
+        pass
+
     def json(self) -> Any:
         if isinstance(self._data, str):
             return json.loads(self._data)

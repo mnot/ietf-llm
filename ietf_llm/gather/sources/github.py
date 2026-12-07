@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import os
 import shutil
@@ -13,6 +14,7 @@ from typing import (
     Literal,
     Optional,
 )
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -517,6 +519,79 @@ _ARCHIVE_KEEP_FOR = timedelta(days=7)
 
 ArchiveState = Literal["ok", "missing", "unavailable"]
 
+#: Largest `archive.json` read, decoded. The largest seen (2026-12) is
+#: quicwg/base-drafts at 27 MB; httpwg/http-extensions is 13 MB.
+_ARCHIVE_MAX_BYTES = 64 * 1024 * 1024
+
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+class _ArchiveRefused(requests.RequestException):
+    """An archive answer not followed or not read: a disallowed redirect or an
+    oversized body."""
+
+
+def _pages_redirect_target(response: requests.Response, url: str) -> Optional[str]:
+    """The target of the `owner.github.io` redirect in `response`, if it may be
+    followed.
+
+    Pages redirects a site with a custom domain (httpwg.org, tlswg.org, ...) to
+    that domain, and only to the one its owner configured, so that hop is
+    followed. It must be https, so certificate verification stops a request
+    reaching an internal host the name happens to resolve to; an IP literal or a
+    dotless name such as `localhost` is refused outright.
+    """
+    location = response.headers.get("Location")
+    if not location:
+        return None
+    target = urljoin(url, location)
+    parts = urlsplit(target)
+    host = parts.hostname or ""
+    if parts.scheme != "https" or "." not in host:
+        return None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return target
+    return None
+
+
+def _get_archive(url: str, headers: Dict[str, str]) -> requests.Response:
+    """GET the archive at `url` (an `owner.github.io` URL), streamed, following
+    at most the one redirect `_pages_redirect_target` allows; raises
+    `_ArchiveRefused` for any other. The caller closes the response."""
+    response = governed_get(
+        url, headers=headers, timeout=30, stream=True, allow_redirects=False
+    )
+    if response.status_code not in _REDIRECT_STATUSES:
+        return response
+    response.close()
+    target = _pages_redirect_target(response, url)
+    if target is not None:
+        response = governed_get(
+            target, headers=headers, timeout=30, stream=True, allow_redirects=False
+        )
+        if response.status_code not in _REDIRECT_STATUSES:
+            return response
+        response.close()
+    raise _ArchiveRefused(f"redirect to {response.headers.get('Location')} refused")
+
+
+def _read_capped(response: requests.Response) -> bytes:
+    """The decoded body; raises `_ArchiveRefused` once it passes
+    `_ARCHIVE_MAX_BYTES`. Content-Length is absent or compressed, so the bytes
+    are counted."""
+    chunks: List[bytes] = []
+    size = 0
+    for chunk in response.iter_content(chunk_size=65536):
+        size += len(chunk)
+        if size > _ARCHIVE_MAX_BYTES:
+            raise _ArchiveRefused(
+                f"body over {_ARCHIVE_MAX_BYTES // (1024 * 1024)} MB not read"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
 
 def _fetch_archive(
     url: str, verbose: Verbosity, revalidate: bool = True
@@ -526,8 +601,9 @@ def _fetch_archive(
 
     Returns `("ok", decoded JSON)`, `("missing", None)` for 404/410 -- the only
     answers that mean the repo publishes no archive -- or `("unavailable", None)`
-    for anything else (5xx, 429, a timeout, a body that is not JSON), none of
-    which says anything about whether an archive exists.
+    for anything else (5xx, 429, a timeout, a body that is not JSON, a refused
+    redirect, a body over `_ARCHIVE_MAX_BYTES`), none of which says anything
+    about whether an archive exists.
     """
     cache = active_http_cache()
     entry = cache.get(url) if revalidate else None
@@ -535,7 +611,12 @@ def _fetch_archive(
     if entry:
         headers["If-None-Match"] = entry["etag"]
     try:
-        response = governed_get(url, headers=headers, timeout=30)
+        response = _get_archive(url, headers)
+        try:
+            status = response.status_code
+            body = _read_capped(response) if status == 200 else b""
+        finally:
+            response.close()
     except (requests.RequestException, OSError) as err:
         log(
             f"Error checking gh-pages archive: {http_error_detail(err)}",
@@ -543,7 +624,6 @@ def _fetch_archive(
             level=LogLevel.STATUS,
         )
         return "unavailable", None
-    status = response.status_code
     if status in (404, 410):
         return "missing", None
     if status == 304 and entry:
@@ -563,13 +643,14 @@ def _fetch_archive(
         return "unavailable", None
     else:
         try:
-            data = response.json()
+            text = body.decode("utf-8")
+            data = json.loads(text)
         except (ValueError, RecursionError) as err:
             log(f"Error parsing archive JSON: {err}", verbose, level=LogLevel.STATUS)
             return "unavailable", None
         etag = response.headers.get("ETag")
         if etag:
-            cache.store(url, etag, response.text)
+            cache.store(url, etag, text)
     return "ok", data
 
 
