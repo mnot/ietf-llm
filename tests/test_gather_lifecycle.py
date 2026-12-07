@@ -340,7 +340,7 @@ def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises(is
     assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 
-def test_held_gather_never_releases_a_slot_it_did_not_get(isolated_home: Path) -> None:
+def test_held_gather_releases_a_slot_whose_acquire_raised(isolated_home: Path) -> None:
     store = _SpyStore()
 
     def acquire_raises(owner: str, corpus: str, ttl: float, max_inflight: int) -> bool:
@@ -351,8 +351,8 @@ def test_held_gather_never_releases_a_slot_it_did_not_get(isolated_home: Path) -
     with pytest.raises(OSError):
         with lifecycle.held_gather(store, "tls", "me"):
             pass
-    assert "release_slot" not in store.calls
-    assert store.calls[-1] == "release_lease"
+    # The acquire may have landed before the error, so the slot is released too.
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 
 class _SlotRenewStore:
