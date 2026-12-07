@@ -215,21 +215,11 @@ def build_cloud_store() -> "CloudCorpusStore":
     from ..config import service as service_config  # noqa: PLC0415
 
     store_url = service_config.store_url()
-    scratch = service_config.scratch_dir()
-    missing = [
-        env
-        for env, value in (
-            ("IETF_LLM_STORE_URL", store_url),
-            ("IETF_LLM_SCRATCH_DIR", scratch),
-        )
-        if not value
-    ]
-    if missing:
+    if not store_url:
         raise ValueError(
             "cloud corpus store selected but not configured: missing "
-            + ", ".join(missing)
+            "IETF_LLM_STORE_URL"
         )
-    assert store_url and scratch  # narrowed by the check above
     if not store_url.startswith("s3://"):
         raise ValueError(
             "the cloud store is object-store only: IETF_LLM_STORE_URL must be an "
@@ -242,12 +232,18 @@ def build_cloud_store() -> "CloudCorpusStore":
         from .kv_s3 import (  # noqa: PLC0415
             S3KvStore,
         )
+        from botocore.exceptions import BotoCoreError  # noqa: PLC0415
+
         from .s3 import S3Bucket  # noqa: PLC0415
     except ImportError as err:
         raise ValueError(
             "an s3:// store needs the 's3' extra (pip install ietf-llm[s3])"
         ) from err
-    bucket = S3Bucket(store_url)
+    try:
+        bucket = S3Bucket(store_url)
+    except BotoCoreError as err:
+        # e.g. AWS_PROFILE names a profile that does not exist.
+        raise ValueError(f"cannot set up the S3 client: {err}") from err
     # One KvStore over the bucket, shared by the control plane (pointer / lease /
     # slot / status) and the gather-cache sync (the auxiliary accelerator-cache
     # keys). The blob plane shares the same bucket via its own handle.
@@ -255,7 +251,7 @@ def build_cloud_store() -> "CloudCorpusStore":
     return CloudCorpusStore(
         KvControlPlane(kv),
         S3BlobStore(bucket),
-        scratch,
+        service_config.scratch_dir(),
         resolve_ttl=service_config.resolve_ttl(),
         retain_versions=service_config.retain_versions(),
         cache_key=store_url,
