@@ -22,7 +22,7 @@ from ... import paths
 from ...atomicio import atomic_open
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
-from ...net.transport import RETRY_AFTER_MAX
+from ...net.transport import RETRY_AFTER_MAX, rate_limited
 from .datatracker import active_http_cache
 from .github_schema import load_archive, normalise_archive, valid_repo
 
@@ -1013,11 +1013,7 @@ def _comments_failure(res: Any) -> _CommentsUnavailable:
     status = res.status_code
     headers = getattr(res, "headers", None) or {}
     retry_after = headers.get("Retry-After")
-    limited = status == 429 or (
-        status == 403
-        and (retry_after is not None or headers.get("X-RateLimit-Remaining") == "0")
-    )
-    if not limited:
+    if not rate_limited(res):
         return _CommentsUnavailable(f"HTTP {status}")
     reason = f"rate limited (HTTP {status}"
     if retry_after is not None:
