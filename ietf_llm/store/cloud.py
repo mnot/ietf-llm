@@ -183,12 +183,18 @@ def build_cloud_store() -> "CloudCorpusStore":
         from .kv_s3 import (  # noqa: PLC0415
             S3KvStore,
         )
+        from botocore.exceptions import BotoCoreError  # noqa: PLC0415
+
         from .s3 import S3Bucket  # noqa: PLC0415
     except ImportError as err:
         raise ValueError(
             "an s3:// store needs the 's3' extra (pip install ietf-llm[s3])"
         ) from err
-    bucket = S3Bucket(store_url)
+    try:
+        bucket = S3Bucket(store_url)
+    except BotoCoreError as err:
+        # e.g. AWS_PROFILE names a profile that does not exist.
+        raise ValueError(f"cannot set up the S3 client: {err}") from err
     # One KvStore over the bucket, shared by the control plane (pointer / lease /
     # slot / status) and the gather-cache sync (the auxiliary accelerator-cache
     # keys). The blob plane shares the same bucket via its own handle.

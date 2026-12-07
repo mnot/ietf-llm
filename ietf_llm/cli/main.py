@@ -237,8 +237,9 @@ def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOu
 
 
 def _check_store_config() -> None:
-    """Report a misconfigured store as one line and exit 2, as the serve boot
-    does, instead of a traceback from the first command that touches it."""
+    """Report a misconfigured store as one line and exit 1, instead of a
+    traceback from the first command that touches it. Exit 1 rather than 2 to
+    stay clear of argparse's usage-error code."""
     ignored = service_config.store_url_ignored_warning()
     if ignored:
         log(ignored, level=LogLevel.WARN)
@@ -246,7 +247,12 @@ def _check_store_config() -> None:
         get_corpus_store()
     except ValueError as err:
         log(f"Refusing to start: {err}", level=LogLevel.ERROR)
-        sys.exit(2)
+        sys.exit(1)
+    if service_config.store_backend() == "cloud":
+        problem = service_config.scratch_dir_problem()
+        if problem:
+            log(f"Refusing to start: {problem}", level=LogLevel.ERROR)
+            sys.exit(1)
 
 
 @graceful_termination
@@ -261,8 +267,7 @@ def main() -> None:  # noqa: PLR0912
     if args.install_skills:
         sys.exit(install_skills())
 
-    _check_store_config()
-
+    # `--list` reads only the local cache, so it runs ahead of the store check.
     if args.list_wgs:
         sys.exit(cli_list.print_cached_wgs())
 
@@ -270,6 +275,8 @@ def main() -> None:  # noqa: PLR0912
         if not args.wg:
             parser.error("--discover-github needs a Working Group name")
         sys.exit(print_discovery(args.wg))
+
+    _check_store_config()
 
     if args.all and args.wg:
         parser.error("--all is mutually exclusive with a positional NAME argument")

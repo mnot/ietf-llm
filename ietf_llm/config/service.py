@@ -125,6 +125,26 @@ def scratch_dir() -> str:
     return _resolve(SCRATCH_DIR, None) or os.path.join(get_cache_dir(), ".scratch")
 
 
+def scratch_dir_problem() -> Optional[str]:
+    """Why the scratch dir cannot be used (None if it can): not creatable or not
+    writable, as with a read-only cache mount and no `IETF_LLM_SCRATCH_DIR`. For
+    boot validation, so it fails there rather than on the first read."""
+    try:
+        path = scratch_dir()
+        os.makedirs(path, exist_ok=True)
+    except OSError as err:
+        return (
+            f"the scratch directory cannot be created ({err}); set "
+            "IETF_LLM_SCRATCH_DIR to a writable directory."
+        )
+    if not os.access(path, os.W_OK | os.X_OK):
+        return (
+            f"the scratch directory {path} is not writable; set "
+            "IETF_LLM_SCRATCH_DIR to a writable directory."
+        )
+    return None
+
+
 def store_url_ignored_warning() -> Optional[str]:
     """A boot warning when a cloud store URL is set but the backend resolves to
     local, which would otherwise start an empty local server that looks healthy."""

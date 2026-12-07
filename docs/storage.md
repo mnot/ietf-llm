@@ -155,7 +155,7 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
 | `IETF_LLM_STORE_BACKEND` | `local` (default) or `cloud` | — |
 | `IETF_LLM_STORE_URL` | `s3://bucket/prefix` | cloud |
 | `IETF_LLM_STORE_ENDPOINT_URL` | endpoint for a non-AWS service; unset = AWS | non-AWS |
-| `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into (default `<cache dir>/.scratch`) | — |
+| `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into (default `<cache dir>/.scratch`, which must be writable; boot refuses otherwise) | — |
 | `IETF_LLM_RESOLVE_TTL` | seconds a replica caches the current-version lookup, the corpus list and per-WG config; `0` disables (default `10`) | — |
 | `IETF_LLM_RETAIN_VERSIONS` | published versions kept when reaping (default `2`, floor `1`) | — |
 | `IETF_LLM_S3_CONCURRENCY` | parallel object operations and boto3 pool size (default `16`) | — |
