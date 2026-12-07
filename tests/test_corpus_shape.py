@@ -293,6 +293,26 @@ def _quiet_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(main_mod, name, lambda *a, **k: None)
 
 
+def _resolve_instead_of_gathering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Dict[str, GatherOptions]:
+    """Run each gather only as far as resolving its options; returns them by
+    corpus as they are resolved."""
+    seen: Dict[str, GatherOptions] = {}
+
+    def resolve_only(
+        args: GatherOptions, verbosity: Verbosity, _progress: Any, note_fn: Any,
+        pre: sequencer.Preflight,
+    ) -> GatherOutcome:
+        seen[args.wg] = sequencer._resolve_options(
+            args, pre.persisted, pre.group_backed, verbosity, note_fn
+        )
+        return GatherOutcome.GATHERED
+
+    monkeypatch.setattr(sequencer, "_gather_stages", resolve_only)
+    return seen
+
+
 def test_all_does_not_leak_one_corpus_settings_into_the_next(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -306,18 +326,7 @@ def test_all_does_not_leak_one_corpus_settings_into_the_next(
         {"mailing_list": ["aa-list"], "months": 6, "include_related_drafts": True},
     )
     config.save("bb", "gather", {"mailing_list": ["bb-list"]})
-    seen: Dict[str, GatherOptions] = {}
-
-    def resolve_only(
-        args: GatherOptions, verbosity: Verbosity, _progress: Any, note_fn: Any,
-        pre: sequencer.Preflight,
-    ) -> GatherOutcome:
-        seen[args.wg] = sequencer._resolve_options(
-            args, pre.persisted, pre.group_backed, verbosity, note_fn
-        )
-        return GatherOutcome.GATHERED
-
-    monkeypatch.setattr(sequencer, "_gather_stages", resolve_only)
+    seen = _resolve_instead_of_gathering(monkeypatch)
     monkeypatch.setattr(main_mod.sys, "argv", ["ietf-llm", "--all", "--quiet"])
     main_mod.main()
 
@@ -329,6 +338,51 @@ def test_all_does_not_leak_one_corpus_settings_into_the_next(
     saved = config.load("bb", "gather")
     assert saved["mailing_list"] == ["bb-list"]
     assert "months" not in saved and "include_related_drafts" not in saved
+
+
+def test_cli_status_records_a_bare_list_corpus_list(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `ietf-llm last-call` folds the name into mailing_list during preflight;
+    # the status record has to show it, as an MCP gather's does.
+    _quiet_housekeeping(monkeypatch)
+    _patch(monkeypatch, is_group=False, is_list=True)
+    specs: List[Dict[str, Any]] = []
+
+    def publish(*_a: Any, spec: Dict[str, Any], **_k: Any) -> GatherOutcome:
+        specs.append(spec)
+        return GatherOutcome.GATHERED
+
+    monkeypatch.setattr(main_mod.lifecycle, "gather_and_publish", publish)
+    monkeypatch.setattr(main_mod.sys, "argv", ["ietf-llm", "last-call", "--quiet"])
+    main_mod.main()
+    assert specs == [{
+        "corpus": "last-call",
+        "mailing_list": ["last-call"],
+        "months": months_mod.DEFAULT_MONTHS,
+    }]
+
+
+@pytest.mark.parametrize("argv", [["aa"], ["--all"]])
+def test_global_settings_are_resolved_once_per_run(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: List[str],
+) -> None:
+    _quiet_housekeeping(monkeypatch)
+    monkeypatch.setattr(main_mod.cli_list, "all_corpora", lambda: ["aa", "bb"])
+    monkeypatch.setattr(sequencer, "lookup_group", lambda wg: GroupLookup(None))
+    for wg in ("aa", "bb"):
+        config.save(wg, "gather", {"mailing_list": [f"{wg}-list"]})
+    monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/env")
+    seen = _resolve_instead_of_gathering(monkeypatch)
+    monkeypatch.setattr(
+        main_mod.sys, "argv", ["ietf-llm", *argv, "--embed-model", "openai-embed/cli"]
+    )
+    main_mod.main()
+    assert seen and all(o.embed_model == "openai-embed/env" for o in seen.values())
+    assert capsys.readouterr().err.count("Ignoring --embed-model") == 1
 
 
 def test_resolving_options_leaves_the_callers_options_alone(

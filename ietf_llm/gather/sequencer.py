@@ -117,19 +117,27 @@ GLOBAL_SCALARS = (
 _GLOBAL_KEYS = tuple(name for name, _env, _default in GLOBAL_SCALARS)
 
 
+def resolve_global_settings(args: GatherOptions) -> GatherOptions:
+    """`args` with the global settings resolved (env > CLI > global config >
+    default), persisting a CLI value. Options already resolved are returned
+    as they are, so the CLI can resolve once and a gather won't repeat it."""
+    if args.global_sources is not None:
+        return args
+    resolved, sources = config.merge_global(asdict(args), GLOBAL_SCALARS)
+    return replace(args, **resolved, global_sources=sources)
+
+
 def embed_settings(
     args: Optional[GatherOptions] = None,
 ) -> "tuple[Optional[str], bool]":
-    """`(embedding model, whether to embed)` resolved the way a gather does
-    (env > CLI > global config > default), for work that builds an index
-    outside any one gather. `args` carries the CLI's values, if any."""
-    # Options a gather has already resolved; do not merge twice.
-    if args is not None and args.global_sources is not None:
-        return args.embed_model, not args.no_embed
-    resolved, _sources = config.merge_global(
-        asdict(args) if args is not None else {}, GLOBAL_SCALARS
-    )
-    return resolved["embed_model"], not resolved["no_embed"]
+    """`(embedding model, whether to embed)` resolved the way a gather does,
+    for work that builds an index outside any one gather. `args` carries the
+    CLI's values, if any."""
+    if args is None:
+        resolved, _sources = config.merge_global({}, GLOBAL_SCALARS)
+        return resolved["embed_model"], not resolved["no_embed"]
+    args = resolve_global_settings(args)
+    return args.embed_model, not args.no_embed
 
 
 def _default_llm_model(verbose: Verbosity) -> str:
@@ -1016,15 +1024,15 @@ def _resolve_options(
         },
     )
     # Embed / summarise settings are resolved globally (env > CLI > global
-    # config > default), not per-WG.
-    resolved, sources = config.merge_global(asdict(args), GLOBAL_SCALARS)
+    # config > default), not per-WG; the CLI resolves them before the gather.
+    args = resolve_global_settings(args)
 
     # Degrade a stored months=0 (all history) to the default on an unforced run
     # so a past forced `--months 0` does not make every refresh unbounded.
     merged["months"], months_note = resolve_months(merged["months"], args.force)
     if months_note:
         log(f"{args.wg}: {months_note}.", verbosity, level=LogLevel.STATUS)
-    return replace(args, **merged, **resolved, global_sources=sources)
+    return replace(args, **merged)
 
 
 def _gather_stages(  # noqa: PLR0915

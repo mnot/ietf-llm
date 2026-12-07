@@ -11,7 +11,6 @@ server and `ietf-llm-search` both read from it.
 
 from __future__ import annotations
 
-import argparse
 import sys
 import traceback
 from dataclasses import replace
@@ -28,6 +27,7 @@ from ..gather.sequencer import (
     _persist_seed_toggle,
     embed_settings,
     preflight,
+    resolve_global_settings,
 )
 from ..gather.sources.catalog import ensure_catalog_index
 from ..gather.sources.groups import ensure_groups_index
@@ -145,7 +145,7 @@ def _housekeeping(
     return reason
 
 
-def _idle_housekeeping(args: argparse.Namespace, verbosity: Verbosity) -> None:
+def _idle_housekeeping(args: GatherOptions, verbosity: Verbosity) -> None:
     """Housekeeping for an `--all` run that has nothing to gather.
 
     On the cloud backend the RFC, group and catalog data reach readers only
@@ -162,9 +162,8 @@ def _idle_housekeeping(args: argparse.Namespace, verbosity: Verbosity) -> None:
         if not get_corpus_store().holds_singletons():
             return
         # `preflight` does this for a gather; an idle run reaches no preflight.
-        options = gather_options(args)
-        _persist_seed_toggle(options)
-        model, embed = embed_settings(options)
+        _persist_seed_toggle(args)
+        model, embed = embed_settings(args)
     except Exception as exc:  # noqa: BLE001
         log(
             f"housekeeping skipped: {type(exc).__name__}: {exc}",
@@ -224,7 +223,7 @@ def _gather(args: GatherOptions, verbosity: Verbosity) -> Optional[GatherOutcome
             lambda progress, note: _gather_one(
                 args, verbosity, progress=progress, note_fn=note, pre=pre
             ),
-            spec=_status_spec(args),
+            spec=_status_spec(pre.args),
             verbosity=verbosity,
             fresh=args.clear_cache,
         )
@@ -362,7 +361,7 @@ def main() -> None:  # noqa: PLR0912
                 "Run `ietf-llm <name>` once per corpus first.",
                 file=sys.stderr,
             )
-            _idle_housekeeping(args, verbosity)
+            _idle_housekeeping(options, verbosity)
             _record_sweep(tally, verbosity, 1)
             sys.exit(1)
         if args.used_within is not None:
@@ -383,7 +382,7 @@ def main() -> None:  # noqa: PLR0912
                         "days; nothing to refresh.",
                         file=sys.stderr,
                     )
-                _idle_housekeeping(args, verbosity)
+                _idle_housekeeping(options, verbosity)
                 _record_sweep(tally, verbosity, 0)
                 sys.exit(0)
         if verbosity != Verbosity.QUIET:
@@ -391,6 +390,8 @@ def main() -> None:  # noqa: PLR0912
                 f"Refreshing {len(targets)} corpora: {', '.join(targets)}",
                 file=sys.stderr,
             )
+        # Once for the sweep, not per corpus: the settings are global.
+        options = resolve_global_settings(options)
         failed = False
         for wg in targets:
             one = replace(options, wg=wg)
@@ -417,6 +418,7 @@ def main() -> None:  # noqa: PLR0912
     else:
         # A named gather is a request for *this* invocation to do the work, so
         # a corpus held elsewhere is a failure here, as is an unusable name.
+        options = resolve_global_settings(options)
         failed = _gather(options, verbosity) in (None, *_FAILED_OUTCOMES)
 
     model, embed = embed_settings(options)

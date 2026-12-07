@@ -20,7 +20,7 @@ import pytest
 from ietf_llm.cli import main as cli_main
 from ietf_llm.config import service as service_config
 from ietf_llm.gather import lifecycle, runner as gather_runner, sequencer
-from ietf_llm.gather.cli import build_parser, parse_gather_argv
+from ietf_llm.gather.cli import build_parser, gather_options, parse_gather_argv
 from ietf_llm.gather.lifecycle import GatherBusy, GatherOutcome
 from ietf_llm.log import Verbosity
 from ietf_llm.store.corpus import GatherCacheRestoreError, LeaseLost, LocalCorpusStore
@@ -798,7 +798,7 @@ def test_cli_all_idle_housekeeping_does_not_swallow_interrupts(
     monkeypatch.setattr(cli_main, "ensure_catalog_index", interrupt)
     _patch_store(monkeypatch, _CloudSpyStore())
     with pytest.raises(KeyboardInterrupt):
-        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+        cli_main._idle_housekeeping(gather_options(build_parser().parse_args(["--all"])), Verbosity.QUIET)
 
 
 def test_cli_all_idle_gate_does_not_swallow_interrupts(
@@ -809,7 +809,7 @@ def test_cli_all_idle_gate_does_not_swallow_interrupts(
 
     monkeypatch.setattr(cli_main, "get_corpus_store", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+        cli_main._idle_housekeeping(gather_options(build_parser().parse_args(["--all"])), Verbosity.QUIET)
 
 
 @pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
