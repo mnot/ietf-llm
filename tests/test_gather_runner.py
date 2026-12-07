@@ -220,7 +220,7 @@ def test_cloud_backend_trips_both_without_flags(
     assert seen == {"pdf": True}
 
 
-# --- leftover raw/ dumps --------------------------------
+# --- retired raw/ dumps and label settings --------------------------------
 
 
 def _seed_raw(wg: str) -> str:
@@ -277,6 +277,32 @@ def test_first_cloud_publish_carries_no_raw_dir(
     ]
     assert any(rel.endswith("files/charter.txt") for rel in published)
     assert not any("files/raw" in rel for rel in published)
+
+
+def test_saved_label_settings_are_dropped_with_a_warning(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_pipeline(monkeypatch, (False, True))
+    config.save(
+        "myorg",
+        main_mod.SCOPE,
+        {"github": ["o/r"], "github_label": ["l1"], "exclude_github_label": ["l2"]},
+    )
+    args = main_mod.build_parser().parse_args(["myorg"])
+    main_mod._gather_one(args, Verbosity.STATUS)
+    saved = config.load("myorg", main_mod.SCOPE)
+    assert "github_label" not in saved and "exclude_github_label" not in saved
+    assert saved["github"] == ["o/r"]
+    err = capsys.readouterr().err
+    assert err.count("--github-label / --exclude-github-label no longer") == 1
+
+
+def test_label_flags_are_accepted_and_do_not_bypass_the_debounce() -> None:
+    args = main_mod.build_parser().parse_args(
+        ["myorg", "--github-label", "a", "--exclude-github-label", "b", "--no-raw"]
+    )
+    assert args.github_label == ["a"]
+    assert "github_label" not in freshness._SOURCE_CHANGE_FLAGS
 
 
 @pytest.mark.parametrize("outcome", list(GatherOutcome))

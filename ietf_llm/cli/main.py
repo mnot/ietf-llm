@@ -178,8 +178,6 @@ _SPEC_FIELDS = (
     "mailing_list",
     "draft",
     "github",
-    "github_label",
-    "exclude_github_label",
     "author",
     "new_drafts",
     "months",

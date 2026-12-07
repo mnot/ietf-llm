@@ -156,20 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
         "page 'Related Internet-Drafts' section). Off by default — can "
         "be large for popular WGs. Persisted.",
     )
-    parser.add_argument(
-        "--github-label",
-        action="append",
-        metavar="LABEL",
-        help="Saved with the corpus, but no gathered file is filtered by "
-        "label at present (repeat for multiple).",
-    )
-    parser.add_argument(
-        "--exclude-github-label",
-        action="append",
-        metavar="LABEL",
-        help="Saved with the corpus, but no gathered file is filtered by "
-        "label at present (repeat for multiple).",
-    )
+    # No effect: they only ever filtered the GitHub text dump, which gather no
+    # longer writes. Accepted for one release so existing scripts don't break.
+    for retired in ("--github-label", "--exclude-github-label"):
+        parser.add_argument(retired, action="append", help=argparse.SUPPRESS)
     parser.add_argument(
         "--months",
         type=int,

@@ -741,6 +741,27 @@ def _maybe_seed(  # noqa: PLR0911
         )
 
 
+#: Per-corpus settings that no longer do anything. A saved value is dropped with
+#: a warning rather than refused, so the corpus keeps gathering.
+_RETIRED_SETTINGS = ("github_label", "exclude_github_label")
+
+
+def _drop_retired_settings(args: argparse.Namespace, verbosity: Verbosity) -> None:
+    stored = config.load(args.wg, SCOPE)
+    saved = [key for key in _RETIRED_SETTINGS if key in stored]
+    for key in saved:
+        del stored[key]
+    if saved:
+        config.save(args.wg, SCOPE, stored)
+    if saved or any(getattr(args, key, None) for key in _RETIRED_SETTINGS):
+        log(
+            f"{args.wg}: --github-label / --exclude-github-label no longer have "
+            "any effect; ignoring them.",
+            verbosity,
+            level=LogLevel.WARN,
+        )
+
+
 def _remove_raw_dumps(cache_dir: str, verbosity: Verbosity) -> None:
     """Delete the `raw/` text dumps an older gather wrote. Nothing writes or
     refreshes them now, so left in place they go stale while `list_files` and
@@ -954,6 +975,8 @@ def _gather_stages(  # noqa: PLR0915
     )
     _validate_new_sources(args, persisted, "github", validate_github_repos, verbosity)
 
+    _drop_retired_settings(args, verbosity)
+
     # First gather, no --github: auto-track the group's discovered draft repos
     # (before config.merge folds args.github into the persisted set).
     autotrack_github(args, persisted, group_backed, SCOPE, verbosity, note_fn=note_fn)
@@ -971,8 +994,6 @@ def _gather_stages(  # noqa: PLR0915
         ),
         lists=(
             "github",
-            "github_label",
-            "exclude_github_label",
             "draft",
             "mailing_list",
         ),

@@ -165,8 +165,6 @@ class GatherSpec:
     mailing_list: List[str] = field(default_factory=list)
     draft: List[str] = field(default_factory=list)
     github: List[str] = field(default_factory=list)
-    github_label: List[str] = field(default_factory=list)
-    exclude_github_label: List[str] = field(default_factory=list)
     author: Optional[str] = None
     new_drafts: bool = False
     months: Optional[int] = None
@@ -186,8 +184,6 @@ class GatherSpec:
             self.mailing_list
             or self.draft
             or self.github
-            or self.github_label
-            or self.exclude_github_label
             or self.author
             or self.new_drafts
             or self.add_mentioned_drafts
@@ -203,10 +199,6 @@ class GatherSpec:
             argv += ["--draft", value]
         for value in self.github:
             argv += ["--github", value]
-        for value in self.github_label:
-            argv += ["--github-label", value]
-        for value in self.exclude_github_label:
-            argv += ["--exclude-github-label", value]
         if self.author:
             argv += ["--author", self.author]
         if self.new_drafts:
@@ -234,8 +226,6 @@ class GatherSpec:
             "mailing_list",
             "draft",
             "github",
-            "github_label",
-            "exclude_github_label",
         ):
             value = getattr(self, key)
             if value:

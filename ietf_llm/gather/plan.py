@@ -45,10 +45,6 @@ def _gather_plan_summary(args: argparse.Namespace) -> str:
         parts.append("add-mentioned-drafts")
     if args.include_related_drafts:
         parts.append("include-related-drafts")
-    if args.github_label:
-        parts.append(f"labels: {_brief(args.github_label)}")
-    if args.exclude_github_label:
-        parts.append(f"exclude-labels: {_brief(args.exclude_github_label)}")
     parts.append(("embed=off" if args.no_embed else "embed=on") + _src("no_embed"))
     if args.summarize:
         parts.append("summarize" + _src("summarize"))
