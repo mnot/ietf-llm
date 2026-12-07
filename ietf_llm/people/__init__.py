@@ -27,7 +27,9 @@ What gets normalised:
   - GitHub login → person, in three passes of decreasing precision
     (see `people_linking.py` for the orchestration):
       1. login ↔ email local-part: a login that equals the local-part of
-         one of a Person's emails (`mnot` ↔ `mnot@mnot.net`).
+         one of a Person's emails (`mnot` ↔ `mnot@mnot.net`), and only
+         when exactly one Person matches; an ambiguous login (`jim`) is
+         left to passes 2 and 3.
       2. Datatracker `github_username` profile resource → the person's
          verified emails: authoritative (self-reported) and matched by
          exact email, so collision-free. Partial coverage.
@@ -320,16 +322,19 @@ class Registry:
         login = login.strip()
         person = self._by_github.get(login)
         if person is None:
-            # Heuristic link: if any existing Person has an email whose
-            # local-part matches the GitHub login, they're almost
-            # certainly the same actor.
-            for candidate in self.persons:
-                for em in candidate.emails:
-                    if em.split("@", 1)[0] == login.lower():
-                        person = candidate
-                        break
-                if person is not None:
-                    break
+            # Heuristic link: a Person whose email local-part matches the
+            # login is almost certainly the same actor -- but only when
+            # exactly one does. Common logins (`jim`) are mailbox names at
+            # unrelated organisations; with several candidates the login
+            # stays GitHub-only for the Datatracker/user-API passes.
+            local = login.lower()
+            matches = [
+                candidate
+                for candidate in self.persons
+                if any(em.split("@", 1)[0] == local for em in candidate.emails)
+            ]
+            if len(matches) == 1:
+                person = matches[0]
         if person is None:
             # GitHub-only actor; canonical name is the login.
             person = Person(canonical_name=login)
