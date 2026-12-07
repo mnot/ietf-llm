@@ -88,8 +88,11 @@ def test_open_refuses_link_swapped_in_after_check(
     secret = tmp_path / "server-secret.txt"
     secret.write_text(_SECRET, encoding="utf-8")
     os.symlink(secret, clone / "transcripts" / _NAME)
-    monkeypatch.setattr(transcripts.os.path, "islink", lambda _p: False)
-    monkeypatch.setattr(transcripts.os.path, "isfile", lambda _p: True)
-    out, dest = _run(tmp_path)
+    # Scoped: on Python 3.14 Path.is_file() calls os.path.isfile, which
+    # would make _written() count directories as files.
+    with monkeypatch.context() as patch:
+        patch.setattr(transcripts.os.path, "islink", lambda _p: False)
+        patch.setattr(transcripts.os.path, "isfile", lambda _p: True)
+        out, dest = _run(tmp_path)
     assert out == []
     assert _written(dest) == []
