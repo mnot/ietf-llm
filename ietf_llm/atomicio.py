@@ -500,6 +500,115 @@ def _is_stale_tmp(entry: "os.DirEntry[str]", cutoff: float) -> bool:
     )
 
 
+#: A staging directory younger than this (by mtime and ctime) is never removed,
+#: whoever holds it: longer than any realistic download, and the margin for the
+#: moments a dir exists before its owner has taken `hold_dir`.
+STALE_STAGING_SECONDS = 6 * 3600.0
+
+#: The sibling dirs a killed seed or install leaves (`scratch_sibling_name` with
+#: tag seed/install/old, 8 hex digits) and `seed.fetch.install`'s `.ietf-seed-`
+#: `mkdtemp` dir. Any other dot-prefixed name is not ours.
+_STAGING_DIR_RE = re.compile(
+    r"\..+\.(?:seed|install|old)\.[0-9a-f]{8}|\.ietf-seed-[a-z0-9_]{8}"
+)
+
+
+@contextmanager
+def hold_dir(path: str) -> "Generator[None, None, None]":
+    """Mark the staging directory `path` as in use for the `with` body, so no
+    sweeper removes it however old it looks (a download can outlast any age
+    cutoff). Takes an exclusive `flock` on the directory itself: the OS drops it
+    the instant this process exits or is killed, so a dead owner never keeps its
+    dir alive, and other processes sharing the filesystem see it. Best-effort:
+    where the lock cannot be taken (no `fcntl`, a filesystem that refuses
+    `flock` on a directory) the body still runs, protected only by
+    `STALE_STAGING_SECONDS`."""
+    fd = _lock_dir(path, blocking=True)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _lock_dir(path: str, blocking: bool) -> Optional[int]:
+    """Open `path` (never through a symlink) and flock it exclusively. Returns
+    the descriptor holding the lock, or None if the lock is not ours."""
+    if _fcntl is None:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | (0 if blocking else _fcntl.LOCK_NB))
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def remove_if_abandoned(
+    path: str, max_age: float = STALE_STAGING_SECONDS, now: Optional[float] = None
+) -> bool:
+    """Remove the staging directory `path` if nothing is using it; True if it
+    was removed. Never follows a symlink; a vanished `path` is not an error.
+
+    "Nothing is using it" means both: no process holds `hold_dir` on it (the
+    exclusive flock below succeeds, and stays held while the tree is removed),
+    and neither its mtime nor its ctime is within `max_age`. The age test covers
+    what the lock cannot: a dir its owner has not yet locked, a holder running
+    code without `hold_dir`, and an `.old.` aside, whose mtime is the live tree's
+    (a rename keeps it) but whose ctime is the moment it was set aside. Where the
+    lock cannot be taken (no `fcntl`, or a filesystem without `flock` on
+    directories) nothing is removed, because a held dir would look free.
+    """
+    fd = _lock_dir(path, blocking=False)
+    if fd is None:
+        return False
+    try:
+        st = os.fstat(fd)
+        cutoff = (time.time() if now is None else now) - max_age
+        if max(st.st_mtime, st.st_ctime) >= cutoff:
+            return False
+        shutil.rmtree(path)
+        return True
+    except FileNotFoundError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def sweep_abandoned_dirs(
+    root: str, max_age: float = STALE_STAGING_SECONDS, now: Optional[float] = None
+) -> Tuple[List[str], List[str]]:
+    """Reap the staging directories a killed seed or install left directly
+    under `root` (`_STAGING_DIR_RE` has the exact names) through
+    `remove_if_abandoned`; returns `(removed_paths, error_messages)`. Not
+    recursive; a symlinked `root` or entry is skipped. Never raises."""
+    removed: List[str] = []
+    errors: List[str] = []
+    if os.path.islink(root):
+        return removed, [f"{root}: is a symlink; not swept"]
+    try:
+        with os.scandir(root) as scan:
+            entries = list(scan)
+    except FileNotFoundError:
+        return removed, errors
+    except OSError as err:
+        return removed, [f"{root}: {err}"]
+    for entry in entries:
+        try:
+            if _STAGING_DIR_RE.fullmatch(entry.name) and entry.is_dir(
+                follow_symlinks=False
+            ):
+                if remove_if_abandoned(entry.path, max_age, now):
+                    removed.append(entry.path)
+        except OSError as err:
+            errors.append(f"{entry.path}: {err}")
+    return removed, errors
+
+
 def write_if_changed(path: str, content: str) -> bool:
     """Write `content` to `path` only if it differs from what's there
     (or the file is missing). Returns True if a write happened.

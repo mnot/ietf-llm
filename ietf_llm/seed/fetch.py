@@ -21,7 +21,7 @@ import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import freshness
-from ..atomicio import stage_split_dir, swap_dirs
+from ..atomicio import hold_dir, stage_split_dir, swap_dirs
 from ..net import DEFAULT_HEADERS
 from ..paths import get_cache_dir, get_index_dir
 from ..tls import system_trust_context
@@ -168,22 +168,23 @@ def install(seed_url: str, entry: fmt.IndexEntry, *, with_index: bool = True) ->
     os.makedirs(get_cache_dir(), exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".ietf-seed-", dir=get_cache_dir()) as tmp:
         bundle_path = os.path.join(tmp, "bundle.tar.gz")
-        _download(_child(seed_url, manifest.bundle), bundle_path)
         staging = os.path.join(tmp, "tree")
-        try:
-            fmt.verify_sha256(bundle_path, manifest.bundle_sha256)
-            fmt.extract_bundle(
-                bundle_path,
-                staging,
-                skip=frozenset() if with_index else fmt.INDEX_FILES,
-            )
-        except (tarfile.TarError, EOFError, zlib.error) as err:
-            # A bundle whose hash matches can still be no tarball at all.
-            raise fmt.SeedFormatError(
-                f"unreadable bundle {bundle_path}: {err}"
-            ) from err
-        except OSError as err:  # e.g. ENOSPC while extracting
-            raise SeedFetchError(f"cannot unpack {bundle_path}: {err}") from err
+        with hold_dir(tmp):
+            _download(_child(seed_url, manifest.bundle), bundle_path)
+            try:
+                fmt.verify_sha256(bundle_path, manifest.bundle_sha256)
+                fmt.extract_bundle(
+                    bundle_path,
+                    staging,
+                    skip=frozenset() if with_index else fmt.INDEX_FILES,
+                )
+            except (tarfile.TarError, EOFError, zlib.error) as err:
+                # A bundle whose hash matches can still be no tarball at all.
+                raise fmt.SeedFormatError(
+                    f"unreadable bundle {bundle_path}: {err}"
+                ) from err
+            except OSError as err:  # e.g. ENOSPC while extracting
+                raise SeedFetchError(f"cannot unpack {bundle_path}: {err}") from err
         _install_tree(corpus, staging)
     _write_seed_source(corpus, seed_url, manifest, with_index=with_index)
     return manifest.version

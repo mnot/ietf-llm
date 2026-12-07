@@ -285,6 +285,26 @@ def test_tamper_detected(isolated_home, tmp_path):
         fetch.install(store, entry)
 
 
+def test_install_holds_its_staging_dir_while_downloading(isolated_home, tmp_path, monkeypatch):
+    # A bundle download can outlast any age cutoff, so a sweeper must find the
+    # `.ietf-seed-` dir held rather than guess from its age.
+    from ietf_llm.atomicio import remove_if_abandoned
+
+    store = str(tmp_path / "store")
+    entry = _publish_store(store).entry("httpbis")
+    real_download = fetch._download
+    during = []
+
+    def probe(url, dest):
+        staging = os.path.dirname(dest)
+        during.append((os.path.basename(staging)[:11], remove_if_abandoned(staging, max_age=-1.0)))
+        return real_download(url, dest)
+
+    monkeypatch.setattr(fetch, "_download", probe)
+    fetch.install(store, entry)
+    assert during == [(".ietf-seed-", False)]
+
+
 def test_install_tree_restores_prior_corpus_on_failure(isolated_home, tmp_path, monkeypatch):
     # If the staging->corpus_dir rename fails, the prior corpus must be put
     # back — a failed re-seed can never destroy a good corpus. Wrapped as

@@ -14,13 +14,17 @@ from pathlib import Path
 import pytest
 
 from ietf_llm.atomicio import (
+    STALE_STAGING_SECONDS,
     STALE_TMP_SECONDS,
     atomic_open,
     atomic_open_binary,
+    hold_dir,
+    remove_if_abandoned,
     scratch_sibling_name,
     stage_split_dir,
     swap_dir,
     swap_dirs,
+    sweep_abandoned_dirs,
     sweep_stale_tmp,
 )
 
@@ -464,3 +468,121 @@ def test_sweep_skips_a_symlinked_root_and_says_so(tmp_path: Path) -> None:
     assert old.exists()
     # The real directory is still swept when named directly.
     assert sweep_stale_tmp(str(real))[0] == [str(old)]
+
+
+# --- staging-dir sweep (issue #430) ------------------------------------------
+
+_LATER = 2 * STALE_STAGING_SECONDS  # added to "now" to make a dir look old
+
+
+def _staging(parent: Path, name: str) -> Path:
+    path = parent / name
+    (path / "tree").mkdir(parents=True)
+    (path / "tree" / "f").write_text("x")
+    return path
+
+
+def test_sweep_removes_exactly_the_staging_names_when_old(tmp_path: Path) -> None:
+    gone = [
+        _staging(tmp_path, ".tls.seed.abcd1234"),
+        _staging(tmp_path, ".tls.install.abcd1234"),
+        _staging(tmp_path, ".tls.old.abcd1234"),
+        _staging(tmp_path, ".ietf-seed-ab12_cd9"),
+    ]
+    kept = [
+        _staging(tmp_path, ".tls.keep"),
+        _staging(tmp_path, ".tls.seed.abcd123"),  # one digit short
+        _staging(tmp_path, ".tls.seed.abcd123g"),  # not hex
+        _staging(tmp_path, ".ietf-seed-"),
+        _staging(tmp_path, "tls"),  # a real corpus
+        _staging(tmp_path, "tls.seed.abcd1234"),  # not dot-prefixed
+    ]
+    removed, errors = sweep_abandoned_dirs(str(tmp_path), now=time.time() + _LATER)
+    assert sorted(removed) == sorted(str(p) for p in gone) and errors == []
+    assert not any(p.exists() for p in gone)
+    assert all(p.is_dir() for p in kept)
+
+
+def test_sweep_keeps_a_young_staging_dir_and_a_file_of_that_name(tmp_path: Path) -> None:
+    young = _staging(tmp_path, ".tls.seed.abcd1234")
+    a_file = tmp_path / ".tls.seed.ffffffff"
+    a_file.write_text("not a directory")
+    assert sweep_abandoned_dirs(str(tmp_path)) == ([], [])
+    assert young.is_dir() and a_file.is_file()
+
+
+def test_sweep_does_not_follow_symlinks(tmp_path: Path) -> None:
+    target = _staging(tmp_path, "elsewhere")
+    (tmp_path / ".tls.seed.abcd1234").symlink_to(target, target_is_directory=True)
+    link_root = tmp_path / "linked-root"
+    link_root.symlink_to(target, target_is_directory=True)
+    assert sweep_abandoned_dirs(str(tmp_path), now=time.time() + _LATER) == ([], [])
+    removed, errors = sweep_abandoned_dirs(str(link_root), now=time.time() + _LATER)
+    assert removed == [] and errors
+    assert (target / "tree" / "f").is_file()
+
+
+def test_sweep_of_a_missing_root_is_a_no_op(tmp_path: Path) -> None:
+    assert sweep_abandoned_dirs(str(tmp_path / "nope")) == ([], [])
+
+
+def test_an_old_dir_set_aside_by_swap_dir_is_young(tmp_path: Path) -> None:
+    # A rename keeps the tree's (ancient) mtime but sets ctime to now, so the
+    # `.old.` aside swap_dirs may still need to unwind is not mistaken for stale.
+    live = _staging(tmp_path, "live")
+    os.utime(live, (1000.0, 1000.0))
+    new = _staging(tmp_path, "new")
+    aside = swap_dir(str(live), str(new))
+    assert aside is not None and os.stat(aside).st_mtime == 1000.0
+    assert sweep_abandoned_dirs(str(tmp_path)) == ([], [])
+    assert os.path.isdir(aside)
+    assert sweep_abandoned_dirs(str(tmp_path), now=time.time() + _LATER)[0] == [aside]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="flock")
+def test_a_held_dir_is_not_removed_however_old(tmp_path: Path) -> None:
+    staging = _staging(tmp_path, ".tls.seed.abcd1234")
+    later = time.time() + _LATER
+    with hold_dir(str(staging)):
+        assert remove_if_abandoned(str(staging), now=later) is False
+        assert sweep_abandoned_dirs(str(tmp_path), now=later) == ([], [])
+        assert staging.is_dir()
+    assert remove_if_abandoned(str(staging), now=later) is True
+    assert not staging.exists()
+
+
+_HOLDER = """
+import sys, time
+from ietf_llm.atomicio import hold_dir
+with hold_dir(sys.argv[1]):
+    print("held", flush=True)
+    time.sleep(120)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="flock")
+def test_another_process_holding_a_dir_keeps_it_until_that_process_dies(
+    tmp_path: Path,
+) -> None:
+    import signal
+    import subprocess
+    import sys
+
+    staging = _staging(tmp_path, ".ietf-seed-ab12cd34")
+    later = time.time() + _LATER
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, str(staging)],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline().strip() == "held"
+        assert sweep_abandoned_dirs(str(tmp_path), now=later) == ([], [])
+        assert staging.is_dir()
+        holder.send_signal(signal.SIGKILL)  # no unwinding: the OS drops the lock
+        holder.wait(timeout=30)
+        assert sweep_abandoned_dirs(str(tmp_path), now=later)[0] == [str(staging)]
+    finally:
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
