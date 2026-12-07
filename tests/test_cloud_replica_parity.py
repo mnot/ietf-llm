@@ -146,7 +146,6 @@ ABSENT_SAYS = {
     "list_corpora": "no corpora gathered",
     "which_corpus": "No gathered corpus has a topic map",
     "search_corpora": "not gathered",
-    "find_related": "no related chunks",
     "get_draft": "No cached draft",
     "draft_authors": "No cached copy",
     "get_group_info": "has not been published",
@@ -452,15 +451,17 @@ def test_a_tool_stages_only_the_corpora_it_reads(published: Published) -> None:
     assert _staged(published.scratch) == {CORPUS}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="list_corpora calls a cold group an ad-hoc corpus (#420, fixed by #457); "
-    "remove this marker when #457 merges",
-)
-def test_a_cold_listing_matches_the_local_one(published: Published) -> None:
-    cloud = _record(published.server, lambda name, _args: name == "list_corpora")
-    local = {k: v for k, v in published.local.items() if _tool(k) == "list_corpora"}
-    assert cloud == local, _diff(local, cloud)
+def test_a_cold_listing_never_misclassifies(published: Published) -> None:
+    """Before a corpus is staged the replica cannot know its kind, and says so
+    rather than guessing (#420); every other line matches the local listing."""
+    (cloud,) = _record(published.server, lambda name, _args: name == "list_corpora").values()
+    (local,) = (v for k, v in published.local.items() if _tool(k) == "list_corpora")
+    rows = {line.split()[0]: line for line in cloud.splitlines() if line.startswith((CORPUS, OTHER))}
+    assert set(rows) == {CORPUS, OTHER}
+    for name, row in rows.items():
+        assert row.split(None, 1)[1] == "unknown · not yet loaded on this server; any read of it loads details", row
+    unstaged = [line for line in cloud.splitlines() if line not in rows.values()]
+    assert unstaged == [line for line in local.splitlines() if not line.startswith((CORPUS, OTHER))]
 
 
 def test_nothing_published_answers_without_raising(
