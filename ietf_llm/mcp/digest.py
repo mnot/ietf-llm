@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, List, Optional
 from ..digest.query import query_digest, unsupported_filter_message
 from .annotations import offline_read
 from .common import (
+    _date_refusal,
     _digest_path,
-    _invalid_date_message,
     _missing_digest_message,
     _offload,
     _requires_corpus,
@@ -47,10 +47,9 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     # Whitespace around a value is never meant.
     org = org.strip() if org else None
     email_domain = email_domain.strip() if email_domain else None
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    date_error = _date_refusal(since, until)
+    if date_error:
+        return date_error
     unsupported = unsupported_filter_message(
         kind,
         {

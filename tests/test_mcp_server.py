@@ -11,6 +11,7 @@ from ietf_llm import mcp
 from ietf_llm.embeddings import find_chunks_by_url
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -342,6 +343,33 @@ def test_invalid_date_rejected_not_silently_empty(isolated_home: Path) -> None:
     assert "Invalid" not in mcp.digest.tool_read_digest(
         "wg", "threads", since="2026-04-01"
     )
+
+
+def _date_taking_tools() -> dict[str, Callable[..., str]]:
+    # Every tool that takes since/until, called as f(since=, until=).
+    return {
+        "read_digest": lambda **kw: mcp.digest.tool_read_digest("wg", "threads", **kw),
+        "search_corpus": lambda **kw: mcp.search.tool_search("wg", "q", **kw),
+        "search_corpora": lambda **kw: mcp.search.tool_search_corpora("q", ["wg"], **kw),
+        "find_related": lambda **kw: mcp.search.tool_find_related(
+            "wg", "threads/x.md", 0, **kw
+        ),
+        "read_topic": lambda **kw: mcp.topic.tool_read_topic("wg", "q", **kw),
+    }
+
+
+@pytest.mark.parametrize("tool", sorted(_date_taking_tools()))
+@pytest.mark.parametrize("bad", ["yesterday", "2025-13-45"])
+def test_every_date_tool_rejects_invalid_since_until(
+    isolated_home: Path, tool: str, bad: str
+) -> None:
+    # A bad date must get the actionable message from every tool, not the
+    # generic "no results" text that blames the index.
+    write_cache_file(isolated_home, "wg", "digests/threads.md", "# threads\n")
+    call = _date_taking_tools()[tool]
+    for field in ("since", "until"):
+        out = call(**{field: bad})
+        assert f"Invalid {field} date {bad!r}" in out, f"{tool}: {out[:120]!r}"
 
 
 def test_search_k_clamped_no_crash(isolated_home: Path) -> None:

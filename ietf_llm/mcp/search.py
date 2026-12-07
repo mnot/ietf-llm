@@ -12,9 +12,9 @@ from ..log import Verbosity
 from .annotations import offline_read
 from .common import (
     _corpus_exists,
+    _date_refusal,
     _grounding_frame,
     _index_rebuilding_note,
-    _invalid_date_message,
     _offload,
     _regather_call,
     _requires_corpus,
@@ -248,10 +248,9 @@ def tool_search(  # noqa: PLR0913, PLR0917
     collapse_versions: bool = True,
     diversify: bool = True,
 ) -> str:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    date_error = _date_refusal(since, until)
+    if date_error:
+        return date_error
     # Clamp k to a sane range so a huge value can't return thousands of
     # chunks (context bomb) and a negative one can't behave oddly.
     try:
@@ -330,11 +329,7 @@ def tool_search(  # noqa: PLR0913, PLR0917
 
 
 def _related_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
-    return None
+    return _date_refusal(since, until)
 
 
 @_requires_corpus
@@ -465,10 +460,9 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     snippet_chars: Optional[int] = None,
     collapse_versions: bool = True,
 ) -> str:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    date_error = _date_refusal(since, until)
+    if date_error:
+        return date_error
     requested = _dedup_corpus_names(corpora or [])
     if not requested:
         return (
