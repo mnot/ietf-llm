@@ -1,9 +1,6 @@
-"""Thin client for the IETF Datatracker JSON API.
-
-We only use the small slice we need: chairs / ADs / advisors / etc.
-for a given WG. The Datatracker exposes other endpoints (drafts,
-documents, ballots, …) which could be added here later in the same
-shape.
+"""Gather-side Datatracker reads: a WG's roles and document listings, and the
+per-gather ETag store that `_get_json` revalidates against (the client itself
+is `net.datatracker`).
 
 Why a real API client and not HTML scraping the WG about page:
 the about page's table layout has changed before; the JSON API has
@@ -13,7 +10,6 @@ with the Registry.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import threading
@@ -21,15 +17,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Dict, Generator, Iterable, Iterator, List, Optional, Tuple
 
-import requests
-
-from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
-from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
+from ...net.datatracker import (
+    API_BASE,
+    DatatrackerUnavailable,
+    get_json,
+    iter_objects,
+    json_url,
+)
 from ...paths import get_cache_dir
 from .http_cache import HttpCache
-
-_API_BASE = "https://datatracker.ietf.org/api/v1"
 
 # Map Datatracker role slugs to a friendly display label. Anything not
 # in this map is included verbatim with a leading uppercase letter.
@@ -173,85 +170,21 @@ def gather_http_cache(corpus: Optional[str]) -> Generator[None, None, None]:
 def _get_json(
     path_or_url: str, timeout: float = 10.0, *, serve_stale: bool = True
 ) -> Optional[Dict[str, Any]]:
-    """GET a Datatracker JSON endpoint, revalidating via ETag.
-
-    Returns the decoded body or None. On a 304 (or a network error with a
-    cached entry) the previously-stored body is reused, so re-gathers
-    transfer almost nothing for unchanged endpoints. `serve_stale=False`
-    returns None on an error instead of the stored body, for a caller that
-    would read an out-of-date answer as current.
-    """
-    url = (
-        path_or_url
-        if path_or_url.startswith("http")
-        else f"https://datatracker.ietf.org{path_or_url}"
-    )
-    url = url + ("&format=json" if "?" in url else "?format=json")
-    return _get_url(url, timeout, retry=True, serve_stale=serve_stale)
-
-
-def _get_url(
-    url: str, timeout: float, retry: bool, serve_stale: bool = True
-) -> Optional[Dict[str, Any]]:
-    cache = active_http_cache()
-    entry = cache.get(url)
-
-    def cached() -> Optional[Dict[str, Any]]:
-        return _decode_cached(cache.body(url)) if entry else None
-
-    headers = dict(DEFAULT_HEADERS)
-    if entry and entry.get("etag"):
-        headers["If-None-Match"] = entry["etag"]
-
+    """GET a Datatracker JSON endpoint, revalidating via this thread's ETag
+    store (`get_json`). The decoded body, or None for no answer: a 404, or a
+    failure with no stored body to fall back on (`serve_stale=False` never
+    falls back, for a caller that would read an out-of-date answer as
+    current)."""
     try:
-        response = governed_get(url, headers=headers, timeout=timeout)
-    except requests.RequestException as err:
-        log(
-            f"Datatracker: fetch {url} failed: {http_error_detail(err)}",
-            level=LogLevel.WARN,
+        return get_json(
+            json_url(path_or_url),
+            store=active_http_cache(),
+            serve_stale=serve_stale,
+            timeout=timeout,
+            warn_absent=True,
         )
-        return cached() if serve_stale else None
-
-    if response.status_code == 304:
-        body = cached()
-        if body is None and entry and retry:
-            # The stored body is gone or unreadable (and now dropped): ask again
-            # unconditionally. None would read as "no data" and end a paged
-            # listing early.
-            return _get_url(url, timeout, retry=False, serve_stale=serve_stale)
-        return body
-    try:
-        response.raise_for_status()
-        result = response.json()
-    except (requests.RequestException, ValueError) as err:
-        log(
-            f"Datatracker: fetch {url} failed: {http_error_detail(err)}",
-            level=LogLevel.WARN,
-        )
-        return cached() if serve_stale else None
-    if not isinstance(result, dict):
+    except DatatrackerUnavailable:
         return None
-    etag = response.headers.get("ETag")
-    if etag:
-        cache.store(url, etag, response.text)
-    return result
-
-
-def _decode_cached(body: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Decode a cached response body to a dict, or None."""
-    try:
-        decoded = json.loads(body or "")
-    except ValueError:
-        return None
-    return decoded if isinstance(decoded, dict) else None
-
-
-class DatatrackerListingError(Exception):
-    """A paged Datatracker listing could not be read in full.
-
-    Raised instead of ending the iteration, so a caller cannot take a failed
-    page for the end of the listing (or a failed first page for an empty
-    group) and act on a list that is short or empty."""
 
 
 def iter_group_documents(wg_name: str, doc_type: str) -> Iterator[Dict[str, Any]]:
@@ -260,21 +193,15 @@ def iter_group_documents(wg_name: str, doc_type: str) -> Iterator[Dict[str, Any]
 
     Pages through `meta.next` so a group with hundreds of documents is
     never silently truncated. Yields nothing for a group with no documents
-    of that type; raises `DatatrackerListingError` when a page cannot be
+    of that type; raises `DatatrackerUnavailable` when a page cannot be
     read (after yielding the pages before it). Canonical document lister for
     the gather layer (drafts, RFCs, session polls all use it).
     """
-    path: Optional[str] = (
-        f"{_API_BASE}/doc/document/?group__acronym={wg_name}"
-        f"&type={doc_type}&limit=200"
+    yield from iter_objects(
+        f"{API_BASE}/doc/document/?group__acronym={wg_name}"
+        f"&type={doc_type}&limit=200",
+        _get_json,
     )
-    while path:
-        page = listing_page(_get_json(path))
-        if page is None:
-            raise DatatrackerListingError(f"could not read {path}")
-        objects, meta = page
-        yield from objects
-        path = meta.get("next") or None
 
 
 def draft_state_slugs() -> Dict[str, str]:
@@ -290,11 +217,18 @@ def draft_state_slugs() -> Dict[str, str]:
     Returns `{}` on API failure; `get_wg_documents` then keeps each draft's
     previously recorded state rather than writing None over it.
     """
-    body = _get_json(f"{_API_BASE}/doc/state/?type__slug=draft&limit=100")
     out: Dict[str, str] = {}
-    if not body:
+    try:
+        objects = list(
+            iter_objects(
+                f"{API_BASE}/doc/state/?type__slug=draft&limit=100",
+                _get_json,
+                max_pages=1,
+            )
+        )
+    except DatatrackerUnavailable:
         return out
-    for obj in body.get("objects") or []:
+    for obj in objects:
         uri = obj.get("resource_uri")
         slug = obj.get("slug")
         if isinstance(uri, str) and isinstance(slug, str):
@@ -312,20 +246,14 @@ def iter_active_drafts_by_name(wg_name: str) -> Iterator[Dict[str, Any]]:
     for the `draft-<author>-<wg>-` position-2 filter — this query alone
     also returns drafts adopted by other WGs whose names happen to
     contain the substring (e.g. `draft-ietf-mailmaint-oauth-public`).
-    Raises `DatatrackerListingError` when a page cannot be read.
+    Raises `DatatrackerUnavailable` when a page cannot be read.
     """
-    path: Optional[str] = (
-        f"{_API_BASE}/doc/document/?type=draft"
+    yield from iter_objects(
+        f"{API_BASE}/doc/document/?type=draft"
         f"&name__contains=-{wg_name}-"
-        f"&states__type__slug=draft&states__slug=active&limit=200"
+        f"&states__type__slug=draft&states__slug=active&limit=200",
+        _get_json,
     )
-    while path:
-        page = listing_page(_get_json(path))
-        if page is None:
-            raise DatatrackerListingError(f"could not read {path}")
-        objects, meta = page
-        yield from objects
-        path = meta.get("next") or None
 
 
 def fetch_person_names(person_urls: Iterable[str]) -> Dict[str, str]:
@@ -352,12 +280,17 @@ def fetch_person_names(person_urls: Iterable[str]) -> Dict[str, str]:
     ids = list(id_to_urls)
     for start in range(0, len(ids), 100):
         chunk = ids[start : start + 100]
-        body = _get_json(
-            f"{_API_BASE}/person/person/?id__in={','.join(chunk)}&limit=100"
-        )
-        if not body:
+        try:
+            objects = list(
+                iter_objects(
+                    f"{API_BASE}/person/person/?id__in={','.join(chunk)}&limit=100",
+                    _get_json,
+                    max_pages=1,
+                )
+            )
+        except DatatrackerUnavailable:
             continue
-        for obj in body.get("objects") or []:
+        for obj in objects:
             match = _PERSON_ID_FROM_URL.search(obj.get("resource_uri") or "")
             if not match:
                 continue
@@ -378,19 +311,19 @@ def fetch_wg_roles(wg: str, verbose: Verbosity = Verbosity.STATUS) -> List[Role]
     # Tastypie's default page is 20 rows; follow `meta.next` so a group with
     # more role rows than that keeps them all. A page that fails mid-way is a
     # failure of the whole fetch, not a shorter list of roles.
-    role_rows: List[Dict[str, Any]] = []
-    path: Optional[str] = f"{_API_BASE}/group/role/?group__acronym={wg}&limit=200"
-    while path:
-        roles_body = _get_json(path)
-        if not roles_body or not isinstance(roles_body.get("objects"), list):
-            log(
-                f"Could not fetch Datatracker roles for {wg}; skipping.",
-                verbose,
-                level=LogLevel.PROGRESS,
+    try:
+        role_rows = list(
+            iter_objects(
+                f"{API_BASE}/group/role/?group__acronym={wg}&limit=200", _get_json
             )
-            return []
-        role_rows.extend(roles_body["objects"])
-        path = (roles_body.get("meta") or {}).get("next") or None
+        )
+    except DatatrackerUnavailable:
+        log(
+            f"Could not fetch Datatracker roles for {wg}; skipping.",
+            verbose,
+            level=LogLevel.PROGRESS,
+        )
+        return []
 
     # First parse every role row, then resolve all the people in one
     # batched query (instead of one GET per person).

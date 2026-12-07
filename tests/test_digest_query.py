@@ -446,7 +446,7 @@ def test_timeline_filter_falls_back_to_row_text_without_kinds(
         "desc": "Chair changed to <b>C D</b> from A B, C D",
     }
     monkeypatch.setattr(
-        dh, "_get_json", lambda path, timeout=10.0: {"objects": [chair_event]}
+        dh, "_get_json", lambda path, timeout=10.0: {"meta": {"next": None}, "objects": [chair_event]}
     )
     chair_titles = [
         e.title for e in dh.fetch_group_events("wg", 12, Verbosity.QUIET)

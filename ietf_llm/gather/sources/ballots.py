@@ -54,17 +54,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...atomicio import write_if_changed
-from ...datatracker_api import listing_page
 from ...digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
+from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects
 from ...paths import ballot_path, ballots_dir
 from .datatracker import (
     _get_json,
     fetch_person_names,
 )
-
-_API_BASE = "https://datatracker.ietf.org/api/v1"
 
 #: Who can hold a position on a ballot today: the sitting ADs, and the IRSG
 #: for the research-group ballots that share this endpoint.
@@ -222,18 +220,14 @@ def _fetch_current_balloters() -> Optional[frozenset[str]]:
     The caller must not guess: "nobody is current" and "everybody is current"
     are both wrong."""
     ids: set[str] = set()
-    for query in _BALLOTER_QUERIES:
-        path: Optional[str] = f"{_API_BASE}{query}&limit=200"
-        while path:
-            page = listing_page(_get_json(path))
-            if page is None:
-                return None
-            objects, meta = page
-            for obj in objects:
+    try:
+        for query in _BALLOTER_QUERIES:
+            for obj in iter_objects(f"{API_BASE}{query}&limit=200", _get_json):
                 match = _PERSON_URL_RE.search(obj.get("person") or "")
                 if match:
                     ids.add(match.group(1))
-            path = meta.get("next") or None
+    except DatatrackerUnavailable:
+        return None
     return frozenset(ids) or None
 
 
@@ -257,23 +251,20 @@ def _fetch_ballot_bodies(
     Returns None if any page failed: a missing page would silently turn a
     document's ballot into a partial one, or drop it."""
     grouped: Dict[str, List[Dict[str, Any]]] = {name: [] for name in doc_names}
-    for start in range(0, len(doc_names), _BALLOT_DOC_CHUNK):
-        chunk = doc_names[start : start + _BALLOT_DOC_CHUNK]
-        path: Optional[str] = (
-            f"{_API_BASE}/doc/ballotpositiondocevent/"
-            f"?doc__name__in={','.join(chunk)}"
-            "&limit=500"
-        )
-        while path:
-            page = listing_page(_get_json(path))
-            if page is None:
-                return None
-            objects, meta = page
-            for obj in objects:
+    try:
+        for start in range(0, len(doc_names), _BALLOT_DOC_CHUNK):
+            chunk = doc_names[start : start + _BALLOT_DOC_CHUNK]
+            for obj in iter_objects(
+                f"{API_BASE}/doc/ballotpositiondocevent/"
+                f"?doc__name__in={','.join(chunk)}"
+                "&limit=500",
+                _get_json,
+            ):
                 slug = _slug_from_doc_url(obj.get("doc") or "")
                 if slug in grouped:
                     grouped[slug].append(obj)
-            path = meta.get("next") or None
+    except DatatrackerUnavailable:
+        return None
     return grouped
 
 
@@ -298,26 +289,24 @@ def fetch_ballots(
     # Page through `meta.next` (like `_fetch_ballot_bodies`): a balloted WG can
     # have more than 500 in-window position events, and a single capped request
     # would drop the overflow — under-scoping which drafts are considered.
-    path: Optional[str] = (
-        f"{_API_BASE}/doc/ballotpositiondocevent/"
-        f"?doc__group__acronym={wg}"
-        f"{since}"
-        "&limit=500"
-    )
-    in_window: List[Dict[str, Any]] = []
-    while path:
-        page = listing_page(_get_json(path))
-        if page is None:
-            log(
-                f"Could not read ballot positions for {wg} from Datatracker; "
-                "leaving existing ballot files as they are.",
-                verbose,
-                level=LogLevel.WARN,
+    try:
+        in_window: List[Dict[str, Any]] = list(
+            iter_objects(
+                f"{API_BASE}/doc/ballotpositiondocevent/"
+                f"?doc__group__acronym={wg}"
+                f"{since}"
+                "&limit=500",
+                _get_json,
             )
-            return None
-        objects, meta = page
-        in_window.extend(objects)
-        path = meta.get("next") or None
+        )
+    except DatatrackerUnavailable:
+        log(
+            f"Could not read ballot positions for {wg} from Datatracker; "
+            "leaving existing ballot files as they are.",
+            verbose,
+            level=LogLevel.WARN,
+        )
+        return None
     if not in_window:
         log(
             f"No ballot data for {wg} from Datatracker.",

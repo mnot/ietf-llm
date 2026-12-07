@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 import pytest
 
 from ietf_llm.gather.sources import datatracker, drafts as drafts_mod
+from ietf_llm.net.datatracker import DatatrackerUnavailable
 from ietf_llm.gather.sources import meetings, session_polls
 from ietf_llm.gather.sources.documents_manifest import (
     load_workspace_manifest,
@@ -186,7 +187,7 @@ def test_iter_group_documents_raises_on_an_unreadable_page(
 
     _serve(monkeypatch, pages)
     got: List[str] = []
-    with pytest.raises(datatracker.DatatrackerListingError):
+    with pytest.raises(DatatrackerUnavailable):
         for obj in datatracker.iter_group_documents("wg1", "draft"):
             got.append(obj["name"])
     assert got == ["x"]

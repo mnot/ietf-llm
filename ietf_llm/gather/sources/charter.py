@@ -5,6 +5,7 @@ from ...atomicio import atomic_open
 from ...datatracker_api import get_group_type
 from ...log import LogLevel, Verbosity, log
 from ...net import fetch_resource
+from ...net.datatracker import API_PATH
 from .datatracker import _get_json
 
 #: Datatracker charter state `approved`; its URI ends in this id.
@@ -39,7 +40,7 @@ def approved_rev(charter: Dict[str, Any]) -> Tuple[str, str]:
 def _charter_doc(doc_name: str) -> Optional[Dict[str, Any]]:
     """The charter document record, or None if the group has no charter
     document (or the lookup failed)."""
-    doc = _get_json(f"/api/v1/doc/document/{doc_name}/")
+    doc = _get_json(f"{API_PATH}/doc/document/{doc_name}/")
     rev = doc.get("rev") if doc else None
     return doc if doc and isinstance(rev, str) and rev else None
 
