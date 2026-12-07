@@ -348,6 +348,28 @@ def test_gather_slot_retries_a_lost_cas() -> None:
     assert lost
 
 
+def test_release_gather_slot_reports_an_exhausted_cas() -> None:
+    # A release that loses every CAS leaves the slot taken, so the next gather is
+    # refused as busy; that is now visible to the caller instead of a silent None
+    # (issue #499).
+    kv = _InterposedKv()
+    cp = KvControlPlane(kv)
+    assert cp.acquire_gather_slot("A", "tls", ttl=100.0, max_inflight=1, now=0.0) is True
+    real_put = InMemoryKvStore.put
+
+    def put_always_losing(key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        if key == "fleet/slots":
+            return None
+        return real_put(kv, key, value, expect=expect)
+
+    kv.put = put_always_losing  # type: ignore[method-assign]
+    assert cp.release_gather_slot("A") is False
+    del kv.put
+    assert cp.acquire_gather_slot("B", "tls", ttl=100.0, max_inflight=1, now=0.0) is False
+    assert cp.release_gather_slot("A") is True
+    assert cp.acquire_gather_slot("B", "tls", ttl=100.0, max_inflight=1, now=0.0) is True
+
+
 # --- release marker and release retry --------------------------------------
 
 

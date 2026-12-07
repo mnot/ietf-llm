@@ -473,8 +473,11 @@ class CorpusStore(ABC):
         grants."""
         return True
 
-    def release_gather_slot(self, owner: str) -> None:
-        """Release `owner`'s gather slot. Default no-op."""
+    def release_gather_slot(self, owner: str) -> bool:
+        """Release `owner`'s gather slot. Default no-op that reports success:
+        a single-box backend never trades the slot over the network, so there
+        is nothing here that can be left behind."""
+        return True
 
     # --- fleet-visible gather status (default: backend keeps it locally) ---
 

@@ -457,6 +457,92 @@ def test_stalled_in_process_gather_loses_its_lease_and_does_not_publish(
     assert "release_lease" in store.calls
 
 
+class _FlakyReleaseStore(_SpyStore):
+    """A store whose releases fail, to prove the lifecycle reports that instead
+    of swallowing it (issue #499)."""
+
+    def __init__(
+        self,
+        *,
+        lease_error: Optional[Exception] = None,
+        slot_error: Optional[Exception] = None,
+        slot_released: Optional[bool] = None,
+    ) -> None:
+        super().__init__()
+        self.lease_error = lease_error
+        self.slot_error = slot_error
+        self.slot_released = slot_released
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        self.calls.append("release_lease")
+        if self.lease_error is not None:
+            raise self.lease_error
+
+    def release_gather_slot(self, owner: str) -> bool:
+        self.calls.append("release_slot")
+        if self.slot_error is not None:
+            raise self.slot_error
+        return True if self.slot_released is None else self.slot_released
+
+
+def test_held_lease_warns_when_the_release_fails(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _FlakyReleaseStore(lease_error=RuntimeError("bucket gone"))
+    with lifecycle.held_lease(store, "tls", "me", lifecycle.LEASE_TTL):
+        pass
+    err = capsys.readouterr().err
+    assert "could not release lease tls for me" in err
+    assert "bucket gone" in err
+
+
+def test_held_gather_warns_when_the_slot_release_fails(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _FlakyReleaseStore(slot_error=RuntimeError("409 from the bucket"))
+    with lifecycle.held_gather(store, "tls", "me"):
+        pass
+    err = capsys.readouterr().err
+    assert "could not release fleet slot me:tls for tls" in err
+    assert "409 from the bucket" in err
+
+
+def test_held_gather_warns_when_the_slot_release_loses_every_cas(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _FlakyReleaseStore(slot_released=False)
+    with lifecycle.held_gather(store, "tls", "me"):
+        pass
+    err = capsys.readouterr().err
+    assert "fleet slot me:tls for tls still held after repeated CAS conflicts" in err
+
+
+def test_runner_slot_release_warns_instead_of_raising(
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    class _Store:
+        def release_gather_slot(self, owner: str) -> bool:
+            raise RuntimeError("connection reset")
+
+    # A release that raises must not mask the gather's own exception on the way
+    # out of `finally` (issue #499).
+    gather_runner._release_slot(_Store(), "me:tls", "tls")
+    err = capsys.readouterr().err
+    assert "could not release fleet slot me:tls for tls" in err
+    assert "connection reset" in err
+
+
+def test_runner_slot_release_reports_a_slot_left_held(
+    capsys: pytest.CaptureFixture[str]
+) -> None:
+    class _Store:
+        def release_gather_slot(self, owner: str) -> bool:
+            return False
+
+    gather_runner._release_slot(_Store(), "me:tls", "tls")
+    assert "still held after repeated CAS conflicts" in capsys.readouterr().err
+
+
 # --- read_status liveness for a foreign (CLI) record ----------------------
 
 

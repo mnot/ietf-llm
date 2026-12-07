@@ -559,6 +559,31 @@ def log_quietly(message: str, *, level: LogLevel) -> None:
     _say(lambda: log(message, Verbosity.STATUS, level=level))
 
 
+def _release_slot(store: Any, slot: str, corpus: str) -> None:
+    """Release a fleet slot without raising and without staying quiet.
+
+    Release is best-effort: a raising store must neither mask the gather's own
+    exception nor turn a finished gather into a failure. But a release that
+    fails strands the slot until its TTL -- the next gather of that corpus is
+    refused as busy for up to an hour -- so it earns a WARNING naming both
+    halves of the slot key (issue #499)."""
+    try:
+        released = store.release_gather_slot(slot)
+    except Exception as err:  # noqa: BLE001
+        log_quietly(
+            f"gather: could not release fleet slot {slot} for {corpus}: "
+            f"{type(err).__name__}: {err}",
+            level=LogLevel.WARN,
+        )
+        return
+    if released is False:
+        log_quietly(
+            f"gather: fleet slot {slot} for {corpus} still held after repeated "
+            f"CAS conflicts; it lapses at its TTL",
+            level=LogLevel.WARN,
+        )
+
+
 def _release_left(corpora: List[str], deadline: float) -> List[str]:
     """Release the slot and lease of jobs whose workers did not finish in time,
     and record them `interrupted`; return the corpora not done by `deadline`.
@@ -791,14 +816,14 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
         try:
             _fail_lease_lost(store, status, watch, corpus)
         finally:
-            store.release_gather_slot(slot_owner)
+            _release_slot(store, slot_owner, corpus)
         return
     if _shutdown.is_set():
         # A slot came free as the server began stopping.
         try:
             _finish_unstarted(store, status, corpus)
         finally:
-            store.release_gather_slot(slot_owner)
+            _release_slot(store, slot_owner, corpus)
         return
     # Gather lifecycle for /metrics: started once we go `running`, finished in
     # the outer `finally` below. `run_start` stays None until then so the
@@ -901,7 +926,7 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
             # of whoever holds the corpus now.
             _write_status(store, status, publish=not fenced)
     finally:
-        store.release_gather_slot(slot_owner)
+        _release_slot(store, slot_owner, corpus)
         if run_start is not None:
             serve_metrics.record_gather_finished(
                 str(status["state"]), time.monotonic() - run_start

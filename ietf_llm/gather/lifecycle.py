@@ -282,8 +282,16 @@ def held_lease(
         if not unheld:
             try:
                 store.release_lease(name, owner)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                # Best effort -- a raising release must not mask the block's own
+                # exception -- but not silent: the lease stays held until its TTL,
+                # and nothing else would say so (issue #499).
+                log(
+                    f"gather: could not release lease {name} for {owner}: "
+                    f"{type(err).__name__}: {err}",
+                    Verbosity.STATUS,
+                    level=LogLevel.WARN,
+                )
 
 
 @contextmanager
@@ -340,9 +348,22 @@ def held_gather(
             # to `held_lease`, which still runs.
             if slot_tried:
                 try:
-                    store.release_gather_slot(slot)
-                except Exception:  # noqa: BLE001
-                    pass
+                    released = store.release_gather_slot(slot)
+                except Exception as err:  # noqa: BLE001
+                    log(
+                        f"gather: could not release fleet slot {slot} for "
+                        f"{corpus}: {type(err).__name__}: {err}",
+                        Verbosity.STATUS,
+                        level=LogLevel.WARN,
+                    )
+                else:
+                    if released is False:
+                        log(
+                            f"gather: fleet slot {slot} for {corpus} still held "
+                            f"after repeated CAS conflicts; it lapses at its TTL",
+                            Verbosity.STATUS,
+                            level=LogLevel.WARN,
+                        )
 
 
 # --- workspace: seed / hydrate before, publish / persist after -------------

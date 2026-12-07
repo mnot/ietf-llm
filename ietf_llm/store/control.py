@@ -355,17 +355,22 @@ class KvControlPlane:
                 return True
         return False
 
-    def release_gather_slot(self, owner: str) -> None:
+    def release_gather_slot(self, owner: str) -> bool:
+        """Drop `owner` from the fleet slot set; True once it is gone (or was
+        never there). False when every CAS attempt lost, which leaves the slot
+        held until its TTL expires -- the caller reports that, since nothing
+        else will (issue #499)."""
         for _ in range(_CAS_RETRIES):
             record = self._kv.get(_SLOTS_KEY)
             if record is None:
-                return
+                return True
             slots, token = _loads(record)
             if owner not in slots:
-                return
+                return True
             del slots[owner]
             if self._kv.put(_SLOTS_KEY, _dumps(slots), expect=token) is not None:
-                return
+                return True
+        return False
 
     # --- gather status (fleet-visible) -------------------------------------
 

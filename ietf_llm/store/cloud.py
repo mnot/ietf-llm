@@ -1142,8 +1142,8 @@ class CloudCorpusStore(CorpusStore):
         return self._control.renew_gather_slot(owner, ttl)
 
     @override
-    def release_gather_slot(self, owner: str) -> None:
-        self._control.release_gather_slot(owner)
+    def release_gather_slot(self, owner: str) -> bool:
+        return self._control.release_gather_slot(owner)
 
     @override
     def record_access(self, corpus: str) -> None:
