@@ -526,7 +526,10 @@ def test_sigterm_then_ctrl_c_during_the_drain_still_releases(
         run.proc.send_signal(signal.SIGTERM)
         run.logged("Waiting for connections to close")
         run.proc.send_signal(signal.SIGINT)
-        assert run.wait(timeout=15.0) == -signal.SIGTERM
+        # The status depends on what raising SIGINT does first: on macOS asyncio
+        # turns it into a cancel and SIGTERM then kills the process, on Linux it
+        # raises KeyboardInterrupt at once and SIGTERM is never re-raised.
+        assert run.wait(timeout=15.0) in (0, -signal.SIGTERM)
     finally:
         stalled.close()
     _assert_gather_released(run, child)
