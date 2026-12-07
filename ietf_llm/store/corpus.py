@@ -50,6 +50,7 @@ from typing_extensions import override
 from .. import freshness
 from ..atomicio import LockHeld, file_lock
 from ..config import service as service_config
+from ..log import LogLevel, log
 from ..paths import cached_wg_names, checked_corpus, get_cache_dir, get_index_dir
 
 #: Version token the local backend returns for any present corpus. The local
@@ -678,6 +679,15 @@ class LocalCorpusStore(CorpusStore):
                 stack.enter_context(file_lock(path, blocking=False))
             except LockHeld:
                 return False
+            except OSError as err:
+                # Not on a filesystem that can lock: gather unexcluded, as
+                # before, rather than refuse every gather as "already running".
+                log(
+                    "gather lock unavailable on this filesystem; not excluding "
+                    f"concurrent gathers ({err})",
+                    level=LogLevel.WARN,
+                )
+                return True
             _LOCAL_LEASES[path] = (owner, stack)
             return True
 

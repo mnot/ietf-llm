@@ -289,7 +289,7 @@ gathered within the freshness window (`IETF_LLM_GATHER_MIN_INTERVAL`), exits bef
 slot or status record; `--force` overrides the window. On the cloud backend a CLI gather takes the
 corpus lease (exiting non-zero if one is held) and shows in `gather_status`. On the local backend the
 lease is a per-corpus file lock, so a CLI gather and an in-session gather in separate processes
-exclude each other.
+exclude each other. It needs `fcntl` and a filesystem that supports `flock` (so not Windows).
 
 **Scale-to-zero platforms.** A gather runs on the replica that accepted it and is durable only at
 publish. A platform that sleeps or evicts an idle instance (Cloudflare Containers' `sleepAfter` is

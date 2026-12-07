@@ -395,8 +395,10 @@ hints in tool output.
   stdout (it moves the real pipe aside and points fd 1 at the null device, so stray output can't
   corrupt the stream); this avoids `pass_fds`, which Windows does not support.
 - **One gather per corpus** at a time within a server process; on the cloud backend the lease
-  extends that across hosts. Different corpora run in parallel. A CLI gather and an in-session
-  gather in separate processes on the local backend do not exclude each other.
+  extends that across hosts. Different corpora run in parallel. On the local backend a per-corpus
+  file lock extends it across processes, so a CLI gather and an in-session gather exclude each
+  other; it needs `fcntl` and a filesystem that supports `flock` (so not Windows), and without
+  either gathers run unexcluded.
 - **Status** is written to `<corpus>/gather-status.json` (and the control plane on cloud) and read
   back by `gather_status`. An unhandled child exception is recorded in its `error` field.
 - **Reads during a gather.** A first gather refuses reads, since there is no prior snapshot. A

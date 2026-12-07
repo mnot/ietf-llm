@@ -14,6 +14,7 @@ from the rest of the package).
 
 from __future__ import annotations
 
+import errno
 import itertools
 import os
 import re
@@ -45,7 +46,8 @@ def file_lock(lock_path: str, blocking: bool = True) -> "Generator[None, None, N
     With `blocking=False` the lock is taken non-blocking (LOCK_NB): if
     another holder has it, `LockHeld` is raised instead of waiting. The
     MCP gather runner uses this to answer "is a gather of this corpus
-    already running?" without stalling.
+    already running?" without stalling. Any other `OSError` (the lock
+    unsupported on this filesystem, the file uncreatable) propagates.
 
     A no-op where `fcntl` is unavailable (non-POSIX); the lock file
     itself is just a handle and is left in place between runs.
@@ -61,6 +63,11 @@ def file_lock(lock_path: str, blocking: bool = True) -> "Generator[None, None, N
             try:
                 _fcntl.flock(handle, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
             except OSError as err:
+                # Only contention means held; anything else (ENOLCK on NFS
+                # without lockd, an unsupported FUSE mount) is a failure of
+                # the lock itself and must not read as "someone has it".
+                if err.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                    raise
                 raise LockHeld(lock_path) from err
         try:
             yield

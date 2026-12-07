@@ -340,8 +340,9 @@ def start(  # noqa: PLR0911
         # Take the per-corpus lease NOW, before queuing: on the cloud backend
         # this atomically dedupes the same corpus across hosts (the loser of a
         # near-simultaneous race is told "already running"), and it is the
-        # liveness anchor for the queued state. A no-op grant on the local
-        # backend, where the in-process registry above is the dedup.
+        # liveness anchor for the queued state. On the local backend it is
+        # the per-corpus file lock, which excludes other processes; the
+        # in-process registry above dedups this one.
         if not store.acquire_lease(corpus, owner, lifecycle.LEASE_TTL):
             return {"started": False, "reason": "already running", "corpus": corpus}
         ahead = len(_jobs)
