@@ -1,7 +1,7 @@
-import ipaddress
 import json
 import os
 import shutil
+import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (
@@ -538,28 +538,45 @@ def _pages_redirect_target(response: requests.Response, url: str) -> Optional[st
     Pages redirects a site with a custom domain (httpwg.org, tlswg.org, ...) to
     that domain, and only to the one its owner configured, so that hop is
     followed. It must be https, so certificate verification stops a request
-    reaching an internal host the name happens to resolve to; an IP literal or a
-    dotless name such as `localhost` is refused outright.
+    reaching an internal host the name happens to resolve to, and on the default
+    port, which is all Pages uses. A host that is an address in any spelling, or
+    not a dotted name, is refused (see `_is_dns_name`).
     """
     location = response.headers.get("Location")
-    if not location:
-        return None
-    target = urljoin(url, location)
-    parts = urlsplit(target)
-    host = parts.hostname or ""
-    if parts.scheme != "https" or "." not in host:
-        return None
+    parts = urlsplit(urljoin(url, location) if location else "")
     try:
-        ipaddress.ip_address(host)
+        port = parts.port
     except ValueError:
-        return target
-    return None
+        return None
+    host = (parts.hostname or "").removesuffix(".")
+    if parts.scheme != "https" or port not in (None, 443) or not _is_dns_name(host):
+        return None
+    return parts.geturl()
+
+
+def _is_dns_name(host: str) -> bool:
+    """False for a dotless name, a `.localhost` one, or an address however
+    spelt: `inet_aton` accepts the shorthand forms `ipaddress` rejects (`127.1`,
+    `0x7f.1`), and a final label of digits is never a real TLD. An IPv6 literal
+    has no dot or ends in a label of digits."""
+    labels = host.split(".")
+    if len(labels) < 2 or labels[-1].isdigit() or labels[-1] == "localhost":
+        return False
+    try:
+        socket.inet_aton(host)
+    except OSError:
+        return True
+    return False
 
 
 def _get_archive(url: str, headers: Dict[str, str]) -> requests.Response:
     """GET the archive at `url` (an `owner.github.io` URL), streamed, following
     at most the one redirect `_pages_redirect_target` allows; raises
-    `_ArchiveRefused` for any other. The caller closes the response."""
+    `_ArchiveRefused` for any other. The caller closes the response.
+
+    requests reads a redirect's whole body, unbounded, even when not following
+    it. That is accepted from GitHub; the custom domain's answer goes through
+    `_drop_redirect` first."""
     response = governed_get(
         url, headers=headers, timeout=30, stream=True, allow_redirects=False
     )
@@ -567,14 +584,28 @@ def _get_archive(url: str, headers: Dict[str, str]) -> requests.Response:
         return response
     response.close()
     target = _pages_redirect_target(response, url)
-    if target is not None:
-        response = governed_get(
-            target, headers=headers, timeout=30, stream=True, allow_redirects=False
-        )
-        if response.status_code not in _REDIRECT_STATUSES:
-            return response
+    if target is None:
+        raise _ArchiveRefused(f"redirect to {response.headers.get('Location')} refused")
+    response = governed_get(
+        target,
+        headers=headers,
+        timeout=30,
+        stream=True,
+        allow_redirects=False,
+        hooks={"response": _drop_redirect},
+    )
+    if response.status_code in _REDIRECT_STATUSES:
         response.close()
-    raise _ArchiveRefused(f"redirect to {response.headers.get('Location')} refused")
+        raise _ArchiveRefused(f"further redirect from {target} refused")
+    return response
+
+
+def _drop_redirect(response: requests.Response, *_args: Any, **_kwargs: Any) -> None:
+    """requests response hook: close a redirect unread and drop its `Location`,
+    so requests does not then read the body itself."""
+    if response.is_redirect:
+        response.close()
+        del response.headers["Location"]
 
 
 def _read_capped(response: requests.Response) -> bytes:
