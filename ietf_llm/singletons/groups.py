@@ -132,7 +132,10 @@ def _load(name: str) -> Any:
     try:
         mtime = os.path.getmtime(path)
     except OSError:
-        _CACHE.pop(name, None)
+        # A call pinned to a retired version must not evict the current one.
+        hit = _CACHE.get(name)
+        if hit is not None and hit[0] == path:
+            del _CACHE[name]
         return None
     hit = _CACHE.get(name)
     if hit is not None and hit[0] == path and hit[1] == mtime:
