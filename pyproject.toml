@@ -73,7 +73,7 @@ dev = [
     # NOT here -- the local-embeddings path is lazily imported, so it lints
     # without it and CI stays torch-free.
     "boto3",
-    "moto",
+    "moto[server]",
 ]
 
 [project.urls]
