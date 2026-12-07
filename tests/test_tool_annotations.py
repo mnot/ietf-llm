@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from starlette.testclient import TestClient
 
 from ietf_llm import mcp
+from ietf_llm.gather import runner as gather_runner
 from ietf_llm.mcp import debug_log
 from ietf_llm.mcp.server import _register_tools
 
@@ -174,6 +176,10 @@ def test_tools_list_on_the_wire_carries_the_hints(
     """The SDK accepting the arguments isn't the same as a client seeing them:
     read the JSON a real `tools/list` request returns over HTTP."""
     server = _build(monkeypatch, gather=gather, debug=True)
+    # The app's lifespan shutdown stops the gather runner, which is one-way for
+    # the process; give it switches of its own so later tests can still gather.
+    monkeypatch.setattr(gather_runner, "_shutdown", threading.Event())
+    monkeypatch.setattr(gather_runner, "_shutdown_ran", threading.Event())
     headers = {
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
