@@ -79,3 +79,34 @@ def _short_addr(from_header: str) -> str:
     if addr and "@" in addr:
         return addr.split("@", 1)[0]
     return from_header.strip() or "(unknown)"
+
+
+# Lines the readers treat as structure: a message-section header (looser than
+# `mail_threads.THREAD_MSG_HEADER_RE`, so it need not track it) and the per-message
+# `_Archived-At:_` citation line.
+_STRUCTURAL_LINE_RE = re.compile(r"^(?=### \[\d|_Archived-At:_)", re.MULTILINE)
+_CR_RE = re.compile(r"\r\n?")
+_LINE_BREAKS_RE = re.compile(r"[\r\n]+")
+
+
+def neutralise_section_headers(body: str) -> str:
+    """Backslash-escape body lines that spell a `### [N] ...` section header
+    or an `_Archived-At:_` line.
+
+    Thread, issue and PR files mark message boundaries with such lines, and
+    every reader splits on them, so a body line that looks like one would
+    start a message "from" whoever its author names, or supply a message's
+    citation URL. Markdown renders the escaped line as plain text. Line
+    endings are normalised to `\\n` first: readers open files with universal
+    newlines, so a lone `\\r` starts a line for them but not for `^`.
+    """
+    return _STRUCTURAL_LINE_RE.sub("\\\\", _CR_RE.sub("\n", body))
+
+
+def single_line(value: str) -> str:
+    """Collapse line breaks in a header-derived field to a space.
+
+    An RFC 2047 encoded word can decode to text containing a newline, which
+    would put the rest of the field at the start of a line of its own.
+    """
+    return _LINE_BREAKS_RE.sub(" ", value)

@@ -57,7 +57,14 @@ from ...atomicio import write_if_changed
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_cache_dir, thread_path, threads_dir
 from ...people import Registry
-from ...text import _has_reply_prefix, _normalize_subject, _parse_date, _short_addr
+from ...text import (
+    _has_reply_prefix,
+    _normalize_subject,
+    _parse_date,
+    _short_addr,
+    neutralise_section_headers,
+    single_line,
+)
 from .mbox import extract_text_content
 
 
@@ -929,7 +936,7 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
         else "(undated)"
     )
     parts: List[str] = []
-    parts.append(f"# {_normalize_subject(thread.root.subject)}\n")
+    parts.append(f"# {single_line(_normalize_subject(thread.root.subject))}\n")
     parts.append(f"**Span:** {span_text}  ")
     parts.append(f"**Messages:** {len(thread.members)}  ")
     # Per-participant message counts + role + affiliation tags. Lets a
@@ -977,7 +984,10 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
     )
     # Elide once: the gloss below is gated on what the rendered bodies
     # actually contain, and the message sections reuse the same text.
-    bodies = [elide_quotes(msg.body or "") for msg in thread.members]
+    bodies = [
+        neutralise_section_headers(elide_quotes(msg.body or ""))
+        for msg in thread.members
+    ]
     if any(_has_quoted_text(body) for body in bodies):
         parts.append(_QUOTED_TEXT_GLOSS)
     parts.append("")
@@ -996,13 +1006,13 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
                     break
         parts.append(header)
         parts.append("")
-        parts.append(f"_Subject:_ {msg.subject}")
+        parts.append(f"_Subject:_ {single_line(msg.subject)}")
         if msg.archived_at:
             # IETF archive permalink for the individual message — chunker
             # picks this up and stamps the chunk so search hits surface
             # a citeable URL alongside the file path. Italicised inline
             # form mirrors `_Subject:_` so the file stays human-readable.
-            parts.append(f"_Archived-At:_ {msg.archived_at}")
+            parts.append(f"_Archived-At:_ {single_line(msg.archived_at)}")
         parts.append("")
         # Single trailing newline; the .splitlines() in elide_quotes
         # already strips the implicit one.
