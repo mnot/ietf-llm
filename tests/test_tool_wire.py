@@ -28,7 +28,7 @@ from __future__ import annotations
 import inspect
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 from conftest import write_cache_file
@@ -38,6 +38,7 @@ from test_search_filters import _build_with_stub
 from ietf_llm.mcp import (
     chunks,
     citations,
+    common,
     corpus,
     debug_log,
     digest,
@@ -362,7 +363,7 @@ CASES: Dict[str, Case] = {
             "regex": True,
             "case_sensitive": True,
             "limit": 4,
-            "context": 1,
+            "context": 3,
             "files_only": True,
             "max_per_file": 2,
         },
@@ -373,7 +374,7 @@ CASES: Dict[str, Case] = {
             "regex": True,
             "case_sensitive": True,
             "limit": 4,
-            "context": 1,
+            "context": 3,
             "files_only": True,
             "max_per_file": 2,
         },
@@ -540,25 +541,6 @@ NX_EXEMPT: Dict[str, str] = {
     "meeting_schedule": "reads the Datatracker, not the cache",
 }
 
-#: The modules whose closures call `_offload` / `_offload_scan`.
-_MODULES = (
-    chunks,
-    citations,
-    corpus,
-    digest,
-    drafts,
-    gather,
-    grep,
-    groups,
-    meetings,
-    norms,
-    rfc_text,
-    rfcs,
-    search,
-    topic,
-)
-
-
 def _server(
     monkeypatch: pytest.MonkeyPatch, *, gather_on: bool, debug: bool = False
 ) -> MCPServer:
@@ -579,10 +561,28 @@ async def _tools(server: MCPServer) -> Dict[str, Any]:
 
 
 def _bound(case: Case, params: Dict[str, Any]) -> Dict[str, Any]:
-    """`target`'s arguments for `params`, as `bind` would see them."""
+    """`target`'s arguments for `params`, as `bind` would see them, with their
+    types so that `1` and `True` are not interchangeable."""
     bound = inspect.signature(case.target).bind(**{**case.defaults, **params})
     bound.apply_defaults()
-    return dict(bound.arguments)
+    return _strict(bound.arguments)
+
+
+def _strict(arguments: Any) -> Dict[str, Any]:
+    return {k: (type(v), v) for k, v in arguments.items()}
+
+
+def _passes(case: Case) -> Iterator[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """The table's own arguments, then passes that give each boolean parameter
+    a distinct bit pattern: two booleans cannot differ in one pass if both
+    must be non-default, and a swap between equal values goes unseen."""
+    yield case.wire, case.params
+    flags = [k for k, v in case.wire.items() if isinstance(v, bool)]
+    for bit in range((len(flags) - 1).bit_length()):
+        wire, params = dict(case.wire), dict(case.params)
+        for i, flag in enumerate(flags):
+            wire[flag] = params[flag] = bool(i >> bit & 1)
+        yield wire, params
 
 
 def _required_only(case: Case, required: List[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -601,21 +601,23 @@ def _required_only(case: Case, required: List[str]) -> Tuple[Dict[str, Any], Dic
 
 
 @pytest.fixture(name="recorded")
-def _recorded(monkeypatch: pytest.MonkeyPatch) -> List[Tuple[Callable[..., str], Dict[str, Any]]]:
+def _recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> List[Tuple[Callable[..., str], Dict[str, Any]]]:
     """Stub the offload hop: record what each closure passes to `tool_*`
-    instead of running it, so the network and write tools can be exercised."""
+    instead of running it, so the network and write tools can be exercised.
+    `_offload` and `_offload_scan` both end in `common._run_offloaded`."""
     calls: List[Tuple[Callable[..., str], Dict[str, Any]]] = []
 
-    async def spy(fn: Callable[..., str], *args: Any, **kwargs: Any) -> str:
+    async def spy(
+        _limiter: object, fn: Callable[..., str], args: Tuple[Any, ...], kwargs: Dict[str, Any]
+    ) -> str:
         bound = inspect.signature(fn).bind(*args, **kwargs)
         bound.apply_defaults()
         calls.append((fn, dict(bound.arguments)))
         return ""
 
-    for module in _MODULES:
-        for attr in ("_offload", "_offload_scan"):
-            if hasattr(module, attr):
-                monkeypatch.setattr(module, attr, spy)
+    monkeypatch.setattr(common, "_run_offloaded", spy)
     return calls
 
 
@@ -640,6 +642,21 @@ async def test_each_case_matches_the_registered_schema(
         assert set(schema.get("required", [])) <= set(case.wire), name
 
 
+def test_no_two_arguments_in_a_case_are_interchangeable() -> None:
+    """A swap between two parameters is only visible if their values differ."""
+    wrong: List[str] = []
+    for name, case in CASES.items():
+        values = [repr(v) for v in case.wire.values() if not isinstance(v, bool)]
+        if len(values) != len(set(values)):
+            wrong.append(name)
+        flags = [k for k, v in case.wire.items() if isinstance(v, bool)]
+        for i, a in enumerate(flags):
+            for b in flags[i + 1 :]:
+                if all(w[a] == w[b] for w, _ in _passes(case)):
+                    wrong.append(f"{name}: {a}/{b}")
+    assert not wrong
+
+
 @pytest.mark.anyio
 async def test_a_closure_passes_every_argument_to_the_right_parameter(
     monkeypatch: pytest.MonkeyPatch,
@@ -648,10 +665,13 @@ async def test_a_closure_passes_every_argument_to_the_right_parameter(
     server = _server(monkeypatch, gather_on=True, debug=True)
     wrong: List[str] = []
     for name, case in CASES.items():
-        recorded.clear()
-        await server.call_tool(name, dict(case.wire))
-        if recorded != [(case.target, _bound(case, case.params))]:
-            wrong.append(f"{name}: got {recorded}")
+        for wire, params in _passes(case):
+            recorded.clear()
+            await server.call_tool(name, dict(wire))
+            if [(f, _strict(a)) for f, a in recorded] != [
+                (case.target, _bound(case, params))
+            ]:
+                wrong.append(f"{name}: sent {wire}, got {recorded}")
     assert not wrong
 
 
@@ -667,7 +687,7 @@ async def test_a_closure_default_matches_the_tool_default(
         wire, params = _required_only(case, tools[name].input_schema.get("required", []))
         recorded.clear()
         await server.call_tool(name, wire)
-        if recorded != [(case.target, _bound(case, params))]:
+        if [(f, _strict(a)) for f, a in recorded] != [(case.target, _bound(case, params))]:
             wrong.append(f"{name}: got {recorded}")
     assert not wrong
 
@@ -762,30 +782,96 @@ async def test_every_corpus_tool_rejects_an_unknown_corpus_without_a_cache_dir(
 ) -> None:
     server = _server(monkeypatch, gather_on=False)
     cache_dir = isolated_home / ".cache" / "ietf-llm" / NX
-    checked = 0
+    checked = set()
     for name, tool in (await _tools(server)).items():
         param = _corpus_param(tool)
         if param is None:
             continue
         out = _text(await server.call_tool(name, {**CASES[name].wire, param: NX}))
         if name in NX_EXEMPT:
+            # Weaker on purpose: the `--embed` hint it gives satisfies this.
             assert NX in out, f"{name}: {out[:120]!r}"
         else:
             assert f"Unknown corpus '{NX}'" in out, f"{name}: {out[:120]!r}"
         assert not cache_dir.exists(), f"{name} created a cache dir for a typo"
-        checked += 1
-    assert checked >= 20, "the registry walk found too few corpus tools"
+        checked.add(name)
+    # The tools the hand-kept table this replaced did not reach.
+    assert {
+        "find_related",
+        "get_issue",
+        "list_drafts",
+        "list_meetings",
+        "read_minutes",
+        "grep_corpus",
+    } <= checked
+
+
+@pytest.mark.anyio
+async def test_the_gather_tools_that_can_run_offline_create_no_cache_dir_for_a_typo(
+    monkeypatch: pytest.MonkeyPatch, isolated_home: Path
+) -> None:
+    """The rest of `NX_EXEMPT` creates the corpus or reads the Datatracker."""
+    server = _server(monkeypatch, gather_on=True)
+    for name in ("gather_status", "stop_gather"):
+        out = _text(await server.call_tool(name, {**CASES[name].wire, "corpus": NX}))
+        assert NX in out, f"{name}: {out[:120]!r}"
+    assert not (isolated_home / ".cache" / "ietf-llm" / NX).exists()
 
 
 @pytest.mark.anyio
 async def test_a_corpus_tool_only_registered_with_gather_is_exempt_on_purpose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The check above runs with gather off, so a gather-only tool needs its
-    own entry in `NX_EXEMPT`, with the reason it cannot be held to it."""
+    """The unknown-corpus check runs with gather off, so a gather-only tool
+    needs its own entry in `NX_EXEMPT`, with the reason it cannot be held to
+    it."""
     on = await _tools(_server(monkeypatch, gather_on=True, debug=True))
     off = await _tools(_server(monkeypatch, gather_on=False))
     for name, tool in on.items():
         if name not in off and _corpus_param(tool) is not None:
             assert name in NX_EXEMPT, name
     assert set(NX_EXEMPT) <= set(on)
+
+
+@pytest.mark.anyio
+async def test_a_draft_tool_answers_an_unknown_draft_without_a_cache_dir(
+    monkeypatch: pytest.MonkeyPatch, isolated_home: Path
+) -> None:
+    """`draft_authors` and `get_draft` take a draft name, not a corpus."""
+    server = _server(monkeypatch, gather_on=False)
+    checked = []
+    for name, tool in (await _tools(server)).items():
+        if "name" in tool.input_schema.get("properties", {}) and CASES[name].offline:
+            wire = {**CASES[name].wire, "name": "draft-ietf-nope-zzz"}
+            out = _text(await server.call_tool(name, wire))
+            assert "draft-ietf-nope-zzz" in out and "No cached" in out, f"{name}: {out[:120]!r}"
+            checked.append(name)
+    assert sorted(checked) == ["draft_authors", "get_draft"]
+    assert not any((isolated_home / ".cache" / "ietf-llm").glob("*"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "name,wire",
+    [("get_draft", {"name": DRAFT}), ("get_rfc_section", {"rfc": 9111})],
+)
+async def test_a_numeric_section_reaches_the_tool_as_a_string(
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: List[Tuple[Callable[..., str], Dict[str, Any]]],
+    name: str,
+    wire: Dict[str, Any],
+) -> None:
+    """A client may send `3.1` as a number; the closure turns it into text,
+    and warns only when a float could have lost a trailing zero."""
+    server = _server(monkeypatch, gather_on=False)
+    for sent, got, noted in [
+        (3, "3", False),
+        (3.0, "3", False),
+        (3.1, "3.1", True),
+        ("3.10", "3.10", False),
+    ]:
+        recorded.clear()
+        out = _text(await server.call_tool(name, {**wire, "section": sent}))
+        assert [a["section"] for _, a in recorded] == [got], sent
+        assert ("arrived as the number 3.1" in out) is noted, sent
+        assert out.startswith("_Note:") is noted, sent
