@@ -791,7 +791,18 @@ def _remove_rescheduled_dirs(
             for sub in _MEETING_SUBDIRS
             if os.path.isdir(os.path.join(old, sub))
         )
-        if replaced and not unmoved:
+        # A first-write agenda missing a session's block must not stand in for
+        # the complete old one; differing attendance files stay with it too.
+        complete = _dir_session_numbers(old) <= _dir_session_numbers(new)
+        stale_roster = any(
+            os.path.isfile(os.path.join(old, name))
+            and os.path.isfile(os.path.join(new, name))
+            and not filecmp.cmp(
+                os.path.join(old, name), os.path.join(new, name), shallow=False
+            )
+            for name in ("attendance.md", "attendance.json")
+        )
+        if replaced and complete and not unmoved and not stale_roster:
             shutil.rmtree(old, ignore_errors=True)
 
 

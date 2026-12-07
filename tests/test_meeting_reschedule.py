@@ -43,6 +43,7 @@ def _gather(
     dest: Path,
     rows: List[Dict[str, Any]],
     text: Optional[str] = AGENDA,
+    failing: str = "\0",
 ) -> List[str]:
     """One gather; returns the slide URLs actually downloaded."""
     downloads: List[str] = []
@@ -58,7 +59,8 @@ def _gather(
     monkeypatch.setattr(meetings, "save_manifest", lambda wg, manifest: None)
     monkeypatch.setattr(meetings, "process_session_polls", lambda *a, **k: None)
     monkeypatch.setattr(meetings, "_download_if_pdf", fake_download)
-    monkeypatch.setattr(meetings, "_fetch_text", lambda url, verbose: text)
+    monkeypatch.setattr(meetings, "_fetch_text", lambda url, verbose: None if failing in url else text
+    )
     meetings.process_meetings("aipref", str(dest), Verbosity.QUIET, months=0)
     return downloads
 
@@ -119,6 +121,41 @@ def test_failed_fetch_on_the_new_date_keeps_the_old_dir(
     assert _files(old) == ["agenda.md", "slides"]
     assert (new / "attendance.json").read_text() == "[]"
     assert _files(new / "slides") == [f"{_slide(NUMBER)}.pdf"]
+
+
+def test_partial_new_agenda_keeps_the_complete_old_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    _gather(
+        monkeypatch,
+        tmp_path,
+        [_row(NUMBER, "2026-04-14"), _row(OTHER, "2026-04-15")],
+    )
+    old = tmp_path / "meetings" / "interim20260414"
+    assert "aipref-06" in (old / "agenda.md").read_text()
+    # Session 06's agenda cannot be fetched on the new dates.
+    _gather(
+        monkeypatch,
+        tmp_path,
+        [_row(NUMBER, "2026-04-21"), _row(OTHER, "2026-04-22")],
+        failing="aipref-06",
+    )
+    new = tmp_path / "meetings" / "interim20260421"
+    assert "aipref-06" not in (new / "agenda.md").read_text()
+    assert "aipref-06" in (old / "agenda.md").read_text()
+
+
+def test_differing_attendance_keeps_the_old_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-14")])
+    old = tmp_path / "meetings" / "interim20260414"
+    (old / "attendance.md").write_text("old roster")
+    new = tmp_path / "meetings" / "interim20260421"
+    new.mkdir()
+    (new / "attendance.md").write_text("new roster")
+    _gather(monkeypatch, tmp_path, [_row(NUMBER, "2026-04-21")])
+    assert _dirs(tmp_path) == ["interim20260414", "interim20260421"]
 
 
 def test_next_good_gather_then_removes_the_old_dir(
