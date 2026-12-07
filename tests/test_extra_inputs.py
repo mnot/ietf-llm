@@ -125,7 +125,7 @@ def test_validate_draft_names_drops_unresolved(
     from ietf_llm.log import Verbosity
 
     def fake_get(url: str, **_kwargs: object) -> object:
-        return _DtResp(200, {"objects": [{"name": "draft-real-thing", "rev": "07"}]})
+        return _DtResp(200, {"meta": {"next": None}, "objects": [{"name": "draft-real-thing", "rev": "07"}]})
 
     _patch_dt(monkeypatch, fake_get)
     valid = drafts.validate_draft_names(
@@ -152,9 +152,12 @@ def test_draft_names_with_path_or_query_make_no_request(
         "draft-x\\y", "draft-x%2fy", "draft-x y", "draft-x\ny", "draft-",
     ]
     assert drafts.validate_draft_names(bad, verbose=Verbosity.QUIET) == []
-    assert drafts.fetch_current_revs(["draft-x/../../y", "draft-x,y"]) == {
-        "draft-x/../../y": None, "draft-x,y": None,
+    long = "draft-" + "x" * 250
+    assert drafts.fetch_current_revs(["draft-x/../../y", "draft-x,y", long]) == {
+        "draft-x/../../y": None, "draft-x,y": None, long: None,
     }
+    assert drafts.validate_draft_names([long], verbose=Verbosity.QUIET) == []
+    assert drafts.valid_draft_name(long[:255])
     assert drafts.process_extra_drafts(
         bad, str(isolated_home), verbose=Verbosity.QUIET
     ) == []
@@ -178,7 +181,7 @@ def test_legacy_draft_names_are_still_looked_up(
 
     def fake_get(url: str, *_a: object, **_k: object) -> object:
         urls.append(url)
-        return _DtResp(200, {"objects": [{"name": n, "rev": "03"} for n in legacy]})
+        return _DtResp(200, {"meta": {"next": None}, "objects": [{"name": n, "rev": "03"} for n in legacy]})
 
     _patch_dt(monkeypatch, fake_get)
     assert drafts.validate_draft_names(legacy, verbose=Verbosity.QUIET) == legacy
@@ -255,7 +258,7 @@ def test_validate_draft_names_drops_a_name_the_answer_omits(
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"objects": []}))
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"meta": {"next": None}, "objects": []}))
     assert drafts.validate_draft_names(
         ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
     ) == []
@@ -265,24 +268,36 @@ def test_validate_draft_names_drops_a_name_the_answer_omits(
     ) == ["draft-ietf-foo-bar"]
 
 
-def test_validate_draft_names_drops_on_missing_rev(
+def test_validate_draft_names_keeps_on_an_incomplete_answer(
     isolated_home: Path, monkeypatch: object,
 ) -> None:
-    # A well-formed answer with no usable `rev` is the API saying there is no
-    # such draft, not an outage.
+    # A 200 that is not one complete page of results (an error body, a
+    # paged reply) never looked at the omitted names: keep them.
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"name": "x"}))
-    valid = drafts.validate_draft_names(
-        ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
-    )
-    assert valid == []
+    for body in (
+        {"name": "x"},
+        {"error": "maintenance"},
+        {"meta": {"next": "/api/v1/doc/document/?offset=100"}, "objects": []},
+    ):
+        _patch_dt(monkeypatch, lambda url, body=body, **kw: _DtResp(200, body))
+        assert drafts.validate_draft_names(
+            ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+        ) == ["draft-ietf-foo-bar"], body
+
+
+def test_validate_draft_names_drops_on_unusable_rev(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
     # A non-ASCII "digit" is not a revision (and int() would raise on it).
     _patch_dt(
         monkeypatch,
         lambda url, **kw: _DtResp(
-            200, {"objects": [{"name": "draft-ietf-foo-bar", "rev": "\u00b2"}]}
+            200, {"meta": {"next": None}, "objects": [{"name": "draft-ietf-foo-bar", "rev": "\u00b2"}]}
         ),
     )
     assert drafts.validate_draft_names(

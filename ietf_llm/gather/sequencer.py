@@ -70,6 +70,7 @@ from .sources.citations import (
 from .sources.datatracker import DatatrackerListingError
 from .sources.drafts import (
     confirm_draft_names,
+    fetch_current_revs,
     normalize_draft_name,
     process_documents,
     process_extra_drafts,
@@ -357,9 +358,14 @@ def _gather_mentioned_drafts(
     present = _present_draft_names(cache_dir)
     already = set(persisted.get("mentioned_drafts") or [])
     candidates = sorted(set(mentioned) - present - already)
-    valid = set(confirm_draft_names(candidates, verbosity)) if candidates else set()
+    valid: "set[str]" = set()
+    revs: Dict[str, Optional[int]] = {}
+    if candidates:
+        # One lookup serves both the check and the download.
+        revs = fetch_current_revs([normalize_draft_name(c) for c in candidates])
+        valid = set(confirm_draft_names(candidates, verbosity, revs=revs))
     if valid:
-        process_extra_drafts(sorted(valid), cache_dir, verbose=verbosity)
+        process_extra_drafts(sorted(valid), cache_dir, verbose=verbosity, revs=revs)
         log(
             f"Mentioned drafts: added {len(valid)} of {len(candidates)} "
             "new candidate(s).",

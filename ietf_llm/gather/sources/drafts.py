@@ -40,9 +40,13 @@ _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
 _DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%,\s\x00-\x1f\x7f]+")
 
 
+#: Datatracker's `Document.name` is a 255-character field.
+_DRAFT_NAME_MAX = 255
+
+
 def valid_draft_name(name: str) -> bool:
     """True for a version-less draft name safe to put in a URL path."""
-    return _DRAFT_NAME_RE.fullmatch(name) is not None
+    return len(name) <= _DRAFT_NAME_MAX and _DRAFT_NAME_RE.fullmatch(name) is not None
 
 
 def normalize_draft_name(name: str) -> str:
@@ -222,9 +226,22 @@ def _rev_chunks(names: List[str]) -> List[List[str]]:
     return [c for c in chunks if c]
 
 
-def _parse_revs(body: Dict[str, Any]) -> Dict[str, int]:
+def _parse_revs(body: Any) -> Optional[Dict[str, int]]:
+    """Revisions from a `name__in` answer, or None unless the answer is one
+    complete page: an error body or a paged reply omits names it never
+    looked at, which must not read as "no such draft"."""
+    if not isinstance(body, dict):
+        return None
+    objects = body.get("objects")
+    meta = body.get("meta")
+    if not isinstance(objects, list) or not isinstance(meta, dict):
+        return None
+    if meta.get("next") is not None:
+        return None
     found: Dict[str, int] = {}
-    for obj in body.get("objects") or []:
+    for obj in objects:
+        if not isinstance(obj, dict):
+            continue
         name, rev = obj.get("name"), obj.get("rev")
         if isinstance(name, str) and isinstance(rev, str):
             if rev.isascii() and rev.isdigit():
@@ -259,7 +276,7 @@ def _fetch_rev_chunk_plain(chunk: List[str]) -> Optional[Dict[str, int]]:
             level=LogLevel.ERROR,
         )
         return None
-    return _parse_revs(body) if isinstance(body, dict) else None
+    return _parse_revs(body)
 
 
 def fetch_current_revs(draft_names: List[str]) -> Dict[str, Optional[int]]:
@@ -282,7 +299,7 @@ def fetch_current_revs(draft_names: List[str]) -> Dict[str, Optional[int]]:
     for chunk in _rev_chunks(names):
         if cached:
             body = _get_json(_rev_url(chunk), _REV_TIMEOUT, serve_stale=False)
-            found = _parse_revs(body) if body is not None else None
+            found = _parse_revs(body)
         else:
             found = _fetch_rev_chunk_plain(chunk)
         if found is None:
@@ -301,10 +318,14 @@ def _rev_outcome(revs: Dict[str, Optional[int]], name: str) -> RevOutcome:
 
 
 def _check_draft_names(
-    names: List[str], verbose: Verbosity, keep_unverified: bool
+    names: List[str],
+    verbose: Verbosity,
+    keep_unverified: bool,
+    revs: Optional[Dict[str, Optional[int]]],
 ) -> List[str]:
     candidates = [normalize_draft_name(raw) for raw in names]
-    revs = fetch_current_revs([c for c in candidates if valid_draft_name(c)])
+    if revs is None:
+        revs = fetch_current_revs([c for c in candidates if valid_draft_name(c)])
     valid: List[str] = []
     for raw, normalised in zip(names, candidates, strict=True):
         if not valid_draft_name(normalised):
@@ -352,11 +373,13 @@ def validate_draft_names(
     lookup; the returned list preserves the user's original casing /
     form so the persisted value matches what they typed.
     """
-    return _check_draft_names(names, verbose, keep_unverified=True)
+    return _check_draft_names(names, verbose, keep_unverified=True, revs=None)
 
 
 def confirm_draft_names(
-    names: List[str], verbose: Verbosity = Verbosity.STATUS
+    names: List[str],
+    verbose: Verbosity = Verbosity.STATUS,
+    revs: Optional[Dict[str, Optional[int]]] = None,
 ) -> List[str]:
     """Like `validate_draft_names`, but only names Datatracker confirmed.
 
@@ -364,7 +387,7 @@ def confirm_draft_names(
     that could not be checked is left out, so it is not persisted and the
     next gather checks it again.
     """
-    return _check_draft_names(names, verbose, keep_unverified=False)
+    return _check_draft_names(names, verbose, keep_unverified=False, revs=revs)
 
 
 #: Upper bound on concurrent document fetches. The per-host governor (see
@@ -494,6 +517,7 @@ def process_extra_drafts(
     draft_names: List[str],
     destination: str,
     verbose: Verbosity = Verbosity.STATUS,
+    revs: Optional[Dict[str, Optional[int]]] = None,
 ) -> List[str]:
     """Download every revision of each given draft.
 
@@ -506,7 +530,8 @@ def process_extra_drafts(
 
     Resolves the current revision via Datatracker so we know how
     many to fetch. Skips silently for drafts the API can't find —
-    a typoed name shouldn't kill the whole gather.
+    a typoed name shouldn't kill the whole gather. `revs`, a
+    `fetch_current_revs` result covering the names, saves a second lookup.
     """
     if not draft_names:
         return []
@@ -514,7 +539,8 @@ def process_extra_drafts(
     out_dir = drafts_dir(destination)
     os.makedirs(out_dir, exist_ok=True)
     candidates = [(raw, normalize_draft_name(raw)) for raw in draft_names]
-    revs = fetch_current_revs([n for _, n in candidates if valid_draft_name(n)])
+    if revs is None:
+        revs = fetch_current_revs([n for _, n in candidates if valid_draft_name(n)])
     for raw, name in candidates:
         if not valid_draft_name(name):
             log(

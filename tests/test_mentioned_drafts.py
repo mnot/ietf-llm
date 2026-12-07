@@ -42,11 +42,11 @@ def test_mentioned_adds_new_valid_drafts_and_persists(
     # Stub validation (drop the garbage token) and the fetch.
     monkeypatch.setattr(
         main_mod, "confirm_draft_names",
-        lambda names, verbose: [n for n in names if n != "draft-trunc-ate"],
+        lambda names, verbose, **_k: [n for n in names if n != "draft-trunc-ate"],
     )
     monkeypatch.setattr(
         main_mod, "process_extra_drafts",
-        lambda names, dest, verbose: fetched.extend(names) or list(names),
+        lambda names, dest, verbose, **_k: fetched.extend(names) or list(names),
     )
 
     args = argparse.Namespace(wg="rswg", add_mentioned_drafts=True)
@@ -69,10 +69,10 @@ def test_mentioned_is_sticky_no_recheck(
     calls: List[Any] = []
     monkeypatch.setattr(
         main_mod, "confirm_draft_names",
-        lambda names, verbose: calls.append(names) or list(names),
+        lambda names, verbose, **_k: calls.append(names) or list(names),
     )
     monkeypatch.setattr(
-        main_mod, "process_extra_drafts", lambda names, dest, verbose: list(names),
+        main_mod, "process_extra_drafts", lambda names, dest, verbose, **_k: list(names),
     )
     args = argparse.Namespace(wg="rswg", add_mentioned_drafts=True)
     # Everything mentioned is already in the persisted set → no candidates,
@@ -102,7 +102,7 @@ def test_mentioned_not_persisted_when_datatracker_unavailable(
     fetched: List[str] = []
     monkeypatch.setattr(
         main_mod, "process_extra_drafts",
-        lambda names, dest, verbose: fetched.extend(names) or list(names),
+        lambda names, dest, verbose, **_k: fetched.extend(names) or list(names),
     )
     cache = get_wg_file_cache_dir("rswg")
     args = argparse.Namespace(wg="rswg", add_mentioned_drafts=True)
@@ -111,3 +111,30 @@ def test_mentioned_not_persisted_when_datatracker_unavailable(
     )
     assert fetched == []
     assert config.load("rswg", "gather").get("mentioned_drafts") is None
+
+
+def test_mentioned_candidates_are_looked_up_once(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ietf_llm.gather.sources import drafts
+
+    lookups: List[List[str]] = []
+
+    def fake_revs(names: List[str]) -> Any:
+        lookups.append(list(names))
+        return {n: (None if n == "draft-trunc-ate" else 3) for n in names}
+
+    monkeypatch.setattr(main_mod, "fetch_current_revs", fake_revs)
+    monkeypatch.setattr(drafts, "fetch_current_revs", fake_revs)
+    downloaded: List[str] = []
+    monkeypatch.setattr(
+        drafts, "_download_all_revisions",
+        lambda name, rev, out, v: downloaded.append(f"{name}-{rev}") or [],
+    )
+    cache = get_wg_file_cache_dir("rswg")
+    args = argparse.Namespace(wg="rswg", add_mentioned_drafts=True)
+    main_mod._gather_mentioned_drafts(
+        args, cache, ["draft-new-thing", "draft-trunc-ate"], {}, Q
+    )
+    assert len(lookups) == 1
+    assert downloaded == ["draft-new-thing-3"]

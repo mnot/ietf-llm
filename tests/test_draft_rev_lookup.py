@@ -49,7 +49,8 @@ def _asked(url: str) -> List[str]:
 
 def _answer(url: str, unknown: set[str], rev: str = "01") -> Dict[str, Any]:
     return {
-        "objects": [{"name": n, "rev": rev} for n in _asked(url) if n not in unknown]
+        "meta": {"next": None},
+        "objects": [{"name": n, "rev": rev} for n in _asked(url) if n not in unknown],
     }
 
 
@@ -153,7 +154,7 @@ def test_fetch_current_revs_tells_unknown_from_unreadable(
     names = _names(150)
     replies: List[Optional[Dict[str, Any]]] = [
         None,  # first chunk unreadable
-        {"objects": [{"name": names[100], "rev": "07"}]},
+        {"meta": {"next": None}, "objects": [{"name": names[100], "rev": "07"}]},
     ]
     monkeypatch.setattr(
         drafts, "_get_json", lambda _u, _t=10.0, **_k: replies.pop(0), raising=False
@@ -206,7 +207,7 @@ def _drop_store() -> None:
 
 
 def _body(chunk: List[str]) -> str:
-    return json.dumps({"objects": [{"name": n, "rev": "02"} for n in chunk]})
+    return json.dumps({"meta": {"next": None}, "objects": [{"name": n, "rev": "02"} for n in chunk]})
 
 
 def test_unchanged_chunks_revalidate_with_etag(
