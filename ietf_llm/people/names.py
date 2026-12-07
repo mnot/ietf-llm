@@ -21,7 +21,7 @@ import unicodedata
 from typing import TYPE_CHECKING, List, Optional, Set
 
 if TYPE_CHECKING:
-    from . import Person
+    from .registry import Person
 
 _TRAILING_PAREN_RE = re.compile(r"\s*\([^()]*\)\s*$")
 _SEPARATOR_RE = re.compile(r"[\s_\-‐-―]+")

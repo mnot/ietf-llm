@@ -17,7 +17,8 @@ import pytest
 from ietf_llm.gather.sources import document_authors
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import drafts_dir, get_wg_file_cache_dir
-from ietf_llm.people import Registry, _ingest_draft_authors
+from ietf_llm.people import Registry
+from ietf_llm.people.build import _ingest_draft_authors
 from ietf_llm.people.affiliation import group_affiliations
 
 

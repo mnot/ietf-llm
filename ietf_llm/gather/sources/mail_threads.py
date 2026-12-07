@@ -735,7 +735,7 @@ _THREAD_MEMO: Dict[str, Tuple[Registry, List[Thread]]] = {}
 def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
     """Reconstruct threads from the WG's IMAP cache.
 
-    Pass `registry` (from `people.build_registry()`) to render senders
+    Pass `registry` (from `people.build.build_registry()`) to render senders
     using consolidated canonical names instead of raw display strings.
     """
     if registry is not None:

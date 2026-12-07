@@ -55,7 +55,8 @@ from ..paths import (
     get_wg_file_cache_dir,
     is_synthetic_wg,
 )
-from ..people import build_registry, write_people_digest
+from ..people.build import build_registry
+from ..people.digest import write_people_digest
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
