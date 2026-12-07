@@ -130,3 +130,15 @@ def test_put_file_of_a_missing_file_raises(tmp_path: Path) -> None:
     store = FileBlobStore(str(tmp_path / "bucket"))
     with pytest.raises(FileNotFoundError):
         store.put_file("a.bin", str(tmp_path / "nope"))
+
+
+@pytest.mark.parametrize(
+    "key", ["x/../../escaped.txt", "x//abs/escaped.txt", "/abs/escaped.txt", "x/./y"]
+)
+def test_hostile_keys_never_reach_the_disk(tmp_path: Path, key: str) -> None:
+    # The same keys the S3 materialiser refuses are refused on write here, so a
+    # file store can never hold one for `materialise_prefix` to copy out.
+    store = FileBlobStore(str(tmp_path / "bucket"))
+    with pytest.raises(ValueError):
+        store.put(key, b"x")
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []

@@ -161,3 +161,25 @@ def test_put_file_of_a_missing_file_and_get_file_of_a_missing_key(
         store.put_file("k.md", str(tmp_path / "nope"))
     with pytest.raises(FileNotFoundError):
         store.get_file("absent.md", str(tmp_path / "out"))
+
+
+@pytest.mark.parametrize("kind", ["dotdot", "absolute", "dot", "empty-segment", "empty"])
+def test_materialise_prefix_rejects_keys_that_escape_dest(
+    s3_bucket: None, tmp_path: Path, kind: str
+) -> None:
+    rel = {
+        "dotdot": "../../outside/x.txt",
+        "absolute": f"/{tmp_path.as_posix().lstrip('/')}/outside/x.txt",
+        "dot": "a/./x.txt",
+        "empty-segment": "a//x.txt",
+        "empty": "",
+    }[kind]
+    store = S3BlobStore("s3://test-bucket/base")
+    store.put("tls/v1/files/ok.md", b"ok")
+    # `put` builds its own keys; a hostile writer reaches the bucket directly.
+    store._s3.put_object(Bucket="test-bucket", Key="base/tls/v1/files/" + rel, Body=b"x")
+    dest = tmp_path / "scratch" / "dest"
+    with pytest.raises(ValueError):
+        store.materialise_prefix("tls/v1/files/", str(dest))
+    # Refused before anything is fetched or any directory is made, in or out of dest.
+    assert list(tmp_path.rglob("*")) == []
