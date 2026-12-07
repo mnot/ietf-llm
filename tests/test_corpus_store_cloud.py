@@ -240,6 +240,26 @@ def test_failed_pointer_write_does_not_leave_an_orphan_that_displaces_previous(
     assert store._list_versions("tls") == ["v2", "v4"]
 
 
+def test_lease_confirm_error_discards_the_staged_version_and_keeps_current(
+    tmp_path: Path,
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    assert store.acquire_lease("tls", "A", 60.0)
+    control.confirm_lease = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish(
+            "tls", _workspace(tmp_path, "w2", "2"), version="v2", lease_owner="A"
+        )
+    # The pointer was never written, so v1 stays live and v2 leaves no orphan.
+    assert control.resolve_current("tls") == "v1"
+    assert store._list_versions("tls") == ["v1"]
+
+
 def test_pointer_write_that_landed_before_the_error_keeps_its_version(
     tmp_path: Path,
 ) -> None:
