@@ -42,6 +42,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 from ...log import LogLevel, Verbosity, log
+from ...net.datatracker import API_PATH, listing_page
 from ...paths import get_cache_dir
 from . import identity_cache
 from .datatracker import _get_json
@@ -123,16 +124,18 @@ def resolve_addresses(
 def _resolve_chunk(addresses: List[str]) -> Optional[Dict[str, str]]:
     """Resolve one chunk of addresses to `{address: person_uri}`.
 
-    Returns None on a transient failure (so the caller leaves the chunk
-    uncached and retries next run). An empty dict means the request
-    succeeded but Datatracker matched none of them.
+    Returns None on a transient failure or a reply that is not a listing
+    (so the caller leaves the chunk uncached and retries next run). An empty
+    dict means the request succeeded but Datatracker matched none of them.
     """
     joined = ",".join(quote(addr, safe="") for addr in addresses)
-    body = _get_json(f"/api/v1/person/email/?address__in={joined}&limit=100")
-    if body is None:
+    page = listing_page(
+        _get_json(f"{API_PATH}/person/email/?address__in={joined}&limit=100")
+    )
+    if page is None:
         return None
     out: Dict[str, str] = {}
-    for obj in body.get("objects") or []:
+    for obj in page[0]:
         addr = obj.get("address")
         person = obj.get("person")
         if isinstance(addr, str) and isinstance(person, str) and addr.strip():

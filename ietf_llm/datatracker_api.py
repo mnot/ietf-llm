@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from .net import fetch_resource
+from .net.datatracker import API_BASE, SITE, listing_page
 from .paths import is_synthetic_wg
 
 #: Per-process answers worth keeping: a group's record, or None for a group
@@ -28,19 +29,6 @@ from .paths import is_synthetic_wg
 _group_cache: Dict[str, Optional[Dict[str, Any]]] = {}
 _resources_cache: Dict[str, Tuple[Tuple[str, str, str], ...]] = {}
 _CACHE_MAX = 128
-
-
-def listing_page(body: Any) -> Optional[Tuple[List[Any], Dict[str, Any]]]:
-    """`(objects, meta)` from a Tastypie list response, or None unless `body`
-    has an `objects` list and a `meta` block. An error body, a proxy page that
-    parses as JSON, or a changed API must not read as an empty listing."""
-    if not isinstance(body, dict):
-        return None
-    objects = body.get("objects")
-    meta = body.get("meta")
-    if not isinstance(objects, list) or not isinstance(meta, dict):
-        return None
-    return objects, meta
 
 
 def clear_group_caches() -> None:
@@ -63,10 +51,7 @@ def _lookup_group(wg_name: str) -> Tuple[Optional[Dict[str, Any]], bool]:
         return None, False
     if wg_name in _group_cache:
         return _group_cache[wg_name], False
-    url = (
-        "https://datatracker.ietf.org/api/v1/group/group/"
-        f"?acronym={wg_name}&format=json"
-    )
+    url = f"{API_BASE}/group/group/?acronym={wg_name}&format=json"
     res = fetch_resource(url)
     if not res:
         return None, True
@@ -137,7 +122,7 @@ def get_group_resources(wg_name: str) -> Optional[Tuple[Tuple[str, str, str], ..
     if not group or group.get("id") is None:
         return ()
     url = (
-        "https://datatracker.ietf.org/api/v1/group/groupextresource/"
+        f"{API_BASE}/group/groupextresource/"
         f"?group={group['id']}&format=json&limit=200"
     )
     res = fetch_resource(url)
@@ -256,7 +241,7 @@ def get_group_area(wg_name: str) -> Optional[Tuple[str, str]]:
     parent_uri = group.get("parent")
     if not parent_uri:
         return None
-    res = fetch_resource(f"https://datatracker.ietf.org{parent_uri}?format=json")
+    res = fetch_resource(f"{SITE}{parent_uri}?format=json")
     if not res:
         return None
     try:

@@ -16,6 +16,7 @@ from anyio.lowlevel import RunVar
 from typing_extensions import override
 
 from .. import __version__, config, serve_metrics
+from ..config import check as config_check
 from ..config import service as service_config
 from ..embeddings import (
     DEFAULT_EMBED_MODEL,
@@ -714,16 +715,18 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
     }
 
 
-def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
-    """Cross-knob consistency check for the HTTP serve path (issue #46).
+def _serve_config_problems(host: str) -> config_check.ConfigProblems:
+    """Cross-knob consistency check for the HTTP serve path (issue #46): the
+    shared `config.check`, plus the checks only serving needs.
 
-    Returns (hard_errors, warnings). Transport is not the thing to gate
+    Returns `ConfigProblems` (errors refuse startup; warnings are logged).
+    Transport is not the thing to gate
     on: HTTP + in-session gather is a supported, trusted-box shape (#41).
     We refuse only configs that cannot work, and warn (not refuse) on
     exposure -- the operator owns that boundary.
     """
-    errors: "List[str]" = []
-    warnings: "List[str]" = []
+    problems = config_check.check()
+    errors, warnings = problems
 
     gather = _gather_enabled()
     model = _effective_embed_model()
@@ -801,29 +804,7 @@ def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
             "paths, and is never rotated."
         )
 
-    # 3. Cloud corpus store selected but under-configured: reads (and any
-    # gather publish) would fail at request time. Validate the required knobs
-    # are present, upfront.
-    backend = service_config.store_backend()
-    if backend == "cloud":
-        if not service_config.store_url():
-            errors.append(
-                "IETF_LLM_STORE_BACKEND=cloud but the corpus store is "
-                "under-configured: missing IETF_LLM_STORE_URL."
-            )
-        scratch_problem = service_config.scratch_dir_problem()
-        if scratch_problem:
-            errors.append(f"IETF_LLM_STORE_BACKEND=cloud but {scratch_problem}")
-    elif backend != "local":
-        errors.append(
-            f"IETF_LLM_STORE_BACKEND={backend!r} is not recognised "
-            "(expected 'local' or 'cloud')."
-        )
-    ignored = service_config.store_url_ignored_warning()
-    if ignored:
-        warnings.append(ignored)
-
-    return errors, warnings
+    return problems
 
 
 def _validate_serve_config(host: str, port: int) -> None:
@@ -846,13 +827,7 @@ def _validate_serve_config(host: str, port: int) -> None:
             "loopback names.",
             level=LogLevel.STATUS,
         )
-    errors, warnings = _serve_config_problems(host)
-    for warning in warnings:
-        log(f"WARNING: {warning}", level=LogLevel.STATUS)
-    if errors:
-        for error in errors:
-            log(f"Refusing to start: {error}", level=LogLevel.ERROR)
-        raise SystemExit(1)
+    config_check.enforce(_serve_config_problems(host))
 
 
 def _releasing_server_class() -> Any:

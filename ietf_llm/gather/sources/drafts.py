@@ -8,12 +8,12 @@ import requests
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
-from ...datatracker_api import fetch_group_object, get_group_type, listing_page
+from ...datatracker_api import fetch_group_object, get_group_type
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, fetch_resource, governed_get, http_error_detail
+from ...net.datatracker import API_BASE, DatatrackerUnavailable, listing_page
 from ...paths import drafts_dir
 from .datatracker import (
-    DatatrackerListingError,
     _get_json,
     draft_state_slugs,
     iter_active_drafts_by_name,
@@ -84,7 +84,7 @@ def get_wg_documents(
     "Related Internet-Drafts and RFCs" section). Off by default — these
     aren't adopted, so the volume can be large for a popular WG.
 
-    Raises `DatatrackerListingError` if the group record or any page of a
+    Raises `DatatrackerUnavailable` if the group record or any page of a
     listing cannot be read: a short list is not a safe answer to build the
     manifest from.
     """
@@ -92,7 +92,7 @@ def get_wg_documents(
     if fetch_group_object(wg_name) is None:
         # `get_group_type` would default to "ietf" and an IRTF group's drafts
         # would all miss the prefix: an apparently empty listing.
-        raise DatatrackerListingError(f"could not read the {wg_name} group record")
+        raise DatatrackerUnavailable(f"could not read the {wg_name} group record")
     group_type = get_group_type(wg_name)
     prefix = f"draft-{group_type}-{wg_name}-"
 
@@ -197,7 +197,7 @@ def _resolve_draft_state(
 RevOutcome = Literal["found", "missing", "unavailable"]
 
 
-_REV_API = "https://datatracker.ietf.org/api/v1/doc/document/?name__in="
+_REV_API = f"{API_BASE}/doc/document/?name__in="
 #: Names per `name__in` request: one page.
 _REV_PAGE = 100
 #: Longest request URL we build. Datatracker answers 414 from about 4.1 KB.
@@ -598,7 +598,7 @@ def process_documents(
     """
     try:
         docs = get_wg_documents(wg_name, verbose, include_related=include_related)
-    except DatatrackerListingError as err:
+    except DatatrackerUnavailable as err:
         # Writing the manifest or fetching from a short listing would drop
         # drafts and RFCs the last good gather found; leave them as they are.
         message = (

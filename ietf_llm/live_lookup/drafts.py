@@ -16,14 +16,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from ..gather.sources.citations import normalize_draft_name
+from ..net.datatracker import API_BASE, SITE
 from .cache import (
-    _API_BASE,
-    _DT_BASE,
     LiveUnavailable,
     _cached_json,
     _now_utc,
     _parse_utc,
     document_url,
+    listing,
 )
 
 
@@ -52,7 +52,7 @@ def _resolve_name_uri(uri: Any) -> Optional[str]:
         return uri if isinstance(uri, str) and uri else None
     # Cosmetic label only: an unreachable fetch leaves it out rather than
     # failing the whole lookup.
-    body, _, _ = _cached_json(f"{_DT_BASE}{uri}?format=json")
+    body, _, _ = _cached_json(f"{SITE}{uri}?format=json")
     if not body:
         return None
     value = body.get("name")
@@ -90,7 +90,7 @@ def _state_parts(state_uri: str) -> Tuple[Optional[str], Optional[str], Optional
     state's own slug (`wg-lc`, `sub-pub`, …) is the stable key; its `name` is
     display text.
     """
-    body = _resolved_json(f"{_DT_BASE}{state_uri}?format=json")
+    body = _resolved_json(f"{SITE}{state_uri}?format=json")
     if not body:
         return None, None, None
     state_name = body.get("name")
@@ -98,7 +98,7 @@ def _state_parts(state_uri: str) -> Tuple[Optional[str], Optional[str], Optional
     type_ref = body.get("type")
     slug: Optional[str] = None
     if isinstance(type_ref, str) and type_ref.startswith("/"):
-        type_body = _resolved_json(f"{_DT_BASE}{type_ref}?format=json")
+        type_body = _resolved_json(f"{SITE}{type_ref}?format=json")
         if type_body:
             raw_slug = type_body.get("slug")
             slug = raw_slug if isinstance(raw_slug, str) else None
@@ -310,27 +310,14 @@ def _iter_group_adopted_drafts(
     page could not be fetched: a partial listing would report a clean match.
     """
     prefixes = (f"draft-ietf-{wg}-", f"draft-irtf-{wg}-")
-    objects: List[Dict[str, Any]] = []
-    url: Optional[str] = (
-        f"{_API_BASE}/doc/document/?group__acronym={quote(wg, safe='')}"
-        "&type=draft&limit=200&format=json"
+    rows, fetched, answered = listing(
+        f"{API_BASE}/doc/document/?group__acronym={quote(wg, safe='')}"
+        "&type=draft&limit=200&format=json",
+        max_pages=20,
     )
-    fetched = _now_utc()
-    pages = 0
-    while url and pages < 20:
-        body, fetched, answered = _cached_json(url)
-        if not answered:
-            raise LiveUnavailable(fetched)
-        if not body:
-            break
-        for obj in body.get("objects") or []:
-            if isinstance(obj, dict) and str(obj.get("name") or "").startswith(
-                prefixes
-            ):
-                objects.append(obj)
-        nxt = (body.get("meta") or {}).get("next")
-        url = f"{_DT_BASE}{nxt}" if isinstance(nxt, str) and nxt else None
-        pages += 1
+    if not answered:
+        raise LiveUnavailable(fetched)
+    objects = [obj for obj in rows if str(obj.get("name") or "").startswith(prefixes)]
     return objects, fetched
 
 

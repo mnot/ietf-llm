@@ -9,6 +9,7 @@ import sys
 
 from .. import __version__
 from .completion import maybe_autocomplete, set_wg_completer
+from ..config import check as config_check
 from ..embeddings import search
 from ..log import Verbosity, graceful_keyboard_interrupt
 
@@ -56,6 +57,7 @@ def main() -> None:
     parser.add_argument("--quiet", "-q", action="store_true")
     maybe_autocomplete(parser)
     args = parser.parse_args()
+    config_check.enforce(config_check.check())
 
     verbosity = Verbosity.QUIET if args.quiet else Verbosity.STATUS
     hits = search(

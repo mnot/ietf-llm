@@ -22,6 +22,12 @@ from ...net import (
     http_metrics,
     http_session,
 )
+from ...net.datatracker import (
+    API_BASE,
+    API_PATH,
+    DatatrackerUnavailable,
+    iter_objects,
+)
 from ...net.http_governor import host_slot
 from ...net.transport import meter_stream, await_cooldown
 from ...paths import (
@@ -34,7 +40,7 @@ from ...paths import (
     minutes_path,
     slides_dir,
 )
-from .datatracker import DatatrackerListingError, _get_json, iter_group_documents
+from .datatracker import _get_json, iter_group_documents
 from .materials_manifest import load_manifest, save_manifest
 from .session_polls import process_session_polls
 
@@ -156,10 +162,7 @@ def _is_interim(number: str) -> bool:
 # gathered separately via the polls doctype (see session_polls).
 _MATERIAL_KINDS = ("minutes", "agenda", "slides")
 
-_SESSION_API = (
-    "https://datatracker.ietf.org/api/v1/meeting/session/"
-    "?group__acronym={wg}&limit=100"
-)
+_SESSION_API = API_BASE + "/meeting/session/?group__acronym={wg}&limit=100"
 
 
 def _material_kind(docname: str) -> Optional[str]:
@@ -187,8 +190,9 @@ def _uri_id(uri: str) -> str:
 
 def _batch_fetch_meetings(
     meeting_ids: "set[str]",
-) -> Dict[str, Tuple[str, str, str]]:
-    """Resolve many meetings at once → `{id: (display, raw, date)}`.
+) -> Optional[Dict[str, Tuple[str, str, str]]]:
+    """Resolve many meetings at once → `{id: (display, raw, date)}`, or
+    None if any batch fails (its meetings would vanish from the result).
 
     Uses the `id__in` filter so a WG's ~dozens of meetings come back in
     a couple of requests instead of one GET per session's meeting URI.
@@ -200,13 +204,18 @@ def _batch_fetch_meetings(
     ordered = sorted(meeting_ids)
     for start in range(0, len(ordered), 100):
         chunk = ordered[start : start + 100]
-        body = _get_json(
-            "https://datatracker.ietf.org/api/v1/meeting/meeting/"
-            f"?id__in={','.join(chunk)}&limit=100"
-        )
-        if not body:
-            continue
-        for meeting in body.get("objects") or []:
+        try:
+            meetings = list(
+                iter_objects(
+                    f"{API_BASE}/meeting/meeting/"
+                    f"?id__in={','.join(chunk)}&limit=100",
+                    _get_json,
+                    max_pages=1,
+                )
+            )
+        except DatatrackerUnavailable:
+            return None
+        for meeting in meetings:
             number = meeting.get("number")
             if number is None:
                 continue
@@ -223,7 +232,7 @@ def _batch_fetch_meetings(
 
 def get_meeting_links(
     wg_name: str, verbose: Verbosity = Verbosity.STATUS
-) -> List[Dict[str, Any]]:
+) -> Optional[List[Dict[str, Any]]]:
     """List a WG's meetings and their materials via the Datatracker API.
 
     Walks `/api/v1/meeting/session/?group__acronym=<wg>`, batch-resolves
@@ -237,6 +246,10 @@ def get_meeting_links(
     Content URLs are built from the document name and resolve to the
     latest rendered file — no HTML scraping. Meetings are merged across
     their sessions so a multi-session meeting is one entry.
+
+    None if any page of the session or meeting walks fails: a meeting missing
+    some of its sessions would rewrite its minutes without them, and a missing
+    interim can move a cluster's start date and so its code.
     """
     log(
         f"Fetching meetings for {wg_name} via Datatracker API...",
@@ -246,22 +259,21 @@ def get_meeting_links(
     # Pass 1: page through sessions, collecting (meeting id, materials).
     sessions: List[Tuple[str, List[str]]] = []
     meeting_ids: set[str] = set()
-    path: Optional[str] = _SESSION_API.format(wg=wg_name)
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for sess in body.get("objects") or []:
+    try:
+        for sess in iter_objects(_SESSION_API.format(wg=wg_name), _get_json):
             meeting_uri = sess.get("meeting")
             if not meeting_uri:
                 continue
             mid = _uri_id(meeting_uri)
             meeting_ids.add(mid)
             sessions.append((mid, sess.get("materials") or []))
-        path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        return None
 
     # One batched lookup for every referenced meeting.
     meta = _batch_fetch_meetings(meeting_ids)
+    if meta is None:
+        return None
 
     # Pass 2: assemble per-meeting entries from the resolved metadata.
     meetings_by_num: Dict[str, Dict[str, Any]] = {}
@@ -303,7 +315,7 @@ def _material_revs(wg_name: str) -> Dict[str, str]:
                 rev = doc.get("rev")
                 if name and rev is not None:
                     revs[name] = str(rev)
-        except DatatrackerListingError:
+        except DatatrackerUnavailable:
             continue
     return revs
 
@@ -443,6 +455,14 @@ def process_meetings(
     to `process_transcripts` for matching interim transcripts).
     """
     meetings = get_meeting_links(wg_name, verbose)
+    if meetings is None:
+        log(
+            f"Could not read the meeting list for {wg_name} from Datatracker; "
+            "leaving the saved meetings as they are.",
+            verbose,
+            level=LogLevel.WARN,
+        )
+        return []
     if not meetings:
         log(
             f"No meeting materials found for {wg_name}.", verbose, level=LogLevel.STATUS
@@ -1067,62 +1087,66 @@ _ATTENDED_CHUNK = 40
 _PERSON_CHUNK = 100
 
 
-def _session_meeting_ids(wg_name: str) -> Dict[str, str]:
+def _session_meeting_ids(wg_name: str) -> Optional[Dict[str, str]]:
     """Walk the WG's sessions → `{session_id: meeting_id}` (all history).
 
     Mirrors `get_meeting_links`' pass 1 but keeps the *session* id (which
-    the attendance API keys on) rather than the materials."""
+    the attendance API keys on) rather than the materials. None if any page
+    fails: a partial session list would write short rosters."""
     out: Dict[str, str] = {}
-    path: Optional[str] = _SESSION_API.format(wg=wg_name)
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for sess in body.get("objects") or []:
+    try:
+        for sess in iter_objects(_SESSION_API.format(wg=wg_name), _get_json):
             meeting_uri = sess.get("meeting")
             sess_uri = sess.get("resource_uri")
             if meeting_uri and sess_uri:
                 out[_uri_id(str(sess_uri))] = _uri_id(str(meeting_uri))
-        path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        return None
     return out
 
 
-def _fetch_attendance(session_ids: List[str]) -> Dict[str, Set[str]]:
-    """`{session_id: {person_uri, …}}` from `/meeting/attended/`."""
+def _fetch_attendance(session_ids: List[str]) -> Optional[Dict[str, Set[str]]]:
+    """`{session_id: {person_uri, …}}` from `/meeting/attended/`, or None if
+    any page fails."""
     out: Dict[str, Set[str]] = {}
     ordered = sorted(session_ids)
-    for start in range(0, len(ordered), _ATTENDED_CHUNK):
-        chunk = ",".join(ordered[start : start + _ATTENDED_CHUNK])
-        path: Optional[str] = f"/api/v1/meeting/attended/?session__in={chunk}&limit=500"
-        while path:
-            body = _get_json(path)
-            if not body:
-                break
-            for att in body.get("objects") or []:
+    try:
+        for start in range(0, len(ordered), _ATTENDED_CHUNK):
+            chunk = ",".join(ordered[start : start + _ATTENDED_CHUNK])
+            for att in iter_objects(
+                f"{API_PATH}/meeting/attended/?session__in={chunk}&limit=500",
+                _get_json,
+            ):
                 sess = att.get("session")
                 person = att.get("person")
                 if sess and person:
                     out.setdefault(_uri_id(str(sess)), set()).add(
                         str(person).rstrip("/")
                     )
-            path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        return None
     return out
 
 
-def _resolve_person_names(person_uris: Set[str]) -> Dict[str, str]:
-    """`{person_uri: display_name}` via batched `/person/person/?id__in=`."""
+def _resolve_person_names(person_uris: Set[str]) -> Optional[Dict[str, str]]:
+    """`{person_uri: display_name}` via batched `/person/person/?id__in=`,
+    or None if any batch fails (a roster would lose names to bare URIs)."""
     out: Dict[str, str] = {}
     ids = sorted({_uri_id(u) for u in person_uris})
-    for start in range(0, len(ids), _PERSON_CHUNK):
-        chunk = ",".join(ids[start : start + _PERSON_CHUNK])
-        body = _get_json(f"/api/v1/person/person/?id__in={chunk}&limit=100")
-        if not body:
-            continue
-        for person in body.get("objects") or []:
-            uri = str(person.get("resource_uri") or "").rstrip("/")
-            name = person.get("name") or person.get("ascii") or ""
-            if uri and name:
-                out[uri] = str(name)
+    try:
+        for start in range(0, len(ids), _PERSON_CHUNK):
+            chunk = ",".join(ids[start : start + _PERSON_CHUNK])
+            for person in iter_objects(
+                f"{API_PATH}/person/person/?id__in={chunk}&limit=100",
+                _get_json,
+                max_pages=1,
+            ):
+                uri = str(person.get("resource_uri") or "").rstrip("/")
+                name = person.get("name") or person.get("ascii") or ""
+                if uri and name:
+                    out[uri] = str(name)
+    except DatatrackerUnavailable:
+        return None
     return out
 
 
@@ -1172,8 +1196,9 @@ def process_attendance(
 
     `clusters` (from `process_meetings`) supplies the meeting→code mapping
     and bounds the work to the gathered window: attendance is written only
-    for meetings that already have a cache dir. Best-effort — a Datatracker
-    outage logs and returns, leaving existing rosters in place."""
+    for meetings that already have a cache dir. All or nothing: a failed
+    Datatracker page anywhere returns before writing, leaving every existing
+    roster in place."""
     if not clusters:
         return
     # meeting display ("IETF 125" / interim raw) → canonical cache code.
@@ -1183,9 +1208,9 @@ def process_attendance(
         for sess in cluster.sessions
     }
     sessions = _session_meeting_ids(wg_name)
-    if not sessions:
+    meta = _batch_fetch_meetings(set(sessions.values())) if sessions else None
+    if not sessions or meta is None:
         return
-    meta = _batch_fetch_meetings(set(sessions.values()))
     # session id → code, dropping sessions outside the gathered window.
     session_code: Dict[str, str] = {}
     for sess_id, meeting_id in sessions.items():
@@ -1199,6 +1224,8 @@ def process_attendance(
         return
 
     attendance = _fetch_attendance(list(session_code))
+    if attendance is None:
+        return
     by_code: Dict[str, Set[str]] = {}
     for sess_id, person_uris in attendance.items():
         code = session_code.get(sess_id)
@@ -1209,6 +1236,8 @@ def process_attendance(
 
     all_uris: Set[str] = set().union(*by_code.values())
     names = _resolve_person_names(all_uris)
+    if names is None:
+        return
     code_when = {cluster.code: cluster.start for cluster in clusters}
     for code, person_uris in by_code.items():
         _write_roster(
