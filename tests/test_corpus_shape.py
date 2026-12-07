@@ -6,13 +6,19 @@ mailing-list corpus, or rejected as a typo — no --list-only flag.
 from __future__ import annotations
 
 import argparse
+import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
 
+from ietf_llm import config, datatracker_api, freshness
 from ietf_llm.cli import main as main_mod
+from ietf_llm.datatracker_api import GroupLookup
 from ietf_llm.gather import sequencer
+from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.log import Verbosity
+from ietf_llm.paths import get_cache_dir, get_wg_file_cache_dir
 
 
 def _args(wg: str, **kw: Any) -> argparse.Namespace:
@@ -35,7 +41,9 @@ def _patch(
     is_list: bool,
 ) -> None:
     monkeypatch.setattr(
-        sequencer, "fetch_group_object", lambda wg: {"id": 1} if is_group else None
+        sequencer,
+        "lookup_group",
+        lambda wg: GroupLookup({"id": 1} if is_group else None),
     )
     monkeypatch.setattr(
         sequencer,
@@ -55,7 +63,7 @@ def test_synthetic_name_is_custom_no_group_lookup(
 ) -> None:
     # x- short-circuits before any group/list lookup.
     monkeypatch.setattr(
-        sequencer, "fetch_group_object",
+        sequencer, "lookup_group",
         lambda wg: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
     args = _args("x-webbotauth")
@@ -94,7 +102,7 @@ def test_new_drafts_flag_is_custom_no_group_lookup(
     # A generative flag short-circuits to a custom corpus before any
     # group/list lookup, and doesn't default the list to the name.
     monkeypatch.setattr(
-        sequencer, "fetch_group_object",
+        sequencer, "lookup_group",
         lambda wg: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
     args = _args("new-ids", new_drafts=True)
@@ -106,7 +114,7 @@ def test_author_flag_is_custom_no_group_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        sequencer, "fetch_group_object",
+        sequencer, "lookup_group",
         lambda wg: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
     args = _args("mnot", author="Mark Nottingham")
@@ -125,6 +133,122 @@ def test_persisted_sources_count_on_rerun(
     assert sequencer._resolve_corpus_shape(
         args, persisted, Verbosity.QUIET
     ) == (False, False)
+
+
+class _Resp:
+    def json(self) -> Dict[str, Any]:
+        return {"objects": [{"id": 1, "acronym": "httpbis"}]}
+
+
+def _datatracker(monkeypatch: pytest.MonkeyPatch, *, up: List[bool]) -> None:
+    """Stub the group endpoint: a response while `up[0]`, else a failed fetch
+    (`fetch_resource` returns None for a 5xx, a timeout or a block alike)."""
+    datatracker_api.clear_group_caches()
+    monkeypatch.setattr(
+        datatracker_api, "fetch_resource", lambda *a, **k: _Resp() if up[0] else None
+    )
+
+
+def test_group_lookup_outage_is_not_a_custom_corpus(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A failed group lookup used to read as "no such group": a real WG was
+    # classified custom, its name persisted as a mailing list, and the gather
+    # went on to stamp it fresh.
+    _datatracker(monkeypatch, up=[False])
+    monkeypatch.setattr(
+        sequencer,
+        "validate_list_names",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("list probe ran")),
+    )
+    args = _args("httpbis")
+    with pytest.raises(sequencer.GroupLookupUnavailable):
+        sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    assert args.mailing_list is None
+
+
+def test_preflight_reports_unavailable_and_persists_nothing(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _datatracker(monkeypatch, up=[False])
+    config.save("httpbis", "gather", {"github": ["httpwg/http-extensions"]})
+    before = config.load("httpbis", "gather")
+    args = main_mod.build_parser().parse_args(["httpbis"])
+    pre = sequencer.preflight(args, Verbosity.QUIET)
+    assert pre.outcome is GatherOutcome.UNAVAILABLE
+    assert config.load("httpbis", "gather") == before
+    assert not os.path.exists(os.path.join(get_cache_dir(), "httpbis"))
+
+
+def test_preflight_skips_a_fresh_corpus_during_an_outage(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Datatracker being down only matters when a gather is due: a corpus inside
+    # the freshness window skips (exit 0) as it would with Datatracker up.
+    _datatracker(monkeypatch, up=[False])
+    freshness.record_gather("httpbis")
+    args = main_mod.build_parser().parse_args(["httpbis"])
+    pre = sequencer.preflight(args, Verbosity.QUIET)
+    assert pre.outcome is GatherOutcome.SKIPPED
+    forced = main_mod.build_parser().parse_args(["httpbis", "--force"])
+    assert (
+        sequencer.preflight(forced, Verbosity.QUIET).outcome
+        is GatherOutcome.UNAVAILABLE
+    )
+
+
+def _gathered(wg: str, *, group_md: bool) -> None:
+    freshness.record_gather(wg)
+    files = get_wg_file_cache_dir(wg)
+    if group_md:
+        Path(files, "group.md").write_text("# group\n")
+
+
+def test_gathered_custom_corpus_proceeds_during_an_outage(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gathered before, persisted sources, no group.md: never a group, so an
+    # outage need not stop it.
+    _datatracker(monkeypatch, up=[False])
+    _gathered("last-call", group_md=False)
+    persisted = {"mailing_list": ["last-call"]}
+    assert sequencer._resolve_corpus_shape(
+        _args("last-call"), persisted, Verbosity.QUIET
+    ) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("gathered", "group_md", "persisted"),
+    [
+        (True, True, {"github": ["httpwg/http-extensions"]}),  # a WG: has group.md
+        (False, False, {"mailing_list": ["last-call"]}),  # never gathered
+        (True, False, {}),  # no persisted sources
+    ],
+)
+def test_outage_still_stops_a_corpus_that_may_be_a_group(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gathered: bool,
+    group_md: bool,
+    persisted: Dict[str, Any],
+) -> None:
+    _datatracker(monkeypatch, up=[False])
+    if gathered:
+        _gathered("httpbis", group_md=group_md)
+    with pytest.raises(sequencer.GroupLookupUnavailable):
+        sequencer._resolve_corpus_shape(_args("httpbis"), persisted, Verbosity.QUIET)
+
+
+def test_group_lookup_failure_is_not_memoised(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    up = [False]
+    _datatracker(monkeypatch, up=up)
+    args = _args("httpbis")
+    with pytest.raises(sequencer.GroupLookupUnavailable):
+        sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    up[0] = True  # Datatracker recovers within the same process
+    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, True)
 
 
 def test_all_isolates_args_per_corpus(

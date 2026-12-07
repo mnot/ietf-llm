@@ -74,6 +74,10 @@ CHILD_EXIT_UNUSABLE = 3
 #: the parent must not publish it.
 CHILD_EXIT_SKIPPED = 4
 
+#: Exit code for `GatherOutcome.UNAVAILABLE`: Datatracker could not say whether the
+#: name is a group, so the child classified nothing and gathered nothing.
+CHILD_EXIT_UNAVAILABLE = 5
+
 #: The exit code the child reports for each outcome (0 is `GATHERED`), and the
 #: inverse the parent reads back. Both sides use these so the protocol can't
 #: drift; any other code is a crash.
@@ -81,6 +85,7 @@ OUTCOME_EXIT_CODES = {
     GatherOutcome.GATHERED: 0,
     GatherOutcome.UNUSABLE: CHILD_EXIT_UNUSABLE,
     GatherOutcome.SKIPPED: CHILD_EXIT_SKIPPED,
+    GatherOutcome.UNAVAILABLE: CHILD_EXIT_UNAVAILABLE,
 }
 _EXIT_CODE_OUTCOMES = {code: outcome for outcome, code in OUTCOME_EXIT_CODES.items()}
 
