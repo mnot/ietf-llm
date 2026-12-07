@@ -65,6 +65,7 @@ from .sources.citations import (
     scan_citations,
     write_citations_digest,
 )
+from .sources.datatracker import DatatrackerListingError
 from .sources.drafts import (
     normalize_draft_name,
     process_documents,
@@ -216,6 +217,7 @@ def _gather_dynamic_drafts(
     cache_dir: str,
     persisted: Dict[str, Any],
     verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Materialise the generative draft sources (--author, --new-drafts).
 
@@ -223,13 +225,30 @@ def _gather_dynamic_drafts(
     aging out are pruned, but everything else we intend to keep
     (explicit --draft, authored drafts, and previously-added mentioned
     drafts) is retained.
+
+    A lookup that cannot be read in full leaves the corpus as it is: its
+    result is unknown, not empty, so nothing is fetched from it and nothing
+    is pruned on the strength of it.
     """
     author_names: List[str] = []
+    author_unknown = False
     if args.author:
         resolved = resolve_person(args.author, verbose=verbosity)
-        if resolved is not None:
-            author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
-            process_extra_drafts(author_names, cache_dir, verbose=verbosity)
+        if resolved is None:
+            # Not found and request failed look the same here, and either way
+            # the author's drafts are unknown, so they must not be pruned.
+            author_unknown = True
+            _note_discovery_failure(args.wg, "author resolution", verbosity, note_fn)
+        else:
+            try:
+                author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
+            except DatatrackerListingError:
+                author_unknown = True
+                _note_discovery_failure(
+                    args.wg, "author draft lookup", verbosity, note_fn
+                )
+            else:
+                process_extra_drafts(author_names, cache_dir, verbose=verbosity)
             _persist_author_name(args.wg, resolved[1])
 
     if args.new_drafts and not args.months:
@@ -242,15 +261,34 @@ def _gather_dynamic_drafts(
             level=LogLevel.WARN,
         )
     elif args.new_drafts:
-        new_names = fetch_new_draft_names(args.months, verbose=verbosity)
-        process_extra_drafts(new_names, cache_dir, verbose=verbosity)
-        keep = (
-            new_names
-            + (args.draft or [])
-            + author_names
-            + list(persisted.get("mentioned_drafts") or [])
-        )
-        prune_drafts(cache_dir, keep, verbose=verbosity)
+        try:
+            new_names = fetch_new_draft_names(args.months, verbose=verbosity)
+        except DatatrackerListingError:
+            _note_discovery_failure(args.wg, "new-draft discovery", verbosity, note_fn)
+        else:
+            process_extra_drafts(new_names, cache_dir, verbose=verbosity)
+            # With the author's drafts unknown, `keep` would lack them and the
+            # prune would delete them.
+            if not author_unknown:
+                keep = (
+                    new_names
+                    + (args.draft or [])
+                    + author_names
+                    + list(persisted.get("mentioned_drafts") or [])
+                )
+                prune_drafts(cache_dir, keep, verbose=verbosity)
+
+
+def _note_discovery_failure(
+    wg: str,
+    what: str,
+    verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]],
+) -> None:
+    message = f"{what} failed; leaving the corpus's drafts as they are."
+    log(f"{wg}: {message}", verbosity, level=LogLevel.WARN)
+    if note_fn is not None:
+        note_fn(message)
 
 
 def _persist_author_name(wg: str, name: str) -> None:
@@ -970,7 +1008,7 @@ def _gather_stages(  # noqa: PLR0915
     if args.draft:
         process_extra_drafts(args.draft, cache_dir, verbose=verbosity)
 
-    _gather_dynamic_drafts(args, cache_dir, persisted, verbosity)
+    _gather_dynamic_drafts(args, cache_dir, persisted, verbosity, note_fn=note_fn)
 
     # Extract text from any PDFs in the cache (slide decks, whiteboards,
     # etc.). Writes a sibling .pdf.txt for each so the chunker picks

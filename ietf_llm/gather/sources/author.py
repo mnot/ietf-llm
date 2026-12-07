@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 
 from ...log import LogLevel, Verbosity, log
-from .datatracker import _get_json
+from .datatracker import DatatrackerListingError, _get_json
 
 _PERSON_API = "https://datatracker.ietf.org/api/v1/person/person/"
 _EMAIL_API = "https://datatracker.ietf.org/api/v1/person/email/"
@@ -115,14 +115,15 @@ def _resolve_name(name: str, verbose: Verbosity) -> Optional[Tuple[int, str]]:
 def fetch_author_draft_names(
     person_id: int, verbose: Verbosity = Verbosity.STATUS
 ) -> List[str]:
-    """Names of every Internet-Draft authored by `person_id`."""
+    """Names of every Internet-Draft authored by `person_id`. Raises
+    `DatatrackerListingError` if any page cannot be read."""
     path: Optional[str] = f"{_DOCAUTHOR_API}?person={person_id}&limit=200"
     seen: set[str] = set()
     names: List[str] = []
     while path:
         body = _get_json(path)
         if not body:
-            break
+            raise DatatrackerListingError(f"could not read {path}")
         for obj in body.get("objects") or []:
             doc = str(obj.get("document") or "").rstrip("/")
             name = doc.rsplit("/", 1)[-1] if doc else ""
