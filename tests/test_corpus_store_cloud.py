@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -926,3 +928,132 @@ def test_cas_flip_retried_after_it_landed_is_a_successful_publish(
     cache = store.local_cache_dir("tls")
     assert cache is not None
     assert (Path(cache) / "digests" / "index.md").read_text() == "two"
+
+
+# --- scratch reaper vs a version another process is reading (#426) -----------
+
+_HOLDER = """
+import sys
+from ietf_llm.store import corpus
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.kv import InMemoryKvStore
+
+bucket, scratch = sys.argv[1:3]
+store = CloudCorpusStore(
+    KvControlPlane(InMemoryKvStore()), FileBlobStore(bucket), scratch,
+    cache_key="holder",
+)
+corpus.get_corpus_store = lambda: store
+# A pinned read of v1, stalled mid-call until the parent says go.
+with corpus.pin_corpus_version("tls", "v1"):
+    root = store.local_corpus_dir("tls")
+    print("ready", flush=True)
+    sys.stdin.readline()
+    with open(root + "/files/digests/index.md") as handle:
+        print("read", handle.read(), flush=True)
+"""
+
+
+def _spawn_holder(tmp_path: Path) -> "subprocess.Popen[str]":
+    return subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, str(tmp_path / "bucket"), str(tmp_path / "scratch")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _posix_only() -> pytest.MarkDecorator:
+    return pytest.mark.skipif(sys.platform == "win32", reason="needs flock")
+
+
+def _two_versions(tmp_path: Path) -> CloudCorpusStore:
+    _clear_resolve_cache()
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(tmp_path / "bucket")),
+        str(tmp_path / "scratch"),
+        cache_key="reaper-xproc",
+    )
+    store.publish("tls", _workspace(tmp_path, "w1", "first"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "second"), version="v2")
+    _clear_resolve_cache()
+    return store
+
+
+@_posix_only()
+def test_reaper_keeps_a_version_another_process_has_pinned(tmp_path: Path) -> None:
+    store = _two_versions(tmp_path)
+    v1, lock = tmp_path / "scratch" / "tls" / "v1", tmp_path / "scratch" / "tls" / ".v1.use"
+    holder = _spawn_holder(tmp_path)
+    try:
+        assert holder.stdout is not None and holder.stdin is not None
+        assert holder.stdout.readline() == "ready\n"
+
+        # Materialising v2 reaps every other scratch version it can.
+        assert store.local_cache_dir("tls") is not None
+        assert v1.is_dir()
+
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+        assert holder.stdout.readline() == "read first\n"
+    finally:
+        if holder.stdin is not None:
+            holder.stdin.close()
+        assert holder.wait(timeout=60) == 0
+
+    # Once the holder has exited nothing pins v1: the next reap takes it and its lock.
+    store._reap_scratch("tls", "v2")
+    assert not v1.exists()
+    assert not lock.exists()
+    assert (tmp_path / "scratch" / "tls" / "v2").is_dir()
+
+
+@_posix_only()
+def test_reaper_is_not_blocked_by_a_pinning_process_that_died(tmp_path: Path) -> None:
+    store = _two_versions(tmp_path)
+    holder = _spawn_holder(tmp_path)
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline() == "ready\n"
+        store.local_cache_dir("tls")
+        assert (tmp_path / "scratch" / "tls" / "v1").is_dir()
+    finally:
+        holder.kill()
+        holder.wait(timeout=60)
+
+    store._reap_scratch("tls", "v2")
+    assert not (tmp_path / "scratch" / "tls" / "v1").exists()
+
+
+@_posix_only()
+def test_hold_version_blocks_the_reaper_without_the_in_process_registry(
+    tmp_path: Path,
+) -> None:
+    # Only the flock is in play here: `hold_version` does not touch the
+    # per-process pin registry that `pin_corpus_version` also feeds.
+    store = _two_versions(tmp_path)
+    store.local_cache_dir("tls")
+    store._staged_root("tls", "v1")
+    v1 = tmp_path / "scratch" / "tls" / "v1"
+    with store.hold_version("tls", "v1"):
+        store._reap_scratch("tls", "v2")
+        assert v1.is_dir()
+    store._reap_scratch("tls", "v2")
+    assert not v1.exists()
+
+
+@_posix_only()
+def test_reaper_removes_an_unheld_lock_file_with_no_staged_version(
+    tmp_path: Path,
+) -> None:
+    store = _two_versions(tmp_path)
+    store.local_cache_dir("tls")  # stages v2
+    with store.hold_version("tls", "v1"):  # pinned, never staged
+        lock = tmp_path / "scratch" / "tls" / ".v1.use"
+        store._reap_scratch("tls", "v2")
+        assert lock.exists()
+    store._reap_scratch("tls", "v2")
+    assert not lock.exists()

@@ -29,6 +29,9 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX (e.g. Windows)
     _fcntl = None
 
+#: Whether `shared_lock` / `exclusive_if_free` really lock; False off POSIX.
+FLOCK_AVAILABLE = _fcntl is not None
+
 
 class LockHeld(Exception):
     """Raised by `file_lock(..., blocking=False)` when the lock is already
@@ -73,6 +76,63 @@ def file_lock(lock_path: str, blocking: bool = True) -> "Generator[None, None, N
             yield
         finally:
             _fcntl.flock(handle, _fcntl.LOCK_UN)
+
+
+@contextmanager
+def shared_lock(lock_path: str) -> "Generator[None, None, None]":
+    """Hold a shared flock on `lock_path` for the `with` body, creating the file
+    if absent. Pairs with `exclusive_if_free`, whose holder may unlink the file:
+    the lock is only trusted once the open handle is still the file at the path,
+    else it is taken again on the replacement. A no-op without `fcntl`. OSError
+    (e.g. a filesystem without flock) propagates, before the body runs."""
+    if _fcntl is None:
+        yield
+        return
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    while True:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_SH)
+            try:
+                if os.fstat(fd).st_ino == os.stat(lock_path).st_ino:
+                    break
+            except FileNotFoundError:
+                pass
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+    try:
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
+@contextmanager
+def exclusive_if_free(lock_path: str) -> "Generator[bool, None, None]":
+    """Try, without blocking, for an exclusive flock on `lock_path`; yield
+    whether it was taken. False when a `shared_lock` holder (in any process,
+    this one included) has it, or when it cannot be tried at all (no `fcntl`, a
+    filesystem without flock): callers treat False as 'leave it alone'. The
+    holder may unlink `lock_path` while it holds the lock."""
+    if _fcntl is None:
+        yield False
+        return
+    try:
+        os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError:
+        yield False
+        return
+    try:
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            held = True
+        except OSError:
+            held = False
+        yield held
+    finally:
+        os.close(fd)
 
 
 def lock_is_held(lock_path: str) -> "Optional[bool]":

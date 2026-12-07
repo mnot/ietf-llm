@@ -29,7 +29,7 @@ import os
 import posixpath
 import threading
 from abc import ABC, abstractmethod
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from types import MappingProxyType
 from typing import (
@@ -170,21 +170,23 @@ _pin_lock = threading.Lock()
 @contextmanager
 def pin_corpus_version(corpus: str, version: str) -> Generator[None, None, None]:
     """Pin `corpus` to `version` for the duration of the block (request-scoped),
-    and register it in the cross-thread in-use set the scratch reaper reads."""
-    token = _pinned_versions.set({**_pinned_versions.get(), corpus: version})
-    key = (corpus, version)
-    with _pin_lock:
-        _pin_counts[key] = _pin_counts.get(key, 0) + 1
-    try:
-        yield
-    finally:
-        _pinned_versions.reset(token)
+    and register it in the cross-thread in-use set the scratch reaper reads. The
+    store also gets to `hold_version`, so a pin is visible to other processes."""
+    with get_corpus_store().hold_version(corpus, version):
+        token = _pinned_versions.set({**_pinned_versions.get(), corpus: version})
+        key = (corpus, version)
         with _pin_lock:
-            remaining = _pin_counts.get(key, 0) - 1
-            if remaining > 0:
-                _pin_counts[key] = remaining
-            else:
-                _pin_counts.pop(key, None)
+            _pin_counts[key] = _pin_counts.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            _pinned_versions.reset(token)
+            with _pin_lock:
+                remaining = _pin_counts.get(key, 0) - 1
+                if remaining > 0:
+                    _pin_counts[key] = remaining
+                else:
+                    _pin_counts.pop(key, None)
 
 
 def pinned_version(corpus: str) -> Optional[str]:
@@ -214,6 +216,13 @@ class CorpusStore(ABC):
     @abstractmethod
     def list_corpora(self) -> List[str]:
         """Names of every gathered corpus, sorted."""
+
+    def hold_version(self, corpus: str, version: str) -> "AbstractContextManager[None]":
+        """Keep `version`'s materialised copy alive for the `with` body against
+        other processes sharing this store's scratch. `pin_corpus_version` enters
+        it; the in-process registry covers this process. Nothing to do by default
+        (the local backend has one version)."""
+        return nullcontext()
 
     @abstractmethod
     def resolve_current(self, corpus: str) -> Optional[str]:
