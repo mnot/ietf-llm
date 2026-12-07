@@ -33,6 +33,7 @@ from ..gather.sources.groups import ensure_groups_index
 from ..gather.sources.repo_discovery import print_discovery
 from ..gather.sources.rfc_corpus import ensure_rfc_corpus
 from ..gather.sources.rfcs import ensure_rfc_index
+from ..last_run import SweepTally
 from ..log import LogLevel, Verbosity, graceful_termination, log
 from ..months import months_request_error
 from ..net import http_governor
@@ -243,6 +244,31 @@ def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOu
         return None
 
 
+def _record_sweep(tally: SweepTally, verbosity: Verbosity) -> None:
+    """Log and store what an `--all` sweep did, for the dead-man's switch on
+    the serve side. A store that refuses the write must not change the exit
+    status the sweep has earned."""
+    run = tally.finish()
+    busy = f" ({', '.join(tally.busy)})" if tally.busy else ""
+    failed = f" ({', '.join(tally.failed)})" if tally.failed else ""
+    log(
+        f"Sweep finished: {run['gathered']} gathered, {run['fresh']} not due, "
+        f"{run['busy']} busy{busy}, {run['retired']} retired, "
+        f"{run['failed']} failed{failed}",
+        verbosity,
+        level=LogLevel.STATUS,
+        fields={"event": "sweep_finished", **run},
+    )
+    try:
+        get_corpus_store().record_last_run(run)
+    except Exception as exc:  # noqa: BLE001
+        log(
+            f"could not record the sweep: {type(exc).__name__}: {exc}",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+
+
 def _check_store_config() -> None:
     """Report a misconfigured store as one line and exit 1, instead of a
     traceback from the first command that touches it. Exit 1 rather than 2 to
@@ -340,7 +366,9 @@ def main() -> None:  # noqa: PLR0912
                 "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
             )
 
+    tally: Optional[SweepTally] = None
     if args.all:
+        tally = SweepTally()
         targets = cli_list.all_corpora()
         if not targets:
             print(
@@ -349,9 +377,11 @@ def main() -> None:  # noqa: PLR0912
                 file=sys.stderr,
             )
             _idle_housekeeping(args, verbosity)
+            _record_sweep(tally, verbosity)
             sys.exit(1)
         if args.used_within is not None:
             used = cli_list.filter_recently_used(targets, args.used_within)
+            tally.retired = len(targets) - len(used)
             if verbosity != Verbosity.QUIET:
                 note = cli_list.retired_note(targets, used, args.used_within)
                 if note:
@@ -368,6 +398,7 @@ def main() -> None:  # noqa: PLR0912
                         file=sys.stderr,
                     )
                 _idle_housekeeping(args, verbosity)
+                _record_sweep(tally, verbosity)
                 sys.exit(0)
         if verbosity != Verbosity.QUIET:
             print(
@@ -390,8 +421,7 @@ def main() -> None:  # noqa: PLR0912
             # A sweep refreshes what needs refreshing: a corpus another gatherer
             # is already refreshing (None) needs nothing from this run.
             try:
-                if _gather(one, verbosity) in _FAILED_OUTCOMES:
-                    failed = True
+                outcome = _gather(one, verbosity)
             except Exception as exc:  # noqa: BLE001
                 # One corpus's publish or backend fault must not leave the rest
                 # of an unattended sweep stale; the exit status still reports it.
@@ -401,7 +431,11 @@ def main() -> None:  # noqa: PLR0912
                     level=LogLevel.ERROR,
                 )
                 log(traceback.format_exc(), verbosity, level=LogLevel.PROGRESS)
+                tally.failed.append(wg)
                 failed = True
+            else:
+                tally.note(wg, None if outcome is None else outcome.value)
+                failed = failed or outcome in _FAILED_OUTCOMES
     else:
         # A named gather is a request for *this* invocation to do the work, so
         # a corpus held elsewhere is a failure here, as is an unusable name.
@@ -409,6 +443,8 @@ def main() -> None:  # noqa: PLR0912
 
     model, embed = embed_settings(args)
     _housekeeping(verbosity, embed_model=model, embed=embed)
+    if tally is not None:
+        _record_sweep(tally, verbosity)
     if failed:
         sys.exit(1)
 

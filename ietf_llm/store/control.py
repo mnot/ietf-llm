@@ -10,6 +10,7 @@ Layout (keys in the shared object store):
     corpora/<name>/access           last read-path access time (last-writer-wins)
     corpora/<name>/config/<scope>   per-WG config JSON      (last-writer-wins)
     fleet/slots                     cross-corpora gather semaphore (compare-and-swap)
+    fleet/last-run                  latest `--all` sweep record (compare-and-swap)
     fleet/singletons/<name>/...     the same per-corpus keys, for a fleet singleton
                                     (see `store.singleton`), plus `checked`
 
@@ -19,8 +20,9 @@ unused corpora). Last-writer-wins like `status`: the value is "the most recent
 access any reader saw", so a lost race only drops an older stamp for a newer
 one — no CAS needed. See `docs/cloud.md`.
 
-Per-corpus control lives under that corpus's own prefix; the only cross-corpora
-state — the gather-slot semaphore — lives outside any corpus, at `fleet/slots`.
+Per-corpus control lives under that corpus's own prefix; the cross-corpora
+state — the gather-slot semaphore and the sweep record — lives outside any
+corpus, under `fleet/`.
 Version content and its manifest are immutable blobs under
 `corpora/<name>/versions/<version>/`, owned by the blob plane, not here.
 """
@@ -32,12 +34,14 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from ..last_run import supersedes
 from ..paths import checked_corpus
 from .kv import ABSENT, ANY, KvStore, Record
 from .singleton import is_singleton
 
 _CORPORA = "corpora/"
 _SLOTS_KEY = "fleet/slots"
+_LAST_RUN_KEY = "fleet/last-run"
 #: Bounded retries for a multi-writer compare-and-swap loop: `fleet/slots` and the
 #: lease record.
 _CAS_RETRIES = 8
@@ -383,6 +387,38 @@ class KvControlPlane:
             if record is not None:
                 result.append((name, record[0].decode("utf-8")))
         return result
+
+    # --- the last `--all` sweep (fleet-visible, later finisher wins) -------
+
+    def set_last_run(self, run: Dict[str, Any]) -> bool:
+        """Store `run` unless the stored record ended later; True if written.
+        Compare-and-swap so that of two overlapping sweeps on different hosts,
+        the one that finished last keeps the key whatever order the writes land
+        in. An unreadable stored value is replaced."""
+        for _ in range(_CAS_RETRIES):
+            record = self._kv.get(_LAST_RUN_KEY)
+            expect: object = ABSENT
+            if record is not None:
+                expect = record[1]
+                try:
+                    held = json.loads(record[0])
+                except ValueError:
+                    held = None
+                if not supersedes(run, held):
+                    return False
+            if self._kv.put(_LAST_RUN_KEY, _dumps(run), expect=expect) is not None:
+                return True
+        return False
+
+    def get_last_run(self) -> Optional[Dict[str, Any]]:
+        record = self._kv.get(_LAST_RUN_KEY)
+        if record is None:
+            return None
+        try:
+            run = json.loads(record[0])
+        except ValueError:
+            return None
+        return run if isinstance(run, dict) else None
 
     # --- read-path access marker (fleet-visible, last-writer-wins) ---------
 

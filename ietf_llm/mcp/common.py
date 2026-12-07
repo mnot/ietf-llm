@@ -124,6 +124,10 @@ def _resolve_current(wg: str) -> Optional[str]:
     )
 
 
+def _last_run() -> Optional[Dict[str, Any]]:
+    return serve_metrics.timed_store("last_run", lambda: get_corpus_store().last_run())
+
+
 def _files_dir(wg: str) -> str:
     """The local `files/` directory for `wg`'s current version, via the corpus
     store — which materialises a cloud version onto local scratch, or returns

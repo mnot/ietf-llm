@@ -13,8 +13,9 @@ route the HTTP serve path exposes (R8). It records, for the running server:
     drives a paid, metered upstream, so it is the thing most worth
     watching for cost and latency.
 
-Index-freshness gauges are NOT held here: they are derived at scrape time
-from the per-corpus `last-gathered` sentinels and passed into `render()`
+Index-freshness and sweep-record gauges are NOT held here: they are derived at
+scrape time from the per-corpus `last-gathered` sentinels and the `--all`
+sweep record (`last_run.py`) and passed into `render()`
 by the endpoint, so this module stays free of any `ietf_llm.mcp` import
 (no cycle) and holds no state that can go stale between scrapes.
 
@@ -34,7 +35,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 #: Histogram bucket upper bounds in seconds (the implicit +Inf bucket is
 #: emitted last). Spans a sub-10ms cache hit through a multi-second
@@ -287,10 +288,31 @@ def _emit_histogram(
     lines.append(f"{name}_count{suffix} {hist.count}")
 
 
+#: `(metric, record key, help text)` for each gauge of the sweep record.
+_LAST_RUN_GAUGES = (
+    (
+        "ietf_llm_fleet_last_run_age_seconds",
+        "age_seconds",
+        "Seconds since the last `ietf-llm --all` sweep finished.",
+    ),
+    (
+        "ietf_llm_fleet_last_run_failed",
+        "failed",
+        "Corpora that failed in the last sweep.",
+    ),
+    (
+        "ietf_llm_fleet_last_run_busy",
+        "busy",
+        "Corpora the last sweep skipped because another gatherer held them.",
+    ),
+)
+
+
 def render(
     corpus_ages: Optional[Iterable[Tuple[str, int]]] = None,
     *,
     version: Optional[str] = None,
+    last_run: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render the full Prometheus text exposition.
 
@@ -300,17 +322,21 @@ def render(
     here so this module needs nothing from `ietf_llm.mcp` / `freshness`.
     `version` is the package version for the `build_info` series, passed in
     for the same reason (the endpoint already holds `__version__`).
+    `last_run` is the latest `--all` sweep record with its `age_seconds`, or
+    None when none is stored, which leaves its gauges out.
 
     The whole body is built under the lock so a single scrape is a
     consistent snapshot; scrapes are infrequent and recorders only block
     for the few microseconds it takes to format some lines.
     """
     with _LOCK:
-        return _render_locked(corpus_ages, version)
+        return _render_locked(corpus_ages, version, last_run)
 
 
 def _render_locked(
-    corpus_ages: Optional[Iterable[Tuple[str, int]]], version: Optional[str]
+    corpus_ages: Optional[Iterable[Tuple[str, int]]],
+    version: Optional[str],
+    last_run: Optional[Dict[str, Any]],
 ) -> str:
     tools = sorted(_tools.items())
     lines: List[str] = []
@@ -421,5 +447,13 @@ def _render_locked(
     for corpus, age in corpus_ages or ():
         lab = f'corpus="{_escape_label(corpus)}"'
         lines.append(f"ietf_llm_corpus_last_gathered_age_seconds{{{lab}}} {age}")
+
+    # The latest `--all` sweep: a dead-man's switch for the scheduled gather,
+    # which per-corpus age cannot be once `--used-within` retires corpora.
+    if last_run is not None:
+        for name, key, text in _LAST_RUN_GAUGES:
+            lines.append(f"# HELP {name} {text}")
+            lines.append(f"# TYPE {name} gauge")
+            lines.append(f"{name} {int(last_run.get(key) or 0)}")
 
     return "\n".join(lines) + "\n"

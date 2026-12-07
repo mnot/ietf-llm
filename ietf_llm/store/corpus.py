@@ -50,6 +50,8 @@ from typing_extensions import override
 from .. import freshness
 from ..atomicio import LockHeld, file_lock
 from ..config import service as service_config
+from ..last_run import read_local as read_local_last_run
+from ..last_run import write_local as write_local_last_run
 from ..log import LogLevel, log
 from ..paths import cached_wg_names, checked_corpus, get_cache_dir, get_index_dir
 
@@ -520,6 +522,17 @@ class CorpusStore(ABC):
         parses the publish timestamp embedded in the version token."""
         return None
 
+    # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
+
+    def record_last_run(self, run: Dict[str, Any]) -> None:
+        """Store `run`, the record of an `--all` sweep that just finished,
+        unless the stored one ended later. Written only by the sweep. Default
+        no-op; each backend overrides."""
+
+    def last_run(self) -> Optional[Dict[str, Any]]:
+        """The latest `--all` sweep record, or None if none is stored."""
+        return None
+
     def gathered_times(self) -> Optional[Dict[str, Optional[datetime]]]:
         """When each corpus's current version was gathered, from one listing
         and without staging anything; None when the backend has no such cheap
@@ -738,6 +751,14 @@ class LocalCorpusStore(CorpusStore):
         # resolves internally — that could silently answer a *different*
         # store's state if `IETF_LLM_STORE_BACKEND` disagreed with `self`.
         return freshness.local_last_gathered(corpus)
+
+    @override
+    def record_last_run(self, run: Dict[str, Any]) -> None:
+        write_local_last_run(run)
+
+    @override
+    def last_run(self) -> Optional[Dict[str, Any]]:
+        return read_local_last_run()
 
 
 #: The one memoized cloud store: `{store_config_key(): store}`, holding at most
