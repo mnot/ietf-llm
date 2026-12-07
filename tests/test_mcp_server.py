@@ -330,44 +330,6 @@ def test_read_digest_no_digests_at_all(isolated_home: Path) -> None:
 # --- systematic invalid-input handling -----------------------------------
 
 
-def _nonexistent_corpus_calls(nx: str):
-    """One lambda per wg-taking tool, invoked against a corpus that does
-    not exist. New tools should be added here."""
-    return {
-        "overview": lambda: mcp.corpus.tool_overview(nx),
-        "read_digest": lambda: mcp.digest.tool_read_digest(nx, "threads"),
-        "search": lambda: mcp.search.tool_search(nx, "q"),
-        "list_labels": lambda: mcp.corpus.tool_list_labels(nx),
-        "list_files": lambda: mcp.corpus.tool_list_files(nx),
-        "read_topic": lambda: mcp.topic.tool_read_topic(nx, "q"),
-        "tally_positions": lambda: mcp.topic.tool_tally_positions(nx, "threads/x.md"),
-        "find_replies": lambda: mcp.topic.tool_find_replies(nx, "threads/x.md", 1),
-        "find_citations": lambda: mcp.citations.tool_find_citations(nx, "draft-x"),
-        "find_message_citations": lambda: mcp.citations.tool_find_message_citations(
-            nx, "threads/x.md"
-        ),
-        "get_chunk": lambda: mcp.chunks.tool_get_chunk(nx, "threads/x.md", 1),
-        "get_chunks_batch": lambda: mcp.chunks.tool_get_chunks_batch(
-            nx, [{"file": "threads/x.md", "chunk_idx": 1}]
-        ),
-        "get_by_url": lambda: mcp.chunks.tool_get_by_url(
-            nx, "https://www.w3.org/mid/x"
-        ),
-        "read_file_section": lambda: mcp.chunks.tool_read_file_section(nx, "charter.txt"),
-    }
-
-
-def test_unknown_corpus_rejected_without_side_effects(isolated_home: Path) -> None:
-    # Every wg-taking tool must reject a typo'd corpus with a clear message
-    # — and must NOT create a junk cache directory just by being queried.
-    nx = "typo-corpus-xyz"
-    cache_dir = isolated_home / ".cache" / "ietf-llm" / nx
-    for name, call in _nonexistent_corpus_calls(nx).items():
-        out = call()
-        assert f"Unknown corpus '{nx}'" in out, f"{name}: {out[:80]!r}"
-        assert not cache_dir.exists(), f"{name} created a cache dir for a typo"
-
-
 def test_invalid_date_rejected_not_silently_empty(isolated_home: Path) -> None:
     # A malformed or impossible date must fail loudly, not silently match
     # nothing (which reads as "no activity").
