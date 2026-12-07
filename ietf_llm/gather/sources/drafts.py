@@ -282,12 +282,19 @@ def _download_files_parallel(
 
     written: List[str] = []
     workers = min(_DOWNLOAD_WORKERS, len(tasks))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    pool = ThreadPoolExecutor(max_workers=workers)
+    try:
         futures = [pool.submit(_worker, url, fp) for url, fp in tasks]
         for future in futures:
             path = future.result()
             if path:
                 written.append(path)
+    finally:
+        # Not `with pool:`, whose exit waits for every queued download. A stop
+        # (SIGTERM, Ctrl-C) must unwind after the downloads already running, not
+        # after the whole revision stack, or the cleanup that follows outlasts a
+        # container's grace period. Nothing is pending on the normal path.
+        pool.shutdown(wait=False, cancel_futures=True)
     return written
 
 

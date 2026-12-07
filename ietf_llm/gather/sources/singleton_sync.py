@@ -28,6 +28,7 @@ from ...log import LogLevel, Verbosity, log
 from ...paths import INDEX_FILE_NAMES, get_index_dir
 from ...store.corpus import CorpusStore, LeaseLost, get_corpus_store
 from ...store.singleton import marker, publishable
+from ..lifecycle import held_lease
 
 if TYPE_CHECKING:
     from ...store.corpus import SingletonCheck  # pragma: no cover
@@ -113,14 +114,14 @@ def _run_published(
     except _Skip:
         return
     owner = _owner()
-    if not store.acquire_lease(name, owner, LEASE_TTL):
-        log(
-            f"{name}: another host is refreshing it; leaving it to them",
-            verbosity,
-            LogLevel.PROGRESS,
-        )
-        return
-    try:
+    with held_lease(store, name, owner, LEASE_TTL) as acquired:
+        if not acquired:
+            log(
+                f"{name}: another host is refreshing it; leaving it to them",
+                verbosity,
+                LogLevel.PROGRESS,
+            )
+            return
         # Another host may have refreshed and published between the check above
         # and the lease. Everything from here must start from what is published
         # now, not from what the resolve cache remembers.
@@ -148,11 +149,6 @@ def _run_published(
                 store.record_singleton_check(name, stamp)
             else:
                 _note_attempt(store, name)
-    finally:
-        try:
-            store.release_lease(name, owner)
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def _note_attempt(store: CorpusStore, name: str) -> None:
@@ -229,8 +225,10 @@ class Held:
 @contextmanager
 def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
     """Hold singleton `name`'s lease, renewed while the block runs, and release
-    it when the block ends, by error or interrupt as well. A process killed
-    outright releases nothing; the lease expires after `LEASE_TTL`.
+    it when the block ends, by error or interrupt as well. The `ietf-llm` entry
+    point turns SIGTERM into an interrupt (`log.graceful_termination`), so a
+    stopped job releases it too. A process killed outright (SIGKILL, power loss)
+    releases nothing; the lease expires after `LEASE_TTL`.
 
     Yields None when another host holds it, and when the backend keeps no
     singletons in the store (the local one).
@@ -247,23 +245,18 @@ def leased(name: str, verbosity: Verbosity) -> Iterator[Optional[Held]]:
         yield None
         return
     owner = _owner()
-    if not store.acquire_lease(name, owner, LEASE_TTL):
-        log(
-            f"{name}: another host holds it; leaving it to them",
-            verbosity,
-            LogLevel.PROGRESS,
-        )
-        yield None
-        return
-    try:
+    with held_lease(store, name, owner, LEASE_TTL) as acquired:
+        if not acquired:
+            log(
+                f"{name}: another host holds it; leaving it to them",
+                verbosity,
+                LogLevel.PROGRESS,
+            )
+            yield None
+            return
         store.fresh_singleton_version(name)
         with _Heartbeat(store, name, owner, verbosity):
             yield Held(store, name, owner, verbosity)
-    finally:
-        try:
-            store.release_lease(name, owner)
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def _owner() -> str:

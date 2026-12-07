@@ -31,7 +31,7 @@ from ..gather.sources.groups import ensure_groups_index
 from ..gather.sources.repo_discovery import print_discovery
 from ..gather.sources.rfc_corpus import ensure_rfc_corpus
 from ..gather.sources.rfcs import ensure_rfc_index
-from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
+from ..log import LogLevel, Verbosity, graceful_termination, log
 from ..months import months_request_error
 from ..store.corpus import LeaseLost, get_corpus_store
 from . import list as cli_list
@@ -235,7 +235,7 @@ def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOu
         return None
 
 
-@graceful_keyboard_interrupt
+@graceful_termination
 def main() -> None:  # noqa: PLR0912
     parser = build_parser()
     maybe_autocomplete(parser)

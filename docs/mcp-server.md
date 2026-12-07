@@ -282,7 +282,9 @@ backend, fleet-wide. Further gathers queue up to `IETF_LLM_GATHER_QUEUE_MAX`, pa
 running*; one with no free slot reports `queued`. The client polls `gather_status` and does not
 retry. A queued or running record whose gatherer died becomes `interrupted`: on the cloud backend
 when its lease lapses, on the local backend when the writer's pid is gone or the record is over an
-hour old.
+hour old. Stopping the server with SIGTERM does not release the leases of gathers it is running, so
+they lapse after an hour; the `ietf-llm` CLI releases its own on SIGTERM
+([Stopping a gather](gathering.md#stopping-a-gather)).
 
 **CLI gathers** (`ietf-llm <corpus>`, `--all`) share the lifecycle. A mistyped name, or a corpus
 gathered within the freshness window (`IETF_LLM_GATHER_MIN_INTERVAL`), exits before taking a lease,
