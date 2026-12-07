@@ -318,21 +318,21 @@ class _ReleaseFails(_SpyStore):
             raise OSError("bucket unreachable")
 
 
-def test_held_gather_releases_the_lease_when_the_slot_release_raises() -> None:
+def test_held_gather_releases_the_lease_when_the_slot_release_raises(isolated_home: Path) -> None:
     store = _ReleaseFails(slot=True)
     with lifecycle.held_gather(store, "tls", "me"):
         pass  # the exit's slot release raises; it must not escape
     assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 
-def test_held_gather_swallows_a_lease_release_failure() -> None:
+def test_held_gather_swallows_a_lease_release_failure(isolated_home: Path) -> None:
     store = _ReleaseFails(lease=True)
     with lifecycle.held_gather(store, "tls", "me"):
         pass
     assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 
-def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises() -> None:
+def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises(isolated_home: Path) -> None:
     store = _ReleaseFails(slot=True, lease=True)
     with pytest.raises(RuntimeError, match="gather failed"):
         with lifecycle.held_gather(store, "tls", "me"):
@@ -340,7 +340,7 @@ def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises() 
     assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 
-def test_held_gather_never_releases_a_slot_it_did_not_get() -> None:
+def test_held_gather_never_releases_a_slot_it_did_not_get(isolated_home: Path) -> None:
     store = _SpyStore()
 
     def acquire_raises(owner: str, corpus: str, ttl: float, max_inflight: int) -> bool:
@@ -355,28 +355,43 @@ def test_held_gather_never_releases_a_slot_it_did_not_get() -> None:
     assert store.calls[-1] == "release_lease"
 
 
-def test_renew_slot_ignores_a_slot_the_store_no_longer_holds() -> None:
-    # The slot is a politeness cap: a refused renewal neither raises nor stops
-    # the heartbeat, and it does not touch the lease.
-    class _Store:
-        def __init__(self) -> None:
-            self.calls: List[str] = []
+class _SlotRenewStore:
+    """Records every call, lease ones included, so a test can see that a slot
+    renewal touches nothing else."""
 
-        def renew_gather_slot(self, owner: str, ttl: float) -> bool:
-            self.calls.append("slot")
-            return False
+    def __init__(self, result: Optional[bool] = None) -> None:
+        self.calls: List[str] = []
+        self.result = result  # None: raise instead of answering
 
-    store = _Store()
-    lifecycle.renew_slot(store, "me:tls")
-    assert store.calls == ["slot"]
-
-
-def test_renew_slot_swallows_a_store_error() -> None:
-    class _Store:
-        def renew_gather_slot(self, owner: str, ttl: float) -> bool:
+    def renew_gather_slot(self, owner: str, ttl: float) -> bool:
+        self.calls.append("renew_slot")
+        if self.result is None:
             raise OSError("bucket unreachable")
+        return self.result
 
-    lifecycle.renew_slot(_Store(), "me:tls")
+    def renew_lease(self, corpus: str, owner: str, ttl: float) -> bool:
+        self.calls.append("renew_lease")
+        return True
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        self.calls.append("release_lease")
+
+
+def test_renew_slot_ignores_a_slot_the_store_no_longer_holds(capsys: pytest.CaptureFixture[str]) -> None:
+    # The slot is a politeness cap: a refused renewal neither raises, logs, nor
+    # touches the lease.
+    store = _SlotRenewStore(result=False)
+    lifecycle.renew_slot(store, "me:tls")
+    assert store.calls == ["renew_slot"]
+    assert capsys.readouterr().err == ""
+
+
+def test_renew_slot_logs_and_swallows_a_store_error(capsys: pytest.CaptureFixture[str]) -> None:
+    store = _SlotRenewStore(result=None)
+    lifecycle.renew_slot(store, "me:tls")
+    assert store.calls == ["renew_slot"]
+    err = capsys.readouterr().err
+    assert "[WARN]" in err and "could not renew fleet slot me:tls" in err
 
 
 # --- read_status liveness for a foreign (CLI) record ----------------------
