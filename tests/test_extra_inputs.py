@@ -197,6 +197,7 @@ def _patch_dt(monkeypatch: object, fake_get: object) -> None:
 
 class _DtResp:
     content = b""
+    headers: "dict[str, str]" = {}
 
     def __init__(self, status: int, body: object) -> None:
         self.status_code = status

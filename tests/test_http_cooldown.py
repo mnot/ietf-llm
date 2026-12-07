@@ -237,7 +237,10 @@ def test_pdf_download_respects_the_block(
     srv = serve([LONG])
     net.governed_get(srv.url, timeout=5)
     dest = tmp_path / "s.pdf"
-    assert meetings._download_if_pdf(srv.url, str(dest), Verbosity.QUIET) is False
+    assert (
+        meetings._download_if_pdf(srv.url, str(dest), Verbosity.QUIET)
+        is meetings._Fetch.FAILED
+    )
     assert srv.hits == 1
 
 
@@ -246,7 +249,10 @@ def test_pdf_download_429_starts_a_block(
 ) -> None:
     srv = serve([LONG])
     dest = tmp_path / "s.pdf"
-    assert meetings._download_if_pdf(srv.url, str(dest), Verbosity.QUIET) is False
+    assert (
+        meetings._download_if_pdf(srv.url, str(dest), Verbosity.QUIET)
+        is meetings._Fetch.FAILED
+    )
     assert http_governor.remaining(srv.host) > 0
 
 
