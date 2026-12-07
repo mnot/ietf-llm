@@ -1,7 +1,6 @@
 import json
 import os
 import shutil
-import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import (
@@ -22,7 +21,7 @@ from ...atomicio import atomic_open
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
 from ...net.transport import RETRY_AFTER_MAX
-from .datatracker import _active_http_cache
+from .datatracker import active_http_cache
 from .github_schema import load_archive, normalise_archive, valid_repo
 
 if TYPE_CHECKING:
@@ -508,6 +507,10 @@ def _fetch_via_api(
         return False
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 #: How long a copy written from the archive is kept while Pages is unavailable,
 #: before the issues are refreshed through the API instead.
 _ARCHIVE_KEEP_FOR = timedelta(days=7)
@@ -526,7 +529,7 @@ def _fetch_archive(
     for anything else (5xx, 429, a timeout, a body that is not JSON), none of
     which says anything about whether an archive exists.
     """
-    cache = _active_http_cache()
+    cache = active_http_cache()
     entry = cache.get(url) if revalidate else None
     headers = dict(DEFAULT_HEADERS)
     if entry:
@@ -581,25 +584,24 @@ def _archive_unavailable(
     """Handle an archive request that failed for a reason other than "no archive".
 
     True when `dest_path` is dealt with: a copy written from the archive is kept
-    while it is younger than `_ARCHIVE_KEEP_FOR` (its mtime is the last time the
-    archive was fetched or confirmed), then refreshed through the API with its
-    PRs and labels carried over, falling back to the old copy if that fails. False
-    for a copy written by the API, or none: the caller fetches through the API
-    as it would for a repo with no archive.
+    while its `archiveConfirmedAt` is within `_ARCHIVE_KEEP_FOR`, then refreshed
+    through the API with its PRs and labels carried over, falling back to the old
+    copy if that fails. False for a copy written by the API, one without a usable
+    stamp, or none: the caller fetches through the API as it would for a repo with
+    no archive. The stamp is in the file, not its mtime, because a cloud gather
+    seeds its workspace by downloading the file, which resets the mtime.
     """
     name = f"{owner}/{repo}"
     cached = _read_cached(dest_path, verbose)
-    if cached is None or not cached.get("fromArchive"):
+    confirmed = _parse_iso((cached or {}).get("archiveConfirmedAt"))
+    if cached is None or confirmed is None:
         return False
-    try:
-        age = timedelta(seconds=time.time() - os.path.getmtime(dest_path))
-    except OSError:
-        return False
-    if age < _ARCHIVE_KEEP_FOR:
+    if datetime.now(timezone.utc) - confirmed < _ARCHIVE_KEEP_FOR:
         report(f"{name}: archive temporarily unavailable; kept the cached copy.")
         return True
     # The API fetch sets its own completeness keys; the old copy's must not outlive it.
     base = {k: v for k, v in cached.items() if k not in ("partial", "staleIssues")}
+    base["archiveConfirmedAt"] = _now_iso()
     if _fetch_via_api(owner, repo, dest_path, headers, verbose, cached, base):
         report(
             f"{name}: archive unavailable for over {_ARCHIVE_KEEP_FOR.days} days; "
@@ -682,7 +684,7 @@ def download_github_issues(
                     # Ours alone: a published archive must not pass as an API fetch.
                     archive_data.pop("apiFullFetchAt", None)
                     archive_data.pop("staleIssues", None)
-                    archive_data["fromArchive"] = True
+                    archive_data["archiveConfirmedAt"] = _now_iso()
                     latest = _stale_archive_activity(archive_data, owner, repo, headers)
                     if latest is not None and github_token:
                         return _refresh_stale_archive(

@@ -236,7 +236,7 @@ def test_304_with_lost_body_refetch_counts_both_requests(
         def store(self, *args: Any) -> None:
             pass
 
-    monkeypatch.setattr(datatracker, "_active_http_cache", lambda: _Cache())
+    monkeypatch.setattr(datatracker, "active_http_cache", lambda: _Cache())
     monkeypatch.setattr(datatracker, "_get_json", _REAL_GET_JSON)
     replies = [_FakeResp(304, b""), _FakeResp(200, b'{"a": 1}', {"a": 1})]
     monkeypatch.setattr(net.http_session(), "get", lambda *a, **k: replies.pop(0))

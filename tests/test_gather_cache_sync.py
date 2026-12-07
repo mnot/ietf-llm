@@ -52,7 +52,7 @@ def _gather_stores(corpus: str, url: str, etag: str, body: str = "{}") -> None:
     """Stand in for a gather that fetched `url`: the gather-time ETag binding,
     flushed to the per-corpus file when it ends."""
     with datatracker.gather_http_cache(corpus):
-        datatracker._active_http_cache().store(url, etag, body)
+        datatracker.active_http_cache().store(url, etag, body)
 
 
 def _cache_dir(monkeypatch, path: Path) -> Path:
@@ -108,9 +108,9 @@ def test_http_cache_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
     cache_sync.hydrate(kv, "tls")  # restores the per-corpus file; binds nothing
 
     assert os.path.exists(datatracker.http_cache_path("tls"))
-    assert datatracker._active_http_cache() is datatracker._default_http_cache()
+    assert datatracker.active_http_cache() is datatracker._default_http_cache()
     with datatracker.gather_http_cache("tls"):
-        restored = datatracker._active_http_cache().get(url)
+        restored = datatracker.active_http_cache().get(url)
     assert restored is not None and restored["etag"] == "etag-1"
 
 
@@ -139,7 +139,7 @@ def test_concurrent_threads_get_isolated_http_caches(monkeypatch, tmp_path):
 
     def run(corpus, mine, theirs):
         datatracker.bind_gather_corpus(corpus)
-        cache = datatracker._active_http_cache()
+        cache = datatracker.active_http_cache()
         cache.store(mine, "e", "{}")
         started.wait()  # both have stored before either inspects
         seen[corpus] = (cache.get(mine) is not None, cache.get(theirs) is not None)
@@ -165,8 +165,8 @@ def test_the_stored_bodies_survive_the_round_trip(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "cold")
     cache_sync.hydrate(kv, "tls")
     with datatracker.gather_http_cache("tls"):
-        assert datatracker._active_http_cache().body(url) == '{"hit": true}'
-        datatracker._active_http_cache().get(url)  # a revalidation touches it
+        assert datatracker.active_http_cache().body(url) == '{"hit": true}'
+        datatracker.active_http_cache().get(url)  # a revalidation touches it
     cache_sync.persist(kv, "tls")
     # The same body files; only the index (last_used) differs.
     second = _stored_http_cache(kv, "tls")
@@ -197,7 +197,7 @@ def test_a_blob_stored_before_the_directory_layout_is_migrated(monkeypatch, tmp_
 
     cache_sync.hydrate(kv, "tls")
     with datatracker.gather_http_cache("tls"):
-        cache = datatracker._active_http_cache()
+        cache = datatracker.active_http_cache()
         assert cache.get(url)["etag"] == "old"
         assert cache.body(url) == '{"was": "blob"}'
     cache_sync.persist(kv, "tls")
@@ -363,7 +363,7 @@ def _revalidate_on_a_cold_host(kv, monkeypatch, tmp_path, name, url, action):
     cache_sync.hydrate(kv, "tls")
     before = len(kv.puts)
     with datatracker.gather_http_cache("tls"):
-        action(datatracker._active_http_cache())
+        action(datatracker.active_http_cache())
     cache_sync.persist(kv, "tls")
     return kv.get(_HTTP_KEY.format("tls"))[0], kv.puts[before:]
 
@@ -628,7 +628,7 @@ def _run_gather_one(monkeypatch, corpus: str, backend: str, seen: dict):
     from ietf_llm.log import Verbosity
 
     def stages(args, verbosity, progress, note_fn, pre):
-        seen["store"] = datatracker._active_http_cache()
+        seen["store"] = datatracker.active_http_cache()
         seen["store"].store("u", "etag-1", "{}")
         return sequencer.GatherOutcome.GATHERED
 
@@ -649,7 +649,7 @@ def test_a_cloud_gather_binds_and_flushes_the_corpus_etag_file(monkeypatch, tmp_
     on_disk = http_cache.read_index(datatracker.http_cache_path("tls"))
     assert on_disk is not None and on_disk["u"]["etag"] == "etag-1"
     # Unbound again, so the next gather on this reused thread starts clean.
-    assert datatracker._active_http_cache() is datatracker._default_http_cache()
+    assert datatracker.active_http_cache() is datatracker._default_http_cache()
 
 
 def test_a_local_gather_leaves_the_default_etag_store_alone(monkeypatch, tmp_path):
@@ -665,7 +665,7 @@ def test_the_etag_file_is_flushed_when_the_stages_raise(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "host")
     with pytest.raises(RuntimeError):
         with datatracker.gather_http_cache("tls"):
-            datatracker._active_http_cache().store("u", "etag-1", "{}")
+            datatracker.active_http_cache().store("u", "etag-1", "{}")
             raise RuntimeError("stage blew up")
     assert "u" in (http_cache.read_index(datatracker.http_cache_path("tls")) or {})
-    assert datatracker._active_http_cache() is datatracker._default_http_cache()
+    assert datatracker.active_http_cache() is datatracker._default_http_cache()

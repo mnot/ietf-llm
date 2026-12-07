@@ -141,7 +141,7 @@ def _persisted(kv: InMemoryKvStore, corpus: str, monkeypatch: pytest.MonkeyPatch
     archive.mkdir()
     (archive / "9.eml").write_text("Message-Id: <9@x>\n\nbody\n")
     with datatracker.gather_http_cache(corpus):
-        datatracker._active_http_cache().store("u", "etag", "{}")
+        datatracker.active_http_cache().store("u", "etag", "{}")
     cache_sync.persist(kv, corpus)
 
 

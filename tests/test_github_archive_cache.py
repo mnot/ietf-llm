@@ -6,8 +6,7 @@ starting a full API crawl.
 from __future__ import annotations
 
 import json
-import os
-import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -80,24 +79,33 @@ def _run(
 
 
 def _age(tmp_path: Path, days: float) -> None:
-    then = time.time() - days * 86400
-    os.utime(tmp_path / "o-r.json", (then, then))
+    """Back-date the copy's confirmation stamp, leaving its mtime at now, as a
+    cloud gather's freshly downloaded workspace has it."""
+    path = tmp_path / "o-r.json"
+    data = json.loads(path.read_text())
+    then = datetime.now(timezone.utc) - timedelta(days=days)
+    data["archiveConfirmedAt"] = then.isoformat()
+    path.write_text(json.dumps(data))
 
 
 def _saved(tmp_path: Path) -> Dict[str, Any]:
     return json.loads((tmp_path / "o-r.json").read_text())
 
 
-def test_a_second_gather_revalidates_and_a_304_leaves_the_file_unchanged(
+def test_a_second_gather_revalidates_and_a_304_reconfirms_the_same_archive(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     net = _Net(monkeypatch, _Resp(200, _archive(), ETAG), _Resp(304))
     assert _run(tmp_path)
-    first = (tmp_path / "o-r.json").read_bytes()
+    _age(tmp_path, 3)
+    first = _saved(tmp_path)
     assert _run(tmp_path)
     assert "If-None-Match" not in net.archive_headers[0]
     assert net.archive_headers[1]["If-None-Match"] == ETAG
-    assert (tmp_path / "o-r.json").read_bytes() == first
+    second = _saved(tmp_path)
+    assert second["archiveConfirmedAt"] > first.pop("archiveConfirmedAt")
+    second.pop("archiveConfirmedAt")
+    assert second == first
     assert net.api == []
 
 
@@ -119,7 +127,7 @@ def test_a_304_whose_stored_body_is_unreadable_is_requested_again_unconditionall
         _Resp(200, _archive("new"), ETAG),
     )
     assert _run(tmp_path)
-    store = datatracker._active_http_cache()  # noqa: SLF001
+    store = datatracker.active_http_cache()  # noqa: SLF001
     cached = store.get(ARCHIVE_URL)
     assert cached is not None
     (Path(store._dest) / cached["file"]).write_bytes(b"not gzip")  # noqa: SLF001
@@ -200,6 +208,8 @@ def test_an_archive_copy_older_than_a_week_is_refreshed_through_the_api_keeping_
     saved = _saved(tmp_path)
     assert saved["issues"] == [] and [p["number"] for p in saved["pulls"]] == [2]
     assert len(notes) == 1 and "over 7 days" in notes[0]
+    stamp = datetime.fromisoformat(saved["archiveConfirmedAt"])
+    assert datetime.now(timezone.utc) - stamp < timedelta(minutes=1)
 
 
 def test_an_archive_copy_under_a_week_old_is_kept_even_with_a_token(
@@ -228,7 +238,7 @@ def test_a_failed_api_refresh_of_an_old_archive_copy_keeps_the_copy(
 def test_a_stored_body_that_is_not_json_is_dropped_so_the_next_gather_asks_once(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    store = datatracker._active_http_cache()  # noqa: SLF001
+    store = datatracker.active_http_cache()  # noqa: SLF001
     store.store(ARCHIVE_URL, ETAG, "<html>junk</html>")
     net = _Net(monkeypatch, _Resp(304), _Resp(200, _archive()), _Resp(200, _archive()))
     assert _run(tmp_path)
@@ -236,3 +246,17 @@ def test_a_stored_body_that_is_not_json_is_dropped_so_the_next_gather_asks_once(
     assert store.get(ARCHIVE_URL) is None
     assert _run(tmp_path)
     assert len(net.archive_headers) == 3
+
+
+def test_an_archive_copy_without_a_confirmation_stamp_goes_to_the_api(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A copy written before the stamp existed is treated as expired."""
+    net = _Net(monkeypatch, _Resp(200, _archive(), ETAG), _Resp(503))
+    assert _run(tmp_path)
+    path = tmp_path / "o-r.json"
+    data = json.loads(path.read_text())
+    del data["archiveConfirmedAt"]
+    path.write_text(json.dumps(data))
+    assert _run(tmp_path)
+    assert len(net.api) == 1
