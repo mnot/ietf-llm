@@ -387,8 +387,9 @@ def main() -> None:
     # Diagnostic facility for investigating client-side stalls/timeouts.
     # Off by default; opt in per session by setting IETF_LLM_DEBUG_LOG=1
     # in the MCP server's launch env. When on, writes JSONL per-request
-    # timing to a per-pid file under ~/.cache/ietf-llm/_debug/, and the
-    # `get_session_log` tool returns its tail to the client.
+    # timing to a per-pid file under ~/.cache/ietf-llm/_debug/. On stdio the
+    # `get_session_log` tool also returns its tail to the client; on HTTP
+    # only the file is written.
     debug_log.init()
 
     # Resolve the in-session gather default up front (see
