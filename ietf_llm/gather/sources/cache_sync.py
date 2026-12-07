@@ -418,6 +418,9 @@ def _load_imap_index(kv: KvStore, key: str) -> _ImapIndex:
         epoch = parsed.get("uidvalidity")
     except (ValueError, KeyError, TypeError, AttributeError) as err:
         raise _CorruptIndex(f"unreadable index {key}") from err
+    # The epoch becomes a directory name (`epoch-<n>`) on restore.
+    if epoch and not re.fullmatch(r"[0-9]+", str(epoch)):
+        raise _CorruptIndex(f"unreadable index {key}: bad uidvalidity")
     return _ImapIndex(str(epoch) if epoch else None, chunks)
 
 

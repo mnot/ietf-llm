@@ -111,7 +111,7 @@ Variables the serve path reads. Storage and embedding variables are in [Storage]
 | `IETF_LLM_SYSTEM_TRUST_STORE` | `off` verifies outbound TLS against certifi instead of the OS store, for an image without `ca-certificates` | unset (OS store) |
 | `IETF_LLM_LOG_FORMAT` | `text` or `json` | `text` |
 | `IETF_LLM_LOG_LEVEL` | `quiet`, `status` or `verbose` | `status` on HTTP, `quiet` on stdio |
-| `IETF_LLM_DEBUG_LOG` | per-request timing telemetry; registers `get_session_log` | off |
+| `IETF_LLM_DEBUG_LOG` | per-request timing telemetry to a file in `_debug/`; registers `get_session_log` on stdio only. On HTTP the file is still written, unredacted, for an operator to read from disk | off |
 | `IETF_LLM_TOOL_TIMEOUT` | per-tool-call deadline, seconds; `0` disables | `120` |
 | `IETF_LLM_SCAN_CONCURRENCY` | worker slots for `grep_corpus` | `4` |
 | `IETF_LLM_ROUTING_MIN_SCORE` | `which_corpus` abstention floor; recalibrate with `scripts/calibrate_routing.py` after changing the embedding model | `0.30` |
@@ -120,6 +120,7 @@ Variables the serve path reads. Storage and embedding variables are in [Storage]
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | gathers at once, per host and (cloud) fleet-wide ([Storage](storage.md)) | `3` |
 | `IETF_LLM_GATHER_QUEUE_MAX` | queued plus running gathers per host before `start_gather` is refused | `16` |
 | `IETF_LLM_GATHER_MAX_WAIT` | seconds `start_gather` / `gather_status` block; `0` never blocks | `10` |
+| `IETF_LLM_GATHER_STALL_S` | upper bound, in seconds, on a running gather's silence before it is stopped and marked failed; `0` disables | `21600` on cloud, off locally |
 | `IETF_LLM_GATHER_MIN_INTERVAL` | hours within which a corpus counts as fresh and is not re-gathered; `0` disables | `6` |
 | `IETF_LLM_HTTP_MAX_DATATRACKER` | gather requests in flight to datatracker, across all gathers in the process | `2` |
 | `IETF_LLM_HTTP_MAX_PER_HOST` | gather requests in flight to each other host, across all gathers in the process | `6` |
@@ -147,26 +148,37 @@ store backend, host allow-list, log level). It exits 1, logging the reason, when
 - Gather is enabled with a local `sentence-transformers/` model, no importable torch, and no
   `IETF_LLM_NO_EMBED`.
 - A remote `openai-embed/...` model has no `IETF_LLM_EMBED_BASE_URL`.
-- `IETF_LLM_STORE_BACKEND=cloud` lacks `IETF_LLM_STORE_URL` or `IETF_LLM_SCRATCH_DIR`, or the
+- `IETF_LLM_STORE_BACKEND=cloud` lacks `IETF_LLM_STORE_URL`, or the
   backend name is unrecognised.
 
 ## Health and metrics
 
 `GET /health` returns `200` when the index directory is readable and one corpus `embeddings.db`
 opens, and `503` otherwise. A server with no corpora is ready. It makes no upstream call, so a down
-embedding endpoint does not flap readiness. The JSON body carries:
+embedding endpoint does not flap readiness. On the cloud backend the index directory is empty by
+design, so `200` means the scratch directory is writable and one pointer read of the store
+succeeded; that read is the one store call readiness makes. The JSON body carries:
 
 - `status` (`ok` or `unavailable`), `index_probe` (`ok`, `no-corpora` or `failed`),
-  `index_dir_usable`, `embed_endpoint_configured` and `version`.
+  `index_dir_usable`, `embed_endpoint_configured` and `version`. On the cloud backend
+  `index_dir_usable` reports the scratch directory, `index_probe` the pointer read, and
+  `scratch_free_bytes` the free space there (reported, not judged).
+- `store` — `unreachable` on the cloud backend when the corpora cannot be listed. Readiness is
+  left alone, so the container health check does not recycle replicas during a bucket outage;
+  alert on this field instead.
 - `gathers_inflight` — in-session gathers running now. A hosting layer with an idle timeout can read
   this to keep the container awake; prefer it to parsing `/metrics`.
-- `corpora` — `count`, `tracked` (those with a `last-gathered` sentinel), and `oldest` / `newest`,
-  each `{corpus, last_gathered, age_seconds}` or `null`. `oldest` exposes a stale corpus on an
-  otherwise healthy replica.
+- `corpora` — `count`, `tracked` (those with a `last-gathered` sentinel; on the cloud backend,
+  those whose pointer names a publish time), and `oldest` / `newest`, each
+  `{corpus, last_gathered, age_seconds}` or `null`. `oldest` exposes a stale corpus on an otherwise
+  healthy replica. On the cloud backend the time comes from the pointer's version token, which a
+  replica refreshes at most hourly for a corpus no tool has read, so `oldest` can overstate the age
+  of such a corpus by up to an hour.
 
 The probe's store reads (an S3 LIST on the cloud backend) run off the event loop on a separate
 worker pool. The freshness sweep behind `/health` and `/metrics` is shared and reused for 5 seconds,
 and a probe arriving during a refresh, or after a failed one, is answered from the previous sweep.
+If the first sweep fails, `/metrics` omits the age gauge and keeps the rest.
 
 **Object-store operations per probe (cloud backend).** A sweep enumerates the corpora, which is one
 delimiter LIST. A process makes at most one such LIST per `IETF_LLM_RESOLVE_TTL` seconds (default
@@ -176,7 +188,8 @@ all of them on the first sweep after a start, every corpus once an hour (to catc
 out of band), and in between only corpora that have no pointer yet. A corpus with no pointer costs
 one GET per LIST for as long as it stays that way, so a first gather in flight is cheap and a failed
 first gather that left its keys behind is not; delete those keys. A replica makes these calls
-itself, so multiply by the replica count. The load balancer's probe and the Prometheus scrape share
+itself, so multiply by the replica count. Cloud readiness adds one pointer GET per
+`IETF_LLM_RESOLVE_TTL`. The load balancer's probe and the Prometheus scrape share
 one sweep per replica.
 
 At 75 corpora, all with pointers, a probe every 10 seconds is up to about 259,000 LISTs and 54,000
@@ -282,13 +295,37 @@ backend, fleet-wide. Further gathers queue up to `IETF_LLM_GATHER_QUEUE_MAX`, pa
 running*; one with no free slot reports `queued`. The client polls `gather_status` and does not
 retry. A queued or running record whose gatherer died becomes `interrupted`: on the cloud backend
 when its lease lapses, on the local backend when the writer's pid is gone or the record is over an
-hour old.
+hour old. Stopping the server releases the leases of its in-session gathers (see below), as the
+`ietf-llm` CLI does on SIGTERM ([Stopping a gather](gathering.md#stopping-a-gather)).
 
 **CLI gathers** (`ietf-llm <corpus>`, `--all`) share the lifecycle. A mistyped name, or a corpus
 gathered within the freshness window (`IETF_LLM_GATHER_MIN_INTERVAL`), exits before taking a lease,
 slot or status record; `--force` overrides the window. On the cloud backend a CLI gather takes the
-corpus lease (exiting non-zero if one is held) and shows in `gather_status`. On the local backend a
-CLI gather and an in-session gather in separate processes do not exclude each other.
+corpus lease (exiting non-zero if one is held) and shows in `gather_status`. On the local backend the
+lease is a per-corpus file lock, so a CLI gather and an in-session gather in separate processes
+exclude each other. It needs `fcntl` and a filesystem that supports `flock` (so not Windows).
+
+**Stopping the server.** SIGTERM, which is what `docker stop` and Kubernetes send, and SIGINT stop
+the in-session gathers before the process goes. `start_gather` is refused from then on, each queued
+or running gather is cancelled and its child process ended, and each releases its corpus lease and
+fleet slot and records `interrupted`, with an `error` saying the server was stopped while the gather
+was running. uvicorn closes its connections (waiting at most 3 seconds for ones that are still open),
+runs the app's lifespan shutdown (where this happens) and then re-raises the signal, so the process
+still dies of SIGTERM. The whole release has one 5-second budget, which leaves room under the 10
+seconds `docker stop` allows by default: it ends the children, waits for the workers to unwind, and
+then releases what is left from outside, giving up on a corpus whose bucket requests do not return
+(the log names it, and its lease lapses). Set the runtime's grace period above 10 seconds if the
+bucket is slow. The 3-second drain also ends any in-flight request that is still open then, a long
+`gather_status(wait=...)` call included. A repeated SIGTERM during the release is ignored, since a
+supervisor may send two and an MCP client sends one after closing stdin. A second SIGINT (Ctrl-C)
+during the release ends the process at once with whatever is unreleased left to lapse, which is also
+what SIGKILL, power loss and the kernel's out-of-memory kill leave: the lease lapses after an hour
+and `gather_status` then shows the gather as `interrupted`. During the HTTP drain a second Ctrl-C
+makes uvicorn stop waiting for connections instead, and the release then runs, so a SIGTERM
+followed by Ctrl-C still releases. The exit status of that sequence follows uvicorn and Python: the
+process dies of SIGTERM on Python 3.11 and later, and exits 0 on 3.10. On stdio, a signal the process was started with ignored stays
+ignored; under HTTP uvicorn takes both signals over at startup. A server with gather off is
+unchanged.
 
 **Scale-to-zero platforms.** A gather runs on the replica that accepted it and is durable only at
 publish. A platform that sleeps or evicts an idle instance (Cloudflare Containers' `sleepAfter` is
@@ -421,8 +458,8 @@ with `200` and `index_probe: no-corpora`, which is what CI checks.
 
 **Serving replicas** run the default entrypoint with in-session gather off, which is the default on
 HTTP; leave `IETF_LLM_ENABLE_GATHER` unset. A replica reads the bucket and writes only the access
-marker, so it needs read access plus `s3:PutObject` on `corpora/*/access`, or
-`IETF_LLM_RECORD_ACCESS=off` ([Read-path access recording](storage.md#read-path-access-recording)).
+marker, so it needs read access plus `s3:PutObject` on `corpora/*/access`
+([Read-path access recording](storage.md#read-path-access-recording)).
 Replicas share no state, so run as many as you need.
 
 **A scheduled gather job** publishes new corpus versions. It runs the same image with the CLI as
@@ -503,7 +540,9 @@ that is not implemented; see [#384](https://github.com/mnot/ietf-llm/issues/384)
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Exits 1 at boot | A [boot validation](#boot-time-config-validation) failure | The log names the setting. |
-| `/health` is `503`, `index_probe: failed` | A WAL `embeddings.db` on a read-only mount, or a truncated index | Set `IETF_LLM_INDEX_IMMUTABLE=1` on a read-only mount; otherwise re-publish the index. The index must be on a local POSIX filesystem, never NFS or FUSE ([Storage](storage.md)). |
+| `/health` is `503`, `index_probe: failed` | Local: a WAL `embeddings.db` on a read-only mount, or a truncated index. Cloud: the pointer read failed (credentials, endpoint or bucket) | Local: set `IETF_LLM_INDEX_IMMUTABLE=1` on a read-only mount; otherwise re-publish the index. The index must be on a local POSIX filesystem, never NFS or FUSE ([Storage](storage.md)). Cloud: check the credentials and the store URL; the log has the error. |
+| `/health` is `200`, `store: unreachable` (cloud) | The corpora cannot be listed | Check the endpoint and credentials; the replica still serves what it has staged. |
+| `/health` is `503`, `index_dir_usable: false` (cloud) | The scratch directory is missing, read-only or unusable | Fix permissions on `IETF_LLM_SCRATCH_DIR`. |
 | `/health` is `200`, `index_probe: no-corpora` | No corpus gathered yet | Expected; gather on the write side. |
 | Search tools return nothing or say the query could not be embedded | The embedding endpoint is unreachable | Check `IETF_LLM_EMBED_BASE_URL` and the token. |
 | Replica serves stale content | The write side did not publish, or the resolve cache is stale | Compare `corpora.oldest` in `/health`. On cloud, lower `IETF_LLM_RESOLVE_TTL` and confirm the gather published; on local, confirm the sync or mount updated. |

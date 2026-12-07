@@ -87,6 +87,35 @@ def test_embed_multi_raises_on_duplicate_index(monkeypatch):
         _model().embed_multi(["a", "bb", "ccc"])
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [[], [float("nan"), 1.0], [float("inf"), 1.0]],
+    ids=["empty", "nan", "inf"],
+)
+def test_unusable_row_is_blanked_not_fatal(monkeypatch, bad):
+    # An empty or non-finite row must not be stored, but must not fail the
+    # batch either: the caller drops just that chunk.
+    def odd_one_out(self, url, headers, json, timeout):
+        rows = _echo(json["input"])
+        rows[1]["embedding"] = bad
+        return _FakeResp(200, rows)
+
+    monkeypatch.setattr(requests.Session, "post", odd_one_out)
+    out = _model().embed_multi(["a", "bb", "ccc"])
+    assert out == [[1.0, 1.0], [], [3.0, 1.0]]
+
+
+def test_query_embed_raises_on_unusable_vector(monkeypatch):
+    def nan_row(self, url, headers, json, timeout):
+        rows = _echo(json["input"])
+        rows[0]["embedding"] = [float("nan"), 1.0]
+        return _FakeResp(200, rows)
+
+    monkeypatch.setattr(requests.Session, "post", nan_row)
+    with pytest.raises(ValueError, match="empty or non-finite"):
+        _model().embed("hello")
+
+
 def test_embed_multi_batches_to_configured_size(monkeypatch):
     calls = []
 

@@ -82,8 +82,9 @@ class S3Bucket:
         endpoint = endpoint_url or os.environ.get("IETF_LLM_STORE_ENDPOINT_URL") or None
         # Pool sized to the publish / materialise worker count (floored at the
         # boto3 default of 10) so a fan-out of object ops doesn't queue behind a
-        # too-small connection pool. `standard` retries cover throttling / 5xx;
-        # a 412 from a CAS conditional put is a 4xx and is never auto-retried.
+        # too-small connection pool. `standard` retries cover throttling / 5xx
+        # and timeouts, conditional puts included: a retry of a write that
+        # landed but whose reply was lost fails its own precondition (412).
         self.client = boto3.client(
             "s3",
             endpoint_url=endpoint,

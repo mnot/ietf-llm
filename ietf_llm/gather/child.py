@@ -110,6 +110,8 @@ def main() -> None:
         outcome = run_gather(
             sys.argv[1:], Verbosity.STATUS, progress=_progress, note_fn=_note
         )
+        # So the parent can keep this result if teardown then hangs.
+        _emit({"t": "outcome", "code": OUTCOME_EXIT_CODES[outcome]})
     except Exception as err:
         # stderr is inherited and lost to a fleet operator; the parent's status
         # record is what `gather_status` shows, so say what failed there, minus

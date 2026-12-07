@@ -4,16 +4,23 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+import boto3
 import pytest
+from moto import mock_aws
 
 from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.blobs_s3 import S3BlobStore
 from ietf_llm.store.corpus import VersionVanished, pin_corpus_version
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.kv import InMemoryKvStore
+from ietf_llm.store.kv_s3 import S3KvStore
+from ietf_llm.store.s3 import S3Bucket
 
 
 def _store(tmp_path: Path) -> Tuple[CloudCorpusStore, KvControlPlane]:
@@ -187,6 +194,151 @@ def test_publish_reaps_failed_publish_orphan(tmp_path: Path) -> None:
     assert store._list_versions("tls") == ["v2"]
 
 
+def test_reap_keeps_previous_complete_version_past_a_manifestless_orphan(
+    tmp_path: Path,
+) -> None:
+    # A publish that died mid-upload leaves a prefix with no manifest and an id
+    # newer than the previous version. It must not take the "previous" slot.
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    store._blobs.put("corpora/tls/versions/v3/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w4", "4"), version="v4")
+    assert store._list_versions("tls") == ["v2", "v4"]
+
+
+def test_reap_leaves_a_newer_manifestless_prefix_alone(tmp_path: Path) -> None:
+    # A manifest-less prefix above the current id may be a peer's upload in
+    # progress; only older ones are dead orphans.
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    store._blobs.put("corpora/tls/versions/v7/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    assert store._list_versions("tls") == ["v2", "v3", "v7"]
+
+
+def test_reap_with_retain_three_skips_a_manifestless_orphan(tmp_path: Path) -> None:
+    control = KvControlPlane(InMemoryKvStore())
+    blobs = FileBlobStore(str(tmp_path / "bucket"))
+    store = CloudCorpusStore(
+        control, blobs, str(tmp_path / "scratch"), retain_versions=3
+    )
+    for n in (1, 2, 3):
+        store.publish("tls", _workspace(tmp_path, f"w{n}", str(n)), version=f"v{n}")
+    store._blobs.put("corpora/tls/versions/v4/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w5", "5"), version="v5")
+    assert store._list_versions("tls") == ["v2", "v3", "v5"]
+
+
+def test_failed_pointer_write_does_not_leave_an_orphan_that_displaces_previous(
+    tmp_path: Path,
+) -> None:
+    # The manifest is written before the flip, so a publish whose pointer write
+    # raises leaves a manifest-bearing prefix newer than the previous version.
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+
+    real = control.set_current
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    control.set_current = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    control.set_current = real  # type: ignore[method-assign]
+    store.publish("tls", _workspace(tmp_path, "w4", "4"), version="v4")
+    assert store._list_versions("tls") == ["v2", "v4"]
+
+
+def test_lease_confirm_error_discards_the_staged_version_and_keeps_current(
+    tmp_path: Path,
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    assert store.acquire_lease("tls", "A", 60.0)
+    control.confirm_lease = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish(
+            "tls", _workspace(tmp_path, "w2", "2"), version="v2", lease_owner="A"
+        )
+    # The pointer was never written, so v1 stays live and v2 leaves no orphan.
+    assert control.resolve_current("tls") == "v1"
+    assert store._list_versions("tls") == ["v1"]
+
+
+def test_discarding_a_staged_version_removes_the_manifest_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    assert store.acquire_lease("tls", "A", 60.0)
+
+    def _refuse(_prefix: str) -> None:
+        raise OSError("AccessDenied")
+
+    def _fail(*_args: object, **_kwargs: object) -> bool:
+        raise OSError("connection reset")
+
+    store._blobs.delete_prefix = _refuse  # type: ignore[method-assign]
+    control.confirm_lease = _fail  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish(
+            "tls", _workspace(tmp_path, "w2", "2"), version="v2", lease_owner="A"
+        )
+    # The files could not be deleted, but without a manifest v2 is an orphan.
+    assert "v2" in store._list_versions("tls")
+    assert "v2" not in store._scan_versions("tls")[1]
+    assert "could not remove the refused publish" in capsys.readouterr().err
+
+
+def test_pointer_write_that_landed_before_the_error_keeps_its_version(
+    tmp_path: Path,
+) -> None:
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    real = control.set_current
+
+    def _lands_then_raises(*args: Any, **kwargs: Any) -> bool:
+        real(*args, **kwargs)
+        raise OSError("timed out reading the response")
+
+    control.set_current = _lands_then_raises  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    assert control.resolve_current("tls") == "v2"
+    assert "v2" in store._list_versions("tls")
+
+
+def test_reap_deletes_the_manifest_before_the_files(tmp_path: Path) -> None:
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    real = store._blobs.delete
+    calls: List[str] = []
+
+    def _record(key: str) -> None:
+        calls.append(key)
+        real(key)
+
+    def _die(_prefix: str) -> None:
+        raise OSError("died part-way")
+
+    store._blobs.delete = _record  # type: ignore[method-assign]
+    store._blobs.delete_prefix = _die  # type: ignore[method-assign]
+    store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    assert calls == ["corpora/tls/versions/v1/manifest.json"]
+    # The half-reaped v1 is a manifest-less orphan, so it can never rank as
+    # "previous".
+    assert "v1" not in store._scan_versions("tls")[1]
+
+
 def test_reap_failure_never_fails_an_already_succeeded_publish(tmp_path: Path) -> None:
     store, _ = _store(tmp_path)
     store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
@@ -198,6 +350,61 @@ def test_reap_failure_never_fails_an_already_succeeded_publish(tmp_path: Path) -
     # The pointer still flips and publish returns normally despite the reap error.
     assert store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2") == "v2"
     assert store.resolve_current("tls") == "v2"
+
+
+def test_reap_failure_is_logged_at_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+
+    def _boom(_prefix: str) -> None:
+        raise RuntimeError("503 SlowDown")
+
+    store._blobs.delete_prefix = _boom  # type: ignore[method-assign]
+    assert store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3") == "v3"
+    err = capsys.readouterr().err
+    assert "could not reap old versions of tls" in err
+    assert "first: v1: RuntimeError: 503 SlowDown" in err
+
+
+def test_one_undeletable_version_does_not_stop_the_rest_being_reaped(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, _ = _store(tmp_path)
+    real = store._blobs.delete_prefix
+
+    def _v1_refused(prefix: str) -> None:
+        if "/versions/v1/" in prefix:
+            raise OSError("AccessDenied")
+        real(prefix)
+
+    store._blobs.delete_prefix = _v1_refused  # type: ignore[method-assign]
+    for n in range(1, 6):
+        store.publish("tls", _workspace(tmp_path, f"w{n}", str(n)), version=f"v{n}")
+    assert store._list_versions("tls") == ["v1", "v4", "v5"]
+    assert "1 version(s) not reaped; first: v1: OSError: AccessDenied" in (
+        capsys.readouterr().err
+    )
+
+
+def test_routing_merge_failure_is_logged_at_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    control = KvControlPlane(InMemoryKvStore())
+    blobs = FileBlobStore(str(tmp_path / "bucket"))
+    store = CloudCorpusStore(
+        control, blobs, str(tmp_path / "scratch"), kv=InMemoryKvStore()
+    )
+
+    def _boom(_corpus: str) -> None:
+        raise RuntimeError("conflict storm")
+
+    store._merge_routing_entry = _boom  # type: ignore[method-assign]
+    assert store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1") == "v1"
+    err = capsys.readouterr().err
+    assert "could not merge the routing entry for tls: RuntimeError: conflict storm" in err
 
 
 # --- vanished-version recovery on the read path (couples with version GC) -----
@@ -653,3 +860,379 @@ def test_cloud_gathered_at_parses_version_timestamp(tmp_path: Path) -> None:
 def test_cloud_gathered_at_none_for_absent_corpus(tmp_path: Path) -> None:
     store, _ = _store(tmp_path)
     assert store.gathered_at("ghost") is None
+
+
+# --- a pointer flip that landed but reads as lost (issue #424) -------------
+
+
+@pytest.fixture
+def s3_pointer_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Tuple[CloudCorpusStore, KvControlPlane, List[int]]]:
+    """A cloud store over moto whose pointer PutObject is re-sent once by
+    botocore after moto has applied it, as after a lost reply: the identical
+    conditional request meets its own already-updated object and gets a 412.
+    The list records each attempt number seen for the pointer key."""
+    for var, value in (
+        ("AWS_ACCESS_KEY_ID", "testing"),
+        ("AWS_SECRET_ACCESS_KEY", "testing"),
+        ("AWS_DEFAULT_REGION", "us-east-1"),
+    ):
+        monkeypatch.setenv(var, value)
+    monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
+        bucket = S3Bucket("s3://test-bucket/p")
+        seen: List[int] = []
+
+        def resend_first_pointer_attempt(
+            request_dict: Dict[str, Any], attempts: int = 0, **kw: object
+        ) -> Optional[int]:
+            if not str(request_dict["url"]).endswith("/pointer"):
+                return None
+            seen.append(attempts)
+            return 0 if attempts == 1 else None
+
+        bucket.client.meta.events.register(
+            "needs-retry.s3.PutObject", resend_first_pointer_attempt
+        )
+        control = KvControlPlane(S3KvStore(bucket))
+        store = CloudCorpusStore(control, S3BlobStore(bucket), str(tmp_path / "scratch"))
+        yield store, control, seen
+
+
+def test_first_flip_retried_after_it_landed_is_a_successful_publish(
+    tmp_path: Path, s3_pointer_retry: Tuple[CloudCorpusStore, KvControlPlane, List[int]]
+) -> None:
+    """The create-only flip (`If-None-Match: *`)."""
+    store, control, seen = s3_pointer_retry
+    version = store.publish("tls", _workspace(tmp_path, "w1", "one"))
+    assert seen == [1, 2]
+    assert control.resolve_current("tls") == version
+    cache = store.local_cache_dir("tls")
+    assert cache is not None
+    assert (Path(cache) / "digests" / "index.md").read_text() == "one"
+
+
+def test_cas_flip_retried_after_it_landed_is_a_successful_publish(
+    tmp_path: Path, s3_pointer_retry: Tuple[CloudCorpusStore, KvControlPlane, List[int]]
+) -> None:
+    """The compare-and-swap flip (`If-Match: <etag>`), under a held lease."""
+    store, control, seen = s3_pointer_retry
+    assert control.acquire_lease("tls", "A", ttl=3600.0)
+    store.publish("tls", _workspace(tmp_path, "w1", "one"), version="v1", lease_owner="A")
+    seen.clear()
+    assert store.publish("tls", _workspace(tmp_path, "w2", "two"), version="v2", lease_owner="A") == "v2"
+    assert seen == [1, 2]
+    assert control.resolve_current("tls") == "v2"
+    cache = store.local_cache_dir("tls")
+    assert cache is not None
+    assert (Path(cache) / "digests" / "index.md").read_text() == "two"
+
+
+# --- scratch reaper vs a version another process is reading (#426) -----------
+
+_HOLDER = """
+import sys
+from ietf_llm.store import corpus
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.kv import InMemoryKvStore
+
+bucket, scratch = sys.argv[1:3]
+store = CloudCorpusStore(
+    KvControlPlane(InMemoryKvStore()), FileBlobStore(bucket), scratch,
+    cache_key="holder",
+)
+corpus.get_corpus_store = lambda: store
+# A pinned read of v1, stalled mid-call until the parent says go.
+with corpus.pin_corpus_version("tls", "v1"):
+    root = store.local_corpus_dir("tls")
+    print("ready", flush=True)
+    sys.stdin.readline()
+    with open(root + "/files/digests/index.md") as handle:
+        print("read", handle.read(), flush=True)
+"""
+
+
+def _spawn_holder(tmp_path: Path) -> "subprocess.Popen[str]":
+    return subprocess.Popen(
+        [sys.executable, "-c", _HOLDER, str(tmp_path / "bucket"), str(tmp_path / "scratch")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _posix_only() -> pytest.MarkDecorator:
+    return pytest.mark.skipif(sys.platform == "win32", reason="needs flock")
+
+
+def _two_versions(tmp_path: Path) -> CloudCorpusStore:
+    _clear_resolve_cache()
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(tmp_path / "bucket")),
+        str(tmp_path / "scratch"),
+        cache_key="reaper-xproc",
+    )
+    store.publish("tls", _workspace(tmp_path, "w1", "first"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "second"), version="v2")
+    _clear_resolve_cache()
+    return store
+
+
+@_posix_only()
+def test_reaper_keeps_a_version_another_process_has_pinned(tmp_path: Path) -> None:
+    store = _two_versions(tmp_path)
+    v1, lock = tmp_path / "scratch" / "tls" / "v1", tmp_path / "scratch" / "tls" / ".v1.use"
+    holder = _spawn_holder(tmp_path)
+    try:
+        assert holder.stdout is not None and holder.stdin is not None
+        assert holder.stdout.readline() == "ready\n"
+
+        # Materialising v2 reaps every other scratch version it can.
+        assert store.local_cache_dir("tls") is not None
+        assert v1.is_dir()
+
+        holder.stdin.write("\n")
+        holder.stdin.flush()
+        assert holder.stdout.readline() == "read first\n"
+    finally:
+        # No assert here: it would replace the failure that got us here.
+        if holder.stdin is not None:
+            holder.stdin.close()
+        try:
+            holder.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            holder.kill()
+            holder.wait()
+    assert holder.returncode == 0
+
+    # Once the holder has exited nothing pins v1: the next reap takes it and its lock.
+    store._reap_scratch("tls", "v2")
+    assert not v1.exists()
+    assert not lock.exists()
+    assert (tmp_path / "scratch" / "tls" / "v2").is_dir()
+
+
+@_posix_only()
+def test_reaper_is_not_blocked_by_a_pinning_process_that_died(tmp_path: Path) -> None:
+    store = _two_versions(tmp_path)
+    holder = _spawn_holder(tmp_path)
+    try:
+        assert holder.stdout is not None
+        assert holder.stdout.readline() == "ready\n"
+        store.local_cache_dir("tls")
+        assert (tmp_path / "scratch" / "tls" / "v1").is_dir()
+    finally:
+        holder.kill()
+        holder.wait(timeout=60)
+
+    store._reap_scratch("tls", "v2")
+    assert not (tmp_path / "scratch" / "tls" / "v1").exists()
+
+
+@_posix_only()
+def test_hold_version_blocks_the_reaper_without_the_in_process_registry(
+    tmp_path: Path,
+) -> None:
+    # Only the flock is in play here: `hold_version` does not touch the
+    # per-process pin registry that `pin_corpus_version` also feeds.
+    store = _two_versions(tmp_path)
+    store.local_cache_dir("tls")
+    store._staged_root("tls", "v1")
+    v1 = tmp_path / "scratch" / "tls" / "v1"
+    with store.hold_version("tls", "v1"):
+        store._reap_scratch("tls", "v2")
+        assert v1.is_dir()
+    store._reap_scratch("tls", "v2")
+    assert not v1.exists()
+
+
+@_posix_only()
+def test_reaper_removes_an_unheld_lock_file_with_no_staged_version(
+    tmp_path: Path,
+) -> None:
+    store = _two_versions(tmp_path)
+    store.local_cache_dir("tls")  # stages v2
+    with store.hold_version("tls", "v1"):  # pinned, never staged
+        lock = tmp_path / "scratch" / "tls" / ".v1.use"
+        store._reap_scratch("tls", "v2")
+        assert lock.exists()
+    store._reap_scratch("tls", "v2")
+    assert not lock.exists()
+
+
+@pytest.fixture
+def flock_refused(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    """flock raises ENOLCK (NFS without a lock manager); the log lines the cloud
+    store emits are collected. The warn-once flag is reset for the test."""
+    import errno
+
+    from ietf_llm import atomicio
+    from ietf_llm.store import cloud
+
+    def refuse(fd: int, op: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    lines: List[str] = []
+    monkeypatch.setattr(atomicio._fcntl, "flock", refuse)
+    monkeypatch.setattr(cloud, "_FLOCK_WARNED", False)
+    monkeypatch.setattr(cloud, "log", lambda message, *a, **k: lines.append(message))
+    return lines
+
+
+@_posix_only()
+def test_refused_flock_warns_once_leaves_no_lock_file_and_still_reaps(
+    tmp_path: Path, flock_refused: List[str]
+) -> None:
+    store = _two_versions(tmp_path)
+    store._staged_root("tls", "v1")
+    for _ in range(3):
+        with store.hold_version("tls", "v1"):
+            pass
+    assert len(flock_refused) == 1
+    assert "cross-process version pinning unavailable" in flock_refused[0]
+
+    store.local_cache_dir("tls")  # stages v2 and reaps with the previous rules
+    scratch = tmp_path / "scratch" / "tls"
+    assert not (scratch / "v1").exists()
+    assert sorted(p.name for p in scratch.iterdir()) == ["v2"]
+    assert len(flock_refused) == 1
+
+
+@_posix_only()
+def test_refused_flock_still_honours_in_process_pins(
+    tmp_path: Path, flock_refused: List[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _two_versions(tmp_path)
+    store._staged_root("tls", "v1")
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: store)
+    with pin_corpus_version("tls", "v1"):
+        store._reap_scratch("tls", "v2")
+        assert (tmp_path / "scratch" / "tls" / "v1").is_dir()
+
+
+@_posix_only()
+def test_shared_lock_gives_up_on_a_file_that_keeps_being_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm import atomicio
+
+    tries: List[int] = []
+
+    def replaced(fd: int, path: str) -> bool:
+        tries.append(fd)
+        return False
+
+    monkeypatch.setattr(atomicio, "_same_file", replaced)
+    with pytest.raises(atomicio.FlockUnavailable):
+        with atomicio.shared_lock(str(tmp_path / ".v1.use")):
+            raise AssertionError("body must not run")
+    assert len(tries) == 10
+
+
+# --- scratch reaper vs `.tmp.` staging dirs (issue #430) ---------------------
+
+
+def _a_day_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the reaper see every staging dir as old: a directory's ctime cannot
+    be backdated, so move the clock the age test reads instead."""
+    import time
+    import types
+
+    from ietf_llm import atomicio
+
+    real = time.time
+    monkeypatch.setattr(
+        atomicio, "time", types.SimpleNamespace(time=lambda: real() + 86400.0)
+    )
+
+
+def _scratch_with_published_version(tmp_path: Path) -> Tuple[CloudCorpusStore, Path]:
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "ws", "one"), version="v1")
+    store.local_cache_dir("tls")
+    return store, tmp_path / "scratch" / "tls"
+
+
+def test_reap_removes_an_abandoned_tmp_staging_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, scratch = _scratch_with_published_version(tmp_path)
+    leaked = scratch / "v0.tmp.deadbeef"
+    (leaked / "files").mkdir(parents=True)
+    (leaked / "files" / "big.db").write_bytes(b"x" * 100)
+    odd = scratch / "v0.tmp.notours"  # not a name `_materialise_version` makes
+    odd.mkdir()
+    _a_day_later(monkeypatch)
+    store._reap_scratch("tls", "v1")
+    assert not leaked.exists()
+    assert odd.exists() and (scratch / "v1").is_dir()
+
+
+def test_reap_keeps_a_young_tmp_staging_dir(tmp_path: Path) -> None:
+    store, scratch = _scratch_with_published_version(tmp_path)
+    fresh = scratch / "v0.tmp.deadbeef"
+    fresh.mkdir()
+    store._reap_scratch("tls", "v1")
+    assert fresh.is_dir()
+
+
+_FETCHING_CHILD = """
+import os, sys, time
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.kv import InMemoryKvStore
+
+bucket, scratch, ready, go = sys.argv[1:5]
+deadline = time.time() + 60  # bounded, so a killed pytest cannot strand this child
+
+class SlowBlobs(FileBlobStore):
+    def materialise_prefix(self, prefix, dest_dir):
+        super().materialise_prefix(prefix, dest_dir)
+        open(ready, "w").write("1")  # mid-download: the staging dir is in use
+        while not os.path.exists(go) and time.time() < deadline:
+            time.sleep(0.02)
+
+store = CloudCorpusStore(KvControlPlane(InMemoryKvStore()), SlowBlobs(bucket), scratch)
+store._materialise_version("tls", "v1", os.path.join(scratch, "tls", "v1"))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="flock")
+def test_reap_never_removes_a_tmp_dir_a_live_process_is_fetching_into(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+    import subprocess
+    import sys
+    import time
+
+    store, scratch = _scratch_with_published_version(tmp_path)
+    shutil.rmtree(scratch / "v1")
+    ready, go = tmp_path / "ready", tmp_path / "go"
+    child = subprocess.Popen(
+        [sys.executable, "-c", _FETCHING_CHILD, str(tmp_path / "bucket"),
+         str(tmp_path / "scratch"), str(ready), str(go)]
+    )
+    try:
+        deadline = time.time() + 30
+        while not ready.exists():
+            assert child.poll() is None and time.time() < deadline
+            time.sleep(0.02)
+        (staging,) = scratch.glob("v1.tmp.*")
+        _a_day_later(monkeypatch)
+        store._reap_scratch("tls", "v9")
+        assert staging.is_dir(), "reaped a staging dir a live process holds"
+        child.send_signal(signal.SIGKILL)  # dies without unwinding
+        child.wait(timeout=30)
+        store._reap_scratch("tls", "v9")
+        assert not staging.exists()
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()

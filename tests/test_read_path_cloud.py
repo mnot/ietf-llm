@@ -1,28 +1,26 @@
 """Feature 4: the MCP read path resolves and materialises through the corpus
-store, so the same read tools serve a cloud backend (in-memory control plane +
-file:// blobs here) — not just the local cache."""
+store, so the same read tools serve a cloud backend — not just the local cache.
+
+The backend is selected through the real environment (`cloud_replica`, over
+moto), so every module that resolves the store reaches the cloud one. Only the
+test that needs two stores sharing one bucket injects its own."""
 
 from __future__ import annotations
-from ietf_llm import mcp
+from ietf_llm import freshness, mcp
 
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
-from ietf_llm.gather.sources import documents_manifest
 from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.corpus import CorpusStore, get_corpus_store
 from ietf_llm.store.kv import InMemoryKvStore
 
 
-def _cloud_store(root: Path) -> CloudCorpusStore:
-    control = KvControlPlane(InMemoryKvStore())
-    blobs = FileBlobStore(str(root / "bucket"))
-    return CloudCorpusStore(control, blobs, str(root / "scratch"))
-
-
-def _publish_tls(store: CloudCorpusStore, root: Path) -> None:
+def _publish_tls(store: CorpusStore, root: Path) -> None:
     ws = root / "ws"
     (ws / "files" / "digests").mkdir(parents=True)
     (ws / "files" / "digests" / "index.md").write_text("# Overview\n")
@@ -31,13 +29,8 @@ def _publish_tls(store: CloudCorpusStore, root: Path) -> None:
     store.publish("tls", str(ws), version="v1")
 
 
-def test_read_tools_serve_cloud_backend(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = isolated_home / "cloud"
-    store = _cloud_store(root)
-    _publish_tls(store, root)
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
+def test_read_tools_serve_cloud_backend(cloud_replica: Path, isolated_home: Path) -> None:
+    _publish_tls(get_corpus_store(), isolated_home / "cloud")
 
     # Existence + enumeration resolve through the cloud control plane...
     assert mcp.common._corpus_exists("tls") is True
@@ -49,8 +42,26 @@ def test_read_tools_serve_cloud_backend(
     assert "threads/2026-06-01-hello.md" in out
 
 
+def test_freshness_reads_the_published_sentinel(
+    cloud_replica: Path, isolated_home: Path
+) -> None:
+    """`freshness` resolves the store itself, not through `mcp.common`. A test
+    that patched only `mcp.common` left it on the local store, so the cloud
+    freshness path (issue #223) was never exercised."""
+    root = isolated_home / "cloud"
+    ws = root / "ws"
+    (ws / "files" / "digests").mkdir(parents=True)
+    (ws / "files" / "digests" / "index.md").write_text("# Overview\n")
+    (ws / "last-gathered").write_text("2026-06-04T00:00:00Z")
+    get_corpus_store().publish("tls", str(ws), version="v1")
+
+    out = mcp.corpus.tool_list_files("tls")
+    assert "2026-06-04" in out
+    assert freshness.last_gathered("tls") is not None
+
+
 def test_list_corpora_never_materialises_a_seeded_corpus(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, isolated_home: Path
 ) -> None:
     """`list_corpora`'s `_seed_marker` column reads `freshness.seed_source`
     for every corpus in the sweep. Like `_corpus_sources` (its neighbour,
@@ -59,7 +70,6 @@ def test_list_corpora_never_materialises_a_seeded_corpus(
     'seeded <date>' tag (issue #223's read-side fix, R18's no-upstream-call
     invariant)."""
     root = isolated_home / "cloud"
-    store = _cloud_store(root)
     ws = root / "ws"
     (ws / "files" / "digests").mkdir(parents=True)
     (ws / "files" / "digests" / "index.md").write_text("# Overview\n")
@@ -67,12 +77,9 @@ def test_list_corpora_never_materialises_a_seeded_corpus(
         '{"url": "https://seed/", "version": "v1", '
         '"gathered": "2026-07-01T00:00:00Z", "fetched": "2026-07-02T00:00:00Z"}'
     )
-    store.publish("tls", str(ws), version="v1")
-    scratch = root / "scratch"
+    get_corpus_store().publish("tls", str(ws), version="v1")
+    scratch = cloud_replica
     assert not scratch.exists()  # publish uploads; it never stages locally
-
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
-    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: store)
 
     out = mcp.corpus.tool_list_corpora()
     tls_line = next(line for line in out.splitlines() if line.startswith("tls"))
@@ -86,16 +93,14 @@ def test_list_corpora_never_materialises_a_seeded_corpus(
 
 
 def test_list_drafts_reads_the_published_documents_manifest(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    cloud_replica: Path, isolated_home: Path
 ) -> None:
     """`documents.json` sits in the corpus *root*, so it rides along in a
     published version — but it materialises into per-version scratch, not into
     `<cache>/<corpus>/`. Composing its path from the cache root made every
     lifecycle reader on the cloud backend report "nothing recorded" for a corpus
     that had a perfectly good manifest."""
-    root = isolated_home / "cloud"
-    store = _cloud_store(root)
-    ws = root / "ws"
+    ws = isolated_home / "cloud" / "ws"
     (ws / "files" / "digests").mkdir(parents=True)
     (ws / "files" / "digests" / "index.md").write_text("# Overview\n")
     (ws / "documents.json").write_text(
@@ -103,9 +108,7 @@ def test_list_drafts_reads_the_published_documents_manifest(
         ' "state": "active"},'
         ' "draft-ietf-tls-rfc8446bis": {"expires": "", "state": "rfc"}}'
     )
-    store.publish("tls", str(ws), version="v1")
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
-    monkeypatch.setattr(documents_manifest, "get_corpus_store", lambda: store)
+    get_corpus_store().publish("tls", str(ws), version="v1")
 
     out = mcp.drafts.tool_list_drafts("tls")
     assert "No draft lifecycle state recorded" not in out
@@ -117,7 +120,7 @@ def test_list_drafts_reads_the_published_documents_manifest(
     assert "draft-ietf-tls-esni" not in filtered
 
 
-def _publish_version(store: CloudCorpusStore, root: Path, version: str, body: str) -> None:
+def _publish_version(store: CorpusStore, root: Path, version: str, body: str) -> None:
     ws = root / f"ws-{version}"
     (ws / "files" / "digests").mkdir(parents=True)
     (ws / "files" / "digests" / "index.md").write_text("# Overview\n")
@@ -127,7 +130,7 @@ def _publish_version(store: CloudCorpusStore, root: Path, version: str, body: st
 
 
 def test_tool_call_retries_when_pinned_version_is_reaped(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_home: Path, inject_cloud_store: Callable[[CloudCorpusStore], None]
 ) -> None:
     # Two replicas over one control plane + bucket: the reader caches v1 as
     # current (TTL 100s) while the writer publishes v2 and reaps v1's blobs.
@@ -145,7 +148,7 @@ def test_tool_call_retries_when_pinned_version_is_reaped(
     )
     _publish_version(reader, root, "v1", "from v1")
     _publish_version(writer, root, "v2", "from v2")
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: reader)
+    inject_cloud_store(reader)
 
     out = mcp.corpus.tool_list_files("tls")
     # The retry served v2: its thread file is listed, v1's is gone.
@@ -153,14 +156,10 @@ def test_tool_call_retries_when_pinned_version_is_reaped(
     assert "threads/v1.md" not in out
 
 
-def test_files_dir_raises_without_current_version(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_files_dir_raises_without_current_version(cloud_replica: Path) -> None:
     # An empty cloud store: no corpus has a current version. _files_dir
     # surfaces the error rather than fabricating a path (the _requires_corpus
     # guard normally prevents a tool from ever reaching it for an absent corpus).
-    store = _cloud_store(isolated_home / "empty")
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
     assert mcp.common._corpus_exists("ghost") is False
     with pytest.raises(FileNotFoundError):
         mcp.common._files_dir("ghost")
@@ -181,7 +180,7 @@ Authors' Addresses
 
 
 def _publish_drafts(
-    store: CloudCorpusStore, root: Path, corpus: str, drafts: dict[str, str]
+    store: CorpusStore, root: Path, corpus: str, drafts: dict[str, str]
 ) -> None:
     ws = root / f"ws-{corpus}"
     (ws / "files" / "drafts").mkdir(parents=True)
@@ -190,16 +189,16 @@ def _publish_drafts(
     store.publish(corpus, str(ws), version="v1")
 
 
-def _staged(root: Path) -> set[str]:
-    scratch = root / "scratch"
+def _staged(scratch: Path) -> set[str]:
     return {p.name for p in scratch.iterdir()} if scratch.exists() else set()
 
 
 @pytest.fixture
-def cloud_drafts(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Four published corpora, none staged on this replica yet."""
+def cloud_drafts(cloud_replica: Path, isolated_home: Path) -> Path:
+    """Four published corpora, none staged on this replica yet. Returns the
+    scratch directory versions stage onto."""
     root = isolated_home / "cloud"
-    store = _cloud_store(root)
+    store = get_corpus_store()
     _publish_drafts(
         store,
         root,
@@ -212,9 +211,8 @@ def cloud_drafts(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     _publish_drafts(store, root, "tls", {"draft-ietf-tls-bar-00.txt": _DRAFT_TEXT})
     _publish_drafts(store, root, "quic", {"draft-ietf-httpbis-qux-00.txt": _DRAFT_TEXT})
     _publish_drafts(store, root, "cfrg", {})
-    assert not (root / "scratch").exists()  # publish uploads; it never stages
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
-    return root
+    assert not cloud_replica.exists()  # publish uploads; it never stages
+    return cloud_replica
 
 
 def test_get_draft_stages_only_the_owning_corpus(cloud_drafts: Path) -> None:
@@ -249,7 +247,7 @@ def test_get_draft_miss_stages_nothing(cloud_drafts: Path) -> None:
 def test_store_list_files_reads_the_manifest_then_the_staged_dir(
     cloud_drafts: Path,
 ) -> None:
-    store = mcp.common.get_corpus_store()
+    store = get_corpus_store()
     expected = ["draft-ietf-httpbis-foo-01.txt", "draft-ietf-httpbis-foo-02.txt"]
     assert store.list_files("httpbis", "drafts") == expected
     assert _staged(cloud_drafts) == set()

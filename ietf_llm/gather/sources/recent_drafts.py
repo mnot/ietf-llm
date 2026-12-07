@@ -24,7 +24,7 @@ from typing import Iterable, List, Optional
 
 from ...log import LogLevel, Verbosity, log
 from ...paths import drafts_dir
-from .datatracker import _get_json
+from .datatracker import DatatrackerListingError, _get_json
 from .drafts import normalize_draft_name
 
 _SUBMIT_API = "https://datatracker.ietf.org/api/v1/submit/submission/"
@@ -36,7 +36,9 @@ def fetch_new_draft_names(
     """Names of drafts whose `-00` was submitted in the last `months`.
 
     Paginated by descending id (the submission endpoint only orders by
-    id). De-duplicated, preserving newest-first order.
+    id). De-duplicated, preserving newest-first order. Raises
+    `DatatrackerListingError` if any page cannot be read: a short list would
+    read as drafts that left the window.
     """
     cutoff = (datetime.now() - timedelta(days=30 * months)).strftime("%Y-%m-%d")
     log(
@@ -55,7 +57,7 @@ def fetch_new_draft_names(
     while path:
         body = _get_json(path)
         if not body:
-            break
+            raise DatatrackerListingError(f"could not read {path}")
         for obj in body.get("objects") or []:
             name = obj.get("name")
             if name and name not in seen:

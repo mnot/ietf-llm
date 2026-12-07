@@ -93,6 +93,11 @@ another host is already gathering is skipped. A corpus that fails is logged and 
 on; the exit status is non-zero if any corpus failed or had an unusable name. `--clear-cache` and
 `--clear-config` are refused with `--all`.
 
+If Datatracker cannot be reached, a corpus that is due fails rather than being gathered as a custom
+corpus, because the name may be a Working Group. One that is inside the freshness window is skipped
+as usual, and a locally gathered custom corpus (persisted sources, no `group.md`) proceeds. On the
+cloud backend the CLI decides before it fetches the workspace, so the last case fails there too.
+
 `--used-within DAYS` limits the sweep to corpora read through the MCP tools in that many days, so a
 daily cron job keeps active corpora fresh and lets the rest go stale:
 
@@ -100,6 +105,38 @@ daily cron job keeps active corpora fresh and lets the rest go stale:
 ietf-llm --all --used-within 30
 ```
 
+A corpus nobody has read counts from its first gather, so it is skipped once it is older than the
+window, and the run lists what it skipped. Reads must be recorded for this: the option is refused
+with `IETF_LLM_RECORD_ACCESS=off`.
+
 On the cloud backend the RFC, group and catalog housekeeping runs at the end of every `--all`,
 including one that exits early because there is nothing to gather. The local backend skips it in
 that case, so `ietf-llm --all` on a machine with no corpora doesn't start a 285 MB download.
+
+## Stopping a gather
+
+Ctrl-C and SIGTERM stop `ietf-llm` the same way. The run unwinds, releases the corpus lease, the
+fleet slot and any singleton lease it holds (the RFC full-text install takes one), marks the gather
+`failed` in its status record and exits. A stopped gather publishes nothing further, so the previous
+version stays current; the one exception is a stop that lands after the new version's pointer has
+flipped but before the status record says `done`, which leaves that version published and the record
+`failed`. Ctrl-C exits with status 130 and SIGTERM with 143 (128 plus the signal number), which is
+what a shell or scheduler reports. On the local backend there are no leases to release, and the
+handler behaves the same. A signal that was ignored when `ietf-llm` started, as SIGINT is for a
+background job in a non-interactive shell, stays ignored.
+
+SIGTERM is what `docker stop`, Kubernetes and most job schedulers send when a job reaches its
+deadline or a deployment rolls. Downloads already in flight finish and queued ones are dropped;
+the release is then a few requests to the bucket, so a runtime's grace period (10 seconds by default
+for `docker stop`, 30 for a Kubernetes pod) is normally enough. While the cleanup runs:
+
+- **A second Ctrl-C** ends the process at once with status 130, and whatever is still unreleased
+  lapses. This applies after a first SIGTERM as well as after a first Ctrl-C.
+- **A repeated SIGTERM** is ignored, with a line on stderr. Some wrappers (GNU `timeout`, a
+  supervisor that signals the process and its group) send it twice a few milliseconds apart, and
+  acting on the second would abandon the release the first asked for. The runtime's own SIGKILL
+  after its grace period is what ends a cleanup that is stuck on an unresponsive bucket.
+
+SIGKILL, power loss and the kernel's out-of-memory kill can't be caught, so they leave the leases to
+lapse: after an hour on the cloud backend, when `gather_status` shows the gather as `interrupted`
+([storage.md](storage.md#failures-and-recovery)).

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from types import SimpleNamespace
 
 import requests
 
@@ -120,17 +121,174 @@ def test_validate_draft_names_drops_unresolved(
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    def fake_fetch_current_rev(name: str, _verbose: object) -> object:
-        return 7 if name == "draft-real-thing" else None
+    def fake_get(url: str, **_kwargs: object) -> object:
+        if "/draft-real-thing/" in url:
+            return _DtResp(200, {"rev": "07"})
+        return _DtResp(404, {})
 
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        drafts, "fetch_current_rev", fake_fetch_current_rev,
-    )
+    _patch_dt(monkeypatch, fake_get)
     valid = drafts.validate_draft_names(
         ["draft-real-thing", "draft-typo-name", "not-a-draft"],
         verbose=Verbosity.QUIET,
     )
     assert valid == ["draft-real-thing"]
+
+
+def test_draft_names_with_path_or_query_make_no_request(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # A name that would not stay one path segment never reaches the network,
+    # from either the validator or the downloader.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    def boom(*_a: object, **_k: object) -> object:
+        raise AssertionError("should not request a malformed draft name")
+
+    _patch_dt(monkeypatch, boom)
+    bad = [
+        "draft-x/../../y", "draft-x?a=b", "draft-x#frag", "draft-x/y",
+        "draft-x\\y", "draft-x%2fy", "draft-x y", "draft-x\ny", "draft-",
+    ]
+    assert drafts.validate_draft_names(bad, verbose=Verbosity.QUIET) == []
+    assert drafts._lookup_rev("draft-x/../../y") == ("missing", None)
+    assert drafts.process_extra_drafts(
+        bad, str(isolated_home), verbose=Verbosity.QUIET
+    ) == []
+
+
+def test_legacy_draft_names_are_still_looked_up(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # Real Datatracker names include uppercase, `_` and `+`; they must pass
+    # validation and reach the API percent-encoded as one path segment.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    urls: list[str] = []
+
+    def fake_get(url: str, *_a: object, **_k: object) -> object:
+        urls.append(url)
+        return _DtResp(200, {"rev": "03"})
+
+    _patch_dt(monkeypatch, fake_get)
+    legacy = [
+        "draft-ietf-dnsind-dynDNS",
+        "draft-ietf-kille-x_400mapping",
+        "draft-foo-c++-bar",
+    ]
+    assert drafts.validate_draft_names(legacy, verbose=Verbosity.QUIET) == legacy
+    base = "https://datatracker.ietf.org/api/v1/doc/document/"
+    assert urls == [
+        f"{base}draft-ietf-dnsind-dynDNS/?format=json",
+        f"{base}draft-ietf-kille-x_400mapping/?format=json",
+        f"{base}draft-foo-c%2B%2B-bar/?format=json",
+    ]
+
+
+def _patch_dt(monkeypatch: object, fake_get: object) -> None:
+    # Stub the shared session's GET, below governed_get, so the tests hold
+    # whichever helper issues the Datatracker request.
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "ietf_llm.net.transport.http_session",
+        lambda retrying=True: SimpleNamespace(get=fake_get),
+    )
+
+
+class _DtResp:
+    content = b""
+
+    def __init__(self, status: int, body: object) -> None:
+        self.status_code = status
+        self._body = body
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"{self.status_code} Error", response=self)  # type: ignore[arg-type]
+
+    def json(self) -> object:
+        if self._body is None:
+            raise ValueError("not JSON")
+        return self._body
+
+
+def test_validate_draft_names_keeps_on_unavailable(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # A Datatracker outage (5xx, transport error, non-JSON body) is not
+    # evidence the name is wrong: keep it so it is persisted and retried.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    def boom(url: str, **_kwargs: object) -> object:
+        raise requests.ConnectionError("network down")
+
+    for fake in (
+        lambda url, **kw: _DtResp(503, {}),
+        lambda url, **kw: _DtResp(429, {}),
+        lambda url, **kw: _DtResp(200, None),
+        boom,
+    ):
+        _patch_dt(monkeypatch, fake)
+        valid = drafts.validate_draft_names(
+            ["draft-ietf-foo-bar-07"], verbose=Verbosity.QUIET,
+        )
+        assert valid == ["draft-ietf-foo-bar-07"]
+
+
+def test_validate_draft_names_drops_other_4xx(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # Only 429 among the 4xx suggests an unwell Datatracker; a 400/403/410 is
+    # an answer about the name, so a typo is not kept for want of a 404.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    for status in (400, 403, 404, 410):
+        _patch_dt(monkeypatch, lambda url, status=status, **kw: _DtResp(status, {}))
+        valid = drafts.validate_draft_names(
+            ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+        )
+        assert valid == [], status
+
+
+def test_validate_draft_names_drops_on_missing_rev(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # A well-formed answer with no usable `rev` is the API saying there is no
+    # such draft, not an outage.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"name": "x"}))
+    valid = drafts.validate_draft_names(
+        ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+    )
+    assert valid == []
+    # A non-ASCII "digit" is not a revision (and int() would raise on it).
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"rev": "\u00b2"}))
+    assert drafts.validate_draft_names(
+        ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+    ) == []
+
+
+def test_process_extra_drafts_unavailable_is_not_unknown(
+    isolated_home: Path, monkeypatch: object, capsys: object,
+) -> None:
+    # An outage skips the draft for this gather but must not say Datatracker
+    # does not know it.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(503, {}))
+    out = drafts.process_extra_drafts(
+        ["draft-ietf-foo-bar"], str(isolated_home / "dest"), Verbosity.STATUS,
+    )
+    assert out == []
+    captured = capsys.readouterr()  # type: ignore[attr-defined]
+    text = captured.out + captured.err
+    assert "unavailable" in text
+    assert "doesn't know" not in text
 
 
 class _StatusResp:
@@ -245,6 +403,25 @@ def test_validate_github_repos_drops_non_owner_repo(monkeypatch: object) -> None
 
     monkeypatch.setattr(github, "governed_get", boom)  # type: ignore[attr-defined]
     assert validate_github_repos(["just-a-name"], verbose=Verbosity.QUIET) == []
+
+
+def test_validate_github_repos_drops_path_and_query_values(
+    monkeypatch: object,
+) -> None:
+    # Traversal, query and extra-slash values would reach other api.github.com
+    # paths with the token attached; they are dropped without a request.
+    def boom(*_a: object, **_k: object) -> object:
+        raise AssertionError("should not probe a malformed value")
+
+    monkeypatch.setattr(github, "governed_get", boom)  # type: ignore[attr-defined]
+    bad = [
+        "x/../../user",
+        "a/b/../../../orgs/private-org/members?x=",
+        "owner/repo?x=1",
+        "owner/repo#frag",
+        "owner/repo/extra",
+    ]
+    assert validate_github_repos(bad, verbose=Verbosity.QUIET) == []
 
 
 def test_validate_github_repos_keeps_on_network_error(monkeypatch: object) -> None:

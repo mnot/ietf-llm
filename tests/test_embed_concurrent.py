@@ -11,6 +11,7 @@ retries). The on-device path stays serial — covered by the other embed tests.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -262,7 +263,8 @@ def test_over_cap_retry_after_stops_the_build(
     # Only the requests already in flight (the pool has two workers) went out;
     # the other windows never reached the provider.
     assert len(posts) <= 2
-    kept = _chunk_rows("limitedwg")
+    # A rate-limited first build that wrote nothing leaves no index at all.
+    kept = _chunk_rows("limitedwg") if os.path.exists(_db_path("limitedwg")) else []
     assert len(kept) == state["ok"] < 12
     assert f"{len(kept)} files embedded and kept" in msg
 

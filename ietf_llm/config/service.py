@@ -17,6 +17,7 @@ authoritative. See `docs/storage.md`.
 | scratch dir     | IETF_LLM_SCRATCH_DIR       | scratch_dir        | no     |
 | resolve TTL (s) | IETF_LLM_RESOLVE_TTL       | resolve_ttl        | no     |
 | gather max inflight | IETF_LLM_GATHER_MAX_INFLIGHT | gather_max_inflight | no |
+| gather stall (s) | IETF_LLM_GATHER_STALL_S   | gather_stall_s     | no     |
 | retain versions | IETF_LLM_RETAIN_VERSIONS   | retain_versions    | no     |
 | seed store URL  | IETF_LLM_SEED_URL          | seed_url           | no     |
 | seeding on/off  | IETF_LLM_SEED_ENABLED      | seed_enabled       | no     |
@@ -48,9 +49,11 @@ filesystem-bound for exactly that reason.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Optional, Tuple
 
+from ..paths import get_cache_dir
 from . import fs
 
 #: (environment variable, global-config key) for each non-secret service knob.
@@ -62,6 +65,7 @@ GATHER_MAX_INFLIGHT: Tuple[str, str] = (
     "IETF_LLM_GATHER_MAX_INFLIGHT",
     "gather_max_inflight",
 )
+GATHER_STALL_S: Tuple[str, str] = ("IETF_LLM_GATHER_STALL_S", "gather_stall_s")
 RETAIN_VERSIONS: Tuple[str, str] = ("IETF_LLM_RETAIN_VERSIONS", "retain_versions")
 SEED_URL: Tuple[str, str] = ("IETF_LLM_SEED_URL", "seed_url")
 
@@ -92,6 +96,14 @@ _DEFAULT_RETAIN_VERSIONS = 2
 #: wait behind the first. Raise for more throughput, set 1 for strict serial.
 _DEFAULT_GATHER_MAX_INFLIGHT = 3
 
+#: Default seconds a running gather may go without reporting progress before it
+#: is treated as stalled, on the cloud backend only. An upper bound on silence,
+#: not an estimate of it: stages with no detail updates (e.g. summarising
+#: threads one at a time under `--summarize`) can stay silent for hours on a big
+#: corpus. Local gathers have no shared lease to release, so the default there
+#: is off; set the variable to arm it.
+_DEFAULT_GATHER_STALL_S = 21600.0
+
 
 def _resolve(key: Tuple[str, str], default: Optional[str]) -> Optional[str]:
     env_var, cfg_key = key
@@ -117,9 +129,43 @@ def store_url() -> Optional[str]:
     return _resolve(STORE_URL, None)
 
 
-def scratch_dir() -> Optional[str]:
-    """Local directory where the cloud backend materialises versions."""
-    return _resolve(SCRATCH_DIR, None)
+def scratch_dir() -> str:
+    """Local directory where the cloud backend materialises versions:
+    `<cache dir>/.scratch` unless overridden. The dot prefix keeps it out of
+    the corpus enumerations."""
+    return _resolve(SCRATCH_DIR, None) or os.path.join(get_cache_dir(), ".scratch")
+
+
+def scratch_dir_problem() -> Optional[str]:
+    """Why the scratch dir cannot be used (None if it can): not creatable or not
+    writable, as with a read-only cache mount and no `IETF_LLM_SCRATCH_DIR`. For
+    boot validation, so it fails there rather than on the first read."""
+    try:
+        path = scratch_dir()
+        os.makedirs(path, exist_ok=True)
+    except OSError as err:
+        return (
+            f"the scratch directory cannot be created ({err}); set "
+            "IETF_LLM_SCRATCH_DIR to a writable directory."
+        )
+    if not os.access(path, os.W_OK | os.X_OK):
+        return (
+            f"the scratch directory {path} is not writable; set "
+            "IETF_LLM_SCRATCH_DIR to a writable directory."
+        )
+    return None
+
+
+def store_url_ignored_warning() -> Optional[str]:
+    """A boot warning when a cloud store URL is set but the backend resolves to
+    local, which would otherwise start an empty local server that looks healthy."""
+    if store_backend() == "local" and store_url():
+        return (
+            "IETF_LLM_STORE_URL is set but IETF_LLM_STORE_BACKEND is not 'cloud', "
+            "so the local store is in use and the URL is ignored. Set "
+            "IETF_LLM_STORE_BACKEND=cloud to use it."
+        )
+    return None
 
 
 def seed_url() -> Optional[str]:
@@ -205,6 +251,23 @@ def gather_max_inflight() -> int:
     except ValueError:
         return _DEFAULT_GATHER_MAX_INFLIGHT
     return value if value >= 1 else _DEFAULT_GATHER_MAX_INFLIGHT
+
+
+def gather_stall_s() -> float:
+    """Seconds a running gather may go without progress before it is stopped; 0
+    disables. Unset (or invalid or negative), it is 6 hours on the cloud backend,
+    where a stuck gather holds a shared lease and fleet slot, and off locally.
+    Progress is any record the gather emits: a stage starting, a detail update
+    within a stage, or a note."""
+    default = _DEFAULT_GATHER_STALL_S if store_backend() == "cloud" else 0.0
+    raw = _resolve(GATHER_STALL_S, None)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def retain_versions() -> int:

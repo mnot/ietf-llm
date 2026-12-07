@@ -13,9 +13,12 @@ import email.message
 import email.policy
 from pathlib import Path
 
+import pytest
+
 from ietf_llm.gather.sources.mail_threads import (
     build_threads,
     elide_quotes,
+    parse_eml,
     thread_slug,
     write_thread_files,
 )
@@ -1511,3 +1514,43 @@ def test_build_threads_memoises_per_registry(isolated_home: Path) -> None:
     assert build_threads("wg", registry=reg) is first  # same registry: memo hit
     assert build_threads("wg", registry=Registry()) is not first  # fresh: recomputed
     assert build_threads("wg") is not first  # no registry: never memoised
+
+
+@pytest.mark.parametrize(
+    "from_lines",
+    [
+        b"From: =?utf-8?b?YQpi?= <x@example.org>\n",  # LF
+        b"From: =?utf-8?b?YQ1i?= <x@example.org>\n",  # CR
+        b"From: =?utf-8?b?YQ0KYg==?= <x@example.org>\n",  # CRLF
+        b"From: =?utf-8?q?a=0Ab?= <x@example.org>\n",  # quoted-printable
+        b"From: =?bogus?q?a=0Ab?= <x@example.org>\n",  # unknown charset
+        b"From: =?utf-8?b?YQrDKGI=?= <x@example.org>\n",  # invalid UTF-8
+        b"From: (@<=0A):\\>\n",  # the address parser raises IndexError
+        b"From: =?utf-8?b?YQpi?= <x@example.org>\nFrom: Bob <b@x>\n",  # two
+        b"From: \n",  # empty
+    ],
+)
+def test_odd_from_header_does_not_abort_threads(
+    isolated_home: Path, from_lines: bytes
+) -> None:
+    # The default policy raises on some From values. The message must still be
+    # kept, with a one-line sender, and must not stop the others building.
+    imap_dir = isolated_home / ".cache" / "ietf-llm" / "imap-cache" / "wg" / "list"
+    imap_dir.mkdir(parents=True, exist_ok=True)
+    (imap_dir / "1.eml").write_bytes(
+        from_lines
+        + b"Subject: Odd sender\n"
+        b"Date: Mon, 01 Jan 2025 10:00:00 +0000\n"
+        b"Message-Id: <odd@x>\n"
+        b"\nbody\n"
+    )
+    _write_eml(
+        isolated_home, "wg", 2,
+        subject="Other", sender="Alice <a@x>",
+        date="Mon, 01 Jan 2025 11:00:00 +0000", message_id="<other@x>",
+    )
+    msg = parse_eml(str(imap_dir / "1.eml"))
+    assert msg is not None
+    assert msg.sender and not set(msg.sender) & {"\r", "\n"}
+    threads = build_threads("wg")
+    assert {t.root.message_id for t in threads} == {"<odd@x>", "<other@x>"}

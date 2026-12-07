@@ -17,6 +17,8 @@ import sys
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from ..access_stamp import record_access_enabled
+from ..config import service as service_config
 from ..gather import lifecycle
 from ..gather.cli import build_parser
 from ..gather.lifecycle import GatherBusy, GatherOutcome
@@ -31,7 +33,7 @@ from ..gather.sources.groups import ensure_groups_index
 from ..gather.sources.repo_discovery import print_discovery
 from ..gather.sources.rfc_corpus import ensure_rfc_corpus
 from ..gather.sources.rfcs import ensure_rfc_index
-from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
+from ..log import LogLevel, Verbosity, graceful_termination, log
 from ..months import months_request_error
 from ..store.corpus import LeaseLost, get_corpus_store
 from . import list as cli_list
@@ -194,6 +196,11 @@ def _status_spec(args: argparse.Namespace) -> Dict[str, Any]:
     return spec
 
 
+#: Outcomes that make the process exit non-zero: a name that resolved to nothing,
+#: and one Datatracker could not be asked about.
+_FAILED_OUTCOMES = (GatherOutcome.UNUSABLE, GatherOutcome.UNAVAILABLE)
+
+
 def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOutcome]:
     """Gather `args.wg` through the store lifecycle: lease and fleet slot,
     seed/hydrate, the stages, then publish — which on the cloud backend is what
@@ -235,7 +242,26 @@ def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOu
         return None
 
 
-@graceful_keyboard_interrupt
+def _check_store_config() -> None:
+    """Report a misconfigured store as one line and exit 1, instead of a
+    traceback from the first command that touches it. Exit 1 rather than 2 to
+    stay clear of argparse's usage-error code."""
+    ignored = service_config.store_url_ignored_warning()
+    if ignored:
+        log(ignored, level=LogLevel.WARN)
+    try:
+        get_corpus_store()
+    except ValueError as err:
+        log(f"Refusing to start: {err}", level=LogLevel.ERROR)
+        sys.exit(1)
+    if service_config.store_backend() == "cloud":
+        problem = service_config.scratch_dir_problem()
+        if problem:
+            log(f"Refusing to start: {problem}", level=LogLevel.ERROR)
+            sys.exit(1)
+
+
+@graceful_termination
 def main() -> None:  # noqa: PLR0912
     parser = build_parser()
     maybe_autocomplete(parser)
@@ -247,6 +273,7 @@ def main() -> None:  # noqa: PLR0912
     if args.install_skills:
         sys.exit(install_skills())
 
+    # `--list` reads only the local cache, so it runs ahead of the store check.
     if args.list_wgs:
         sys.exit(cli_list.print_cached_wgs())
 
@@ -254,6 +281,8 @@ def main() -> None:  # noqa: PLR0912
         if not args.wg:
             parser.error("--discover-github needs a Working Group name")
         sys.exit(print_discovery(args.wg))
+
+    _check_store_config()
 
     if args.all and args.wg:
         parser.error("--all is mutually exclusive with a positional NAME argument")
@@ -304,6 +333,11 @@ def main() -> None:  # noqa: PLR0912
             parser.error("--used-within is only valid with --all")
         if args.used_within < 1:
             parser.error("--used-within DAYS must be a positive integer")
+        if not record_access_enabled():
+            parser.error(
+                "--used-within needs read access to be recorded, but "
+                "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
+            )
 
     if args.all:
         targets = cli_list.all_corpora()
@@ -316,7 +350,12 @@ def main() -> None:  # noqa: PLR0912
             _idle_housekeeping(args, verbosity)
             sys.exit(1)
         if args.used_within is not None:
-            targets = cli_list.filter_recently_used(targets, args.used_within)
+            used = cli_list.filter_recently_used(targets, args.used_within)
+            if verbosity != Verbosity.QUIET:
+                note = cli_list.retired_note(targets, used, args.used_within)
+                if note:
+                    print(note, file=sys.stderr)
+            targets = used
             if not targets:
                 # A successful no-op for a cron: corpora exist, none were used
                 # recently, so there is nothing to refresh. Distinct from the
@@ -348,7 +387,7 @@ def main() -> None:  # noqa: PLR0912
             # A sweep refreshes what needs refreshing: a corpus another gatherer
             # is already refreshing (None) needs nothing from this run.
             try:
-                if _gather(one, verbosity) is GatherOutcome.UNUSABLE:
+                if _gather(one, verbosity) in _FAILED_OUTCOMES:
                     failed = True
             except Exception as exc:  # noqa: BLE001
                 # One corpus's publish or backend fault must not leave the rest
@@ -363,7 +402,7 @@ def main() -> None:  # noqa: PLR0912
     else:
         # A named gather is a request for *this* invocation to do the work, so
         # a corpus held elsewhere is a failure here, as is an unusable name.
-        failed = _gather(args, verbosity) in (None, GatherOutcome.UNUSABLE)
+        failed = _gather(args, verbosity) in (None, *_FAILED_OUTCOMES)
 
     model, embed = embed_settings(args)
     _housekeeping(verbosity, embed_model=model, embed=embed)

@@ -69,6 +69,11 @@ A `Retry-After` longer than 60 s (30 s for a query-time embed) is not waited out
 the embed stage then stops, files already embedded are kept, the gather reports the rate limit and
 how long the provider asked for, and the remaining files are embedded on the next gather.
 
+A file that fails to embed is logged and retried on the next gather; the gather carries on with the
+rest. A failed embed fails the gather only when nothing usable resulted: the index would be empty,
+or a rebuild embedded fewer files than the index it replaces. A failed model switch keeps the old
+index.
+
 ### One index, one backend
 
 The index stores its model id, and search reads it back to pick the same backend. Switching a

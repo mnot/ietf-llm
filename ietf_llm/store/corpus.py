@@ -29,7 +29,7 @@ import os
 import posixpath
 import threading
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from types import MappingProxyType
 from typing import (
@@ -48,7 +48,9 @@ from typing import (
 from typing_extensions import override
 
 from .. import freshness
+from ..atomicio import LockHeld, file_lock
 from ..config import service as service_config
+from ..log import LogLevel, log
 from ..paths import cached_wg_names, checked_corpus, get_cache_dir, get_index_dir
 
 #: Version token the local backend returns for any present corpus. The local
@@ -122,6 +124,24 @@ def clean_relpath(relpath: str) -> Optional[str]:
     return rel
 
 
+#: Local gather leases this process holds: lock path -> (owner, the open
+#: `file_lock`). Module-level because the local store is built per call and
+#: `flock` handles from separate opens of one file exclude each other even
+#: within a process; keyed by path so a test's fresh cache dir starts clean.
+_LOCAL_LEASES: Dict[str, Tuple[str, ExitStack]] = {}
+_LOCAL_LEASES_LOCK = threading.Lock()
+
+
+def _local_gather_lock_path(corpus: str) -> str:
+    """`<cache>/.gather-locks/<corpus>.lock`. Outside the corpus dir because
+    `--clear-cache` removes that tree, and a lock file unlinked while held lets
+    the next gather lock a fresh inode and overlap it. Dot-prefixed, so
+    `cached_wg_names` and the status sweep skip it."""
+    return os.path.join(
+        get_cache_dir(), ".gather-locks", f"{checked_corpus(corpus)}.lock"
+    )
+
+
 def _local_files_dir(corpus: str) -> str:
     """The `<cache>/<corpus>/files` path under the local cache root. Pure path
     construction — does not touch the filesystem (so it never creates a dir)."""
@@ -150,21 +170,23 @@ _pin_lock = threading.Lock()
 @contextmanager
 def pin_corpus_version(corpus: str, version: str) -> Generator[None, None, None]:
     """Pin `corpus` to `version` for the duration of the block (request-scoped),
-    and register it in the cross-thread in-use set the scratch reaper reads."""
-    token = _pinned_versions.set({**_pinned_versions.get(), corpus: version})
-    key = (corpus, version)
-    with _pin_lock:
-        _pin_counts[key] = _pin_counts.get(key, 0) + 1
-    try:
-        yield
-    finally:
-        _pinned_versions.reset(token)
+    and register it in the cross-thread in-use set the scratch reaper reads. The
+    store also gets to `hold_version`, so a pin is visible to other processes."""
+    with get_corpus_store().hold_version(corpus, version):
+        token = _pinned_versions.set({**_pinned_versions.get(), corpus: version})
+        key = (corpus, version)
         with _pin_lock:
-            remaining = _pin_counts.get(key, 0) - 1
-            if remaining > 0:
-                _pin_counts[key] = remaining
-            else:
-                _pin_counts.pop(key, None)
+            _pin_counts[key] = _pin_counts.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            _pinned_versions.reset(token)
+            with _pin_lock:
+                remaining = _pin_counts.get(key, 0) - 1
+                if remaining > 0:
+                    _pin_counts[key] = remaining
+                else:
+                    _pin_counts.pop(key, None)
 
 
 def pinned_version(corpus: str) -> Optional[str]:
@@ -194,6 +216,13 @@ class CorpusStore(ABC):
     @abstractmethod
     def list_corpora(self) -> List[str]:
         """Names of every gathered corpus, sorted."""
+
+    def hold_version(self, corpus: str, version: str) -> "AbstractContextManager[None]":
+        """Keep `version`'s materialised copy alive for the `with` body against
+        other processes sharing this store's scratch. `pin_corpus_version` enters
+        it; the in-process registry covers this process. Nothing to do by default
+        (the local backend has one version)."""
+        return nullcontext()
 
     @abstractmethod
     def resolve_current(self, corpus: str) -> Optional[str]:
@@ -408,9 +437,9 @@ class CorpusStore(ABC):
         """Take the cross-host gather lease for `corpus` on behalf of `owner`
         for `ttl` seconds; return True if granted.
 
-        The default always grants: a single-box backend needs no distributed
-        lease — the local gather is already serialised by a file lock. A cloud
-        backend overrides this with a real lease in its control plane so two
+        The default always grants. The local backend overrides it with a file
+        lock, so two gather processes on one box exclude each other; a cloud
+        backend overrides it with a real lease in its control plane so two
         hosts (a cron gather and the serve fleet's in-session gather) cannot
         write the same corpus at once.
         """
@@ -485,11 +514,18 @@ class CorpusStore(ABC):
     def gathered_at(self, corpus: str) -> Optional[datetime]:
         """When `corpus`'s current version was gathered, or None if unknown.
 
-        The `--used-within` fallback when a corpus has no recorded access yet
-        (freshly gathered, never read), so it gets a grace period rather than
-        being treated as a zombie on day one. Default None; the local backend
-        reads the `last-gathered` sentinel, the cloud backend parses the publish
-        timestamp embedded in the version token."""
+        The `--used-within` fallback for a corpus gathered before `created` was
+        recorded (`freshness.corpus_created`) and never read. Default None; the
+        local backend reads the `last-gathered` sentinel, the cloud backend
+        parses the publish timestamp embedded in the version token."""
+        return None
+
+    def gathered_times(self) -> Optional[Dict[str, Optional[datetime]]]:
+        """When each corpus's current version was gathered, from one listing
+        and without staging anything; None when the backend has no such cheap
+        bulk answer, so a caller asks per corpus. A corpus whose time is unknown
+        maps to None. Default None; the cloud backend reads the version tokens
+        its listing already holds."""
         return None
 
     # --- fleet singletons (`store.singleton`; default: the local cache) ----
@@ -643,6 +679,43 @@ class LocalCorpusStore(CorpusStore):
         # writes straight into it, and the index is read from its own dir — so
         # there is nothing to upload or flip (`extra_files` is irrelevant here).
         return LOCAL_VERSION
+
+    @override
+    def acquire_lease(self, corpus: str, owner: str, ttl: float) -> bool:
+        # A non-blocking flock for as long as the lease is held; `ttl` is moot
+        # because the kernel drops the lock when the holder dies. The same owner
+        # may re-acquire, as on the cloud backend.
+        path = _local_gather_lock_path(corpus)
+        with _LOCAL_LEASES_LOCK:
+            held = _LOCAL_LEASES.get(path)
+            if held is not None:
+                return held[0] == owner
+            stack = ExitStack()
+            try:
+                stack.enter_context(file_lock(path, blocking=False))
+            except LockHeld:
+                return False
+            except OSError as err:
+                # Not on a filesystem that can lock: gather unexcluded, as
+                # before, rather than refuse every gather as "already running".
+                log(
+                    "gather lock unavailable on this filesystem; not excluding "
+                    f"concurrent gathers ({err})",
+                    level=LogLevel.WARN,
+                )
+                return True
+            _LOCAL_LEASES[path] = (owner, stack)
+            return True
+
+    @override
+    def release_lease(self, corpus: str, owner: str) -> None:
+        path = _local_gather_lock_path(corpus)
+        with _LOCAL_LEASES_LOCK:
+            held = _LOCAL_LEASES.get(path)
+            if held is None or held[0] != owner:
+                return
+            del _LOCAL_LEASES[path]
+            held[1].close()
 
     @override
     def record_access(self, corpus: str) -> None:

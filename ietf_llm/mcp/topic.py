@@ -19,6 +19,7 @@ from ..people.positions import (
 from .annotations import offline_read
 from .common import (
     _append_participation_nudge,
+    _date_refusal,
     _files_dir,
     _grounding_frame,
     _offload,
@@ -173,6 +174,9 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     include_replies: bool = False,
     body_chars: Optional[int] = None,
 ) -> str:
+    date_error = _date_refusal(since, until)
+    if date_error:
+        return date_error
     # Per-message body cap: default 4000, but a synthesis task can dial it
     # down to spend less context. Clamp to [200, default] — lowering only.
     body_cap = _READ_TOPIC_MAX_BODY_CHARS
@@ -751,7 +755,8 @@ def register(server: "MCPServer") -> None:
         there.
 
         Filters compose with the semantic match:
-          - `since` / `until` (ISO dates): time-window the candidates
+          - `since` / `until` (ISO dates, both inclusive): time-window the
+            candidates
           - `file_pattern` (SQL LIKE on the relative path): scope to
             one issue (`issues/org-repo/155.md`) or one thread cluster
             (`threads/2026-04-%mlkem%`)

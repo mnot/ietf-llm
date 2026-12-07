@@ -21,12 +21,24 @@ from __future__ import annotations
 import gc
 import hashlib
 import os
+import re
 import sqlite3
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Set,
+    Tuple,
+)
 
 import numpy as np
 
@@ -60,6 +72,7 @@ from .storage import (
     load_centroids,
     read_codec,
     seed_build_db,
+    stored_file_hashes,
     try_upgrade_schema,
 )
 
@@ -186,6 +199,22 @@ def _file_hash(path: str) -> Optional[str]:
         return None
 
 
+def stale_files(wg: str, cache_dir: str, files: Iterable[str]) -> set[str]:
+    """The named files (relative to `cache_dir`) whose bytes no longer match
+    what was indexed, so stored line spans and chunk indexes no longer describe
+    them. A file the index has no stamp for cannot be vouched for and counts as
+    stale, so call this only for files the index holds chunks for."""
+    names = list(dict.fromkeys(files))
+    if not names:
+        return set()
+    stored = stored_file_hashes(wg, names)
+    return {
+        name
+        for name in names
+        if stored.get(name) != _file_hash(os.path.join(cache_dir, name))
+    }
+
+
 @dataclass
 class _FilePlan:
     """One changed file's embedding work, prepared on the main thread (DB
@@ -256,13 +285,29 @@ def _plan_file(
     return _FilePlan(relpath, hash_key, cur_hash, chunks, texts, reused, hashes)
 
 
+def _pack_usable(vec: Any, width: int) -> Optional[bytes]:
+    """`_pack` of `vec`, or None when it is not `width` wide or not finite."""
+    if len(vec) != width:
+        return None
+    try:
+        return _pack(vec)
+    except ValueError:
+        return None
+
+
 def _write_file(
-    cur: sqlite3.Cursor, plan: _FilePlan, vectors: List[Any], verbose: Verbosity
+    cur: sqlite3.Cursor,
+    plan: _FilePlan,
+    vectors: List[Any],
+    verbose: Verbosity,
+    embed_dim: Optional[int] = None,
 ) -> int:
     """Replace one file's chunk rows with the freshly embedded set and stamp
     its content hash. Returns chunks written, or 0 when the file is skipped
-    (a vector/chunk count mismatch or a duplicate key). DB-only and
-    main-thread; the caller owns commit cadence and progress."""
+    (a vector/chunk count mismatch, no chunk with a usable vector, or a
+    duplicate key). A chunk whose vector is the wrong width or non-finite is
+    dropped and the rest kept. DB-only and main-thread; the caller owns
+    commit cadence and progress."""
     n_embed = sum(1 for r in plan.reused if r is None)
     if len(vectors) != n_embed:
         # A short vector list would silently drop the trailing chunks (zip
@@ -275,16 +320,46 @@ def _write_file(
             level=LogLevel.ERROR,
         )
         return 0
-    fresh = iter(vectors)
+    # One stored vector of another width makes every scan batch holding it
+    # raise on reshape, and a non-finite one poisons ranking and per-file
+    # pooling. Such a chunk is dropped (the provider's `[]` for an unusable
+    # row lands here too) and the rest of the file kept; only a file left with
+    # no chunk at all counts as failed. `embed_dim` is None when no width is
+    # known, in which case the first usable vector sets it.
+    width = embed_dim
+    if width is None:
+        width = next((len(v) for v in vectors if len(v)), 0)
+    packed = iter(_pack_usable(v, width) for v in vectors)
+    blobs = [r if r is not None else next(packed) for r in plan.reused]
+    skipped = [
+        c.chunk_idx for c, blob in zip(plan.chunks, blobs, strict=True) if not blob
+    ]
+    if len(skipped) == len(blobs):
+        log(
+            f"No usable embedding vector for any chunk of {plan.relpath}; "
+            "skipping (retried next run).",
+            verbose,
+            level=LogLevel.ERROR,
+        )
+        return 0
+    if skipped:
+        log(
+            f"Skipping {len(skipped)} chunk(s) of {plan.relpath} whose embedding "
+            f"vector was unusable (chunk_idx {', '.join(map(str, skipped[:10]))}"
+            f"{', ...' if len(skipped) > 10 else ''}).",
+            verbose,
+            level=LogLevel.WARN,
+        )
     try:
         # Drop any stale chunks for this file, then insert the new set — each
         # chunk carrying either its reused stored vector or a freshly embedded
         # one, plus its content hash for the next build's reuse (issue #183).
         cur.execute("DELETE FROM chunks WHERE file=?", (plan.relpath,))
-        for chunk, reuse, chash in zip(
-            plan.chunks, plan.reused, plan.hashes, strict=True
+        for chunk, embedding, chash in zip(
+            plan.chunks, blobs, plan.hashes, strict=True
         ):
-            embedding = reuse if reuse is not None else _pack(next(fresh))
+            if not embedding:
+                continue
             cur.execute(
                 "INSERT INTO chunks "
                 "(file, chunk_idx, sub_idx, title, text, embedding, "
@@ -334,7 +409,7 @@ def _write_file(
         verbose,
         level=LogLevel.PROGRESS,
     )
-    return len(plan.chunks)
+    return len(plan.chunks) - len(skipped)
 
 
 def _flush_window(
@@ -480,6 +555,23 @@ def _embed_progress(
         detail(phrase)
 
 
+class EmbeddingIncomplete(RuntimeError):
+    """A build embedded too little to use: failed files left the index empty, or
+    a rebuild with a smaller result than the index it would replace. Raised so
+    the gather reports it instead of finishing clean."""
+
+
+class _BuildResult(NamedTuple):
+    changed: bool
+    limited: Optional[UpstreamRateLimited]
+    #: Files planned but not written (embed failure, short vector list,
+    #: duplicate key); with `limited` set, includes files the rate limit cancelled.
+    failed: List[str]
+    #: Files failed and the result is empty or, for a rebuild, smaller than the
+    #: index it would replace: promoting it would lose a usable index.
+    discard: bool
+
+
 def build_index(
     wg: str,
     cache_dir: str,
@@ -494,6 +586,11 @@ def build_index(
 
     Incremental: chunks for an unchanged file (same content, same model) are
     skipped. Pass rebuild=True to drop and re-embed everything.
+
+    Files that fail to embed are logged and retried on the next run, and the rest
+    are kept. Raises `EmbeddingIncomplete` only when nothing usable resulted: the
+    index would be empty, or a rebuild embedded fewer files than the index it
+    replaces. The scratch build is then discarded and the live index kept.
 
     `detail`, if given, is called (throttled) with a short progress string like
     `"45%"` during the on-device embed — the gather passes its stage tracker's
@@ -513,19 +610,38 @@ def build_index(
         # seeded from the live index, so the build stays incremental.
         build_path = seed_build_db(wg)
         try:
-            changed, limited = _build_index_locked(
+            result = _build_index_locked(
                 wg, cache_dir, model, model_name, rebuild, verbose, build_path, detail
             )
         except BaseException:
             discard_build_db(wg)
             raise
+        failed = result.failed
+        if result.discard:
+            discard_build_db(wg)
+            if result.limited is not None:
+                raise result.limited
+            raise EmbeddingIncomplete(
+                f"{wg}: {len(failed)} file(s) not embedded and nothing usable was "
+                "built; the existing index (if any) was kept. Check the "
+                "embedding errors above."
+            )
         # Files embedded before a rate limit stopped the build are kept (each
         # is hash-stamped on its own), then the stop is raised so the gather
         # reports why the stage did not finish.
         promote_build_db(wg)
-        if limited is not None:
-            raise limited
-        return changed
+        if result.limited is not None:
+            raise result.limited
+        if failed:
+            shown = ", ".join(failed[:5])
+            more = f" and {len(failed) - 5} more" if len(failed) > 5 else ""
+            log(
+                f"{len(failed)} file(s) not embedded, retried on the next "
+                f"gather: {shown}{more}",
+                verbose,
+                level=LogLevel.WARN,
+            )
+        return result.changed
 
 
 def _build_index_locked(  # noqa: PLR0912, PLR0915
@@ -537,10 +653,10 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     verbose: Verbosity,
     build_path: Optional[str] = None,
     detail: Optional[Callable[[str], None]] = None,
-) -> Tuple[bool, Optional[UpstreamRateLimited]]:
-    """Build into `build_path`; returns `(changed, limited)`. `limited` is set
-    when the remote embedder was rate limited beyond what we will wait and the
-    build stopped early (the files done so far are written and consistent)."""
+) -> _BuildResult:
+    """Build into `build_path`. `limited` is set when the remote embedder was
+    rate limited beyond what we will wait and the build stopped early (the files
+    done so far are written and consistent)."""
     conn = _open_db(wg, build_path)
     cur = conn.cursor()
 
@@ -606,7 +722,20 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             )
             rebuild = True
 
+    # The files a rebuild replaces, to tell afterwards whether it embedded fewer.
+    prior_files: Set[str] = set()
+    # The width fresh vectors must match: the probe's, else the stored one (a
+    # rebuild discards it, so only a build that keeps the index can lean on it).
+    check_dim = embed_dim
+    if check_dim is None and not rebuild:
+        cur.execute("SELECT value FROM meta WHERE key='embed_dim'")
+        row = cur.fetchone()
+        check_dim = int(row[0]) if row and row[0] else None
+
     if rebuild:
+        prior_files = {
+            row[0] for row in cur.execute("SELECT DISTINCT file FROM chunks")
+        }
         cur.execute("DELETE FROM chunks")
         cur.execute("DELETE FROM meta")
     elif rechunk:
@@ -761,12 +890,13 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
         # vector/chunk count mismatch, checked before any DELETE) also flips it,
         # which only over-recomputes — the safe direction.
         changed = True
-        written = _write_file(cur, plan, vectors, verbose)
-        if not written:
+        n_written = _write_file(cur, plan, vectors, verbose, check_dim)
+        if not n_written:
             return
-        total_new += written
+        total_new += n_written
         files_done += 1
-        chunks_since_flush += written
+        written.add(plan.relpath)
+        chunks_since_flush += n_written
         # Periodic maintenance: commit so a crash doesn't discard the whole
         # build (we'd otherwise commit only at the end, and a WAL rollback loses
         # every embedded file), and evict the MPS allocator cache (opt-in =mps
@@ -786,13 +916,17 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     # Lazily plan (skip-check + chunk) each file on the main thread; the embed
     # call is the only off-thread work. The skip-unchanged and empty-file cases
     # fall out as a None plan.
-    plans: Iterator[_FilePlan] = (
-        plan
-        for plan in (
-            _plan_file(cur, path, cache_dir, file_hashes, already) for path in files
-        )
-        if plan is not None
-    )
+    planned: List[str] = []
+    written: Set[str] = set()
+
+    def _plan_all() -> Iterator[_FilePlan]:
+        for path in files:
+            plan = _plan_file(cur, path, cache_dir, file_hashes, already)
+            if plan is not None:
+                planned.append(plan.relpath)
+                yield plan
+
+    plans = _plan_all()
 
     if not is_remote_embed_model(model_name):
         # On-device: stream the corpus through a bounded length-sort buffer
@@ -868,6 +1002,14 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             (META_BUILD_ID, uuid.uuid4().hex),
         )
     conn.commit()
+    failed = [relpath for relpath in planned if relpath not in written]
+    kept = cur.execute("SELECT COUNT(DISTINCT file) FROM chunks").fetchone()[0]
+    # A rebuild that embedded fewer files than the index it replaces would lose
+    # content; one that merely fails the same files each time (a permanently bad
+    # file) matches it and is promoted, so a rebuild can converge.
+    discard = bool(failed) and (
+        kept == 0 or (rebuild and kept < len(prior_files & eligible_rel))
+    )
     # Finalise into a standalone single file: fold the WAL back in, then switch
     # to DELETE journal mode so the promoted DB carries no -wal/-shm sidecar.
     # That makes the atomic swap (`promote_build_db`) a single-file `os.replace`
@@ -889,7 +1031,7 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             "the next gather)",
             limited.retry_after,
         )
-    return changed, limited
+    return _BuildResult(changed, limited, failed, discard)
 
 
 def index_model(wg: str) -> Optional[str]:
@@ -940,6 +1082,18 @@ _MMR_LAMBDA = 0.7
 _MMR_POOL = 50
 
 
+_BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _until_clause(until: str) -> Tuple[str, str]:
+    """WHERE clause and bind arg for an `until` bound. `chunk_date` is a full
+    UTC timestamp, so a bare `YYYY-MM-DD` compared with `<=` would drop that
+    whole day; it is widened to the last second of the day. A value that
+    carries a time stays an inclusive instant."""
+    bound = f"{until}T23:59:59Z" if _BARE_DATE.fullmatch(until) else until
+    return "chunk_date IS NOT NULL AND chunk_date <= ?", bound
+
+
 def _build_where(
     file_pattern: Optional[str],
     since: Optional[str],
@@ -962,8 +1116,9 @@ def _build_where(
         where_clauses.append("chunk_date IS NOT NULL AND chunk_date >= ?")
         where_args.append(since)
     if until:
-        where_clauses.append("chunk_date IS NOT NULL AND chunk_date <= ?")
-        where_args.append(until)
+        clause, bound = _until_clause(until)
+        where_clauses.append(clause)
+        where_args.append(bound)
     if label:
         # Substring match on the comma-separated label column. Lowercased
         # at index time so the caller doesn't have to match case.
@@ -1401,6 +1556,34 @@ def _rank(
     return hits
 
 
+def embed_query(
+    model_id: str, query: str, verbose: Verbosity = Verbosity.STATUS
+) -> Optional["np.ndarray[Any, np.dtype[np.float32]]"]:
+    """Embed and L2-normalise `query` with `model_id` (instruction prefix
+    applied), or None if the model can't load or the embed fails."""
+    model = _get_embed_model(model_id, verbose)
+    if model is None:
+        return None
+    try:
+        # bge retrieval models want their instruction on the query side only.
+        # Empty string for models that take no instruction.
+        q_vec = np.asarray(
+            list(model.embed(query_prefix(model_id) + query)), dtype=np.float32
+        )
+    except Exception as err:  # noqa: BLE001
+        # Same provider-variability story as build_index().
+        log(
+            f"Query embedding failed: {type(err).__name__}: {err}",
+            verbose,
+            level=LogLevel.ERROR,
+        )
+        return None
+    q_norm = float(np.linalg.norm(q_vec))
+    if q_norm:
+        q_vec = q_vec / q_norm
+    return q_vec
+
+
 def search(  # noqa: PLR0913, PLR0917
     wg: str,
     query: str,
@@ -1417,13 +1600,16 @@ def search(  # noqa: PLR0913, PLR0917
     snippet_chars: Optional[int] = None,
     diversify: bool = True,
     verbose: Verbosity = Verbosity.STATUS,
+    q_vec: Optional["np.ndarray[Any, np.dtype[np.float32]]"] = None,
+    q_model: Optional[str] = None,
 ) -> List[Hit]:
     """Return top-k chunks for a query. Returns [] if no index exists.
 
     Optional facets:
       - file_pattern: SQL LIKE pattern matched against the file column
         (e.g. "%-thread-%" or "%-issue-%"). % is wildcard.
-      - since / until: ISO 8601 date strings; only chunks whose
+      - since / until: ISO 8601 date strings, both inclusive (a bare
+        `until` date includes that whole day); only chunks whose
         chunk_date falls in the range are considered. Chunks with
         chunk_date NULL (e.g. windowed draft chunks) are excluded when
         either bound is set, since they have no time semantics.
@@ -1463,6 +1649,11 @@ def search(  # noqa: PLR0913, PLR0917
         thread crowding out the others). Pass False for the plain
         relevance top-k. Ignored under sort="date" (a timeline must keep
         topically-adjacent messages).
+      - q_vec, q_model: the query already embedded by `embed_query` with
+        model `q_model`, so a caller searching several indexes that share
+        a model embeds once. Used only when `q_model` is the model this
+        index records (a re-gather may have swapped it since the caller
+        looked); otherwise the query is embedded here.
     """
     conn = _open_query_db(wg, verbose)
     if conn is None:
@@ -1482,27 +1673,10 @@ def search(  # noqa: PLR0913, PLR0917
                 level=LogLevel.PROGRESS,
             )
 
-        model = _get_embed_model(indexed_model, verbose)
-        if model is None:
-            return []
-
-        try:
-            # bge retrieval models want their instruction on the query side
-            # only; keyed on the *index's* model, since that is the one being
-            # used here. Empty string for models that take no instruction.
-            q_text = query_prefix(indexed_model) + query
-            q_vec = np.asarray(list(model.embed(q_text)), dtype=np.float32)
-        except Exception as err:  # noqa: BLE001
-            # Same provider-variability story as build_index().
-            log(
-                f"Query embedding failed: {type(err).__name__}: {err}",
-                verbose,
-                level=LogLevel.ERROR,
-            )
-            return []
-        q_norm = float(np.linalg.norm(q_vec))
-        if q_norm:
-            q_vec = q_vec / q_norm
+        if q_vec is None or q_model != indexed_model:
+            q_vec = embed_query(indexed_model, query, verbose)
+            if q_vec is None:
+                return []
 
         where_clauses, where_args = _build_where(
             file_pattern, since, until, label, state, sort, author, role

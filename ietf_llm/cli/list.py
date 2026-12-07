@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import List, Optional
 
-from .. import corpus
-from ..freshness import local_last_gathered
+from .. import config, corpus
+from ..config.store import ConfigStore
+from ..freshness import corpus_created, local_last_gathered
 from ..paths import cached_wg_names
-from ..store.corpus import get_corpus_store
+from ..store.corpus import CorpusStore, get_corpus_store
 
 
 def discover_gathered_wgs() -> List[str]:
@@ -38,22 +39,80 @@ def all_corpora() -> List[str]:
     return get_corpus_store().list_corpora()
 
 
-def filter_recently_used(names: List[str], days: int) -> List[str]:
-    """Of `names`, those read within the last `days` days.
+def last_used(
+    store: CorpusStore,
+    name: str,
+    accessed: Optional[datetime],
+    config_store: Optional[ConfigStore] = None,
+) -> Optional[datetime]:
+    """When `name` was last read (`accessed`), or failing that created (its
+    first gather).
 
-    Recency is the store's `last_accessed` time, falling back to `gathered_at`
-    when a corpus has never been read (freshly gathered, so it gets a grace
-    period rather than being dropped as a zombie). A corpus with neither
-    timestamp is kept — absence of information is not evidence it's unused.
+    A read counts only inside the window opened by creation, so the latest of
+    the two decides. Re-gathering never moves `created`, which is why it, not
+    `gathered_at`, is the fallback: a gather renews `gathered_at`, so a corpus
+    nobody reads would otherwise be kept for ever. A corpus gathered before
+    `created` was recorded falls back to the last read, then `gathered_at`,
+    until its next gather writes `created`.
+    """
+    created = corpus_created(name, config_store)
+    if created is None:
+        return accessed or store.gathered_at(name)
+    return max(accessed, created) if accessed else created
+
+
+def filter_recently_used(names: List[str], days: int) -> List[str]:
+    """Of `names`, those used within the last `days` days (see `last_used`).
+    A corpus with no timestamp at all is kept: absence of information is not
+    evidence it's unused.
+
+    If no corpus has any recorded read, access recording is not working (it is
+    off, or the store rejects the write), so every corpus would look unused and
+    be retired. Keep them all and say so instead.
     """
     store = get_corpus_store()
+    config_store = config.get_config_store()
+    accessed = {name: store.last_accessed(name) for name in names}
+    if names and not any(accessed.values()):
+        print(
+            f"No read of any corpus is recorded, so --used-within {days} is not "
+            "retiring any; check that read access is being recorded "
+            "(IETF_LLM_RECORD_ACCESS, write access to the store).",
+            file=sys.stderr,
+        )
+        return list(names)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     out: List[str] = []
     for name in names:
-        when = store.last_accessed(name) or store.gathered_at(name)
+        when = last_used(store, name, accessed[name], config_store)
         if when is None or when >= cutoff:
             out.append(name)
     return out
+
+
+def retired_note(names: List[str], kept: List[str], days: int) -> Optional[str]:
+    """A one-line account of the `names` that `--used-within` dropped, with when
+    each was last read, or the date from which no read is recorded; None if
+    none were dropped."""
+    store = get_corpus_store()
+    config_store = config.get_config_store()
+    retired = [name for name in names if name not in kept]
+    if not retired:
+        return None
+    parts = []
+    for name in retired:
+        accessed = store.last_accessed(name)
+        when = last_used(store, name, accessed, config_store)
+        date = when.strftime("%Y-%m-%d") if when else "unknown"
+        what = (
+            "last read"
+            if accessed is not None and accessed == when
+            else "no read recorded since"
+        )
+        parts.append(f"{name} ({what} {date})")
+    return f"Skipping {len(retired)} corpora not read within {days} days: " + ", ".join(
+        parts
+    )
 
 
 def print_cached_wgs() -> int:

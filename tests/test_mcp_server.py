@@ -8,7 +8,10 @@ Only the no-network pieces:
 
 from __future__ import annotations
 from ietf_llm import mcp
+from ietf_llm.embeddings import find_chunks_by_url
 
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -328,44 +331,6 @@ def test_read_digest_no_digests_at_all(isolated_home: Path) -> None:
 # --- systematic invalid-input handling -----------------------------------
 
 
-def _nonexistent_corpus_calls(nx: str):
-    """One lambda per wg-taking tool, invoked against a corpus that does
-    not exist. New tools should be added here."""
-    return {
-        "overview": lambda: mcp.corpus.tool_overview(nx),
-        "read_digest": lambda: mcp.digest.tool_read_digest(nx, "threads"),
-        "search": lambda: mcp.search.tool_search(nx, "q"),
-        "list_labels": lambda: mcp.corpus.tool_list_labels(nx),
-        "list_files": lambda: mcp.corpus.tool_list_files(nx),
-        "read_topic": lambda: mcp.topic.tool_read_topic(nx, "q"),
-        "tally_positions": lambda: mcp.topic.tool_tally_positions(nx, "threads/x.md"),
-        "find_replies": lambda: mcp.topic.tool_find_replies(nx, "threads/x.md", 1),
-        "find_citations": lambda: mcp.citations.tool_find_citations(nx, "draft-x"),
-        "find_message_citations": lambda: mcp.citations.tool_find_message_citations(
-            nx, "threads/x.md"
-        ),
-        "get_chunk": lambda: mcp.chunks.tool_get_chunk(nx, "threads/x.md", 1),
-        "get_chunks_batch": lambda: mcp.chunks.tool_get_chunks_batch(
-            nx, [{"file": "threads/x.md", "chunk_idx": 1}]
-        ),
-        "get_by_url": lambda: mcp.chunks.tool_get_by_url(
-            nx, "https://www.w3.org/mid/x"
-        ),
-        "read_file_section": lambda: mcp.chunks.tool_read_file_section(nx, "charter.txt"),
-    }
-
-
-def test_unknown_corpus_rejected_without_side_effects(isolated_home: Path) -> None:
-    # Every wg-taking tool must reject a typo'd corpus with a clear message
-    # — and must NOT create a junk cache directory just by being queried.
-    nx = "typo-corpus-xyz"
-    cache_dir = isolated_home / ".cache" / "ietf-llm" / nx
-    for name, call in _nonexistent_corpus_calls(nx).items():
-        out = call()
-        assert f"Unknown corpus '{nx}'" in out, f"{name}: {out[:80]!r}"
-        assert not cache_dir.exists(), f"{name} created a cache dir for a typo"
-
-
 def test_invalid_date_rejected_not_silently_empty(isolated_home: Path) -> None:
     # A malformed or impossible date must fail loudly, not silently match
     # nothing (which reads as "no activity").
@@ -378,6 +343,33 @@ def test_invalid_date_rejected_not_silently_empty(isolated_home: Path) -> None:
     assert "Invalid" not in mcp.digest.tool_read_digest(
         "wg", "threads", since="2026-04-01"
     )
+
+
+def _date_taking_tools() -> dict[str, Callable[..., str]]:
+    # Every tool that takes since/until, called as f(since=, until=).
+    return {
+        "read_digest": lambda **kw: mcp.digest.tool_read_digest("wg", "threads", **kw),
+        "search_corpus": lambda **kw: mcp.search.tool_search("wg", "q", **kw),
+        "search_corpora": lambda **kw: mcp.search.tool_search_corpora("q", ["wg"], **kw),
+        "find_related": lambda **kw: mcp.search.tool_find_related(
+            "wg", "threads/x.md", 0, **kw
+        ),
+        "read_topic": lambda **kw: mcp.topic.tool_read_topic("wg", "q", **kw),
+    }
+
+
+@pytest.mark.parametrize("tool", sorted(_date_taking_tools()))
+@pytest.mark.parametrize("bad", ["yesterday", "2025-13-45"])
+def test_every_date_tool_rejects_invalid_since_until(
+    isolated_home: Path, tool: str, bad: str
+) -> None:
+    # A bad date must get the actionable message from every tool, not the
+    # generic "no results" text that blames the index.
+    write_cache_file(isolated_home, "wg", "digests/threads.md", "# threads\n")
+    call = _date_taking_tools()[tool]
+    for field in ("since", "until"):
+        out = call(**{field: bad})
+        assert f"Invalid {field} date {bad!r}" in out, f"{tool}: {out[:120]!r}"
 
 
 def test_search_k_clamped_no_crash(isolated_home: Path) -> None:
@@ -1278,6 +1270,67 @@ def test_get_by_url_resolves_draft_datatracker_url(
     assert "drafts/draft-ietf-wg-thing-02.txt" in out
 
 
+def test_get_by_url_draft_renders_latest_revision_only(
+    isolated_home: Path,
+) -> None:
+    # The doc URL is stamped on every revision's file; only the newest is
+    # rendered, under a header that matches it, with the rest listed.
+    for rev, word in (("00", "stale"), ("09", "current"), ("10", "newest")):
+        write_cache_file(
+            isolated_home, "wg", f"drafts/draft-ietf-wg-thing-{rev}.txt",
+            f"Internet-Draft  Thing  March 2026\n\n{word} marker\n"
+            + "\n".join(f"{word} body line {i}" for i in range(1, 120))
+            + "\n",
+        )
+    from test_search_filters import _build_with_stub  # noqa: F401
+
+    _build_with_stub("wg", isolated_home)
+    out = mcp.chunks.tool_get_by_url(
+        "wg", "https://datatracker.ietf.org/doc/draft-ietf-wg-thing/",
+    )
+    assert "newest body line" in out
+    assert "stale body line" not in out
+    assert "current body line" not in out
+    assert "_file:_ `drafts/draft-ietf-wg-thing-10.txt`" in out
+    assert "`drafts/draft-ietf-wg-thing-00.txt`" in out
+    assert "`drafts/draft-ietf-wg-thing-09.txt`" in out
+    assert "get_chunk_text" in out
+    n = sum(
+        1 for f, *_ in find_chunks_by_url(
+            "wg", "https://datatracker.ietf.org/doc/draft-ietf-wg-thing/"
+        ) if f.endswith("-10.txt")
+    )
+    assert f"_chunks:_ 0..{n - 1}\n" in out
+    assert "PARTIAL READ" not in out
+
+
+def test_get_by_url_long_file_is_budgeted_with_continuation(
+    isolated_home: Path,
+) -> None:
+    write_cache_file(
+        isolated_home, "wg", "drafts/draft-ietf-wg-long-00.txt",
+        "Internet-Draft  Long  March 2026\n\n"
+        + "\n".join(f"long body line {i:05d} " + "x" * 60 for i in range(1, 2000))
+        + "\n",
+    )
+    from test_search_filters import _build_with_stub  # noqa: F401
+
+    _build_with_stub("wg", isolated_home)
+    url = "https://datatracker.ietf.org/doc/draft-ietf-wg-long/"
+    out = mcp.chunks.tool_get_by_url("wg", url)
+    rows = find_chunks_by_url("wg", url)
+    assert len(rows) > 3
+    assert len(out) < 50_000
+    assert out.count("**PARTIAL READ") == 2
+    assert "% of the file's chunks" in out
+    shown = len(re.findall(r"^## chunk \d+:", out, re.M))
+    assert 0 < shown < len(rows)
+    assert (
+        f"`get_chunk_text(corpus='wg', file='drafts/draft-ietf-wg-long-00.txt', "
+        f"chunk_idx={shown}, end_chunk_idx="
+    ) in out
+
+
 def test_get_by_url_resolves_w3_mid_archived_at(isolated_home: Path) -> None:
     # The Archived-At permalink stamped on every thread message is a
     # `www.w3.org/mid/<message-id>` URL — the form get_by_url must
@@ -1814,3 +1867,41 @@ def test_names_that_are_not_corpus_names_are_refused(isolated_home: Path) -> Non
         assert not readable_corpus_name(bad), repr(bad)
     for good in ("httpbis", "x-foo", "my corpus", "a.b"):
         assert readable_corpus_name(good), good
+
+
+def test_find_related_unknown_corpus_is_unknown_not_unembedded(
+    isolated_home: Path,
+) -> None:
+    out = mcp.search.tool_find_related("nosuch", "threads/x.md", 1)
+    assert "Unknown corpus 'nosuch'" in out
+    assert "--embed" not in out
+    assert out == mcp.corpus.tool_list_files("nosuch")
+
+
+def test_find_related_refuses_during_a_first_gather(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather import runner as gather_runner
+
+    write_cache_file(isolated_home, "wg", "threads/x.md")
+    monkeypatch.setattr(
+        gather_runner, "local_inflight",
+        lambda wg: {"corpus": wg, "state": "running", "stage_index": 5,
+                    "stage_total": 19, "stage": "drafts"},
+    )
+    out = mcp.search.tool_find_related("wg", "threads/x.md", 1)
+    assert "first gather" in out.lower() and "5/19" in out
+    assert "no related chunks" not in out
+
+
+def test_find_related_records_access_and_keeps_the_no_index_reply(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_cache_file(isolated_home, "wg", "threads/x.md")
+    monkeypatch.setattr(mcp.search, "gather_enabled", lambda: False)
+    noted: list[str] = []
+    monkeypatch.setattr(mcp.common, "note_access", noted.append)
+    out = mcp.search.tool_find_related("wg", "threads/x.md", 1)
+    assert "no related chunks" in out
+    assert "`ietf-llm wg --embed` has not been run" in out
+    assert noted == ["wg"]

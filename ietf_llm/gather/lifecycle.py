@@ -86,9 +86,11 @@ class GatherOutcome(enum.Enum):
     """What one run of the gather pipeline did. Only `GATHERED` leaves a tree
     worth publishing: a `SKIPPED` run (freshness debounce, reuse hint) left the
     workspace as it was, and publishing it again would upload an identical
-    version for nothing; `UNUSABLE` means the corpus name resolved to nothing."""
+    version for nothing; `UNUSABLE` means the corpus name resolved to nothing, and
+    `UNAVAILABLE` that Datatracker could not be asked what it is."""
 
     UNUSABLE = "unusable"
+    UNAVAILABLE = "unavailable"
     SKIPPED = "skipped"
     GATHERED = "gathered"
 
@@ -133,8 +135,10 @@ class LeaseWatch:
     the lease now), `LEASE_RENEW_MAX_FAILURES` renewals in a row error, or none
     has succeeded for `LEASE_STALE_FRACTION` of the TTL — in each case the gather
     must stop and must not publish, because it may no longer be the only writer.
-    Sticky: a later successful renewal does not un-lose it. `clock` is a
-    monotonic-seconds source (a test seam)."""
+    It is also set, while `watch_progress` is armed, when the gather has made no
+    progress for the stall deadline: the heartbeat then stops renewing, so a hung
+    gather's lease and slot lapse. Sticky: a later successful renewal does not
+    un-lose it. `clock` is a monotonic-seconds source (a test seam)."""
 
     def __init__(
         self, corpus: str, clock: Callable[[], float] = time.monotonic
@@ -146,6 +150,18 @@ class LeaseWatch:
         self._clock = clock
         # The lease was just acquired, which counts as the first renewal.
         self._last_success = clock()
+        self._stall_s: Optional[float] = None
+        self._last_progress = clock()
+
+    def watch_progress(self, stall_s: Optional[float]) -> None:
+        """Arm the stall check (`stall_s` seconds without `note_progress`), or
+        disarm it with None/0. Armed only around the pipeline, where progress
+        calls are expected; a wait for a slot or a publish makes none."""
+        self._stall_s = stall_s if stall_s else None
+        self._last_progress = self._clock()
+
+    def note_progress(self) -> None:
+        self._last_progress = self._clock()
 
     def _lose(self, reason: str) -> None:
         self.reason = reason
@@ -162,6 +178,11 @@ class LeaseWatch:
         thread, which would let the lease lapse unnoticed."""
         if self.lost.is_set():
             return
+        if self._stall_s is not None:
+            idle = self._clock() - self._last_progress
+            if idle >= self._stall_s:
+                self._lose(f"no progress for {idle:.0f}s")
+                return
         try:
             held = store.renew_lease(self.corpus, owner, LEASE_TTL)
         except Exception as err:  # noqa: BLE001
@@ -230,6 +251,44 @@ def lease_lost_error(watch: LeaseWatch) -> LeaseLost:
 
 
 @contextmanager
+def held_lease(
+    store: Any, name: str, owner: str, ttl: float
+) -> Generator[bool, None, None]:
+    """Take `name`'s lease for the block, release it however the block ends, and
+    yield whether it was taken. The holders that run inside one block use it (a
+    corpus gather, a singleton refresh, the RFC install), so a stop (SIGTERM,
+    Ctrl-C) landing anywhere, the instant `acquire_lease` returns included,
+    reaches the release. The MCP runner takes its lease at enqueue and hands it
+    to a worker thread, so it releases on its own.
+
+    The `try` opens before the acquire for that reason. Nothing is released when
+    the lease is held elsewhere or the store itself failed: a second call to a
+    store that is not answering would only add its timeout. A release after a
+    refusal would be harmless, since it is fenced on `owner`, but costs a read.
+
+    One case slips through, reasoned from how botocore retries and not observed:
+    an acquire whose first attempt reached the store and whose retry was then
+    refused, so the lease is this owner's but the call reported failure. It stays
+    held until its TTL. That was already so before this helper."""
+    unheld = False
+    try:
+        try:
+            acquired = store.acquire_lease(name, owner, ttl)
+        except Exception:
+            unheld = True
+            raise
+        if not acquired:
+            unheld = True
+        yield acquired
+    finally:
+        if not unheld:
+            try:
+                store.release_lease(name, owner)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+@contextmanager
 def held_gather(
     store: Any,
     corpus: str,
@@ -242,12 +301,12 @@ def held_gather(
     Takes the lease first (raising `GatherBusy` if another gatherer holds it),
     starts a heartbeat renewing it, then blocks until a fleet slot is free —
     calling `on_wait` once if it has to wait — and releases both on exit,
-    however the block ends. The MCP runner does the same dance but spread over
-    enqueue, worker and a shared heartbeat (`runner`); this is the synchronous
-    form for a single in-process gather. Yields the `LeaseWatch` the heartbeat
+    however the block ends, short of a kill the process cannot catch (SIGKILL;
+    the CLI entry point turns SIGTERM into an interrupt, `log.graceful_termination`).
+    The MCP runner does the same dance but spread over enqueue, worker and a
+    shared heartbeat (`runner`); this is the synchronous form for a single
+    in-process gather. Yields the `LeaseWatch` the heartbeat
     feeds, so the caller can stop when the lease is lost."""
-    if not store.acquire_lease(corpus, owner, LEASE_TTL):
-        raise GatherBusy(corpus)
     slot = slot_owner(owner, corpus)
     slot_held = threading.Event()
     stop = threading.Event()
@@ -259,30 +318,33 @@ def held_gather(
         name=f"gather-heartbeat-{corpus}",
         daemon=True,
     )
-    beat.start()
-    try:
-        max_inflight = service_config.gather_max_inflight()
-        waited = False
-        while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
-            if watch.lost.is_set():
-                raise lease_lost_error(watch)
-            if not waited and on_wait is not None:
-                on_wait()
-            waited = True
-            time.sleep(SLOT_POLL_S)
-        slot_held.set()
-        yield watch
-    finally:
-        stop.set()
-        if slot_held.is_set():
-            try:
-                store.release_gather_slot(slot)
-            except Exception:  # noqa: BLE001
-                pass
+    with held_lease(store, corpus, owner, LEASE_TTL) as acquired:
+        if not acquired:
+            raise GatherBusy(corpus)
+        slot_tried = False
         try:
-            store.release_lease(corpus, owner)
-        except Exception:  # noqa: BLE001
-            pass
+            beat.start()
+            max_inflight = service_config.gather_max_inflight()
+            waited = False
+            slot_tried = True
+            while not store.acquire_gather_slot(slot, corpus, LEASE_TTL, max_inflight):
+                if watch.lost.is_set():
+                    raise lease_lost_error(watch)
+                if not waited and on_wait is not None:
+                    on_wait()
+                waited = True
+                time.sleep(SLOT_POLL_S)
+            slot_held.set()
+            yield watch
+        finally:
+            stop.set()
+            # A stop that lands during the slot release leaves the lease release
+            # to `held_lease`, which still runs.
+            if slot_tried:
+                try:
+                    store.release_gather_slot(slot)
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 # --- workspace: seed / hydrate before, publish / persist after -------------
@@ -601,14 +663,23 @@ def gather_and_publish(
             # BaseException so no stage's `except Exception` can swallow it.
             if lease.lost.is_set():
                 raise _LeaseAborted()
+            lease.note_progress()
             recorder.progress(name, index, total, detail)
+
+        def _note(message: str) -> None:
+            lease.note_progress()
+            recorder.note(message)
 
         try:
             if fresh:
                 store.clear_gather_caches(corpus)
                 clear_local_state(corpus, workspace)
             prepare_workspace(store, corpus, workspace, recorder.note, seed=not fresh)
-            outcome = run(_progress, recorder.note)
+            lease.watch_progress(service_config.gather_stall_s())
+            try:
+                outcome = run(_progress, _note)
+            finally:
+                lease.watch_progress(None)
             if outcome is GatherOutcome.GATHERED:
                 version = publish_workspace(
                     store, corpus, workspace, recorder.note, owner=owner, lease=lease

@@ -154,10 +154,12 @@ a writer's workspace ([below](#singletons-on-the-cloud-backend)).
   API as fallback). `pulls/` is written but **not embedded**, so `search_corpus`, `read_topic` and
   `find_related` do not see PR text; reach it through `get_issue`, `read_digest(kind="pulls")`,
   `grep_corpus` and `get_by_url`. On the REST fallback, an issue whose comment paging fails keeps its
-  previous cached copy instead of being written truncated. A published archive more than two weeks
-  behind the repo's latest issue/PR update (one `issues?sort=updated` call; a stopped i-d-template
-  workflow causes this) is reported in the
-  `gather_status` notes. With a GitHub token the issues are then re-fetched over the API, keeping the
+  previous cached copy instead of being written truncated. A complete copy written by the API
+  (`apiFullFetchAt`) is refreshed with `since=` and only the returned issues' comments; a full fetch
+  repeats every 30 days (deleted comments and transferred issues are invisible to `since`), and a
+  throttled full fetch records its `staleIssues` so the next gather resumes from them. A published
+  archive more than two weeks behind the repo's latest issue/PR update (one `issues?sort=updated`
+  call; a stopped i-d-template workflow causes this) is reported in the `gather_status` notes. With a GitHub token the issues are then re-fetched over the API, keeping the
   archive's PRs and labels, which the API does not fetch; a cached copy already newer than the repo's
   activity is not re-fetched, and a failed re-fetch never replaces a newer cached copy. Without a
   token the archive is kept as it is.
@@ -235,8 +237,8 @@ Consumers reach the cache through `CorpusStore` (`ietf_llm/store/`), chosen by
 corpus's current version; gather hands it a finished tree to `publish`.
 
 - **local** — the live `~/.cache/ietf-llm/<corpus>` tree is the only version. Publish is a no-op
-  and the gather lease is always granted, so nothing stops two gathers of one corpus in separate
-  processes from overlapping.
+  and the gather lease is a file lock (`~/.cache/ietf-llm/.gather-locks/<corpus>.lock`), so a second
+  gather of one corpus on the same box is refused as already running.
 - **cloud** — versions are immutable and published into one S3-compatible bucket by a
   compare-and-swap pointer flip, under a per-corpus gather lease. Publish, retention, lease loss,
   accelerator caches and the bucket layout are in [storage.md](storage.md).
@@ -308,8 +310,12 @@ to the eligibility rules takes effect on the next gather without `--rebuild-embe
 
 Temp files are dot-prefixed `.tmp` names, skipped by file listings, `grep_corpus`, the cloud publish
 and the seed bundle. A killed writer leaves its temp behind; each gather sweeps temps older than an
-hour from the corpus directory, its mail cache and the shared directories. Read tools never delete
-anything.
+hour from the corpus directory, its mail cache and the shared directories. It also removes staging
+directories (`.<corpus>.seed.*`, `.<corpus>.install.*`, `.<corpus>.old.*`, `.ietf-seed-*`) in the
+cache and index roots that are over six hours old and not held: the code staging a download holds an
+`flock` on the directory, which the OS drops if the process dies. An `.old.` directory whose corpus
+directory is missing is the only copy and is kept with a warning. Read tools never delete anything
+in the cache.
 
 ### Concurrency: gathers and servers can overlap
 
@@ -326,8 +332,9 @@ servers can run at once.
 - **Corpus files** are written atomically (above). The transcripts clone is guarded by a file
   lock; JSON side-caches (`.http-cache` index, `materials.json`, identity caches) are
   last-writer-wins, which at worst costs a refetch.
-- **Gathers of one corpus** are not excluded across processes on the local backend. Across hosts
-  (cloud backend) the per-corpus gather lease and the publish pointer compare-and-swap do that job,
+- **Gathers of one corpus** are excluded across processes on the local backend by a per-corpus file
+  lock. Across hosts (cloud backend) the per-corpus gather lease and the publish pointer
+  compare-and-swap do that job,
   and a fleet gather-slot semaphore caps concurrent gathers ([storage.md](storage.md)).
 
 ### The default embedding model is local; the backend is pluggable
@@ -394,8 +401,10 @@ hints in tool output.
   stdout (it moves the real pipe aside and points fd 1 at the null device, so stray output can't
   corrupt the stream); this avoids `pass_fds`, which Windows does not support.
 - **One gather per corpus** at a time within a server process; on the cloud backend the lease
-  extends that across hosts. Different corpora run in parallel. A CLI gather and an in-session
-  gather in separate processes on the local backend do not exclude each other.
+  extends that across hosts. Different corpora run in parallel. On the local backend a per-corpus
+  file lock extends it across processes, so a CLI gather and an in-session gather exclude each
+  other; it needs `fcntl` and a filesystem that supports `flock` (so not Windows), and without
+  either gathers run unexcluded.
 - **Status** is written to `<corpus>/gather-status.json` (and the control plane on cloud) and read
   back by `gather_status`. An unhandled child exception is recorded in its `error` field.
 - **Reads during a gather.** A first gather refuses reads, since there is no prior snapshot. A
@@ -404,6 +413,31 @@ hints in tool output.
   search index is the previous one until the atomic swap on both.
 - **Publish only when the gather finished.** A gather skipped by the freshness debounce publishes
   nothing.
+- **Stopping the server stops its gathers** (`mcp/shutdown.py`, `runner.shutdown`). The worker
+  threads are daemons, so without this a stopped server leaves each lease and fleet slot held until
+  its TTL and can orphan the child. `shutdown` refuses new gathers, cancels the ones queued or
+  running, ends their children (one shared SIGTERM grace, then SIGKILL), and waits for the workers
+  to record `interrupted` and release their lease and slot. The whole call has one 5-second
+  deadline (under `docker stop`'s default 10-second grace, which also has to cover uvicorn's 3-second
+  drain of open connections); a worker still stuck then (in a download or upload, which have no
+  cancel checkpoint) is released from outside, one thread per corpus so that a bucket that does not
+  answer cannot hold the rest, and a corpus not released in time is logged and left to lapse. On
+  HTTP it runs in the app's lifespan shutdown, which uvicorn reaches after closing its connections
+  and before it re-raises the signal, so there is no handler of ours to compete with uvicorn's;
+  a second Ctrl-C makes uvicorn skip the lifespan shutdown and re-raise every signal it captured,
+  last first, so SIGTERM then Ctrl-C would end in a SIGTERM death with nothing released; `_run_http`
+  therefore subclasses `uvicorn.Server` and releases at the end of its `shutdown`, before any
+  re-raise (a no-op when the lifespan shutdown already did). `shutdown` runs once: a call made while it
+  runs waits for it, so the process cannot exit mid-release, and a call after it returns at once,
+  so a second path to the same stop does not repeat its 5 seconds. `_run_http` also releases in a
+  `finally`, for an exception out of uvicorn's main loop, which skips its `shutdown`. A stdio server
+  has no uvicorn to defer to: it registers a handler for SIGTERM and SIGINT, and also stops the
+  gathers when the client closes stdin. The handler only starts a thread, since it runs between two
+  bytecodes and could land inside a lock the release needs. While the release runs, a second SIGINT
+  kills the children and ends the process at once and a SIGTERM is ignored, the rule the CLI
+  follows; on stdio a signal that was `SIG_IGN` at start is left ignored (uvicorn replaces both at
+  startup under HTTP). The stop path's own logging survives a closed or broken stderr. Nothing is
+  registered on Windows or when gather is off.
 
 ### The networked read exception: live Datatracker lookups and get_rfc_info
 
@@ -540,7 +574,7 @@ ietf_llm/
 ├── embeddings/     # chunking, sqlite index storage, model loading, search, topic map
 ├── mcp/            # ietf-llm-mcp: server.py (construction, registration), common.py (shared
 │                   # scaffolding), annotations.py (tool behaviour hints), serve.py (HTTP),
-│                   # stdio.py, one module per tool domain
+│                   # stdio.py, shutdown.py (stopping gathers on exit), one module per tool domain
 ├── store/          # CorpusStore + local/cloud backends, KvStore (compare-and-swap), blobs, S3
 ├── config/         # per-corpus config (fs and cloud ConfigStore) and service/deployment settings
 ├── corpus/         # corpus identity (kind/status), canonicalisation, which_corpus routing

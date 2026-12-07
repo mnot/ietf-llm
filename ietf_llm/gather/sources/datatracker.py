@@ -239,13 +239,22 @@ def _decode_cached(body: Optional[str]) -> Optional[Dict[str, Any]]:
     return decoded if isinstance(decoded, dict) else None
 
 
+class DatatrackerListingError(Exception):
+    """A paged Datatracker listing could not be read in full.
+
+    Raised instead of ending the iteration, so a caller cannot take a failed
+    page for the end of the listing (or a failed first page for an empty
+    group) and act on a list that is short or empty."""
+
+
 def iter_group_documents(wg_name: str, doc_type: str) -> Iterator[Dict[str, Any]]:
     """Yield every Datatracker document object of `doc_type` (`draft`,
     `rfc`, `polls`, …) whose responsible group is `wg_name`.
 
     Pages through `meta.next` so a group with hundreds of documents is
-    never silently truncated. Empty if the API is unreachable or the
-    group has no documents of that type. Canonical document lister for
+    never silently truncated. Yields nothing for a group with no documents
+    of that type; raises `DatatrackerListingError` when a page cannot be
+    read (after yielding the pages before it). Canonical document lister for
     the gather layer (drafts, RFCs, session polls all use it).
     """
     path: Optional[str] = (
@@ -255,7 +264,7 @@ def iter_group_documents(wg_name: str, doc_type: str) -> Iterator[Dict[str, Any]
     while path:
         body = _get_json(path)
         if not body:
-            return
+            raise DatatrackerListingError(f"could not read {path}")
         yield from body.get("objects") or []
         path = (body.get("meta") or {}).get("next") or None
 
@@ -270,9 +279,8 @@ def draft_state_slugs() -> Dict[str, str]:
     without a per-draft request. There are only a handful of draft
     states, so the single `limit=100` page covers them all.
 
-    Returns `{}` on API failure — callers then record state as None and
-    embed the draft (the safe default), so a transient outage never
-    drops a draft from the index.
+    Returns `{}` on API failure; `get_wg_documents` then keeps each draft's
+    previously recorded state rather than writing None over it.
     """
     body = _get_json(f"{_API_BASE}/doc/state/?type__slug=draft&limit=100")
     out: Dict[str, str] = {}
@@ -296,6 +304,7 @@ def iter_active_drafts_by_name(wg_name: str) -> Iterator[Dict[str, Any]]:
     for the `draft-<author>-<wg>-` position-2 filter — this query alone
     also returns drafts adopted by other WGs whose names happen to
     contain the substring (e.g. `draft-ietf-mailmaint-oauth-public`).
+    Raises `DatatrackerListingError` when a page cannot be read.
     """
     path: Optional[str] = (
         f"{_API_BASE}/doc/document/?type=draft"
@@ -305,7 +314,7 @@ def iter_active_drafts_by_name(wg_name: str) -> Iterator[Dict[str, Any]]:
     while path:
         body = _get_json(path)
         if not body:
-            return
+            raise DatatrackerListingError(f"could not read {path}")
         yield from body.get("objects") or []
         path = (body.get("meta") or {}).get("next") or None
 

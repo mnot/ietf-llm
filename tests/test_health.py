@@ -10,6 +10,7 @@ import asyncio
 import os
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,6 +19,10 @@ from starlette.testclient import TestClient
 
 from ietf_llm import __version__, serve_metrics
 from ietf_llm.paths import get_cache_dir
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.kv import InMemoryKvStore
 
 
 def _seed_corpus(home: Any, wg: str, sentinel: str | None) -> None:
@@ -142,9 +147,9 @@ def test_corpora_freshness_never_materialises_on_cloud_backend(
     through the wrong accessor (`local_corpus_dir`, which materialises a
     version's full blob set onto scratch on a miss) would turn a readiness
     probe into a per-corpus S3 download. This locks the fix: a published-but-
-    unstaged corpus is reported as untracked (no sentinel value available
-    yet on this replica), and — the actual regression guard — nothing lands
-    on local scratch as a side effect of asking."""
+    unstaged corpus is still tracked (its time comes from the pointer's
+    version token), and — the actual regression guard — nothing lands on
+    local scratch as a side effect of asking."""
     from ietf_llm.store.blobs import FileBlobStore
     from ietf_llm.store.cloud import CloudCorpusStore
     from ietf_llm.store.control import KvControlPlane
@@ -159,7 +164,7 @@ def test_corpora_freshness_never_materialises_on_cloud_backend(
     (ws / "files").mkdir(parents=True)
     (ws / "files" / "charter.txt").write_text("hi")
     (ws / "last-gathered").write_text("2026-06-04T00:00:00Z")
-    store.publish("tls", str(ws), version="v1")
+    store.publish("tls", str(ws), version="20260604T000000Z-aaaaaaaa")
     assert not scratch.exists()  # publish uploads; it never stages locally
 
     monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
@@ -167,7 +172,7 @@ def test_corpora_freshness_never_materialises_on_cloud_backend(
 
     summary = mcp.serve._corpora_freshness()
     assert summary["count"] == 1
-    assert summary["tracked"] == 0  # not staged here yet -- degrades cleanly
+    assert summary["tracked"] == 1  # read from the pointer, not a staged sentinel
     # The regression this guards against: no fetch happened just to answer.
     assert not scratch.exists()
 
@@ -323,3 +328,195 @@ def test_probes_use_their_own_limiter(isolated_home, monkeypatch):
         limiter is not None and limiter.total_tokens == mcp.serve._PROBE_SLOTS
         for limiter in seen
     )
+
+
+# --- cloud: freshness from the pointer, readiness from the store (#413) ---
+
+
+class _FailingKv(InMemoryKvStore):
+    """An `InMemoryKvStore` whose reads can be switched to raise, as a revoked
+    credential or an unreachable bucket would."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = False
+        self.gets: list[str] = []
+
+    def get(self, key: str) -> Any:
+        if self.down:
+            raise RuntimeError("endpoint unreachable")
+        self.gets.append(key)
+        return super().get(key)
+
+    def list_children(self, prefix: str) -> Any:
+        if self.down:
+            raise RuntimeError("endpoint unreachable")
+        return super().list_children(prefix)
+
+
+_V_OLD = "20250101T000000Z-aaaaaaaa"
+_V_NEW = "20260101T000000Z-bbbbbbbb"
+
+
+def _cloud_replica(
+    tmp_path: Any, monkeypatch: Any, published: "dict[str, str]"
+) -> _FailingKv:
+    """A cold replica (empty scratch, empty resolve cache) of a bucket holding
+    `published` corpora, installed as the process's store."""
+    kv = _FailingKv()
+    blobs = FileBlobStore(str(tmp_path / "bucket"))
+    publisher = CloudCorpusStore(KvControlPlane(kv), blobs, str(tmp_path / "pub"))
+    ws = tmp_path / "ws"
+    (ws / "files").mkdir(parents=True, exist_ok=True)
+    (ws / "files" / "charter.txt").write_text("hi")
+    for name, version in published.items():
+        publisher.publish(name, str(ws), version=version)
+    store = CloudCorpusStore(KvControlPlane(kv), blobs, str(tmp_path / "scratch"))
+    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: store)
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: store)
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+    monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(tmp_path / "scratch"))
+    mcp.serve._reset_sweep_cache()
+    kv.gets.clear()
+    return kv
+
+
+def test_cloud_freshness_is_reported_on_a_cold_replica(
+    isolated_home, tmp_path, monkeypatch
+):
+    _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW, "quic": _V_OLD})
+    summary = mcp.serve._corpora_freshness()
+    assert summary["count"] == 2
+    assert summary["tracked"] == 2
+    assert summary["oldest"]["corpus"] == "quic"
+    assert summary["oldest"]["last_gathered"] == "2025-01-01T00:00:00Z"
+    assert summary["newest"]["corpus"] == "tls"
+    assert sorted(name for name, _ in mcp.serve._corpus_ages()) == ["quic", "tls"]
+    assert not (tmp_path / "scratch").exists()
+
+
+def test_cloud_sweep_costs_no_gets_once_the_pointers_are_known(
+    isolated_home, tmp_path, monkeypatch
+):
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW, "quic": _V_OLD})
+    mcp.serve._corpora_freshness()
+    assert len(kv.gets) == 2  # the first sweep reads each pointer once
+    kv.gets.clear()
+    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    assert mcp.serve._corpora_freshness()["tracked"] == 2
+    assert kv.gets == []
+
+
+def test_health_reports_an_unreachable_store_without_failing_readiness(
+    isolated_home, tmp_path, monkeypatch
+):
+    """/health is also the container health check: a bucket outage must not
+    recycle replicas that can still serve what they have staged."""
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    kv.down = True
+    resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["store"] == "unreachable"
+    assert body["index_probe"] == "skipped"
+    assert "RuntimeError" not in resp.text  # the error text stays in the log
+
+
+def test_a_store_outage_is_logged_once(isolated_home, tmp_path, monkeypatch):
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    kv.down = True
+    logged: list[str] = []
+    monkeypatch.setattr(mcp.serve, "log", lambda msg, **_kw: logged.append(msg))
+    monkeypatch.setattr(mcp.serve, "_SWEEP_FAILURE_TTL", 0.0)
+    for _ in range(3):
+        mcp.serve._readiness()
+    assert len(logged) == 1
+    kv.down = False
+    mcp.serve._readiness()
+    kv.down = True
+    mcp.serve._readiness()
+    assert len(logged) == 2
+
+
+def test_metrics_survives_an_unreachable_store(isolated_home, tmp_path, monkeypatch):
+    serve_metrics.reset()
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    kv.down = True
+    resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/metrics")
+    assert resp.status_code == 200
+    assert "ietf_llm_corpus_last_gathered_age_seconds{" not in resp.text
+    assert 'ietf_llm_store_errors_total{op="list_corpora"} 1' in resp.text
+    serve_metrics.reset()
+
+
+def test_cloud_readiness_reads_a_pointer(isolated_home, tmp_path, monkeypatch):
+    _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    ready, detail = mcp.serve._readiness()
+    assert ready is True
+    assert detail["index_probe"] == "ok"
+    assert detail["index_dir_usable"] is True
+
+
+def test_cloud_readiness_with_no_corpora_is_ready(isolated_home, tmp_path, monkeypatch):
+    _cloud_replica(tmp_path, monkeypatch, {})
+    ready, detail = mcp.serve._readiness()
+    assert ready is True
+    assert detail["index_probe"] == "no-corpora"
+
+
+def test_cloud_readiness_goes_red_when_the_pointer_read_fails(
+    isolated_home, tmp_path, monkeypatch
+):
+    """A credential revoked after the first sweep: the failed refresh is served
+    from the previous sweep, so the pointer read is what has to notice."""
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    assert mcp.serve._readiness()[0] is True
+    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    kv.down = True
+    ready, detail = mcp.serve._readiness()
+    assert ready is False
+    assert detail["index_probe"] == "failed"
+
+
+def test_cloud_readiness_reports_free_scratch_space_without_judging_it(
+    isolated_home, tmp_path, monkeypatch
+):
+    _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    monkeypatch.setattr(
+        mcp.serve.shutil,
+        "disk_usage",
+        lambda _path: SimpleNamespace(total=10, used=9, free=1),
+    )
+    ready, detail = mcp.serve._readiness()
+    assert ready is True
+    assert detail["scratch_free_bytes"] == 1
+
+
+def test_cloud_readiness_probes_the_store_when_no_version_token_parses(
+    isolated_home, tmp_path, monkeypatch
+):
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": "v1"})
+    ready, detail = mcp.serve._readiness()
+    assert ready is True
+    assert detail["corpora"]["tracked"] == 0
+    assert detail["index_probe"] == "ok"
+    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    kv.down = True
+    ready, detail = mcp.serve._readiness()
+    assert ready is False
+    assert detail["index_probe"] == "failed"
+
+
+def test_cloud_readiness_goes_red_when_scratch_is_not_writable(
+    isolated_home, tmp_path, monkeypatch
+):
+    _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    scratch.chmod(0o500)
+    try:
+        ready, detail = mcp.serve._readiness()
+    finally:
+        scratch.chmod(0o700)
+    assert ready is False
+    assert detail["index_dir_usable"] is False

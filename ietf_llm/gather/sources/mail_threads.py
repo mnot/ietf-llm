@@ -43,6 +43,8 @@ from __future__ import annotations
 
 import email
 import email.errors
+import email.header
+import email.message
 import email.policy
 import os
 import re
@@ -131,6 +133,38 @@ def _extract_references(value: Optional[str]) -> List[str]:
     return _MSGID_RE.findall(value)
 
 
+_CONTROL_RUN_RE = re.compile(r"[\x00-\x20\x7f]+")
+
+
+def _from_header(msg: email.message.Message) -> str:
+    """The From header as one line of text. Never raises.
+
+    The default policy raises on some From values (an RFC 2047 word that
+    decodes to a newline, or input its address parser trips over), and one
+    odd sender must not abort a gather. Fall back to the raw value, decoded
+    leniently.
+    """
+    try:
+        text = str(msg.get("From") or "")
+    except Exception:  # noqa: BLE001
+        raw = str(next((v for k, v in msg.raw_items() if k.lower() == "from"), ""))
+        try:
+            text = "".join(
+                part if isinstance(part, str) else _decode_lenient(part, charset)
+                for part, charset in email.header.decode_header(raw)
+            )
+        except Exception:  # noqa: BLE001
+            text = raw
+    return _CONTROL_RUN_RE.sub(" ", text).strip()
+
+
+def _decode_lenient(data: bytes, charset: Optional[str]) -> str:
+    try:
+        return data.decode(charset or "ascii", errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
+
+
 def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Message]:
     """Parse one .eml file. Returns None on unrecoverable read errors.
 
@@ -146,7 +180,7 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
         return None
 
     subject = str(msg.get("Subject") or "(no subject)")
-    raw_from = str(msg.get("From") or "")
+    raw_from = _from_header(msg)
     if registry is not None:
         sender = registry.canonical_for_email(raw_from) or _short_addr(raw_from)
     else:

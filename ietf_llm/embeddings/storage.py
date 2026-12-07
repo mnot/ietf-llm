@@ -644,7 +644,11 @@ def write_codec(conn: sqlite3.Connection, codec: VectorCodec) -> None:
 
 def _pack(vec: Iterable[float]) -> bytes:
     """Pack and L2-normalise a vector for storage."""
-    arr = np.asarray(list(vec), dtype=np.float32)
+    # The cast can overflow a finite float64 to inf; the check follows it.
+    with np.errstate(over="ignore"):
+        arr = np.asarray(list(vec), dtype=np.float32)
+    if not np.isfinite(arr).all():
+        raise ValueError("cannot store a non-finite embedding vector")
     norm = float(np.linalg.norm(arr))
     if norm:
         arr = arr / norm
@@ -986,6 +990,34 @@ def chunk_counts(wg: str) -> Dict[str, int]:
             "SELECT file, COUNT(DISTINCT chunk_idx) FROM chunks GROUP BY file"
         )
         return {str(row[0]): int(row[1]) for row in cur.fetchall()}
+    finally:
+        conn.close()
+
+
+def stored_file_hashes(wg: str, files: Iterable[str]) -> Dict[str, str]:
+    """Return {file: SHA-256} as stamped at each named file's last embed.
+
+    Empty dict when no index exists; a file with no stamp is absent.
+    """
+    names = list(dict.fromkeys(files))
+    if not names:
+        return {}
+    conn = _try_connect_ro(wg)
+    if conn is None:
+        return {}
+    try:
+        out: Dict[str, str] = {}
+        # Chunked for SQLite's default 999-variable limit.
+        for i in range(0, len(names), 500):
+            batch = names[i : i + 500]
+            placeholders = ",".join("?" * len(batch))
+            cur = conn.execute(
+                f"SELECT key, value FROM meta WHERE key IN ({placeholders})",
+                [f"hash:{name}" for name in batch],
+            )
+            for key, value in cur.fetchall():
+                out[str(key)[len("hash:") :]] = str(value)
+        return out
     finally:
         conn.close()
 

@@ -82,7 +82,9 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   way, say "no list traffic was gathered" rather than "this group doesn't
   discuss things on its list".
 - A corpus existing here implies nothing about IETF standing: a `list` /
-  `custom` / `x-` corpus is not a chartered effort. `list_corpora` tags each.
+  `custom` / `x-` corpus is not a chartered effort. `list_corpora` tags each;
+  `unknown` means a server that hasn't loaded the corpus yet, not that it is
+  ad hoc.
 
 ## The tools (each tool's own description carries the detail)
 
@@ -98,7 +100,12 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   ignored; `kind="people"` takes `org=` for the Affiliation column and
   `email_domain=` for address domains, which are separate signals),
   `list_labels` (label names WITH the repo's own description of each),
-  `list_files`.
+  `list_files`. These and `find_citations` cap a reply at about 40,000
+  characters and say `PARTIAL RESULT` at both ends, naming the call that
+  narrows it: `read_digest` filters (or `full=True` to read it all),
+  `list_files(pattern=…)` (an unfiltered listing that long is a per-directory
+  summary), `find_citations(file_pattern=…)` (the budget is shared between
+  issues, pulls and threads). The globs a banner names fit the budget.
 - **Meetings:** `list_meetings` (gathered), `read_minutes` (minutes + poll
   tallies + attendance count for one), `meeting_schedule` (live schedule).
   A meeting's full attendance roster is in `meetings/<code>/attendance.md`

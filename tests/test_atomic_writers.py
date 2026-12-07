@@ -346,6 +346,42 @@ def test_gather_sweep_failure_is_never_fatal(
     sequencer._sweep_leaked_temps("wg", Verbosity.QUIET)
 
 
+def test_gather_sweep_reaps_abandoned_staging_dirs_in_cache_and_index_roots(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    from ietf_llm import atomicio
+
+    index_root = isolated_home / "index"
+    index_root.mkdir()
+    monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(index_root))
+    cache = Path(get_cache_dir())
+    names = [".wg.seed.abcd1234", ".wg.install.abcd1234", ".wg.old.abcd1234", ".ietf-seed-ab12cd34"]
+    leaked = [root / name for root in (cache, index_root) for name in names]
+    for path in leaked:
+        (path / "tree").mkdir(parents=True)
+    for root in (cache, index_root):
+        (root / "wg").mkdir(exist_ok=True)  # the trees the `.old.` asides replaced
+    unrelated = cache / ".wg.keep"
+    unrelated.mkdir()
+    # A directory's ctime cannot be backdated; move the clock the age test reads.
+    real = time.time
+    monkeypatch.setattr(
+        atomicio, "time", types.SimpleNamespace(time=lambda: real() + 86400.0)
+    )
+    sequencer._sweep_leaked_temps("wg", Verbosity.QUIET)
+    assert not [p for p in leaked if p.exists()]
+    assert unrelated.is_dir()
+
+
+def test_gather_sweep_keeps_young_staging_dirs(isolated_home: Path) -> None:
+    young = Path(get_cache_dir()) / ".wg.seed.abcd1234"
+    young.mkdir(parents=True)
+    sequencer._sweep_leaked_temps("wg", Verbosity.QUIET)
+    assert young.is_dir()
+
+
 def test_gather_one_sweeps_after_seeding(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -378,6 +414,18 @@ def test_the_sweep_is_only_reachable_from_the_gather_path() -> None:
         str(path.relative_to(package))
         for path in package.rglob("*.py")
         if "sweep_stale_tmp" in path.read_text(encoding="utf-8")
+    )
+    assert users == ["atomicio.py", os.path.join("gather", "sequencer.py")]
+
+
+def test_the_staging_sweep_is_only_reachable_from_the_gather_path() -> None:
+    import ietf_llm
+
+    package = Path(ietf_llm.__file__).parent
+    users = sorted(
+        str(path.relative_to(package))
+        for path in package.rglob("*.py")
+        if "sweep_abandoned_dirs" in path.read_text(encoding="utf-8")
     )
     assert users == ["atomicio.py", os.path.join("gather", "sequencer.py")]
 

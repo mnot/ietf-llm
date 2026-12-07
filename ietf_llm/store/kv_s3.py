@@ -5,7 +5,9 @@ conditional writes.
 (create-only), a version token → `If-Match: <etag>` (compare-and-swap) — and
 turns a 412 PreconditionFailed (or a 409 ConditionalRequestConflict, S3's answer
 to overlapping conditional writes) into a `None` return, so a lost CAS reads the
-same as on the in-memory store. The object's **ETag is the opaque version
+same as on the in-memory store. A refusal is not proof the write did not land:
+the client's retry of an applied write whose reply was lost is refused too, so
+a caller that must know re-reads. The object's **ETag is the opaque version
 token**. `delete` is unconditional (the control plane never needs a conditional
 delete; a lease is released by stamping it expired, not removing it).
 `list_children` is a delimiter listing, so enumerating corpora does not scan the

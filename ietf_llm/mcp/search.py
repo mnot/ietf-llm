@@ -6,16 +6,22 @@ import re
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..embeddings import IndexUnreadable, index_model, probe_index, related, search
-from ..freshness import gather_enabled, staleness_warning, unknown_corpus_message
+from ..embeddings import (
+    IndexUnreadable,
+    embed_query,
+    index_model,
+    probe_index,
+    related,
+    search,
+)
+from ..freshness import gather_enabled, staleness_warning
 from ..log import Verbosity
-from ..paths import readable_corpus_name
 from .annotations import offline_read
 from .common import (
     _corpus_exists,
+    _date_refusal,
     _grounding_frame,
     _index_rebuilding_note,
-    _invalid_date_message,
     _offload,
     _regather_call,
     _requires_corpus,
@@ -249,10 +255,9 @@ def tool_search(  # noqa: PLR0913, PLR0917
     collapse_versions: bool = True,
     diversify: bool = True,
 ) -> str:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    date_error = _date_refusal(since, until)
+    if date_error:
+        return date_error
     # Clamp k to a sane range so a huge value can't return thousands of
     # chunks (context bomb) and a negative one can't behave oddly.
     try:
@@ -330,18 +335,11 @@ def tool_search(  # noqa: PLR0913, PLR0917
     return _with_freshness(wg, f"{frame}\n{body}" if frame else body)
 
 
-def _related_refusal(
-    wg: str, since: Optional[str], until: Optional[str]
-) -> Optional[str]:
-    if not readable_corpus_name(wg):
-        return unknown_corpus_message(wg)
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
-    return None
+def _related_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
+    return _date_refusal(since, until)
 
 
+@_requires_corpus
 def tool_find_related(  # noqa: PLR0913, PLR0917
     wg: str,
     file: str,
@@ -357,9 +355,9 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
     diversify: bool = True,
     collapse_versions: bool = True,
 ) -> str:
-    # Not behind `_requires_corpus` (a missing index is an answer here, not an
-    # unknown corpus), but it still reaches the index dir by name.
-    refusal = _related_refusal(wg, since, until)
+    # A missing index is an answer here, not an unknown corpus: the guard only
+    # refuses a corpus that does not exist or is still on its first gather.
+    refusal = _related_refusal(since, until)
     if refusal:
         return refusal
     try:
@@ -469,10 +467,9 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     snippet_chars: Optional[int] = None,
     collapse_versions: bool = True,
 ) -> str:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    date_error = _date_refusal(since, until)
+    if date_error:
+        return date_error
     requested = _dedup_corpus_names(corpora or [])
     if not requested:
         return (
@@ -503,11 +500,22 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     empty: List[str] = []
     dropped_versions = 0
     unreadable: List[Tuple[str, BaseException]] = []
+    # One embedding per distinct model: remote embeds are metered round trips.
+    # A model whose embed fails is not retried per corpus (each retry can cost
+    # the full timeout while pinning a worker); its corpora are reported as
+    # skipped rather than as having no hits.
+    q_vecs: Dict[str, Any] = {}
+    embed_failed: Dict[str, List[str]] = {}
     for corpus in known:
         try:
             model = index_model(corpus)
             if model is None:
                 no_index.append(corpus)
+                continue
+            if model not in q_vecs:
+                q_vecs[model] = embed_query(model, query, Verbosity.QUIET)
+            if q_vecs[model] is None:
+                embed_failed.setdefault(model, []).append(corpus)
                 continue
             # Over-fetch when collapsing draft revisions so each corpus can
             # still contribute k distinct items to the merge.
@@ -524,6 +532,8 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
                 role=role,
                 snippet_chars=snippet_chars,
                 verbose=Verbosity.QUIET,
+                q_vec=q_vecs[model],
+                q_model=model,
             )
         except IndexUnreadable as err:
             # One bad index must not take the other corpora's results with it.
@@ -550,6 +560,11 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
             else "run `ietf-llm <name>`"
         )
         skip_notes.append(f"no embedding index — {how}: " + ", ".join(no_index))
+    for model, members in embed_failed.items():
+        skip_notes.append(
+            f"query could not be embedded with `{model}` (model unavailable or "
+            f"embedding request failed; see the server log): {', '.join(members)}"
+        )
     if empty:
         skip_notes.append(f"no matching hits: {', '.join(empty)}")
     if dropped_for_cap:
@@ -807,7 +822,8 @@ def register(server: "MCPServer") -> None:
             (e.g. "threads/%" to restrict to mailing-list threads,
             "issues/%" for GitHub issues, "drafts/%" for drafts).
             % is wildcard.
-          - since / until: ISO 8601 dates (e.g. "2026-01-01"). Only
+          - since / until: ISO 8601 dates (e.g. "2026-01-01"), both
+            inclusive: `until` covers the whole of that day. Only
             mailing-list and GitHub chunks have dates; windowed draft
             chunks are excluded when either bound is set.
         """
@@ -867,13 +883,13 @@ def register(server: "MCPServer") -> None:
         issue) — or seed on an issue comment with `file_pattern="threads/%"`
         for the list discussion behind it.
 
-        Facets (`file_pattern`, `since`/`until`, `label`, `state`,
-        `group_by`, `snippet_chars`, `diversify`, `collapse_versions`)
-        behave as in `search_corpus`. `collapse_versions=True` (the
-        default) matters when the seed is near a draft: it hides older
-        revisions of a draft when a newer one also matched, so a query
-        doesn't return `-01`/`-02`/`-03` of the same draft as separate
-        hits. Unlike `search_corpus` this needs no query embedding — it
+        Facets (`file_pattern`, `since`/`until` (both inclusive), `label`,
+        `state`, `group_by`, `snippet_chars`, `diversify`,
+        `collapse_versions`) behave as in `search_corpus`.
+        `collapse_versions=True` (the default) matters when the seed is
+        near a draft: it hides older revisions of a draft when a newer
+        one also matched, so a query doesn't return `-01`/`-02`/`-03` of
+        the same draft as separate hits. Unlike `search_corpus` this needs no query embedding — it
         reads the seed's stored vector — so it answers even when the
         embedding backend is unavailable.
 

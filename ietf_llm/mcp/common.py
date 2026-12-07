@@ -30,6 +30,7 @@ from ..freshness import (
 from ..log import LogLevel, Verbosity, log
 from ..paths import digest_path, readable_corpus_name, valid_corpus_name
 from ..people.positions import file_supports_tally
+from ..redact import redact_userinfo
 from ..store.corpus import VersionVanished, get_corpus_store, pin_corpus_version
 from . import debug_log
 
@@ -96,6 +97,30 @@ MAX_CHUNK_RANGE = 20
 def _list_wgs() -> List[str]:
     return serve_metrics.timed_store(
         "list_corpora", lambda: get_corpus_store().list_corpora()
+    )
+
+
+def _gathered_times() -> Optional[Dict[str, Optional[datetime.datetime]]]:
+    """Every corpus's gather time from one store listing, or None when the
+    backend has no such bulk answer (the caller then asks per corpus). Timed as
+    `list_corpora` only when it answered, so a backend that returns None adds
+    nothing to the store series."""
+    start = time.monotonic()
+    try:
+        times = get_corpus_store().gathered_times()
+    except Exception:
+        serve_metrics.record_store("list_corpora", time.monotonic() - start, error=True)
+        raise
+    if times is not None:
+        serve_metrics.record_store(
+            "list_corpora", time.monotonic() - start, error=False
+        )
+    return times
+
+
+def _resolve_current(wg: str) -> Optional[str]:
+    return serve_metrics.timed_store(
+        "resolve_current", lambda: get_corpus_store().resolve_current(wg)
     )
 
 
@@ -308,6 +333,14 @@ def _invalid_date_message(value: Optional[str], field: str) -> Optional[str]:
             "(e.g. 2026-05-01)."
         )
     return None
+
+
+def _date_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
+    """The first invalid-date message for a tool's `since`/`until`, else None.
+    Every tool that takes the pair calls this before searching."""
+    return _invalid_date_message(since, "since") or _invalid_date_message(
+        until, "until"
+    )
 
 
 def _stage_phrase(status: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -904,14 +937,16 @@ async def _run_offloaded(
             result = fn(*args, **kwargs)
         except IndexUnreadable as exc:
             # Present but unreadable: a clear message, not "no index".
-            debug_log.log_event(req_id, "thread_error", error=str(exc)[:500])
+            debug_log.log_event(
+                req_id, "thread_error", error=redact_userinfo(str(exc)[:500])
+            )
             return exc.tool_message()
         except BaseException as exc:
             debug_log.log_event(
                 req_id,
                 "thread_error",
                 error_type=type(exc).__name__,
-                error=str(exc)[:500],
+                error=redact_userinfo(str(exc)[:500]),
             )
             raise
         debug_log.log_event(

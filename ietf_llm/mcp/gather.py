@@ -196,7 +196,7 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     return out
 
 
-def _format_start_result(result: Dict[str, Any], corpus: str) -> str:
+def _format_start_result(result: Dict[str, Any], corpus: str) -> str:  # noqa: PLR0911
     """Render `gather_runner.start`'s result dict as the tool's reply."""
     if not result.get("started"):
         reason = result.get("reason")
@@ -213,6 +213,11 @@ def _format_start_result(result: Dict[str, Any], corpus: str) -> str:
                 f"{detail} This is success, not an error — query '{corpus}' "
                 "directly. To re-gather anyway, call "
                 f'`start_gather(corpus="{corpus}", force=True)`.'
+            )
+        if reason == "shutting down":
+            return (
+                f"This server is shutting down, so '{corpus}' was not started. "
+                "Try again once it is back."
             )
         if reason == "queue full":
             return (
@@ -387,6 +392,8 @@ def _format_gather_status(status: Dict[str, Any]) -> str:
             parts.append(elapsed)
     if state == "interrupted":
         parts.append("the gather process ended before completion; re-run it")
+        if status.get("error"):
+            parts.append(f"{status['error']}; {_cancelled_effect()}")
     if state == "cancelled":
         parts.append(f"stopped on request; {_cancelled_effect()}, re-run to retry")
     if state == "failed" and status.get("error"):
@@ -718,11 +725,12 @@ def register_session_log(server: "MCPServer") -> None:
         Returns a JSON object with `path` (the full log file on
         disk), `enabled`, `event_count`, and `events`. If the
         client is reporting a stall, call this with `since_seconds`
-        covering the stall window to get just the relevant tail.
+        covering the stall window to get just the relevant tail
+        (applied to the last `limit` events).
 
         Args:
-            limit: Max events to return from the tail (default 200,
-                use 0 for no limit).
+            limit: Max events to return from the tail (default 200;
+                capped at 1000, and 0 means the cap).
             since_seconds: If set, only return events from the last
                 N seconds of process time.
         """

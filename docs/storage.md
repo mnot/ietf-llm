@@ -77,7 +77,11 @@ each host.
   that resolved it just before a flip); an interrupted publish leaves it current. Replicas keep
   serving the published version throughout a gather and write no content, only the access marker.
 - **One gatherer per corpus.** A gather holds the corpus's lease (1 hour TTL, renewed every 15
-  minutes). At most `IETF_LLM_GATHER_MAX_INFLIGHT` gathers run across the fleet.
+  minutes). At most `IETF_LLM_GATHER_MAX_INFLIGHT` gathers run across the fleet. The `ietf-llm` CLI
+  releases the lease and its slot when it is stopped with Ctrl-C or SIGTERM; a process that is
+  killed outright releases neither, and they lapse after the TTL. A second Ctrl-C while it
+  releases ends it at once and leaves them to lapse; a repeated SIGTERM is ignored, so a wrapper
+  that signals twice does not cost the release.
 - **Fenced flip.** Publish flips the pointer only if the publisher still holds the lease and nobody
   has moved the pointer since it started; otherwise it publishes nothing.
 
@@ -114,11 +118,18 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
 - **The `s3` extra** (`pipx install 'ietf-llm[s3]'`). For a non-AWS service set
   `IETF_LLM_STORE_ENDPOINT_URL`.
 - **Credentials** from the standard AWS environment or instance-role chain.
-- **IAM rights** on the prefix: `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on
-  `arn:aws:s3:::bucket/prefix/*`, plus `s3:ListBucket` on `arn:aws:s3:::bucket` (conditioned on
-  `s3:prefix` = `prefix/*` if the role shares the bucket). R2 and MinIO need the equivalents.
+- **IAM rights** on the prefix: `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and
+  `s3:AbortMultipartUpload` on `arn:aws:s3:::bucket/prefix/*`, plus `s3:ListBucket` and
+  `s3:ListBucketMultipartUploads` on `arn:aws:s3:::bucket` (`s3:ListBucket` can be conditioned on
+  `s3:prefix` = `prefix/*` if the role shares the bucket; grant the multipart listing on the bucket
+  without assuming that condition applies to it). Without the two multipart actions a failed large
+  upload cannot be aborted. R2 and MinIO need the equivalents.
+  Without `s3:DeleteObject` publishes still succeed but every old version is kept; each publish
+  then logs a `store: could not reap old versions of <corpus>` warning.
 - **Scratch** in `IETF_LLM_SCRATCH_DIR`, where a replica materialises the versions it serves
-  (superseded ones are reaped). Size it for about twice the combined size of the corpora a replica
+  (superseded ones are reaped, as are staging directories a killed process left behind). Use a
+  local filesystem (tmpfs, ext4, overlayfs): the cleanup relies on `flock` on directories, which
+  NFS and EFS refuse, so there leaked staging directories are not removed and a warning is logged. Size it for about twice the combined size of the corpora a replica
   reads, since it briefly holds the old and new version of each; on tmpfs it is RAM. The RFC
   full-text index is about 650 MB on its own, so a replica that serves `search_rfc_text` needs
   about 1.3 GB more for it, and the first read of it (`search_rfc_text`, `get_rfc_section`,
@@ -127,10 +138,19 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
   the bucket and disk (multipart for large ones), so the download and the publish need no heap
   proportional to the index. `get_rfc_info` does not trigger the download: it points at
   `get_rfc_section` from the version's manifest alone.
-- **No bucket lifecycle rule.** Each publish deletes older versions after the flip (keeping the
-  current one plus `IETF_LLM_RETAIN_VERSIONS - 1`) and any failed-publish orphans. Don't add an
+- **No object-expiry lifecycle rule.** Each publish deletes older versions after the flip (keeping
+  the current one plus `IETF_LLM_RETAIN_VERSIONS - 1`) and any failed-publish orphans. Don't add an
   age-based expiry rule: it would delete the blobs of a current version that hasn't been
   re-gathered recently.
+- **On AWS S3, add an `AbortIncompleteMultipartUpload` lifecycle rule** (for example after 2
+  days). A large object (every `embeddings.db`, the RFC index) uploads in parts, and the parts of
+  an upload that failed or whose process was killed are invisible to the listing the reaper uses,
+  so nothing else removes them and AWS bills for them until they are aborted. The rule touches
+  only uploads that never completed, never a stored object, so it does not conflict with the
+  advice above. A failed upload is also aborted on the spot, best-effort, but only where the abort
+  that failed was a transient error: a role without `s3:AbortMultipartUpload` is refused every
+  time, and only the lifecycle rule clears those parts. How R2 and MinIO handle incomplete
+  uploads has not been verified here.
 
 ### Configuration
 
@@ -139,15 +159,16 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
 | `IETF_LLM_STORE_BACKEND` | `local` (default) or `cloud` | — |
 | `IETF_LLM_STORE_URL` | `s3://bucket/prefix` | cloud |
 | `IETF_LLM_STORE_ENDPOINT_URL` | endpoint for a non-AWS service; unset = AWS | non-AWS |
-| `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into | cloud |
+| `IETF_LLM_SCRATCH_DIR` | local dir to materialise versions into (default `<cache dir>/.scratch`, which must be writable; boot refuses otherwise) | — |
 | `IETF_LLM_RESOLVE_TTL` | seconds a replica caches the current-version lookup, the corpus list and per-WG config; `0` disables (default `10`) | — |
 | `IETF_LLM_RETAIN_VERSIONS` | published versions kept when reaping (default `2`, floor `1`) | — |
 | `IETF_LLM_S3_CONCURRENCY` | parallel object operations and boto3 pool size (default `16`) | — |
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | gathers running at once, per host and fleet-wide (default `3`) | — |
+| `IETF_LLM_GATHER_STALL_S` | upper bound, in seconds, on a running gather's silence before it is stopped; `0` disables (default `21600` on cloud, off locally) | — |
 | `IETF_LLM_RECORD_ACCESS` | `off` stops recording read access (default on) | — |
 
 The store settings other than the endpoint can also go in the global `config.json` (`store_backend`,
-`store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`, `gather_max_inflight`); the
+`store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`, `gather_max_inflight`, `gather_stall_s`); the
 environment wins. The endpoint and credentials are environment-only.
 The HTTP serve path validates all this at boot and refuses to start if `cloud` is under-configured
 ([mcp-server.md](mcp-server.md#boot-time-config-validation)).
@@ -170,8 +191,9 @@ refreshes only corpora read recently. A reader records this at most once every s
 corpus per process: a `last-accessed` file in `<cache>/<corpus>/` locally, the
 `corpora/<corpus>/access` key on cloud. A rejected write never fails a read.
 
-If the serve fleet's role is read-only, either allow `s3:PutObject` on `…/corpora/*/access` or set
-`IETF_LLM_RECORD_ACCESS=off` on the serve side; the filter then falls back to gather times.
+If the serve fleet's role is read-only, allow `s3:PutObject` on `…/corpora/*/access`. Without it
+`--used-within` cannot see any read: it refuses to run with `IETF_LLM_RECORD_ACCESS=off`, and when
+no corpus has a recorded read it skips nothing and warns.
 
 ### Gather accelerator caches
 
@@ -217,9 +239,12 @@ corpus, and its local cache directory is never consulted for them.
   wiped scratch has lost the host-local stamp that throttles the check, so `rfcs` takes its lease
   before the download and re-reads the published build once it holds it. A host that loses the race
   skips the download and returns; one that wins holds the lease, renewed, through the download and
-  the publish. It releases the lease on a normal exit, on an error and on Ctrl-C. A host killed
-  outright (SIGKILL, power loss, and SIGTERM until the CLI handles it) leaves the lease to expire
-  after one hour (`LEASE_TTL`), and other hosts skip the download until then.
+  the publish. It releases the lease on a normal exit, on an error, on Ctrl-C and on SIGTERM (what a
+  container runtime or job scheduler sends to stop a job; see
+  [Stopping a gather](gathering.md#stopping-a-gather)). A host killed outright (SIGKILL, power loss,
+  a second Ctrl-C during the release, or a runtime that stops waiting before the release finishes)
+  leaves the lease to expire after one hour (`LEASE_TTL`), and other hosts skip the download until
+  then.
 - **Long refreshes.** The lease is renewed while a refresh runs. On cloud a forced `--init` fetches
   the whole group-charter backlog in one run (about 900 requests when there is no seed);
   housekeeping inside a gather fetches one batch per daily refresh.
@@ -232,7 +257,7 @@ corpus, and its local cache directory is never consulted for them.
   `embeddings.db` alone, published by `--init` once the seed install succeeds; its `checked`
   record carries the installed build.
 - **Read path.** A read pins one version of each singleton it uses for the whole call, so a publish
-  cannot mix two versions in one answer, and the scratch reaper keeps a pinned version. A replica
+  cannot mix two versions in one answer, and the scratch reaper keeps a pinned version, including one pinned by another process sharing the scratch dir (an `flock` on `<scratch>/<corpus>/.<version>.use`, so scratch must be a local filesystem that supports it; where flock is refused the reaper honours only its own process's pins, with one warning, and on Windows it never reaps scratch). A replica
   sees a publish within `IETF_LLM_RESOLVE_TTL` seconds. Nothing on the read path writes to the
   bucket (beyond the access marker); in particular `get_rfc_info` does not revalidate a stale miss
   on the cloud backend, and says how old the mirror is instead.

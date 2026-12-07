@@ -18,11 +18,11 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .. import config, paths
-from ..atomicio import sweep_stale_tmp
+from ..atomicio import sweep_abandoned_dirs, sweep_stale_tmp
 from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
-from ..datatracker_api import fetch_group_object
+from ..datatracker_api import lookup_group
 from ..digest import generate_digests
 from ..digest.timeline import write_timeline_digest
 from ..embeddings import (
@@ -36,9 +36,11 @@ from ..embeddings import (
 )
 from ..freshness import (
     GatheredAt,
+    cli_debounce_skip,
     local_last_gathered,
     local_seed_source,
     parse_iso,
+    record_created,
     record_gather,
 )
 from ..log import LogLevel, Verbosity, log
@@ -65,7 +67,9 @@ from .sources.citations import (
     scan_citations,
     write_citations_digest,
 )
+from .sources.datatracker import DatatrackerListingError
 from .sources.drafts import (
+    confirm_draft_names,
     normalize_draft_name,
     process_documents,
     process_extra_drafts,
@@ -142,6 +146,30 @@ def _default_llm_model(verbose: Verbosity) -> str:
         return "claude-haiku-4-5"
 
 
+class GroupLookupUnavailable(Exception):
+    """Datatracker could not say whether the corpus name is a group."""
+
+
+def _is_gathered_custom_corpus(wg: str, persisted: Dict[str, Any]) -> bool:
+    """Whether a gathered corpus is known to be custom without asking Datatracker.
+
+    gather.json cannot tell a custom corpus from a WG (both persist sources), but
+    every group-backed gather writes `group.md`, so a corpus that has been gathered,
+    has persisted sources and has no `group.md` was never a group. Reads the local
+    workspace: on the cloud backend the CLI classifies before it hydrates one, so
+    this is False there and an outage fails the gather.
+    """
+    if local_last_gathered(wg) is None:
+        return False
+    if os.path.exists(paths.group_path(os.path.join(get_cache_dir(), wg, "files"))):
+        return False
+    return bool(
+        persisted.get("mailing_list")
+        or persisted.get("draft")
+        or persisted.get("github")
+    )
+
+
 def _resolve_corpus_shape(
     args: argparse.Namespace,
     persisted: Dict[str, Any],
@@ -159,6 +187,10 @@ def _resolve_corpus_shape(
     group, a known list, nor configured with sources is almost
     certainly a typo'd WG name, so we reject it rather than silently
     produce an empty corpus.
+
+    Raises `GroupLookupUnavailable` when the group lookup fails rather than
+    answers: guessing "custom" would skip every group stage, persist the name
+    as a mailing list, and stamp the corpus fresh.
     """
     if is_synthetic_wg(args.wg):
         return (True, False)
@@ -173,7 +205,12 @@ def _resolve_corpus_shape(
     ):
         return (False, False)
 
-    if fetch_group_object(args.wg) is not None:
+    lookup = lookup_group(args.wg)
+    if lookup.unavailable:
+        if _is_gathered_custom_corpus(args.wg, persisted):
+            return (False, False)
+        raise GroupLookupUnavailable(args.wg)
+    if lookup.group is not None:
         return (False, True)
 
     has_sources = bool(
@@ -216,6 +253,7 @@ def _gather_dynamic_drafts(
     cache_dir: str,
     persisted: Dict[str, Any],
     verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Materialise the generative draft sources (--author, --new-drafts).
 
@@ -223,13 +261,30 @@ def _gather_dynamic_drafts(
     aging out are pruned, but everything else we intend to keep
     (explicit --draft, authored drafts, and previously-added mentioned
     drafts) is retained.
+
+    A lookup that cannot be read in full leaves the corpus as it is: its
+    result is unknown, not empty, so nothing is fetched from it and nothing
+    is pruned on the strength of it.
     """
     author_names: List[str] = []
+    author_unknown = False
     if args.author:
         resolved = resolve_person(args.author, verbose=verbosity)
-        if resolved is not None:
-            author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
-            process_extra_drafts(author_names, cache_dir, verbose=verbosity)
+        if resolved is None:
+            # Not found and request failed look the same here, and either way
+            # the author's drafts are unknown, so they must not be pruned.
+            author_unknown = True
+            _note_discovery_failure(args.wg, "author resolution", verbosity, note_fn)
+        else:
+            try:
+                author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
+            except DatatrackerListingError:
+                author_unknown = True
+                _note_discovery_failure(
+                    args.wg, "author draft lookup", verbosity, note_fn
+                )
+            else:
+                process_extra_drafts(author_names, cache_dir, verbose=verbosity)
             _persist_author_name(args.wg, resolved[1])
 
     if args.new_drafts and not args.months:
@@ -242,15 +297,34 @@ def _gather_dynamic_drafts(
             level=LogLevel.WARN,
         )
     elif args.new_drafts:
-        new_names = fetch_new_draft_names(args.months, verbose=verbosity)
-        process_extra_drafts(new_names, cache_dir, verbose=verbosity)
-        keep = (
-            new_names
-            + (args.draft or [])
-            + author_names
-            + list(persisted.get("mentioned_drafts") or [])
-        )
-        prune_drafts(cache_dir, keep, verbose=verbosity)
+        try:
+            new_names = fetch_new_draft_names(args.months, verbose=verbosity)
+        except DatatrackerListingError:
+            _note_discovery_failure(args.wg, "new-draft discovery", verbosity, note_fn)
+        else:
+            process_extra_drafts(new_names, cache_dir, verbose=verbosity)
+            # With the author's drafts unknown, `keep` would lack them and the
+            # prune would delete them.
+            if not author_unknown:
+                keep = (
+                    new_names
+                    + (args.draft or [])
+                    + author_names
+                    + list(persisted.get("mentioned_drafts") or [])
+                )
+                prune_drafts(cache_dir, keep, verbose=verbosity)
+
+
+def _note_discovery_failure(
+    wg: str,
+    what: str,
+    verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]],
+) -> None:
+    message = f"{what} failed; leaving the corpus's drafts as they are."
+    log(f"{wg}: {message}", verbosity, level=LogLevel.WARN)
+    if note_fn is not None:
+        note_fn(message)
 
 
 def _persist_author_name(wg: str, name: str) -> None:
@@ -283,7 +357,7 @@ def _gather_mentioned_drafts(
     present = _present_draft_names(cache_dir)
     already = set(persisted.get("mentioned_drafts") or [])
     candidates = sorted(set(mentioned) - present - already)
-    valid = set(validate_draft_names(candidates, verbosity)) if candidates else set()
+    valid = set(confirm_draft_names(candidates, verbosity)) if candidates else set()
     if valid:
         process_extra_drafts(sorted(valid), cache_dir, verbose=verbosity)
         log(
@@ -633,8 +707,10 @@ def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
     `atomicio.sweep_stale_tmp`): across this corpus and its IMAP `.eml` cache,
     and in the shared dirs a gather also writes through `atomic_open` (the
     cache root's identity caches, the `_rfc` / `_catalog` mirrors, the `_groups`
-    singleton). Gather path only, so a read tool never deletes anything;
-    best-effort, never fatal."""
+    singleton). Also the staging dirs a killed seed or install left beside the
+    corpus dirs, in the cache root and the index dir (`atomicio.sweep_abandoned_dirs`,
+    which leaves any that a live process holds). Gather path only, so a read
+    tool never deletes anything; best-effort, never fatal."""
     root = get_cache_dir()
     targets = (
         (os.path.join(root, wg), True),
@@ -651,6 +727,18 @@ def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
                 log(f"Removed leaked temp file {path}", verbosity, LogLevel.PROGRESS)
             for message in errors:
                 log(f"Temp sweep: {message}", verbosity, LogLevel.PROGRESS)
+        for directory in dict.fromkeys(
+            os.path.realpath(d) for d in (root, get_index_dir())
+        ):
+            removed, errors = sweep_abandoned_dirs(directory)
+            for path in removed:
+                log(
+                    f"Removed abandoned staging dir {path}",
+                    verbosity,
+                    LogLevel.PROGRESS,
+                )
+            for message in errors:
+                log(f"Staging sweep: {message}", verbosity, LogLevel.PROGRESS)
     except Exception as err:  # noqa: BLE001
         log(f"Temp sweep failed: {err}", verbosity, LogLevel.PROGRESS)
 
@@ -668,7 +756,8 @@ def run_gather(
     CLI exactly, then runs the pipeline. Returns what it did: `GATHERED`,
     `SKIPPED` (fresh, or a reuse hint -- nothing worth publishing), or
     `UNUSABLE` (a typo'd WG that is neither a group, a known list, nor
-    configured with sources). Used by the MCP gather runner; not wired to
+    configured with sources), or `UNAVAILABLE` (Datatracker could not say
+    whether the name is a group). Used by the MCP gather runner; not wired to
     any console script. `note_fn` forwards one-line outcome notes (e.g.
     auto-tracked GitHub repos) to the caller's status.
     """
@@ -680,8 +769,8 @@ def run_gather(
 class Preflight:
     """What `preflight` decided about one corpus before any gather work.
 
-    `outcome` is `UNUSABLE` or `SKIPPED` when the run should stop there, and
-    None to proceed with the classification below."""
+    `outcome` is `UNUSABLE`, `UNAVAILABLE` or `SKIPPED` when the run should stop
+    there, and None to proceed with the classification below."""
 
     outcome: Optional[GatherOutcome]
     persisted: Dict[str, Any]
@@ -715,7 +804,23 @@ def preflight(
     persisted = config.load(args.wg, SCOPE)
     _migrate_global_keys(args.wg, persisted, verbosity)
 
-    shape = _resolve_corpus_shape(args, persisted, verbosity)
+    try:
+        shape = _resolve_corpus_shape(args, persisted, verbosity)
+    except GroupLookupUnavailable:
+        # Not knowing what the corpus is only matters if it is due: a fresh one
+        # skips, as it would with Datatracker up.
+        _persist_seed_toggle(args)
+        skip = cli_debounce_skip(args, gathered_at=gathered_at)
+        if skip is not None:
+            log(skip, verbosity, level=LogLevel.STATUS)
+            return Preflight(GatherOutcome.SKIPPED, persisted, False, False)
+        log(
+            f"Datatracker could not be reached to look up '{args.wg}'; not "
+            "gathering it, since it may be a Working Group. Try again later.",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        return Preflight(GatherOutcome.UNAVAILABLE, persisted, False, False)
     if shape is None:
         # Unusable name (typo); _resolve_corpus_shape logged why.
         return Preflight(GatherOutcome.UNUSABLE, persisted, False, False)
@@ -754,8 +859,9 @@ def _gather_one(
     place via config.merge; safe to call repeatedly with different args.wg
     values for --all. Returns `GATHERED` when the stages ran, `SKIPPED`
     when the freshness debounce or a reuse hint left the cache as it was
-    (success, but nothing new to publish), or `UNUSABLE` if the corpus
-    name resolved to nothing (logged). `progress`, when given, is called
+    (success, but nothing new to publish), `UNUSABLE` if the corpus
+    name resolved to nothing, or `UNAVAILABLE` if Datatracker could not say
+    whether it is a group (both logged). `progress`, when given, is called
     as each stage begins (see `_stage_plan`).
 
     On the cloud backend the stages run against the corpus's own ETag file,
@@ -944,6 +1050,7 @@ def _gather_stages(  # noqa: PLR0915
             verbose=verbosity,
             include_related=bool(args.include_related_drafts),
             include_rfc_bodies=bool(args.rfcs),
+            note_fn=note_fn,
         )
     # Extra drafts added via --draft. These aren't attributed to the WG
     # in the document API (often individual / author submissions the WG
@@ -955,7 +1062,7 @@ def _gather_stages(  # noqa: PLR0915
     if args.draft:
         process_extra_drafts(args.draft, cache_dir, verbose=verbosity)
 
-    _gather_dynamic_drafts(args, cache_dir, persisted, verbosity)
+    _gather_dynamic_drafts(args, cache_dir, persisted, verbosity, note_fn=note_fn)
 
     # Extract text from any PDFs in the cache (slide decks, whiteboards,
     # etc.). Writes a sibling .pdf.txt for each so the chunker picks
@@ -1099,6 +1206,7 @@ def _gather_stages(  # noqa: PLR0915
 
     # Record successful gather so freshness checks (the MCP
     # staleness banner) know when to nag. Best-effort; never fatal.
+    record_created(args.wg)  # before record_gather, which overwrites what it reads
     record_gather(args.wg)
     http_metrics.persist(wg_cache_dir)  # baseline for cross-run comparison
 

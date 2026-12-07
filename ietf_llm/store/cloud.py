@@ -26,21 +26,45 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
 import uuid
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Generator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from typing_extensions import override
 
 from .. import freshness
-from ..atomicio import TMP_SUFFIX, scratch_sibling_name, stage_split_dir, swap_dirs
+from ..atomicio import (
+    FLOCK_AVAILABLE,
+    STALE_STAGING_SECONDS,
+    TMP_SUFFIX,
+    exclusive_if_free,
+    hold_dir,
+    remove_if_abandoned,
+    scratch_sibling_name,
+    shared_lock,
+    stage_split_dir,
+    swap_dirs,
+)
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
-from .control import KvControlPlane, LeaseConflict, key_prefix
+from .control import KvControlPlane, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,
@@ -54,6 +78,9 @@ from .kv import KvStore
 from .singleton import is_singleton, publishable
 
 _T = TypeVar("_T")
+
+#: The staging dir `_materialise_version` names `<version>.tmp.<hex>`.
+_STAGING_TMP_RE = re.compile(r".+\.tmp\.[0-9a-f]{8}")
 
 #: Per-version manifest, stored as a blob inside the version prefix and stripped
 #: from the materialised tree so it never re-enters a re-gather workspace.
@@ -75,6 +102,28 @@ _VANISH_TOLERANT_EXTRA_FILES = frozenset({"embeddings.db-wal", "embeddings.db-sh
 #: configured. See `service_config.resolve_ttl`.
 _RESOLVE_CACHE: Dict[Tuple[str, str], Tuple[Optional[str], float]] = {}
 _RESOLVE_LOCK = threading.Lock()
+
+
+_FLOCK_WARNED = False
+_FLOCK_WARNED_LOCK = threading.Lock()
+
+
+def _warn_flock_unavailable(err: Optional[OSError]) -> None:
+    """Say once per process that cross-process version pinning is off. It falls
+    back to in-process pins, which is all the reaper honoured before holds."""
+    global _FLOCK_WARNED  # noqa: PLW0603
+    with _FLOCK_WARNED_LOCK:
+        if _FLOCK_WARNED:
+            return
+        _FLOCK_WARNED = True
+    detail = f": {type(err).__name__}: {err}" if err is not None else ""
+    log(
+        "store: cross-process version pinning unavailable on this filesystem "
+        f"(flock refused){detail}; only this process's pins protect a version "
+        "from the scratch reaper",
+        Verbosity.STATUS,
+        level=LogLevel.WARN,
+    )
 
 
 def _clear_resolve_cache() -> None:
@@ -166,21 +215,11 @@ def build_cloud_store() -> "CloudCorpusStore":
     from ..config import service as service_config  # noqa: PLC0415
 
     store_url = service_config.store_url()
-    scratch = service_config.scratch_dir()
-    missing = [
-        env
-        for env, value in (
-            ("IETF_LLM_STORE_URL", store_url),
-            ("IETF_LLM_SCRATCH_DIR", scratch),
-        )
-        if not value
-    ]
-    if missing:
+    if not store_url:
         raise ValueError(
             "cloud corpus store selected but not configured: missing "
-            + ", ".join(missing)
+            "IETF_LLM_STORE_URL"
         )
-    assert store_url and scratch  # narrowed by the check above
     if not store_url.startswith("s3://"):
         raise ValueError(
             "the cloud store is object-store only: IETF_LLM_STORE_URL must be an "
@@ -193,12 +232,18 @@ def build_cloud_store() -> "CloudCorpusStore":
         from .kv_s3 import (  # noqa: PLC0415
             S3KvStore,
         )
+        from botocore.exceptions import BotoCoreError  # noqa: PLC0415
+
         from .s3 import S3Bucket  # noqa: PLC0415
     except ImportError as err:
         raise ValueError(
             "an s3:// store needs the 's3' extra (pip install ietf-llm[s3])"
         ) from err
-    bucket = S3Bucket(store_url)
+    try:
+        bucket = S3Bucket(store_url)
+    except BotoCoreError as err:
+        # e.g. AWS_PROFILE names a profile that does not exist.
+        raise ValueError(f"cannot set up the S3 client: {err}") from err
     # One KvStore over the bucket, shared by the control plane (pointer / lease /
     # slot / status) and the gather-cache sync (the auxiliary accelerator-cache
     # keys). The blob plane shares the same bucket via its own handle.
@@ -206,7 +251,7 @@ def build_cloud_store() -> "CloudCorpusStore":
     return CloudCorpusStore(
         KvControlPlane(kv),
         S3BlobStore(bucket),
-        scratch,
+        service_config.scratch_dir(),
         resolve_ttl=service_config.resolve_ttl(),
         retain_versions=service_config.retain_versions(),
         cache_key=store_url,
@@ -252,28 +297,37 @@ class CloudCorpusStore(CorpusStore):
         # a newer version simply replaces it. See `_version_files`.
         self._manifests: Dict[str, Tuple[str, FrozenSet[str]]] = {}
         self._manifests_lock = threading.Lock()
-        # The last corpus listing and its monotonic expiry; see `list_corpora`.
-        self._corpora: Optional[Tuple[List[str], float]] = None
+        # The last corpus listing and its monotonic expiry; see `_published`.
+        self._corpora: Optional[Tuple[Dict[str, str], float]] = None
         self._corpora_gen = 0
         self._corpora_lock = threading.Lock()
 
     def list_corpora(self) -> List[str]:
+        return list(self._published())
+
+    @override
+    def gathered_times(self) -> Dict[str, Optional[datetime]]:
+        # From the listing's pointer values, so a sweep over every corpus adds no
+        # requests of its own and stages nothing.
+        return {n: _version_time(v) for n, v in self._published().items()}
+
+    def _published(self) -> Dict[str, str]:
         # Cached for the resolve TTL: a new corpus shows within that bound, as a
         # new version does, and a publish here drops the entry so the publisher
         # sees its own first publish at once. Failures are never cached, and a
         # listing that overlapped a publish is not cached either: it may predate
         # the flip.
         if self._resolve_ttl <= 0:
-            return self._control.list_corpora()
+            return self._control.published_versions()
         with self._corpora_lock:
             cached, gen = self._corpora, self._corpora_gen
         if cached is not None and cached[1] > time.monotonic():
-            return list(cached[0])
-        names = self._control.list_corpora()
+            return dict(cached[0])
+        found = self._control.published_versions()
         with self._corpora_lock:
             if gen == self._corpora_gen:
-                self._corpora = (names, time.monotonic() + self._resolve_ttl)
-        return list(names)
+                self._corpora = (found, time.monotonic() + self._resolve_ttl)
+        return dict(found)
 
     def resolve_current(self, corpus: str) -> Optional[str]:
         # A short-TTL cache so a burst of reads coalesces to one control-plane
@@ -549,7 +603,9 @@ class CloudCorpusStore(CorpusStore):
         silently dropping a file from the materialised tree."""
         tmp = f"{dest_root}.tmp.{uuid.uuid4().hex[:8]}"
         try:
-            self._fetch_version_to(corpus, version, tmp)
+            os.makedirs(tmp)
+            with hold_dir(tmp):
+                self._fetch_version_to(corpus, version, tmp)
             os.makedirs(os.path.dirname(dest_root), exist_ok=True)
             try:
                 os.rename(tmp, dest_root)
@@ -582,7 +638,9 @@ class CloudCorpusStore(CorpusStore):
         tmp = scratch_sibling_name(dest_root, "seed")
         index_tmp: Optional[str] = None
         try:
-            self._fetch_version_to(corpus, version, tmp)
+            os.makedirs(tmp)
+            with hold_dir(tmp):
+                self._fetch_version_to(corpus, version, tmp)
             if split_index:
                 # Relocate the version's index files (only) so `files/` plus
                 # the root-level machinery a gather writes beside it
@@ -696,19 +754,43 @@ class CloudCorpusStore(CorpusStore):
         if entry is not None:
             routing.persist_corpus_entry(self._kv, corpus, entry)
 
+    def _use_lock_path(self, corpus: str, version: str) -> str:
+        """The file whose flock marks `version` of `corpus` as in use by some
+        process sharing this scratch dir. Dot-prefixed and not a directory, so
+        the reaper's own listing passes over it."""
+        return os.path.join(self._scratch, checked_corpus(corpus), f".{version}.use")
+
+    @override
+    def hold_version(self, corpus: str, version: str) -> "AbstractContextManager[None]":
+        return self._hold_version(corpus, version)
+
+    @contextmanager
+    def _hold_version(self, corpus: str, version: str) -> Generator[None, None, None]:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(shared_lock(self._use_lock_path(corpus, version)))
+            except OSError as err:
+                # Only the in-process pin protects this read from now on.
+                _warn_flock_unavailable(err)
+            yield
+
     def _reap_scratch(self, corpus: str, current_version: str) -> None:
-        """Delete this replica's materialised version dirs for `corpus` that are
-        no longer in use, bounding scratch (otherwise every gather leaves one
-        full corpus copy on local disk forever — RAM, if scratch is tmpfs).
+        """Delete this host's materialised version dirs for `corpus` that are no
+        longer in use, bounding scratch (otherwise every gather leaves one full
+        corpus copy on local disk forever — RAM, if scratch is tmpfs).
 
         Keeps the version just materialised, the resolve-cache current one (about
-        to be served to imminent reads), and any pinned by an in-flight request —
-        so a live read is never reaped. Best-effort: a failure never breaks a
-        read, and reaping is non-destructive anyway — blobs are immutable and
-        retained, so a reaped version re-materialises on demand if read again.
-        (Scratch is per-replica, so each replica reaps its own local copies; the
-        durable *blobs* are reaped separately on the write path by
-        `_reap_versions` after each publish. See `docs/storage.md`.)"""
+        to be served to imminent reads), and any held by an in-flight request —
+        in this process (`pinned_versions_in_use`) or another one sharing the
+        scratch dir (`hold_version`'s flock, which the OS drops if its holder
+        dies). Without flock there is no way to tell, so nothing is reaped.
+        Best-effort: a failure never breaks a read, and reaping is
+        non-destructive anyway — blobs are immutable and retained, so a reaped
+        version re-materialises on demand if read again. (The durable *blobs* are
+        reaped separately on the write path by `_reap_versions` after each
+        publish. See `docs/storage.md`.)"""
+        if not FLOCK_AVAILABLE:
+            return
         keep = {current_version} | pinned_versions_in_use(corpus)
         with _RESOLVE_LOCK:
             cached = _RESOLVE_CACHE.get((self._cache_key, corpus))
@@ -720,32 +802,81 @@ class CloudCorpusStore(CorpusStore):
         except OSError:
             return
         for name in names:
-            # Skip in-use versions and any `.tmp.` staging dir (an in-progress or
-            # crashed fetch; the owning materialise cleans its own).
-            if name in keep or ".tmp." in name:
+            if name in keep:
                 continue
             full = os.path.join(corpus_root, name)
-            if os.path.isdir(full):
+            if ".tmp." in name:
+                # A staging dir: the owning materialise cleans its own, so only
+                # one whose owner died (no `hold_dir`, long idle) is removed.
+                # Another process on this scratch dir may be fetching into it.
+                if _STAGING_TMP_RE.fullmatch(name):
+                    try:
+                        remove_if_abandoned(full, STALE_STAGING_SECONDS)
+                    except OSError:
+                        pass
+                continue
+            if not os.path.isdir(full):
+                self._reap_orphan_lock(corpus_root, name, keep)
+                continue
+            lock = self._use_lock_path(corpus, name)
+            with exclusive_if_free(lock) as free:
+                if free is False:
+                    continue
+                if free is None:
+                    _warn_flock_unavailable(None)
+                # Unlink first: a reader already waiting on this file sees the
+                # inode change and re-takes its hold on a fresh one.
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
                 shutil.rmtree(full, ignore_errors=True)
 
-    def _list_versions(self, corpus: str) -> List[str]:
+    @staticmethod
+    def _reap_orphan_lock(corpus_root: str, name: str, keep: Set[str]) -> None:
+        """Remove the `.<version>.use` file `name` when nothing is staged for its
+        version and nobody holds it: a pin on a version that was never (or no
+        longer is) staged leaves one behind."""
+        if not (name.startswith(".") and name.endswith(".use")):
+            return
+        version = name[1:-4]
+        if version in keep or os.path.isdir(os.path.join(corpus_root, version)):
+            return
+        lock = os.path.join(corpus_root, name)
+        with exclusive_if_free(lock) as free:
+            if free is True:
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
+
+    def _scan_versions(self, corpus: str) -> Tuple[List[str], Set[str]]:
         """Every version id that has content staged under `corpus`'s versions
         prefix, sorted ascending (the id embeds a UTC timestamp, so sort order is
-        publish order). Includes failed-publish prefixes that were never pointed
-        to — they carry a version id too, and the reaper treats them like any
-        other non-retained version."""
+        publish order), plus the subset that lists a manifest. The manifest is
+        written after the last file and before the pointer flip, so a prefix
+        without one is a failed publish's orphan: it carries a version id but
+        was never complete or pointed to."""
         prefix = _versions_prefix(corpus)
         seen: Set[str] = set()
+        complete: Set[str] = set()
         for key in self._blobs.list_prefix(prefix):
             rest = key[len(prefix) :] if key.startswith(prefix) else ""
-            head = rest.split("/", 1)[0]
+            head, _, tail = rest.partition("/")
             if head:
                 seen.add(head)
-        return sorted(seen)
+                if tail == _MANIFEST:
+                    complete.add(head)
+        return sorted(seen), complete
+
+    def _list_versions(self, corpus: str) -> List[str]:
+        """Every version id with content staged under `corpus`, ascending,
+        including failed-publish orphans. Used by tests."""
+        return self._scan_versions(corpus)[0]
 
     def _reap_versions(self, corpus: str, current_version: str) -> None:
         """Delete the blob content of `corpus`'s superseded versions, keeping the
-        current one plus the next-newest `retain_versions - 1` by sort order.
+        current one plus the next-newest `retain_versions - 1` complete ones.
 
         Run on the write path **after** the pointer flip, under the gather lease,
         so no other publish is staging a prefix for this corpus concurrently —
@@ -758,23 +889,54 @@ class CloudCorpusStore(CorpusStore):
         (not its id age): a version that stayed current for months then got
         superseded has an ancient id but its predecessor is the one a stale
         replica might still read, so the rule is `current + next-newest`, never
-        `anything newer than X`."""
-        versions = self._list_versions(corpus)
+        `anything newer than X`. Only versions with a manifest count as
+        "next-newest": a half-uploaded orphan's newer id would otherwise take the
+        slot of the real previous version, which is what a stale replica needs.
+        A prefix that has a manifest but was never flipped is indistinguishable
+        here without extra requests, and can still take that slot once: after a
+        hard kill between the manifest write and the flip, or after a pointer
+        write whose outcome could not be read back (the prefix is then kept).
+
+        A manifest-less prefix with an id above the current version is left
+        alone: it may be a peer's upload still in progress."""
+        versions, complete = self._scan_versions(corpus)
         keep = {current_version}
         # Next-newest first; current may or may not be the lexically-highest
         # (it usually is), so exclude it before taking the previous ones.
-        others = [v for v in reversed(versions) if v != current_version]
+        others = [
+            v for v in reversed(versions) if v != current_version and v in complete
+        ]
         keep.update(others[: max(0, self._retain_versions - 1)])
+        failed: List[Tuple[str, Exception]] = []
         for version in versions:
-            if version in keep:
+            if version in keep or (
+                version not in complete and version > current_version
+            ):
                 continue
-            self._blobs.delete_prefix(_content_prefix(corpus, version))
+            content = _content_prefix(corpus, version)
+            # Manifest first: a reap that dies part-way must leave an orphan, not
+            # a manifest-bearing prefix with its files gone. One version that
+            # cannot be deleted must not stop the others being reaped.
+            try:
+                self._blobs.delete(content + _MANIFEST)
+                self._blobs.delete_prefix(content)
+            except Exception as err:  # noqa: BLE001
+                failed.append((version, err))
+        if failed:
+            version, err = failed[0]
+            raise RuntimeError(
+                f"{len(failed)} version(s) not reaped; first: {version}: "
+                f"{type(err).__name__}: {err}"
+            )
 
     def _discard_staged(self, prefix: str) -> None:
         """Best-effort removal of a refused publish's own staged version. Only
         for a publish that has definitely not flipped the pointer: nothing
         references the prefix, so deleting it cannot hurt a reader."""
         try:
+            # Manifest first, as in the reap: a partial refusal must leave an
+            # orphan, not a manifest-bearing prefix with files missing.
+            self._blobs.delete(prefix + _MANIFEST)
             self._blobs.delete_prefix(prefix)
         except Exception as err:  # noqa: BLE001
             log(
@@ -783,6 +945,18 @@ class CloudCorpusStore(CorpusStore):
                 Verbosity.STATUS,
                 level=LogLevel.WARN,
             )
+
+    def _discard_unless_flipped(self, corpus: str, version: str, prefix: str) -> None:
+        """Remove a staged version after a pointer write that raised. The write may
+        have landed before the error, so discard only if the pointer is readable
+        and names something else; otherwise keep the prefix, since a leftover
+        orphan costs storage but a deleted live version loses data."""
+        try:
+            if self._control.resolve_current(corpus) == version:
+                return
+        except Exception:  # noqa: BLE001
+            return
+        self._discard_staged(prefix)
 
     def publish(
         self,
@@ -877,13 +1051,13 @@ class CloudCorpusStore(CorpusStore):
         # keeps the flip and reap under a live lease) and the pointer
         # flips only if still at the token read above, so a publisher that
         # stalled past its lease cannot overwrite a newer gather's version.
-        # A refusal is definitive (nothing was flipped), so the refused publish
-        # removes its own staged prefix: left behind, its newer id would rank as
+        # A confirmed refusal is definitive (nothing was flipped), so the refused
+        # publish removes its own staged prefix: left behind, its newer id would rank as
         # the "previous" version and the reap would drop the real one.
         if lease_owner is not None:
             try:
                 confirmed = self._control.confirm_lease(corpus, lease_owner)
-            except LeaseConflict:
+            except BaseException:
                 self._discard_staged(prefix)
                 raise
             if not confirmed:
@@ -891,11 +1065,22 @@ class CloudCorpusStore(CorpusStore):
                 raise LeaseLost(
                     corpus, "taken over during the upload; nothing published"
                 )
-        if not self._control.set_current(corpus, version, expect=expect_pointer):
-            self._discard_staged(prefix)
-            raise LeaseLost(
-                corpus, "the current version changed during publish; nothing flipped"
-            )
+        try:
+            flipped = self._control.set_current(corpus, version, expect=expect_pointer)
+        except BaseException:
+            self._discard_unless_flipped(corpus, version, prefix)
+            raise
+        if not flipped:
+            # A transport retry of a flip that already landed fails its own
+            # precondition, so a refusal is only a lost race if the pointer
+            # names something else. Generated ids carry a random suffix, so
+            # only this publisher can have written one.
+            if self._control.resolve_current(corpus) != version:
+                self._discard_staged(prefix)
+                raise LeaseLost(
+                    corpus,
+                    "the current version changed during publish; nothing flipped",
+                )
         # Write-through so this process serves the version it just published
         # immediately, without waiting out the resolve TTL. Other replicas /
         # processes pick it up within the TTL.
@@ -908,18 +1093,30 @@ class CloudCorpusStore(CorpusStore):
         # current + previous. Best-effort: the publish has already succeeded, so a
         # reap failure must never surface as a publish failure (mirrors
         # `_reap_scratch`'s stance for local scratch).
+        # The failure is logged: a role that cannot delete otherwise accumulates a
+        # full copy per publish with no other sign.
         try:
             self._reap_versions(corpus, version)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"store: could not reap old versions of {corpus}: "
+                f"{type(err).__name__}: {err}",
+                Verbosity.STATUS,
+                level=LogLevel.WARN,
+            )
         # Make the just-published version routable: merge its centroids into the
         # fleet routing key. Best-effort, like the reap — the publish has already
         # succeeded, so a routing-merge failure must never surface as one.
         if not is_singleton(corpus):
             try:
                 self._merge_routing_entry(corpus)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                log(
+                    f"store: could not merge the routing entry for {corpus}: "
+                    f"{type(err).__name__}: {err}",
+                    Verbosity.STATUS,
+                    level=LogLevel.WARN,
+                )
         return version
 
     @override

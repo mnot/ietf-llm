@@ -5,12 +5,15 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import os
+import shutil
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
 from anyio.lowlevel import RunVar
+from typing_extensions import override
 
 from .. import __version__, config, serve_metrics
 from ..config import service as service_config
@@ -23,7 +26,14 @@ from ..embeddings import (
 from ..freshness import last_gathered
 from ..log import LogLevel, log
 from ..paths import get_index_dir
-from .common import _gather_enabled, _list_wgs, _log_verbosity
+from . import debug_log, shutdown
+from .common import (
+    _gather_enabled,
+    _gathered_times,
+    _list_wgs,
+    _log_verbosity,
+    _resolve_current,
+)
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
 #: each load balancer and scraper; on the cloud backend an uncached sweep is an S3
@@ -35,7 +45,18 @@ _SWEEP_TTL = 5.0
 #: failing store would re-run the whole (retrying) sweep in turn.
 _SWEEP_FAILURE_TTL = 2.0
 
-_Sweep = Tuple[int, List[Tuple[str, datetime.datetime]]]
+#: How long uvicorn waits for open connections once it is stopping, when gather is
+#: on, before it cancels them and runs the lifespan shutdown (where the gathers are
+#: released). With `gather.runner.SHUTDOWN_WAIT_S` it stays inside the 10 seconds
+#: `docker stop` allows by default.
+DRAIN_TIMEOUT_S = 3
+
+#: What `uvicorn.run` exits with when the server never started.
+_UVICORN_STARTUP_FAILURE = 3
+
+#: `(corpus count, [(corpus, last-gathered)] for those with a known time, one
+#: corpus name to probe the store with or None)`.
+_Sweep = Tuple[int, List[Tuple[str, datetime.datetime]], Optional[str]]
 
 _state_lock = threading.Lock()
 _refresh_lock = threading.Lock()
@@ -44,6 +65,9 @@ _refresh_lock = threading.Lock()
 _SWEEP_CACHE: "List[Tuple[float, _Sweep]]" = []
 #: At most one `(monotonic time, error)` from the latest failed refresh.
 _SWEEP_FAILURE: "List[Tuple[float, Exception]]" = []
+#: Failure kinds currently being reported, so a store outage logs once when it
+#: starts rather than on every refresh.
+_FAILING: "set[str]" = set()
 
 #: Worker slots for the probes, one limiter per event loop. A stalled store
 #: must not be able to drain the default pool the MCP tool calls draw from.
@@ -64,6 +88,21 @@ def _reset_sweep_cache() -> None:
     with _state_lock:
         _SWEEP_CACHE.clear()
         _SWEEP_FAILURE.clear()
+        _FAILING.clear()
+
+
+def _note_failure(kind: str, err: Exception) -> None:
+    """Log `err` when `kind` starts failing, not again until `_note_ok(kind)`."""
+    with _state_lock:
+        first = kind not in _FAILING
+        _FAILING.add(kind)
+    if first:
+        log(f"{kind} failed: {err!r}", level=LogLevel.WARN)
+
+
+def _note_ok(kind: str) -> None:
+    with _state_lock:
+        _FAILING.discard(kind)
 
 
 def _peek_sweep() -> "Tuple[Optional[_Sweep], Optional[_Sweep]]":
@@ -87,20 +126,30 @@ def _refresh_sweep(stale: "Optional[_Sweep]") -> _Sweep:
     """Run the sweep (holding `_refresh_lock`); on failure remember the error and
     serve `stale` if there is one."""
     try:
-        wgs = _list_wgs()
-        tracked = serve_metrics.timed_store(
-            "freshness_sweep",
-            lambda: [
-                (wg, when) for wg in wgs if (when := last_gathered(wg)) is not None
-            ],
-        )
+        times = _gathered_times()
+        if times is None:
+            wgs = _list_wgs()
+            tracked = serve_metrics.timed_store(
+                "freshness_sweep",
+                lambda: [
+                    (wg, when) for wg in wgs if (when := last_gathered(wg)) is not None
+                ],
+            )
+            sweep: _Sweep = (len(wgs), tracked, wgs[0] if wgs else None)
+        else:
+            sweep = (
+                len(times),
+                [(wg, when) for wg, when in times.items() if when is not None],
+                next(iter(times), None),
+            )
     except Exception as err:
+        _note_failure("freshness sweep", err)
         with _state_lock:
             _SWEEP_FAILURE[:] = [(time.monotonic(), err)]
         if stale is None:
             raise
         return stale
-    sweep = (len(wgs), tracked)
+    _note_ok("freshness sweep")
     with _state_lock:
         _SWEEP_CACHE[:] = [(time.monotonic(), sweep)]
         _SWEEP_FAILURE.clear()
@@ -108,7 +157,7 @@ def _refresh_sweep(stale: "Optional[_Sweep]") -> _Sweep:
 
 
 def _freshness_sweep() -> _Sweep:
-    """`(corpus count, [(corpus, last-gathered)])` for the corpora carrying a
+    """The `_Sweep` for the corpora carrying a
     sentinel, reused for `_SWEEP_TTL` seconds. Callers run it on a worker thread.
 
     One probe refreshes at a time. A probe that finds a refresh in flight serves
@@ -145,8 +194,12 @@ def _corpora_freshness() -> "dict[str, Any]":
     serving many corpora -- the per-corpus breakdown is the /metrics
     scrape's job. Both are null when nothing is tracked.
     """
+    return _summarise(_freshness_sweep())
+
+
+def _summarise(sweep: _Sweep) -> "dict[str, Any]":
     now = datetime.datetime.now(datetime.timezone.utc)
-    count, tracked = _freshness_sweep()
+    count, tracked, _ = sweep
 
     def _entry(item: "tuple[str, datetime.datetime]") -> "dict[str, Any]":
         wg, when = item
@@ -168,33 +221,63 @@ def _corpora_freshness() -> "dict[str, Any]":
     return summary
 
 
-def _readiness() -> "tuple[bool, dict[str, Any]]":
-    """Readiness for the container, computed WITHOUT any upstream call (R18).
+def _scratch_status() -> "tuple[bool, Optional[int]]":
+    """`(usable, free bytes)` for the cloud backend's scratch dir. Usable means
+    creatable and writable, since a version is staged there before it can be
+    read; created here if absent, as the first read would. Free space is
+    reported, not judged: any floor would be a guess at corpus size."""
+    path = service_config.scratch_dir()
+    if not path:
+        return False, None
+    try:
+        os.makedirs(path, exist_ok=True)
+        usable = os.access(path, os.W_OK | os.X_OK)
+        return usable, shutil.disk_usage(path).free
+    except OSError:
+        return False, None
 
-    Ready when the index dir is mounted AND a real corpus index actually
-    opens. Probing one index (not just stat-ing the dir) catches an index
-    that is present but unservable -- e.g. a WAL-mode DB on a read-only
-    mount without IETF_LLM_INDEX_IMMUTABLE, or a truncated file -- which a
-    bare directory check would false-green. An empty server (no corpora
-    gathered yet) is still ready: the dir is fine and there is nothing to
-    open. The embedding endpoint is reported as configured-or-not but its
-    reachability is deliberately NOT probed: a slow / unreachable upstream
-    must not flap readiness, and R18 forbids gating liveness on an embed.
+
+def _cloud_probe(sample: "Optional[str]") -> str:
+    """`index_probe` for the cloud backend, where an index travels inside the
+    version staged in scratch, so the local index dir says nothing. One pointer
+    read of `sample` proves the store answers with the current credentials,
+    which the sweep alone cannot: it serves the previous sweep when a refresh
+    fails."""
+    if sample is None:
+        return "no-corpora"
+    try:
+        _resolve_current(sample)
+    except Exception as err:  # noqa: BLE001
+        _note_failure("readiness pointer read", err)
+        return "failed"
+    _note_ok("readiness pointer read")
+    return "ok"
+
+
+def _readiness() -> "tuple[bool, dict[str, Any]]":
+    """Readiness for the container.
+
+    Local backend, computed WITHOUT any upstream call (R18): ready when the
+    index dir is mounted AND a real corpus index actually opens. Probing one
+    index (not just stat-ing the dir) catches an index that is present but
+    unservable -- e.g. a WAL-mode DB on a read-only mount without
+    IETF_LLM_INDEX_IMMUTABLE, or a truncated file -- which a bare directory
+    check would false-green. An empty server (no corpora gathered yet) is still
+    ready: the dir is fine and there is nothing to open. The embedding endpoint
+    is reported as configured-or-not but its reachability is deliberately NOT
+    probed: a slow / unreachable upstream must not flap readiness, and R18
+    forbids gating liveness on an embed.
+
+    Cloud backend: the index dir is empty by design, so ready means the
+    scratch dir is writable and one pointer read of the store succeeds. That
+    read is the one store call readiness makes. A listing that fails reports
+    `store: unreachable` but leaves readiness alone: /health is also the
+    container health check, and a bucket outage must not recycle replicas that
+    can still serve what they have staged. Free scratch space is reported only.
     """
-    index_dir = get_index_dir()
-    index_ok = os.path.isdir(index_dir) and os.access(index_dir, os.R_OK)
-    probe = "skipped"
-    if index_ok:
-        wg = any_indexed_wg()
-        if wg is None:
-            probe = "no-corpora"
-        else:
-            probe = "ok" if probe_index(wg) else "failed"
-    ready = index_ok and probe != "failed"
-    return ready, {
-        "version": __version__,
-        "index_dir_usable": index_ok,
-        "index_probe": probe,
+    cloud = service_config.store_backend() == "cloud"
+    base: "dict[str, Any]" = {"version": __version__}
+    tail: "dict[str, Any]" = {
         "embed_endpoint_configured": bool(
             os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip()
         ),
@@ -203,7 +286,45 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
         # past its window (a background gather publishes nothing until it
         # finishes) without scraping/parsing the `/metrics` text format.
         "gathers_inflight": serve_metrics.gathers_inflight(),
-        "corpora": _corpora_freshness(),
+    }
+    try:
+        sweep = _freshness_sweep()
+    except Exception:  # noqa: BLE001 -- the sweep logged it
+        if not cloud:
+            raise
+        writable, free = _scratch_status()
+        return writable, {
+            **base,
+            "store": "unreachable",
+            "index_dir_usable": writable,
+            "index_probe": "skipped",
+            "scratch_free_bytes": free,
+            **tail,
+        }
+    corpora = _summarise(sweep)
+    extra: "dict[str, Any]" = {}
+    if cloud:
+        index_ok, free = _scratch_status()
+        probe = _cloud_probe(sweep[2])
+        extra["scratch_free_bytes"] = free
+    else:
+        index_dir = get_index_dir()
+        index_ok = os.path.isdir(index_dir) and os.access(index_dir, os.R_OK)
+        probe = "skipped"
+        if index_ok:
+            wg = any_indexed_wg()
+            if wg is None:
+                probe = "no-corpora"
+            else:
+                probe = "ok" if probe_index(wg) else "failed"
+    ready = index_ok and probe != "failed"
+    return ready, {
+        **base,
+        "index_dir_usable": index_ok,
+        "index_probe": probe,
+        **extra,
+        **tail,
+        "corpora": corpora,
     }
 
 
@@ -228,14 +349,19 @@ def _corpus_ages() -> "List[Tuple[str, int]]":
     breakdown /health deliberately summarises rather than enumerates.
     """
     now = datetime.datetime.now(datetime.timezone.utc)
-    _, tracked = _freshness_sweep()
+    _, tracked, _ = _freshness_sweep()
     return [(wg, max(0, int((now - when).total_seconds()))) for wg, when in tracked]
 
 
 async def _metrics_endpoint(_request: Any) -> Any:
     from starlette.responses import PlainTextResponse  # noqa: PLC0415
 
-    ages = await anyio.to_thread.run_sync(_corpus_ages, limiter=_probe_limiter())
+    # A store that cannot be swept leaves the age gauge out; the rest of the
+    # scrape, including the store error counters, still goes out.
+    try:
+        ages = await anyio.to_thread.run_sync(_corpus_ages, limiter=_probe_limiter())
+    except Exception:  # noqa: BLE001 -- the sweep logged it
+        ages = None
     body = serve_metrics.render(ages, version=__version__)
     # Prometheus text exposition format v0.0.4.
     return PlainTextResponse(
@@ -257,6 +383,10 @@ def _http_app(server: Any) -> Any:
     )
     app.add_route("/health", _health_endpoint, methods=["GET"])
     app.add_route("/metrics", _metrics_endpoint, methods=["GET"])
+    if _gather_enabled():
+        # In-session gathers hold a lease and a slot a stopped server must give
+        # back; without gather there is nothing to release and nothing changes.
+        shutdown.stop_gathers_on_shutdown(app)
     return app
 
 
@@ -475,29 +605,36 @@ def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
             )
         warnings.append(msg)
 
+    # 2b. The telemetry file keeps raw exception text, argv and paths; it is
+    # written here even though `get_session_log` is not offered on HTTP.
+    if debug_log._is_enabled_env():
+        warnings.append(
+            "IETF_LLM_DEBUG_LOG is set: the telemetry file under the cache "
+            "_debug/ directory holds unredacted exception text and server "
+            "paths, and is never rotated."
+        )
+
     # 3. Cloud corpus store selected but under-configured: reads (and any
     # gather publish) would fail at request time. Validate the required knobs
     # are present, upfront.
     backend = service_config.store_backend()
     if backend == "cloud":
-        missing = [
-            env
-            for env, value in (
-                ("IETF_LLM_STORE_URL", service_config.store_url()),
-                ("IETF_LLM_SCRATCH_DIR", service_config.scratch_dir()),
-            )
-            if not value
-        ]
-        if missing:
+        if not service_config.store_url():
             errors.append(
                 "IETF_LLM_STORE_BACKEND=cloud but the corpus store is "
-                "under-configured: missing " + ", ".join(missing) + "."
+                "under-configured: missing IETF_LLM_STORE_URL."
             )
+        scratch_problem = service_config.scratch_dir_problem()
+        if scratch_problem:
+            errors.append(f"IETF_LLM_STORE_BACKEND=cloud but {scratch_problem}")
     elif backend != "local":
         errors.append(
             f"IETF_LLM_STORE_BACKEND={backend!r} is not recognised "
             "(expected 'local' or 'cloud')."
         )
+    ignored = service_config.store_url_ignored_warning()
+    if ignored:
+        warnings.append(ignored)
 
     return errors, warnings
 
@@ -522,6 +659,51 @@ def _validate_serve_config(host: str, port: int) -> None:
         for error in errors:
             log(f"Refusing to start: {error}", level=LogLevel.ERROR)
         raise SystemExit(1)
+
+
+def _releasing_server_class() -> Any:
+    """`uvicorn.Server` that releases the in-session gathers at the end of its own
+    `shutdown`, whichever way that ends."""
+    import uvicorn  # noqa: PLC0415
+
+    class ReleasingServer(uvicorn.Server):
+        @override
+        async def shutdown(self, sockets: Any = None) -> None:
+            try:
+                await super().shutdown(sockets)
+            finally:
+                # The lifespan shutdown released the gathers, and this is then a
+                # no-op. A second Ctrl-C makes uvicorn skip the lifespan shutdown,
+                # and uvicorn then re-raises the signals it captured, which for
+                # SIGTERM kills the process, so this is the last point to release
+                # before that.
+                await shutdown.stop_gathers_in_loop()
+
+    return ReleasingServer
+
+
+def _serve_and_release(app: Any, host: str, port: int) -> None:
+    """Run `app` under uvicorn with gather on, releasing the gathers however it
+    stops: by a signal (the server's `shutdown`), or by an exception out of
+    uvicorn's main loop, which skips `shutdown` altogether (the `finally`)."""
+    import uvicorn  # noqa: PLC0415
+
+    # uvicorn waits for open connections before it runs the lifespan shutdown, with
+    # no limit by default, so one stalled client (a half-sent request) would keep
+    # the gathers from being released until the runtime's SIGKILL.
+    uv_config = uvicorn.Config(
+        app, host=host, port=port, timeout_graceful_shutdown=DRAIN_TIMEOUT_S
+    )
+    instance = _releasing_server_class()(uv_config)
+    try:
+        instance.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # Runs once: a no-op when `shutdown` already released.
+        shutdown.stop_gathers_guarded()
+    if not instance.started:
+        sys.exit(_UVICORN_STARTUP_FAILURE)
 
 
 def _run_http(server: Any) -> None:
@@ -555,4 +737,7 @@ def _run_http(server: Any) -> None:
         f"{fresh['count']} corpora ({fresh['tracked']} tracked, {floor})",
         level=LogLevel.STATUS,
     )
-    uvicorn.run(_http_app(server), host=host, port=port)
+    if not _gather_enabled():
+        uvicorn.run(_http_app(server), host=host, port=port)
+        return
+    _serve_and_release(_http_app(server), host, port)

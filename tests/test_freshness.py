@@ -269,33 +269,28 @@ def test_debounce_ignores_the_store_seam(
 
 
 def test_record_access_round_trips(isolated_home: Path) -> None:
-    from ietf_llm.freshness import last_accessed, record_access
+    from ietf_llm.freshness import local_last_accessed, record_access
 
-    assert last_accessed("wg") is None
+    assert local_last_accessed("wg") is None
     record_access("wg")
-    when = last_accessed("wg")
+    when = local_last_accessed("wg")
     assert when is not None
     delta = abs((datetime.now(timezone.utc) - when).total_seconds())
     assert delta < 60
 
 
-def test_access_and_gather_sentinels_are_independent(isolated_home: Path) -> None:
-    from ietf_llm.freshness import (
-        _ACCESSED_SENTINEL,
-        _GATHERED_SENTINEL,
-        last_accessed,
-        record_access,
-    )
+def test_access_and_gather_stamps_are_independent(isolated_home: Path) -> None:
+    from ietf_llm.freshness import local_last_accessed, record_access
 
     record_gather("wg")
     # Recording access must not disturb the gather sentinel, and vice versa.
     record_access("wg")
     assert last_gathered("wg") is not None
-    assert last_accessed("wg") is not None
-    # Two distinct files under the corpus dir.
-    assert _ACCESSED_SENTINEL != _GATHERED_SENTINEL
-    assert Path(_sentinel_path("wg", _ACCESSED_SENTINEL)).is_file()
-    assert Path(_sentinel_path("wg", _GATHERED_SENTINEL)).is_file()
+    assert local_last_accessed("wg") is not None
+    # The access stamp lives outside the corpus tree, so replacing the tree
+    # (seed install, --clear-cache) does not lose it.
+    assert not Path(_sentinel_path("wg", "last-accessed")).exists()
+    assert Path(_sentinel_path("wg")).is_file()
 
 
 def test_parse_iso_handles_z_and_malformed() -> None:

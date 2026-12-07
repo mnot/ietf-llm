@@ -16,7 +16,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import pytest
 
@@ -128,6 +128,20 @@ def _drain_gather_worker() -> Iterable[None]:
         time.sleep(0.005)
 
 
+@pytest.fixture(autouse=True)
+def _clear_gather_runner_stop() -> Iterable[None]:
+    """`gather.runner.shutdown` is one-way for a process, and a test that runs the
+    HTTP app's lifespan with gather on calls it, which left every later gather in
+    the process refused. Clear it after each test. Autouse fixtures are set up in
+    name order, so this one is torn down after `_drain_gather_worker` has let the
+    worker finish."""
+    yield
+    from ietf_llm.gather import runner as gather_runner
+
+    gather_runner._shutdown.clear()
+    gather_runner._shutdown_ran.clear()
+
+
 @pytest.fixture
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Sandbox $HOME for the duration of one test.
@@ -144,6 +158,80 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("IETF_LLM_CONFIG_DIR", raising=False)
     monkeypatch.delenv("IETF_LLM_INDEX_DIR", raising=False)
     return tmp_path
+
+
+def _reset_cloud_store_state() -> None:
+    """Drop the process-wide cloud store memo and resolve cache, so one test's
+    store (and its cached pointers) is never served to the next."""
+    from ietf_llm.store import corpus as store_corpus
+    from ietf_llm.store.cloud import _clear_resolve_cache
+
+    with store_corpus._CLOUD_STORE_LOCK:
+        store_corpus._CLOUD_STORE.clear()
+    _clear_resolve_cache()
+
+
+@pytest.fixture
+def cloud_replica(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterable[Path]:
+    """Select the cloud backend through the real environment, over an in-process
+    moto S3 bucket holding both the version content and the control-plane keys.
+
+    Every module reaches the store through `get_corpus_store`, so nothing is
+    patched by name and a module that binds that name cannot bypass it. Yields
+    the scratch directory the store stages versions onto."""
+    import boto3
+    from moto import mock_aws
+
+    scratch = isolated_home / "store" / "scratch"
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket")
+    monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(scratch))
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+    _reset_cloud_store_state()
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
+        yield scratch
+    _reset_cloud_store_state()
+
+
+@pytest.fixture
+def inject_cloud_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterable[Callable[[Any], None]]:
+    """Install a hand-built cloud store (an in-memory control plane, a store
+    sharing a bucket with a second writer) as the one `get_corpus_store` returns.
+
+    The store goes into the factory's own memo and the backend is selected
+    through the environment, so every module that binds `get_corpus_store`
+    reaches it; patching the name in a few modules leaves the rest on the
+    local store. The environment also selects the cloud config store, which
+    reads an (empty) moto bucket."""
+    import boto3
+    from moto import mock_aws
+
+    from ietf_llm.store import corpus as store_corpus
+    from ietf_llm.store.cloud import store_config_key
+
+    def inject(store: Any) -> None:
+        monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+        monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://injected")
+        monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(store._scratch))
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+        _reset_cloud_store_state()
+        store_corpus._CLOUD_STORE[store_config_key()] = store
+        boto3.client("s3").create_bucket(Bucket="injected")
+
+    with mock_aws():
+        yield inject
+    _reset_cloud_store_state()
 
 
 @pytest.fixture(autouse=True)

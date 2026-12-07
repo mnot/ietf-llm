@@ -116,6 +116,7 @@ def test_get_wg_documents_captures_expiry_and_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: {"id": 1})
     # Draft-state URI→slug map: the document objects carry these URIs in
     # their `states` list, and get_wg_documents resolves the draft-type one.
     monkeypatch.setattr(
@@ -161,6 +162,7 @@ def test_get_wg_documents_include_related(monkeypatch: pytest.MonkeyPatch) -> No
     and drop names where <wg> isn't in slug position 2 (i.e. another WG's
     adoption, or an ill-formed name)."""
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: {"id": 1})
 
     def fake_iter(wg: str, doc_type: str) -> Any:
         return iter([])
@@ -212,6 +214,7 @@ def test_get_wg_documents_include_related_off_by_default(
 ) -> None:
     """Without the flag, the related-drafts iterator is never consulted."""
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: {"id": 1})
     monkeypatch.setattr(drafts_mod, "iter_group_documents", lambda *a, **k: iter([]))
 
     def boom(wg: str) -> Any:

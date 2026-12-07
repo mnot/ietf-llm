@@ -36,8 +36,10 @@ import signal
 import subprocess
 import sys
 import threading
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+import time
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
+from ..config import service as service_config
 from ..log import Verbosity
 from .lifecycle import GatherOutcome
 
@@ -52,6 +54,16 @@ _CHILD_POLL_S = 4.0
 #: Grace a terminated gather subprocess gets to exit before it is killed.
 _CHILD_TERM_GRACE_S = 5.0
 
+#: How long a child that has closed its output gets to actually exit (a
+#: non-daemon thread still running at interpreter shutdown can hold it open)
+#: before it is terminated. A child that had already reported its outcome keeps
+#: that outcome; any other counts as crashed.
+_CHILD_EXIT_GRACE_S = 30.0
+
+#: Silence allowed before the child's first record, whatever the stall deadline:
+#: interpreter start-up and imports are not a stalled gather.
+_CHILD_STARTUP_GRACE_S = 900.0
+
 #: Exit code the gather subprocess uses for "the corpus name was unusable"
 #: (`GatherOutcome.UNUSABLE`), as opposed to a crash — so a bad name still
 #: reads as the actionable "not a recognized corpus" message.
@@ -62,6 +74,10 @@ CHILD_EXIT_UNUSABLE = 3
 #: the parent must not publish it.
 CHILD_EXIT_SKIPPED = 4
 
+#: Exit code for `GatherOutcome.UNAVAILABLE`: Datatracker could not say whether the
+#: name is a group, so the child classified nothing and gathered nothing.
+CHILD_EXIT_UNAVAILABLE = 5
+
 #: The exit code the child reports for each outcome (0 is `GATHERED`), and the
 #: inverse the parent reads back. Both sides use these so the protocol can't
 #: drift; any other code is a crash.
@@ -69,6 +85,7 @@ OUTCOME_EXIT_CODES = {
     GatherOutcome.GATHERED: 0,
     GatherOutcome.UNUSABLE: CHILD_EXIT_UNUSABLE,
     GatherOutcome.SKIPPED: CHILD_EXIT_SKIPPED,
+    GatherOutcome.UNAVAILABLE: CHILD_EXIT_UNAVAILABLE,
 }
 _EXIT_CODE_OUTCOMES = {code: outcome for outcome, code in OUTCOME_EXIT_CODES.items()}
 
@@ -81,7 +98,7 @@ NoteCallback = Callable[[str], None]
 CancelCheck = Callable[[], bool]
 
 #: Live gather subprocesses, corpus -> Popen, with their own lock (this module
-#: owns them). The worker threads are daemons, so without `_reap_children`
+#: owns them). The worker threads are daemons, so without `reap_children`
 #: (registered with atexit) the parent's exit would orphan a running child.
 _children_lock = threading.Lock()
 _children: "Dict[str, subprocess.Popen[bytes]]" = {}
@@ -171,6 +188,10 @@ def _run_pipeline_child(
     child's pipe (GIL released), so the server stays responsive throughout. The
     child's exit code carries its `GatherOutcome`."""
     corpus = spec.corpus
+    if cancel_requested():
+        # A stop that landed while the workspace was being prepared (a server
+        # shutting down reaps the children it can see, and this one is not yet).
+        raise GatherCancelled(corpus)
     env = dict(os.environ)
     _limit_child_cpu(env)
     # Progress comes back on the child's stdout: `pass_fds` is POSIX-only.
@@ -183,8 +204,20 @@ def _run_pipeline_child(
     with _children_lock:
         _children[corpus] = proc
     try:
-        child_error = _pump_child(corpus, proc, progress, note, cancel_requested)
-        rc = proc.wait()
+        child_error, reported = _pump_child(
+            corpus, proc, progress, note, cancel_requested
+        )
+        try:
+            rc = proc.wait(timeout=_CHILD_EXIT_GRACE_S)
+        except subprocess.TimeoutExpired:
+            _terminate_child(proc)
+            if reported is None:
+                raise RuntimeError(
+                    f"gather subprocess for {corpus!r} closed its output but did "
+                    f"not exit within {_CHILD_EXIT_GRACE_S:.0f}s"
+                ) from None
+            # Slow teardown of a gather that had finished: keep its outcome.
+            rc = reported
     finally:
         _terminate_child(proc)  # no-op if it already exited; kills on the cancel path
         with _children_lock:
@@ -193,6 +226,10 @@ def _run_pipeline_child(
     outcome = _EXIT_CODE_OUTCOMES.get(rc)
     if outcome is not None:
         return outcome
+    if cancel_requested():
+        # The child was ended from outside this thread (`reap_children`), which
+        # closes the pipe and ends the pump without it having seen the stop.
+        raise GatherCancelled(corpus)
     detail = f": {child_error}" if child_error else ""
     raise RuntimeError(f"gather subprocess for {corpus!r} {_describe_exit(rc)}{detail}")
 
@@ -217,11 +254,15 @@ def _pump_child(
     progress: ProgressCallback,
     note: NoteCallback,
     cancel_requested: CancelCheck,
-) -> Optional[str]:
+) -> Tuple[Optional[str], Optional[int]]:
     """Feed the child's progress records into `progress`/`note` until it closes
     the pipe, checking for a cancel between records and on an idle tick.
-    Returns the child's last `error` record as `Type: message`, if it sent one
-    (see `child.main`).
+    Returns the child's last `error` record as `Type: message` (if it sent one)
+    and the exit code from its `outcome` record (if it got that far); see
+    `child.main`. Raises `RuntimeError` (after terminating the child) if no
+    record arrives for `IETF_LLM_GATHER_STALL_S` seconds, when that is set: any
+    record counts as progress, so a stage that reports detail keeps the clock
+    reset, and only a stretch with no output at all can trip it.
 
     A daemon reader thread does the blocking line reads (GIL released) and hands
     records to this thread over a queue; this thread applies them and owns the
@@ -248,6 +289,10 @@ def _pump_child(
     reader = threading.Thread(target=_reader, name=f"gather-pipe-{corpus}", daemon=True)
     reader.start()
     child_error: Optional[str] = None
+    reported: Optional[int] = None
+    stall_s = service_config.gather_stall_s()
+    allowed_s = max(stall_s, _CHILD_STARTUP_GRACE_S)  # until the first record
+    last_record = time.monotonic()
     while True:
         try:
             record = records.get(timeout=_CHILD_POLL_S)
@@ -255,16 +300,28 @@ def _pump_child(
             if cancel_requested():
                 _terminate_child(proc)
                 raise GatherCancelled(corpus) from None
+            if stall_s > 0 and time.monotonic() - last_record >= allowed_s:
+                _terminate_child(proc)
+                raise RuntimeError(
+                    f"gather subprocess for {corpus!r} stalled: no progress for "
+                    f"{allowed_s:.0f}s (IETF_LLM_GATHER_STALL_S)"
+                ) from None
             continue
         if record is None:
-            return child_error  # reader hit EOF; the child is finishing
+            return child_error, reported  # reader hit EOF; the child is finishing
         if cancel_requested():
             _terminate_child(proc)
             raise GatherCancelled(corpus)
         if record.get("t") == "error":
             child_error = f"{record.get('type')}: {record.get('msg')}"
+        elif record.get("t") == "outcome":
+            code = record.get("code")
+            reported = code if isinstance(code, int) else None
         else:
             _apply_record(record, progress, note)
+        # After applying, so a slow status write is not counted as child silence.
+        last_record = time.monotonic()
+        allowed_s = stall_s
 
 
 def _parse_record(line: str) -> Optional[Dict[str, Any]]:
@@ -312,13 +369,55 @@ def _terminate_child(proc: "subprocess.Popen[bytes]") -> None:
             pass
 
 
-def _reap_children() -> None:
-    """Terminate any live gather subprocess on interpreter exit — the worker
-    threads are daemons, so nothing else would."""
+def reap_children(grace: float = _CHILD_TERM_GRACE_S) -> None:
+    """Terminate any live gather subprocess: on interpreter exit (the worker
+    threads are daemons, so nothing else would), and when the server shuts down,
+    so a stage that is not reporting progress ends now rather than at the next
+    cancel poll.
+
+    All are sent SIGTERM together and share one `grace` period, after which the
+    stragglers are killed, so the time taken does not grow with the number of
+    children."""
     with _children_lock:
-        procs = list(_children.values())
+        procs = [p for p in _children.values() if p.poll() is None]
     for proc in procs:
-        _terminate_child(proc)
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    deadline = time.monotonic() + grace
+    stragglers = []
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            stragglers.append(proc)
+    for proc in stragglers:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    # One shared second for all of them to be gone, so the whole call is bounded
+    # by `grace` plus that, however many children there are.
+    deadline = time.monotonic() + 1.0
+    for proc in stragglers:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
 
 
-atexit.register(_reap_children)
+def kill_children() -> None:
+    """SIGKILL every known gather subprocess without waiting, taking no lock: for
+    a process that is about to `os._exit` from a signal handler, which skips
+    `reap_children`'s `atexit` and cannot block on a lock another thread holds."""
+    for proc in list(_children.values()):
+        if proc.returncode is not None:
+            continue  # already reaped: its pid may belong to something else now
+        try:
+            os.kill(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+atexit.register(reap_children)
