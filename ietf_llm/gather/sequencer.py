@@ -234,7 +234,12 @@ def _gather_dynamic_drafts(
     author_unknown = False
     if args.author:
         resolved = resolve_person(args.author, verbose=verbosity)
-        if resolved is not None:
+        if resolved is None:
+            # Not found and request failed look the same here, and either way
+            # the author's drafts are unknown, so they must not be pruned.
+            author_unknown = True
+            _note_discovery_failure(args.wg, "author resolution", verbosity, note_fn)
+        else:
             try:
                 author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
             except DatatrackerListingError:
@@ -260,18 +265,18 @@ def _gather_dynamic_drafts(
             new_names = fetch_new_draft_names(args.months, verbose=verbosity)
         except DatatrackerListingError:
             _note_discovery_failure(args.wg, "new-draft discovery", verbosity, note_fn)
-            return
-        process_extra_drafts(new_names, cache_dir, verbose=verbosity)
-        if author_unknown:
-            # `keep` would lack the author's drafts and the prune would delete them.
-            return
-        keep = (
-            new_names
-            + (args.draft or [])
-            + author_names
-            + list(persisted.get("mentioned_drafts") or [])
-        )
-        prune_drafts(cache_dir, keep, verbose=verbosity)
+        else:
+            process_extra_drafts(new_names, cache_dir, verbose=verbosity)
+            # With the author's drafts unknown, `keep` would lack them and the
+            # prune would delete them.
+            if not author_unknown:
+                keep = (
+                    new_names
+                    + (args.draft or [])
+                    + author_names
+                    + list(persisted.get("mentioned_drafts") or [])
+                )
+                prune_drafts(cache_dir, keep, verbose=verbosity)
 
 
 def _note_discovery_failure(
