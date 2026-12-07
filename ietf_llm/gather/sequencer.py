@@ -81,7 +81,6 @@ from .sources.drafts import (
 )
 from .sources.github import (
     download_github_archives,
-    process_github_issues,
     validate_github_repos,
 )
 from .sources.group_info import write_group_info
@@ -929,7 +928,6 @@ def _gather_stages(  # noqa: PLR0915
     # version is never grepped locally). Computed once, threaded as a boolean.
     on_cloud = service_config.store_backend() == "cloud"
     suppress_pdf = bool(args.no_pdf) or on_cloud
-    suppress_raw = bool(args.no_raw) or on_cloud
 
     persisted, synth, group_backed = pre.persisted, pre.synth, pre.group_backed
 
@@ -1055,13 +1053,11 @@ def _gather_stages(  # noqa: PLR0915
 
     sync_mailing_list(
         args.wg,
-        cache_dir,
         months=args.months,
         extra_lists=args.mailing_list,
         auto_discover=group_backed,
         verbose=verbosity,
         on_progress=_mail_progress,
-        suppress_raw=suppress_raw,
         note_fn=note_fn,
     )
 
@@ -1109,36 +1105,21 @@ def _gather_stages(  # noqa: PLR0915
     tracker.begin("pdf text")
     extract_all_pdfs(cache_dir, verbose=verbosity, suppress_pdf=suppress_pdf)
 
-    # GitHub issues — download the raw JSON archives first, but defer
-    # rendering the .txt files until after the registry is built so the
-    # Author / Comment-by lines can use canonical names.
+    # GitHub issues — download the JSON archives; the per-issue and per-PR
+    # files are rendered from them after the registry is built.
     if args.github:
         tracker.begin("github archives")
-    gh_pending = download_github_archives(
-        args.github, cache_dir, verbosity, suppress_raw=suppress_raw, note_fn=note_fn
-    )
+    download_github_archives(args.github, cache_dir, verbosity, note_fn=note_fn)
 
     # Identity registry — consolidates mail/GitHub/Datatracker/draft
-    # surface forms into canonical actors. Built BEFORE the github .txt
-    # files are rendered so author lines come out canonical.
+    # surface forms into canonical actors. Built BEFORE the per-issue and
+    # per-PR files are rendered so author lines come out canonical.
     tracker.begin("identity registry")
     registry = build_registry(
         args.wg,
         verbose=verbosity,
         with_datatracker_roles=group_backed,
     )
-
-    if args.github:
-        tracker.begin("github issues")
-    for gh_json, gh_txt in gh_pending:
-        process_github_issues(
-            gh_json,
-            gh_txt,
-            include_labels=args.github_label,
-            exclude_labels=args.exclude_github_label,
-            verbose=verbosity,
-            registry=registry,
-        )
 
     # Per-issue and per-PR .md files — symmetric with per-thread mail
     # files; gives each GitHub issue and pull request a structured reading

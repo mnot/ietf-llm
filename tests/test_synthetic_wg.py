@@ -83,11 +83,10 @@ def test_sync_mailing_list_auto_discover_false_skips_get_list_name(
     monkeypatch.setattr(mbox, "get_mailing_list_name", fake_get_list_name)
     # Also stub _sync_one_list so we don't try to IMAP-connect.
     monkeypatch.setattr(mbox, "_sync_one_list", lambda *a, **kw: [])
-    monkeypatch.setattr(mbox, "process_cache", lambda *a, **kw: {})
 
     # auto_discover=False: get_mailing_list_name never called.
     sync_mailing_list(
-        "x-foo", str(isolated_home / "files"),
+        "x-foo",
         auto_discover=False,
         extra_lists=["foo@ietf.org"],
         verbose=Verbosity.QUIET,
@@ -96,84 +95,7 @@ def test_sync_mailing_list_auto_discover_false_skips_get_list_name(
 
     # auto_discover=True (the default): it IS called.
     sync_mailing_list(
-        "httpbis", str(isolated_home / "files"),
+        "httpbis",
         verbose=Verbosity.QUIET,
     )
     assert calls == ["httpbis"]
-
-
-# --- sync_mailing_list raw/ suppression (#92) -----------------------------
-
-
-def _stub_mail_sync(monkeypatch: Any) -> None:
-    """Stub the IMAP sync + cache read so sync_mailing_list reaches the
-    merge/write step with one year of content, without any network."""
-    from ietf_llm.gather.sources import mbox
-
-    monkeypatch.setattr(mbox, "get_mailing_list_name", lambda wg: f"{wg}-list")
-    # Non-empty UIDs so the per-list branch runs process_cache.
-    monkeypatch.setattr(mbox, "_sync_one_list", lambda *a, **kw: ["1", "2"])
-    monkeypatch.setattr(mbox, "process_cache", lambda *a, **kw: {2025: "body"})
-
-
-def test_sync_mailing_list_writes_raw_by_default(
-    isolated_home: Path, monkeypatch: Any,
-) -> None:
-    _stub_mail_sync(monkeypatch)
-    dest = isolated_home / "files"
-    written = sync_mailing_list("httpbis", str(dest), verbose=Verbosity.QUIET)
-    archive = dest / "raw" / "mail-archive-2025.txt"
-    assert archive.exists()
-    assert str(archive) in written
-
-
-def test_sync_mailing_list_suppress_raw_skips_archive(
-    isolated_home: Path, monkeypatch: Any,
-) -> None:
-    _stub_mail_sync(monkeypatch)
-    dest = isolated_home / "files"
-    written = sync_mailing_list(
-        "httpbis", str(dest), verbose=Verbosity.QUIET, suppress_raw=True
-    )
-    assert written == []
-    assert not (dest / "raw").exists()
-
-
-def test_sync_mailing_list_suppress_raw_sweeps_preexisting(
-    isolated_home: Path, monkeypatch: Any,
-) -> None:
-    # A cache gathered before suppression carries a merged dump; a later
-    # suppressed gather must sweep it so it doesn't ride into the served
-    # version (mirrors the .pdf sweep).
-    _stub_mail_sync(monkeypatch)
-    dest = isolated_home / "files"
-    stale = dest / "raw" / "mail-archive-2024.txt"
-    stale.parent.mkdir(parents=True)
-    stale.write_text("old dump")
-    written = sync_mailing_list(
-        "httpbis", str(dest), verbose=Verbosity.QUIET, suppress_raw=True
-    )
-    assert written == []
-    assert not stale.exists()
-
-
-def test_sync_mailing_list_skips_rebuild_when_nothing_new(
-    isolated_home: Path, monkeypatch: Any,
-) -> None:
-    # Nothing downloaded, so the second run must reuse the dumps, not re-parse.
-    from ietf_llm.gather.sources import mbox
-
-    _stub_mail_sync(monkeypatch)
-    dest = isolated_home / "files"
-    first = sync_mailing_list("httpbis", str(dest), verbose=Verbosity.QUIET)
-    archive = dest / "raw" / "mail-archive-2025.txt"
-    assert str(archive) in first
-
-    calls: list[int] = []
-    monkeypatch.setattr(
-        mbox, "process_cache", lambda *a, **kw: calls.append(1) or {2025: "body"}
-    )
-    again = sync_mailing_list("httpbis", str(dest), verbose=Verbosity.QUIET)
-    assert calls == []                     # no re-parse
-    assert again == []                     # no files written
-    assert archive.exists()

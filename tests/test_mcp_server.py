@@ -1854,7 +1854,7 @@ def test_a_bad_list_name_is_never_synced(isolated_home: Path, monkeypatch: pytes
 
     monkeypatch.setattr(mbox, "_sync_one_list", lambda *a, **k: pytest.fail("synced"))
     mbox.sync_mailing_list(
-        "x-t", str(isolated_home / "dest"), extra_lists=["../../escape", "/abs/p"],
+        "x-t", extra_lists=["../../escape", "/abs/p"],
         auto_discover=False, verbose=Verbosity.QUIET,
     )
     assert not (isolated_home / "abs").exists()

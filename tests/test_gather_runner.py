@@ -36,20 +36,21 @@ pytestmark = pytest.mark.usefixtures("gather_in_process")
 # --- to_argv suppression flags --------------------------------------------
 
 
-def test_to_argv_always_suppresses_raw_and_pdf() -> None:
-    # An MCP gather is the only caller of to_argv; it never wants the local
-    # grep dumps or the slide .pdf sources.
+def test_to_argv_always_suppresses_pdf() -> None:
+    # An MCP gather is the only caller of to_argv; it never wants the slide
+    # .pdf sources.
     argv = gather_runner.GatherSpec(corpus="httpbis").to_argv()
-    assert "--no-raw" in argv
     assert "--no-pdf" in argv
+    assert "--no-raw" not in argv
 
 
-# --- github raw/ suppression (#92) ----------------------------------------
+# --- github archives write no raw/ dump ----------------------------------
 
 
-def _stub_github_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stub download_github_issues to "write" the JSON archive and report
-    success, so download_github_archives reaches its raw/.txt decision."""
+def test_download_github_archives_writes_only_the_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm import paths
     from ietf_llm.gather.sources import github
 
     def fake_download(
@@ -60,63 +61,10 @@ def _stub_github_download(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     monkeypatch.setattr(github, "download_github_issues", fake_download)
-
-
-def test_download_github_archives_writes_raw_by_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ietf_llm import paths
-    from ietf_llm.gather.sources.github import download_github_archives
-
-    _stub_github_download(monkeypatch)
     cache = str(tmp_path)
-    pending = download_github_archives(["o/r"], cache, Verbosity.QUIET)
-    # The JSON archive is always written; the raw .txt is deferred (rendered
-    # later) so it appears in the pending list.
+    github.download_github_archives(["o/r"], cache, Verbosity.QUIET)
     assert os.path.exists(paths.github_archive_path(cache, "o/r"))
-    assert pending == [
-        (paths.github_archive_path(cache, "o/r"), paths.raw_github_text_path(cache, "o/r"))
-    ]
-
-
-def test_download_github_archives_suppress_raw_keeps_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ietf_llm import paths
-    from ietf_llm.gather.sources.github import download_github_archives
-
-    _stub_github_download(monkeypatch)
-    cache = str(tmp_path)
-    pending = download_github_archives(
-        ["o/r"], cache, Verbosity.QUIET, suppress_raw=True
-    )
-    # github/<repo>.json (used by the issues digest) still written; the
-    # raw/ text dump is neither created nor queued for rendering.
-    assert os.path.exists(paths.github_archive_path(cache, "o/r"))
-    assert pending == []
-    assert not os.path.exists(paths.raw_dir(cache))
-
-
-def test_download_github_archives_suppress_raw_sweeps_preexisting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ietf_llm import paths
-    from ietf_llm.gather.sources.github import download_github_archives
-
-    _stub_github_download(monkeypatch)
-    cache = str(tmp_path)
-    # A dump an earlier non-suppressed gather left behind.
-    stale = paths.raw_github_text_path(cache, "o/r")
-    os.makedirs(paths.raw_dir(cache), exist_ok=True)
-    with open(stale, "w", encoding="utf-8") as handle:
-        handle.write("old dump")
-    pending = download_github_archives(
-        ["o/r"], cache, Verbosity.QUIET, suppress_raw=True
-    )
-    # The stale dump is swept; the JSON archive is still written.
-    assert not os.path.exists(stale)
-    assert os.path.exists(paths.github_archive_path(cache, "o/r"))
-    assert pending == []
+    assert not os.path.exists(os.path.join(cache, "raw"))
 
 
 # --- writer-side drift guard ----------------------------------------------
@@ -132,7 +80,7 @@ def _stub_pipeline(
         "process_charter", "write_group_info", "sync_mailing_list",
         "process_transcripts", "enrich_transcripts", "process_documents",
         "process_extra_drafts", "_gather_dynamic_drafts", "extract_all_pdfs",
-        "process_github_issues", "write_issue_files", "write_pull_files",
+        "write_issue_files", "write_pull_files",
         "write_thread_files",
         "write_citations_digest", "_gather_mentioned_drafts",
         "write_people_digest", "write_timeline_digest", "generate_digests",
@@ -205,7 +153,7 @@ def test_emitted_stages_match_plan_custom_with_sources(
     )
     emitted = _emitted(args)
     assert emitted == stage_plan(args, group_backed=False)
-    assert "github archives" in emitted and "github issues" in emitted
+    assert "github archives" in emitted and "github issues" not in emitted
     assert "drafts" in emitted
     assert "embedding index" not in emitted
 
@@ -216,9 +164,8 @@ def test_emitted_stages_match_plan_custom_with_sources(
 def _capture_suppress(
     monkeypatch: pytest.MonkeyPatch, shape: Tuple[bool, bool]
 ) -> dict:
-    """Stub the pipeline and capture the suppress_* booleans the leaf
-    writers receive (extract_all_pdfs / sync_mailing_list), so we can
-    assert the flag/cloud plumbing for both dimensions."""
+    """Stub the pipeline and capture the suppress_pdf boolean
+    extract_all_pdfs receives, so we can assert the flag/cloud plumbing."""
     _stub_pipeline(monkeypatch, shape)
     seen: dict = {}
 
@@ -226,12 +173,7 @@ def _capture_suppress(
         seen["pdf"] = k.get("suppress_pdf")
         return []
 
-    def grab_mail(*_a: Any, **k: Any) -> list:
-        seen["raw"] = k.get("suppress_raw")
-        return []
-
     monkeypatch.setattr(main_mod, "extract_all_pdfs", grab_pdf)
-    monkeypatch.setattr(main_mod, "sync_mailing_list", grab_mail)
     return seen
 
 
@@ -242,7 +184,7 @@ def test_suppress_off_by_default_local(
     seen = _capture_suppress(monkeypatch, (False, True))
     args = main_mod.build_parser().parse_args(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
-    assert seen == {"pdf": False, "raw": False}
+    assert seen == {"pdf": False}
 
 
 def test_suppress_follows_cli_flags(
@@ -250,9 +192,10 @@ def test_suppress_follows_cli_flags(
 ) -> None:
     monkeypatch.setattr(main_mod.service_config, "store_backend", lambda: "local")
     seen = _capture_suppress(monkeypatch, (False, True))
+    # --no-raw is accepted and ignored.
     args = main_mod.build_parser().parse_args(["myorg", "--no-raw", "--no-pdf"])
     main_mod._gather_one(args, Verbosity.QUIET)
-    assert seen == {"pdf": True, "raw": True}
+    assert seen == {"pdf": True}
 
 
 def test_cloud_backend_trips_both_without_flags(
@@ -274,7 +217,7 @@ def test_cloud_backend_trips_both_without_flags(
     seen = _capture_suppress(monkeypatch, (False, True))
     args = main_mod.build_parser().parse_args(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
-    assert seen == {"pdf": True, "raw": True}
+    assert seen == {"pdf": True}
 
 
 @pytest.mark.parametrize("outcome", list(GatherOutcome))

@@ -47,8 +47,6 @@ def _everything_reads(wg: str, cache: str) -> None:
     _ingest_github(wg, Registry(), Q)
     _build_issues_digest(cache, wg, _Summarizer(None, Q), Q)
     _build_pulls_digest(cache, wg, _Summarizer(None, Q), Q)
-    out = os.path.join(cache, "out.txt")
-    github.process_github_issues(os.path.join(cache, "github", "owner-repo.json"), out)
     assert not list(github.iter_issue_archives(os.path.join(cache, "nonexistent")))
 
 

@@ -50,14 +50,12 @@ def test_stage_plan_custom_omits_group_stages() -> None:
 def test_stage_plan_github_and_drafts_gated() -> None:
     without = stage_plan(_args(), group_backed=False)
     assert "github archives" not in without
-    assert "github issues" not in without
     assert "drafts" not in without
 
     withx = stage_plan(
         _args(github=["o/r"], draft=["draft-x"]), group_backed=False
     )
     assert "github archives" in withx
-    assert "github issues" in withx
     assert "drafts" in withx
 
 

@@ -5,10 +5,6 @@ Content-aware chunking, dispatched by filename:
   *-thread-*.md             → one chunk per message section
   *-issue-*.md              → one chunk per comment section
   everything else (.txt/.md) → fixed-size character windows with overlap
-
-The legacy `<wg>-mail-archive-YYYY.txt` and `<wg>-github-<repo>.txt`
-year-dumps duplicate the same content in less structured form; they
-are excluded from indexing entirely in `_eligible_files`.
 """
 
 from __future__ import annotations
@@ -701,9 +697,8 @@ def _eligible_files(cache_dir: str, wg: str) -> List[str]:
     Walks the WG cache recursively. Skips:
       - `digests/` (those are the catalogue surface, not indexed)
       - `github/` (raw archive JSON)
-      - `raw/` (legacy text dumps; `grep_corpus` skips
-        them too by default, since `threads/` holds the same messages —
-        see `mcp/grep.py`)
+      - `raw/` (text dumps an older gather left; they duplicate `threads/`
+        and `issues/`)
       - `pulls/` (per-PR files). Written, catalogued in `digests/pulls.md`,
         readable, greppable — but not embedded. Measured on
         httpwg/http-extensions, indexing them costs +31% chunks (29,062 →
