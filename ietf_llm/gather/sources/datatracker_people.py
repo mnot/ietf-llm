@@ -125,9 +125,8 @@ def _resolve_chunk(addresses: List[str]) -> Optional[Dict[str, str]]:
     """Resolve one chunk of addresses to `{address: person_uri}`.
 
     Returns None on a transient failure or a reply that is not a listing
-    (so the caller leaves the chunk
-    uncached and retries next run). An empty dict means the request
-    succeeded but Datatracker matched none of them.
+    (so the caller leaves the chunk uncached and retries next run). An empty
+    dict means the request succeeded but Datatracker matched none of them.
     """
     joined = ",".join(quote(addr, safe="") for addr in addresses)
     page = listing_page(

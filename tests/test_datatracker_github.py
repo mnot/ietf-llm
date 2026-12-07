@@ -168,7 +168,7 @@ def _age_file(key: str, days: int) -> None:
 def test_stale_index_is_rebuilt_and_finds_a_new_claim(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    index: List[Tuple[str, str]] = []
+    index: List[Tuple[str, str]] = [("someone", "/api/v1/person/person/4/")]
     calls: List[str] = []
     _stub(
         monkeypatch,
@@ -518,3 +518,92 @@ def test_malformed_email_reply_on_first_lookup_is_not_cached(
     monkeypatch.setattr(dtg, "_get_json", malformed)
     dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
     assert "ioggstream" not in json.loads(_cache_file().read_text())
+
+
+def test_malformed_person_reply_keeps_the_stored_name(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(
+        monkeypatch,
+        index=[("ioggstream", "/api/v1/person/person/1/")],
+        persons={"/api/v1/person/person/1/": "Roberto Polli"},
+        emails={"1": ["a@x.example"]},
+    )
+    dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
+    _age_file("ioggstream", 40)
+    real = dtg._get_json
+
+    def malformed(path: str, timeout: float = 10.0) -> Optional[dict[str, Any]]:
+        if path.endswith("/person/person/1/"):
+            return {"detail": "throttled"}
+        return real(path, timeout)
+
+    monkeypatch.setattr(dtg, "_get_json", malformed)
+    out = dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
+    assert out["ioggstream"].name == "Roberto Polli"
+    entry = json.loads(_cache_file().read_text())["ioggstream"]
+    assert entry["name"] == "Roberto Polli"
+
+
+_SHARED = {
+    "_index": {"ioggstream": "/api/v1/person/person/1/"},
+    "_index_fetched_at": "2026-01-01T00:00:00Z",
+}
+
+
+def _local_cache() -> dict[str, Any]:
+    return json.loads(_cache_file().read_text()) if _cache_file().exists() else {}
+
+
+@pytest.mark.parametrize(
+    "first_page",
+    [None, {"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}],
+    ids=["failed", "detail", "null", "no-meta"],
+)
+def test_bad_first_index_page_leaves_the_shared_index(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, first_page: Any,
+) -> None:
+    # A host with no local index: whatever it saves is merged into the fleet's.
+    monkeypatch.setattr(dtg, "_get_json", lambda path, timeout=10.0: first_page)
+    dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
+    local = _local_cache()
+    assert "_index" not in local and "_index_fetched_at" not in local
+    assert dtg.merge_cache(_SHARED, local)["_index"] == _SHARED["_index"]
+
+
+@pytest.mark.parametrize("later_page", [None, {"detail": "throttled"}])
+def test_bad_later_index_page_saves_nothing(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, later_page: Any,
+) -> None:
+    def pages(path: str, timeout: float = 10.0) -> Optional[dict[str, Any]]:  # noqa: ARG001
+        if path.endswith("page2"):
+            return later_page
+        if "personextresource" in path:
+            return {
+                "objects": [{"value": "a", "person": "/api/v1/person/person/1/"}],
+                "meta": {"next": "/api/v1/page2"},
+            }
+        return None
+
+    monkeypatch.setattr(dtg, "_get_json", pages)
+    dtg.resolve_via_datatracker(["zzz"], verbose=Verbosity.QUIET)
+    local = _local_cache()
+    assert "_index" not in local
+    assert dtg.merge_cache(_SHARED, local)["_index"] == _SHARED["_index"]
+
+
+def test_empty_index_walk_is_not_saved(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(monkeypatch, index=[])
+    assert dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET) == {}
+    local = _local_cache()
+    assert "_index" not in local
+    assert dtg.merge_cache(_SHARED, local)["_index"] == _SHARED["_index"]
+
+
+def test_newer_empty_index_does_not_replace_a_populated_one_on_merge() -> None:
+    empty = {"_index": {}, "_index_fetched_at": "2026-06-01T00:00:00Z"}
+    assert dtg.merge_cache(_SHARED, empty)["_index"] == _SHARED["_index"]
+    assert dtg.merge_cache(empty, _SHARED)["_index"] == _SHARED["_index"]
+    assert dtg.merge_cache(empty, _SHARED)["_index_fetched_at"] == _SHARED["_index_fetched_at"]
