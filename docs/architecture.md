@@ -73,6 +73,8 @@ gives:
 Keys: a corpus's `corpora/<name>/` holds `pointer`, `lease`, `status` and `access` (the last-read
 stamp), with each version under `versions/<version>/`. The singletons are under
 `fleet/singletons/<name>/` (each with its own `lease`), and the gather slots are `fleet/slots`.
+`fleet/last-run` records the latest `--all`; a compare-and-swap keeps the run that finished last
+when two hosts overlap.
 
 Retention keeps the current version and the previous one, so a request that resolved the old pointer
 just before a flip still finds its content. Replicas cache the pointer lookup briefly

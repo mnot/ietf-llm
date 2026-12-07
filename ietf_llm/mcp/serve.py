@@ -24,12 +24,14 @@ from ..embeddings import (
     probe_index,
 )
 from ..freshness import last_gathered
+from ..last_run import CLOCK_SKEW, COUNTS, ended_at
 from ..log import LogLevel, log
 from ..paths import get_index_dir
 from . import debug_log, shutdown
 from .common import (
     _gather_enabled,
     _gathered_times,
+    _last_run,
     _list_wgs,
     _log_verbosity,
     _resolve_current,
@@ -44,6 +46,11 @@ _SWEEP_TTL = 5.0
 #: How long a failed sweep is remembered. Without it every probe queued behind a
 #: failing store would re-run the whole (retrying) sweep in turn.
 _SWEEP_FAILURE_TTL = 2.0
+
+#: How long the `--all` sweep record is reused. It changes once per scheduled
+#: sweep and its age is worked out afresh on every probe, so a minute's reuse
+#: costs an alert nothing and keeps the store read off most probes.
+_LAST_RUN_TTL = 60.0
 
 #: How long uvicorn waits for open connections once it is stopping, when gather is
 #: on, before it cancels them and runs the lifespan shutdown (where the gathers are
@@ -65,6 +72,8 @@ _refresh_lock = threading.Lock()
 _SWEEP_CACHE: "List[Tuple[float, _Sweep]]" = []
 #: At most one `(monotonic time, error)` from the latest failed refresh.
 _SWEEP_FAILURE: "List[Tuple[float, Exception]]" = []
+#: At most one `(monotonic time, sweep record or None)`.
+_LAST_RUN_CACHE: "List[Tuple[float, Optional[Dict[str, Any]]]]" = []
 #: Failure kinds currently being reported, so a store outage logs once when it
 #: starts rather than on every refresh.
 _FAILING: "set[str]" = set()
@@ -88,6 +97,7 @@ def _reset_sweep_cache() -> None:
     with _state_lock:
         _SWEEP_CACHE.clear()
         _SWEEP_FAILURE.clear()
+        _LAST_RUN_CACHE.clear()
         _FAILING.clear()
 
 
@@ -221,6 +231,56 @@ def _summarise(sweep: _Sweep) -> "dict[str, Any]":
     return summary
 
 
+def _last_run_record() -> "Optional[Dict[str, Any]]":
+    """The latest `--all` sweep record, reused for `_LAST_RUN_TTL`. A failed
+    read serves the previous record, whose age stays true; the store outage
+    itself shows on the store error counters."""
+    with _state_lock:
+        cached = _LAST_RUN_CACHE[0] if _LAST_RUN_CACHE else None
+    if cached is not None and time.monotonic() - cached[0] < _LAST_RUN_TTL:
+        return cached[1]
+    try:
+        record = _last_run()
+    except Exception as err:  # noqa: BLE001
+        _note_failure("sweep record read", err)
+        record = cached[1] if cached is not None else None
+    else:
+        _note_ok("sweep record read")
+    with _state_lock:
+        _LAST_RUN_CACHE[:] = [(time.monotonic(), record)]
+    return record
+
+
+def _last_run_summary() -> "Optional[Dict[str, Any]]":
+    """The sweep record with its age, for /health and /metrics; None when no
+    sweep has been recorded. The sweep's host is left out of this
+    unauthenticated view.
+
+    An `ended_at` up to `CLOCK_SKEW` ahead of this host reads as age 0. Further
+    ahead, the age is reported negative, and /metrics leaves the age gauge out,
+    so an alert on its absence fires instead of a fast clock reading "just
+    ran". A count that is not an integer is dropped, and logged."""
+    record = _last_run_record()
+    ended = ended_at(record)
+    if record is None or ended is None:
+        return None
+    age = int((datetime.datetime.now(datetime.timezone.utc) - ended).total_seconds())
+    if age < 0 and -age <= CLOCK_SKEW.total_seconds():
+        age = 0
+    bad = [k for k in COUNTS if k in record and not _is_count(record[k])]
+    if bad:
+        _note_failure("sweep record", ValueError(f"non-integer {', '.join(bad)}"))
+    else:
+        _note_ok("sweep record")
+    summary = {k: v for k, v in record.items() if k != "host" and k not in bad}
+    summary["age_seconds"] = age
+    return summary
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _scratch_status() -> "tuple[bool, Optional[int]]":
     """`(usable, free bytes)` for the cloud backend's scratch dir. Usable means
     creatable and writable, since a version is staged there before it can be
@@ -286,6 +346,8 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
         # past its window (a background gather publishes nothing until it
         # finishes) without scraping/parsing the `/metrics` text format.
         "gathers_inflight": serve_metrics.gathers_inflight(),
+        # Reported, never judged: a stopped sweep leaves what is staged servable.
+        "last_run": _last_run_summary(),
     }
     try:
         sweep = _freshness_sweep()
@@ -353,16 +415,26 @@ def _corpus_ages() -> "List[Tuple[str, int]]":
     return [(wg, max(0, int((now - when).total_seconds()))) for wg, when in tracked]
 
 
+def _scrape_inputs() -> (
+    "Tuple[Optional[List[Tuple[str, int]]], Optional[Dict[str, Any]]]"
+):
+    """The store-derived inputs to a scrape. A store that cannot be swept
+    leaves the age gauge out; the rest of the scrape, including the store
+    error counters, still goes out."""
+    try:
+        ages: "Optional[List[Tuple[str, int]]]" = _corpus_ages()
+    except Exception:  # noqa: BLE001 -- the sweep logged it
+        ages = None
+    return ages, _last_run_summary()
+
+
 async def _metrics_endpoint(_request: Any) -> Any:
     from starlette.responses import PlainTextResponse  # noqa: PLC0415
 
-    # A store that cannot be swept leaves the age gauge out; the rest of the
-    # scrape, including the store error counters, still goes out.
-    try:
-        ages = await anyio.to_thread.run_sync(_corpus_ages, limiter=_probe_limiter())
-    except Exception:  # noqa: BLE001 -- the sweep logged it
-        ages = None
-    body = serve_metrics.render(ages, version=__version__)
+    ages, last_run = await anyio.to_thread.run_sync(
+        _scrape_inputs, limiter=_probe_limiter()
+    )
+    body = serve_metrics.render(ages, version=__version__, last_run=last_run)
     # Prometheus text exposition format v0.0.4.
     return PlainTextResponse(
         body, media_type="text/plain; version=0.0.4; charset=utf-8"

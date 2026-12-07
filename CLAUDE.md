@@ -167,7 +167,8 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   conditional `put`; no SQL, no transaction). `S3KvStore` and `S3BlobStore` share
   one `S3Bucket`. Per-corpus control lives under `corpora/<name>/{pointer,lease,
   status}`, content (and its manifest) under `corpora/<name>/versions/<version>/`,
-  and the one cross-corpora key — the gather-slot semaphore — at `fleet/slots`.
+  and the cross-corpora keys at `fleet/slots` (the gather-slot semaphore) and
+  `fleet/last-run` (the latest `--all` sweep, CAS so the later finisher wins).
   The same bucket also holds the **gather accelerator caches** (`gather/sources/cache_sync.py`),
   hydrated before a gather and persisted after so an ephemeral host doesn't re-hit
   rate-limited upstreams: the ETag store (a directory of per-URL gzip bodies plus

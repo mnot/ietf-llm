@@ -426,7 +426,11 @@ def test_a_store_outage_is_logged_once(isolated_home, tmp_path, monkeypatch):
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
     kv.down = True
     logged: list[str] = []
-    monkeypatch.setattr(mcp.serve, "log", lambda msg, **_kw: logged.append(msg))
+    # The sweep record read logs its own failure, with its own once-only state.
+    monkeypatch.setattr(
+        mcp.serve, "log",
+        lambda msg, **_kw: None if msg.startswith("sweep record") else logged.append(msg),
+    )
     monkeypatch.setattr(mcp.serve, "_SWEEP_FAILURE_TTL", 0.0)
     for _ in range(3):
         mcp.serve._readiness()

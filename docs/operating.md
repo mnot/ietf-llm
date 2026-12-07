@@ -18,14 +18,47 @@ to the embedding endpoint, so an outage there doesn't flap readiness. The JSON b
 - `gathers_inflight`, the in-session gathers running now;
 - `corpora`: `count`, `tracked`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`.
   A stale corpus on an otherwise healthy replica shows up in `oldest`, which on cloud can overstate
-  an unread corpus's age by up to an hour.
+  an unread corpus's age by up to an hour;
+- `last_run`, the latest `ietf-llm --all`, or `null` if none has finished: `started_at`, `ended_at`,
+  `age_seconds`, `version`, counts of corpora `gathered`, `fresh` (not due), `busy` (held by another
+  gatherer), `retired` (by `--used-within`) and `failed`, the names in `busy_corpora` and
+  `failed_corpora`, and `exit_status` (1 for any failure, and for an empty store). It never affects
+  readiness.
 
 `GET /metrics` is a Prometheus scrape, with every series prefixed `ietf_llm_`. The ones to alert on:
 
 - `tool_errors_total` and `tool_timeouts_total`, per tool, against `tool_requests_total`;
 - `embed_errors_total`, for a remote endpoint;
 - `store_errors_total`, for the bucket;
-- `corpus_last_gathered_age_seconds`, per corpus, for a gather job that stopped.
+- `fleet_last_run_age_seconds`, the time since the last `--all` finished, for a gather job that
+  stopped;
+- `fleet_last_run_failed` and `fleet_last_run_busy`, the corpora that run failed or skipped because
+  another gatherer held them, and `fleet_last_run_exit_status`.
+
+Alert on the run's age rather than on `corpus_last_gathered_age_seconds`: `--used-within` lets an
+unread corpus go stale on purpose, so a corpus's age can't tell a stopped job from a retired corpus.
+Each finished `--all` writes the record (`fleet/last-run` in the bucket, `_last-run.json` in the
+cache directory on a single host), including runs with nothing to gather, and a server re-reads it
+every minute. The gauges are absent until a run has finished, so alert on that too. A record
+dated more than five minutes ahead of the server's clock (a gather host whose clock runs fast) is
+reported with a negative `age_seconds` on `/health` and no age gauge, so the same alert fires; the
+next sweep replaces it. A gauge whose stored value isn't a whole number is left out and logged. For
+a daily sweep:
+
+```yaml
+- alert: IetfLlmSweepStopped
+  expr: >-
+    max(ietf_llm_fleet_last_run_age_seconds) > 30 * 3600
+    or absent(ietf_llm_fleet_last_run_age_seconds)
+  for: 15m
+- alert: IetfLlmSweepFailing
+  expr: min(ietf_llm_fleet_last_run_failed) > 0
+  for: 30h
+```
+
+The second fires when failures outlast the next run; `for` is a day plus slack, so a next run that
+finishes a few hours later than the failing one still gets to clear it. A corpus listed in `busy_corpora` run after run
+is stuck behind a lease; see [Recover](#recover).
 
 Neither path is authenticated, so probe and scrape them from inside your network. On a metered
 bucket, probe every 30-60 seconds: each replica lists the bucket to check freshness.

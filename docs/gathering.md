@@ -54,7 +54,9 @@ ietf-llm --all --used-within 30
 ```
 
 A corpus that fails is logged and the sweep carries on; the exit status is non-zero if any failed, and
-on an empty store. Set `GITHUB_TOKEN` (a read-only token will do) if you hit GitHub's anonymous limit
+on an empty store. A corpus another gatherer holds is skipped without failing the run. Each run ends
+with a `Sweep finished:` line and a record of what it did, which a server reports so you can
+[alert when the sweeps stop](operating.md#watch-it). Set `GITHUB_TOKEN` (a read-only token will do) if you hit GitHub's anonymous limit
 of 60 requests an hour.
 
 Ctrl-C and SIGTERM stop a gather cleanly: it releases what it holds, publishes nothing further and

@@ -291,11 +291,11 @@ def test_all_isolates_args_per_corpus(
     monkeypatch.setattr(main_mod, "sync_if_pristine", lambda *a, **k: None)
     seen: List[tuple] = []
 
-    def fake_gather_one(args: argparse.Namespace, _verbosity: Any, **_kw: Any) -> bool:
+    def fake_gather_one(args: argparse.Namespace, _verbosity: Any, **_kw: Any) -> GatherOutcome:
         seen.append((args.wg, list(args.github or [])))
         # Stand in for config.merge folding this corpus's persisted repos.
         args.github = list(args.github or []) + [f"{args.wg}/repo"]
-        return True
+        return GatherOutcome.GATHERED
 
     monkeypatch.setattr(main_mod, "_gather_one", fake_gather_one)
     monkeypatch.setattr(
