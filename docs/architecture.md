@@ -113,7 +113,7 @@ per-corpus `embeddings.db` files, e.g. on tmpfs); see [storage.md](storage.md).
 │   │       └── github-<repo-slug>.txt
 │   ├── embeddings.db                     # per-corpus semantic index
 │   ├── topics.json                       # topic-map sidecar (theme centroids + labels)
-│   ├── materials.json                    # doc-name → rev last fetched; layout stamps
+│   ├── materials.json                    # doc-name → rev last fetched; layout stamps; slide skips
 │   ├── documents.json                    # draft-name → {expires, state}
 │   ├── last-gathered                     # ISO-8601 freshness sentinel
 │   ├── last-accessed                     # last read (local backend; stamped coarsely)
@@ -288,7 +288,8 @@ Gather is built to be a light client of its upstreams:
   `meta.next`.
 - **Revision-gated content.** Material content cannot be fetched conditionally, so `materials.json`
   records the revision last fetched and minutes and agendas are refetched only when it changes.
-  Slides and polls are fetched once.
+  Slides and polls are fetched once; a slide link that is not a PDF (or is a 404 or 410) is
+  recorded in `materials.json` and not requested again for 30 days.
 - **`Retry-After`.** The shared session retries 429 and 5xx, but a `Retry-After` over 60 s is not
   waited out: the response is returned and the stage's own error handling runs. The remote
   embedding client does the same (30 s for a query-time embed) and, on a rate limit, stops
