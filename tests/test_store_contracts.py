@@ -1,7 +1,7 @@
 """One contract for each store plane, run over the test double and over S3 (moto).
 
 `KvStore` (`InMemoryKvStore`, `S3KvStore`) and `BlobStore` (`FileBlobStore`,
-`S3BlobStore`) are the two seams the cloud backend sits on, and most cloud tests
+`S3BlobStore`) are the two interfaces the cloud backend sits on, and most cloud tests
 run on the doubles. A behaviour the doubles do not share with S3 lets a bug pass
 every double-backed test, so what both must do lives here, and each place they
 legitimately differ is pinned on both sides.
@@ -231,6 +231,28 @@ def test_blob_unsafe_keys_rejected(blobs: BlobStore, bad: str) -> None:
         blobs.get(bad)
     with pytest.raises(ValueError):
         blobs.exists(bad)
+
+
+def test_blob_delete_removes_one_object(blobs: BlobStore) -> None:
+    blobs.put("tls/v1/manifest.json", b"1")
+    blobs.put("tls/v1/manifest.json.bak", b"2")
+    blobs.put("tls/v1/other.md", b"4")
+    blobs.delete("tls/v1/manifest.json")
+    assert blobs.exists("tls/v1/manifest.json") is False
+    assert blobs.list_prefix("tls/v1/") == ["tls/v1/manifest.json.bak", "tls/v1/other.md"]
+
+
+def test_blob_delete_absent_is_a_noop(blobs: BlobStore) -> None:
+    blobs.put("tls/v1/a.md", b"1")
+    blobs.delete("tls/v1/ghost.md")
+    blobs.delete("tls/v1/ghost.md")
+    assert blobs.list_prefix("") == ["tls/v1/a.md"]
+
+
+@pytest.mark.parametrize("bad", ["/abs", "a/../b", "", "a/./b", "a//b"])
+def test_blob_delete_rejects_unsafe_keys(blobs: BlobStore, bad: str) -> None:
+    with pytest.raises(ValueError):
+        blobs.delete(bad)
 
 
 def _seed(blobs: BlobStore) -> None:
