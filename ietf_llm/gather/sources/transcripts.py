@@ -201,7 +201,10 @@ def process_transcripts(
                 level=LogLevel.PROGRESS,
             )
             try:
-                with open(src_path, "r", encoding="utf-8") as f_in:
+                # O_NOFOLLOW closes the window between the link check above
+                # and this open (absent on Windows, where the check stands).
+                fd = os.open(src_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(fd, "r", encoding="utf-8") as f_in:
                     content = f_in.read()
                 with atomic_open(dest_path) as f_out:
                     f_out.write(content)

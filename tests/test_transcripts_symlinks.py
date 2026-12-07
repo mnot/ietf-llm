@@ -78,3 +78,18 @@ def test_in_tree_symlink_to_other_file_is_skipped(clone: Path, tmp_path: Path) -
     out, dest = _run(tmp_path)
     assert out == []
     assert _written(dest) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW")
+def test_open_refuses_link_swapped_in_after_check(
+    clone: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Simulate the link appearing after the islink/isfile checks passed.
+    secret = tmp_path / "server-secret.txt"
+    secret.write_text(_SECRET, encoding="utf-8")
+    os.symlink(secret, clone / "transcripts" / _NAME)
+    monkeypatch.setattr(transcripts.os.path, "islink", lambda _p: False)
+    monkeypatch.setattr(transcripts.os.path, "isfile", lambda _p: True)
+    out, dest = _run(tmp_path)
+    assert out == []
+    assert _written(dest) == []
