@@ -5,7 +5,8 @@ Specifically covers the cases the contract promises:
 - Datatracker/mailman relay addresses ignored in favour of display name
 - Display-name suffix stripping (" via Datatracker", "(IETF)")
 - Multi-email same display name → one Person with both emails
-- GitHub login matching an email local-part → linked to the same Person
+- GitHub login matching an email local-part → linked to the same Person,
+  but only when exactly one Person matches
 - Each digest output looks structurally right
 """
 
@@ -185,6 +186,21 @@ def test_link_github_identity_merges_by_email(isolated_home: Path) -> None:
     assert person.message_count == 1
     assert person.issue_count == 1
     assert r.canonical_for_github("ioggstream") == "Roberto Polli"
+
+
+def test_link_github_identity_resolves_ambiguous_local_part(
+    isolated_home: Path,
+) -> None:
+    r = Registry()
+    r.add_email_message("Jim Smith <jim@a.example>", None)
+    r.add_email_message("Jimmy Jones <jim@b.example>", None)
+    r.add_github_author("jim")
+    outcome = r.link_github_identity("jim", "Jimmy Jones", ["jim@b.example"])
+    assert outcome == "linked"
+    assert len(r.persons) == 2
+    by_name = {p.canonical_name: p for p in r.persons}
+    assert by_name["Jimmy Jones"].github_logins == {"jim"}
+    assert not by_name["Jim Smith"].github_logins
 
 
 def test_link_github_identity_merges_by_name(isolated_home: Path) -> None:
