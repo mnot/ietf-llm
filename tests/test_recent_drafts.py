@@ -6,10 +6,17 @@ manually; here we cover the offline prune logic.)
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
+import pytest
+
+from ietf_llm.gather import sequencer
+from ietf_llm.gather.sources import author, recent_drafts
 from ietf_llm.gather.sources.recent_drafts import prune_drafts
+from ietf_llm.log import Verbosity
 from ietf_llm.paths import drafts_dir
 
 
@@ -52,3 +59,101 @@ def test_prune_keeps_explicit_drafts(tmp_path: Path) -> None:
 
 def test_prune_no_drafts_dir_is_noop(tmp_path: Path) -> None:
     assert prune_drafts(str(tmp_path / "nope"), ["draft-x"]) == 0
+
+
+# --- a failed discovery lookup must not prune the corpus -------------------
+
+_NEXT = "https://datatracker.ietf.org/api/v1/submit/submission/?offset=200&limit=200"
+_SEEDED = ("draft-foo-bar-00.txt", "draft-foo-baz-00.txt", "draft-foo-qux-00.txt")
+
+
+def _args(**over: Any) -> argparse.Namespace:
+    ns: Dict[str, Any] = dict(
+        wg="x-new", author=None, new_drafts=True, months=3, draft=None
+    )
+    ns.update(over)
+    return argparse.Namespace(**ns)
+
+
+def _discover(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    submissions: Any,
+    authored: Any = None,
+    **over: Any,
+) -> "tuple[List[str], List[List[str]]]":
+    """Run `_gather_dynamic_drafts` over a seeded corpus. `submissions` and
+    `authored` answer the two Datatracker lookups (url -> body or None).
+    Returns (notes, name lists handed to the downloader)."""
+    _seed(str(tmp_path), *_SEEDED)
+    monkeypatch.setattr(
+        recent_drafts, "_get_json", lambda url, timeout=10.0: submissions(url)
+    )
+    monkeypatch.setattr(
+        author,
+        "_get_json",
+        lambda url, timeout=10.0: (authored or (lambda u: None))(url),
+    )
+    monkeypatch.setattr(sequencer, "resolve_person", lambda *a, **k: (7, "A Person"))
+    monkeypatch.setattr(sequencer, "_persist_author_name", lambda *a, **k: None)
+    fetched: List[List[str]] = []
+    monkeypatch.setattr(
+        sequencer,
+        "process_extra_drafts",
+        lambda names, *a, **k: fetched.append(list(names)),
+    )
+    notes: List[str] = []
+    sequencer._gather_dynamic_drafts(
+        _args(**over), str(tmp_path), {}, Verbosity.QUIET, note_fn=notes.append
+    )
+    return notes, fetched
+
+
+def _remaining(tmp_path: Path) -> "set[str]":
+    return set(os.listdir(drafts_dir(str(tmp_path))))
+
+
+def test_failed_first_page_prunes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    notes, fetched = _discover(monkeypatch, tmp_path, lambda url: None)
+    assert _remaining(tmp_path) == set(_SEEDED)
+    assert fetched == []
+    assert notes and "new-draft discovery failed" in notes[0]
+
+
+def test_failed_later_page_prunes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def pages(url: str) -> Optional[Dict[str, Any]]:
+        if "offset=200" in url:
+            return None
+        return {"objects": [{"name": "draft-foo-bar"}], "meta": {"next": _NEXT}}
+
+    notes, fetched = _discover(monkeypatch, tmp_path, pages)
+    assert _remaining(tmp_path) == set(_SEEDED)
+    assert fetched == []
+    assert notes
+
+
+def test_a_successful_empty_window_still_prunes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    notes, _ = _discover(
+        monkeypatch, tmp_path, lambda url: {"objects": [], "meta": {}}
+    )
+    assert _remaining(tmp_path) == set()
+    assert notes == []
+
+
+def test_failed_author_lookup_prunes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    window = {"objects": [{"name": "draft-foo-bar"}], "meta": {}}
+    notes, fetched = _discover(
+        monkeypatch, tmp_path, lambda url: window, author="A Person"
+    )
+    # The window is fetched, but the unknown author set must not shrink `keep`.
+    assert fetched == [["draft-foo-bar"]]
+    assert _remaining(tmp_path) == set(_SEEDED)
+    assert notes and "author" in notes[0]
