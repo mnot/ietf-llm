@@ -55,7 +55,8 @@ def _stub(
         if "/email/" in path_or_url:
             person_id = path_or_url.split("person=", 1)[1].split("&", 1)[0]
             return {
-                "objects": [{"address": a} for a in emails.get(person_id, [])]
+                "objects": [{"address": a} for a in emails.get(person_id, [])],
+                "meta": {"next": None},
             }
         for uri, name in persons.items():
             if path_or_url.endswith(uri) or path_or_url == uri:
@@ -473,3 +474,47 @@ def test_checked_at_is_harmless_to_older_readers_and_merge() -> None:
     newer = {"name": "M", "emails": [], "fetched_at": "2026-03-01T00:00:00Z"}
     assert dtg.merge_cache({"a": entry}, {"a": newer})["a"] == newer
     assert dtg.merge_cache({"a": newer}, {"a": entry})["a"] == newer
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}]
+)
+def test_malformed_email_reply_keeps_the_stored_emails(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any],
+) -> None:
+    _stub(
+        monkeypatch,
+        index=[("ioggstream", "/api/v1/person/person/1/")],
+        persons={"/api/v1/person/person/1/": "Roberto Polli"},
+        emails={"1": ["a@x.example"]},
+    )
+    dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
+    _age_file("ioggstream", 40)
+    real = dtg._get_json
+
+    def malformed(path: str, timeout: float = 10.0) -> Optional[dict[str, Any]]:
+        return body if "/email/" in path else real(path, timeout)
+
+    monkeypatch.setattr(dtg, "_get_json", malformed)
+    out = dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
+    assert out["ioggstream"].emails == ["a@x.example"]
+    entry = json.loads(_cache_file().read_text())["ioggstream"]
+    assert entry["emails"] == ["a@x.example"]
+
+
+def test_malformed_email_reply_on_first_lookup_is_not_cached(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(
+        monkeypatch,
+        index=[("ioggstream", "/api/v1/person/person/1/")],
+        persons={"/api/v1/person/person/1/": "Roberto Polli"},
+    )
+    real = dtg._get_json
+
+    def malformed(path: str, timeout: float = 10.0) -> Optional[dict[str, Any]]:
+        return {"detail": "throttled"} if "/email/" in path else real(path, timeout)
+
+    monkeypatch.setattr(dtg, "_get_json", malformed)
+    dtg.resolve_via_datatracker(["ioggstream"], verbose=Verbosity.QUIET)
+    assert "ioggstream" not in json.loads(_cache_file().read_text())

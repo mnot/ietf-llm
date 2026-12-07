@@ -49,7 +49,7 @@ def _stub(
             addr = unquote(raw).lower()
             if addr in mapping:
                 objects.append({"address": addr, "person": mapping[addr]})
-        return {"objects": objects}
+        return {"objects": objects, "meta": {"next": None}}
 
     monkeypatch.setattr(dtp, "_get_json", fake)
 
@@ -227,3 +227,16 @@ def test_hit_beats_a_newer_miss_on_merge_in_either_order() -> None:
         "fetched_at": "2026-04-01T00:00:00Z",
     }
     assert dtp.merge_cache({"a": hit}, {"a": newer})["a"] == newer
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}]
+)
+def test_malformed_reply_not_cached(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any],
+) -> None:
+    monkeypatch.setattr(dtp, "_get_json", lambda path, timeout=10.0: body)
+    out = dtp.resolve_addresses(["mnot@mnot.net"], verbose=Verbosity.QUIET)
+    assert out == {}
+    # Not cached as a miss: the next run asks again.
+    assert not _cache_file().exists()

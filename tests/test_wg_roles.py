@@ -56,3 +56,8 @@ def test_a_failed_later_page_is_a_failed_fetch(monkeypatch: pytest.MonkeyPatch) 
         [{"objects": [_row(1)], "meta": {"next": nxt}}, None],
     )
     assert datatracker.fetch_wg_roles("big", Verbosity.QUIET) == []
+
+
+def test_a_null_objects_page_is_a_failed_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub(monkeypatch, [{"objects": None, "meta": {"next": None}}])
+    assert datatracker.fetch_wg_roles("big", Verbosity.QUIET) == []

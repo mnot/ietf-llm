@@ -50,6 +50,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_cache_dir
 from . import identity_cache
@@ -249,11 +250,13 @@ def _resolve_one(person_uri: str) -> Optional[DTResolved]:
     name = person_body.get("name") or person_body.get("ascii") or None
     cleaned_name = name.strip() if isinstance(name, str) else None
 
-    emails_body = _get_json(f"/api/v1/person/email/?person={person_id}&limit=100")
-    if emails_body is None:
+    page = listing_page(
+        _get_json(f"/api/v1/person/email/?person={person_id}&limit=100")
+    )
+    if page is None:
         return None
     emails: List[str] = []
-    for obj in emails_body.get("objects") or []:
+    for obj in page[0]:
         addr = obj.get("address")
         if isinstance(addr, str) and addr.strip():
             emails.append(addr.strip())

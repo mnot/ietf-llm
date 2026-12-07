@@ -382,7 +382,7 @@ def fetch_wg_roles(wg: str, verbose: Verbosity = Verbosity.STATUS) -> List[Role]
     path: Optional[str] = f"{_API_BASE}/group/role/?group__acronym={wg}&limit=200"
     while path:
         roles_body = _get_json(path)
-        if not roles_body or "objects" not in roles_body:
+        if not roles_body or not isinstance(roles_body.get("objects"), list):
             log(
                 f"Could not fetch Datatracker roles for {wg}; skipping.",
                 verbose,
