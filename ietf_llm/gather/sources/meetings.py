@@ -32,7 +32,7 @@ from ...paths import (
     minutes_path,
     slides_dir,
 )
-from .datatracker import _get_json, iter_group_documents
+from .datatracker import DatatrackerListingError, _get_json, iter_group_documents
 from .materials_manifest import load_manifest, save_manifest
 from .session_polls import process_session_polls
 
@@ -276,14 +276,19 @@ def get_meeting_links(
 def _material_revs(wg_name: str) -> Dict[str, str]:
     """Map `<doc-name> → rev` for the rev-gated material kinds, read from
     the document API (a few paginated calls, ETag-cached). Used to decide
-    whether a cached minutes / agenda file needs re-fetching."""
+    whether a cached minutes / agenda file needs re-fetching. A listing that
+    cannot be read in full yields the revs read so far: a doc without one falls
+    back to the file-exists check (see `_needs_rebuild`)."""
     revs: Dict[str, str] = {}
     for kind in _REV_GATED_KINDS:
-        for doc in iter_group_documents(wg_name, kind):
-            name = doc.get("name")
-            rev = doc.get("rev")
-            if name and rev is not None:
-                revs[name] = str(rev)
+        try:
+            for doc in iter_group_documents(wg_name, kind):
+                name = doc.get("name")
+                rev = doc.get("rev")
+                if name and rev is not None:
+                    revs[name] = str(rev)
+        except DatatrackerListingError:
+            break
     return revs
 
 
