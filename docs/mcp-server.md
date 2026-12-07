@@ -282,9 +282,8 @@ backend, fleet-wide. Further gathers queue up to `IETF_LLM_GATHER_QUEUE_MAX`, pa
 running*; one with no free slot reports `queued`. The client polls `gather_status` and does not
 retry. A queued or running record whose gatherer died becomes `interrupted`: on the cloud backend
 when its lease lapses, on the local backend when the writer's pid is gone or the record is over an
-hour old. Stopping the server with SIGTERM does not release the leases of gathers it is running, so
-they lapse after an hour; the `ietf-llm` CLI releases its own on SIGTERM
-([Stopping a gather](gathering.md#stopping-a-gather)).
+hour old. Stopping the server releases the leases of its in-session gathers (see below), as the
+`ietf-llm` CLI does on SIGTERM ([Stopping a gather](gathering.md#stopping-a-gather)).
 
 **CLI gathers** (`ietf-llm <corpus>`, `--all`) share the lifecycle. A mistyped name, or a corpus
 gathered within the freshness window (`IETF_LLM_GATHER_MIN_INTERVAL`), exits before taking a lease,
@@ -292,6 +291,28 @@ slot or status record; `--force` overrides the window. On the cloud backend a CL
 corpus lease (exiting non-zero if one is held) and shows in `gather_status`. On the local backend the
 lease is a per-corpus file lock, so a CLI gather and an in-session gather in separate processes
 exclude each other. It needs `fcntl` and a filesystem that supports `flock` (so not Windows).
+
+**Stopping the server.** SIGTERM, which is what `docker stop` and Kubernetes send, and SIGINT stop
+the in-session gathers before the process goes. `start_gather` is refused from then on, each queued
+or running gather is cancelled and its child process ended, and each releases its corpus lease and
+fleet slot and records `interrupted`, with an `error` saying the server was stopped while the gather
+was running. uvicorn closes its connections (waiting at most 3 seconds for ones that are still open),
+runs the app's lifespan shutdown (where this happens) and then re-raises the signal, so the process
+still dies of SIGTERM. The whole release has one 5-second budget, which leaves room under the 10
+seconds `docker stop` allows by default: it ends the children, waits for the workers to unwind, and
+then releases what is left from outside, giving up on a corpus whose bucket requests do not return
+(the log names it, and its lease lapses). Set the runtime's grace period above 10 seconds if the
+bucket is slow. The 3-second drain also ends any in-flight request that is still open then, a long
+`gather_status(wait=...)` call included. A repeated SIGTERM during the release is ignored, since a
+supervisor may send two and an MCP client sends one after closing stdin. A second SIGINT (Ctrl-C)
+during the release ends the process at once with whatever is unreleased left to lapse, which is also
+what SIGKILL, power loss and the kernel's out-of-memory kill leave: the lease lapses after an hour
+and `gather_status` then shows the gather as `interrupted`. During the HTTP drain a second Ctrl-C
+makes uvicorn stop waiting for connections instead, and the release then runs, so a SIGTERM
+followed by Ctrl-C still releases. The exit status of that sequence follows uvicorn and Python: the
+process dies of SIGTERM on Python 3.11 and later, and exits 0 on 3.10. On stdio, a signal the process was started with ignored stays
+ignored; under HTTP uvicorn takes both signals over at startup. A server with gather off is
+unchanged.
 
 **Scale-to-zero platforms.** A gather runs on the replica that accepted it and is durable only at
 publish. A platform that sleeps or evicts an idle instance (Cloudflare Containers' `sleepAfter` is

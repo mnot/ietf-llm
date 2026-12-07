@@ -5,12 +5,14 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import os
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import anyio
 from anyio.lowlevel import RunVar
+from typing_extensions import override
 
 from .. import __version__, config, serve_metrics
 from ..config import service as service_config
@@ -23,7 +25,7 @@ from ..embeddings import (
 from ..freshness import last_gathered
 from ..log import LogLevel, log
 from ..paths import get_index_dir
-from . import debug_log
+from . import debug_log, shutdown
 from .common import _gather_enabled, _list_wgs, _log_verbosity
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
@@ -35,6 +37,15 @@ _SWEEP_TTL = 5.0
 #: How long a failed sweep is remembered. Without it every probe queued behind a
 #: failing store would re-run the whole (retrying) sweep in turn.
 _SWEEP_FAILURE_TTL = 2.0
+
+#: How long uvicorn waits for open connections once it is stopping, when gather is
+#: on, before it cancels them and runs the lifespan shutdown (where the gathers are
+#: released). With `gather.runner.SHUTDOWN_WAIT_S` it stays inside the 10 seconds
+#: `docker stop` allows by default.
+DRAIN_TIMEOUT_S = 3
+
+#: What `uvicorn.run` exits with when the server never started.
+_UVICORN_STARTUP_FAILURE = 3
 
 _Sweep = Tuple[int, List[Tuple[str, datetime.datetime]]]
 
@@ -258,6 +269,10 @@ def _http_app(server: Any) -> Any:
     )
     app.add_route("/health", _health_endpoint, methods=["GET"])
     app.add_route("/metrics", _metrics_endpoint, methods=["GET"])
+    if _gather_enabled():
+        # In-session gathers hold a lease and a slot a stopped server must give
+        # back; without gather there is nothing to release and nothing changes.
+        shutdown.stop_gathers_on_shutdown(app)
     return app
 
 
@@ -534,6 +549,51 @@ def _validate_serve_config(host: str, port: int) -> None:
         raise SystemExit(1)
 
 
+def _releasing_server_class() -> Any:
+    """`uvicorn.Server` that releases the in-session gathers at the end of its own
+    `shutdown`, whichever way that ends."""
+    import uvicorn  # noqa: PLC0415
+
+    class ReleasingServer(uvicorn.Server):
+        @override
+        async def shutdown(self, sockets: Any = None) -> None:
+            try:
+                await super().shutdown(sockets)
+            finally:
+                # The lifespan shutdown released the gathers, and this is then a
+                # no-op. A second Ctrl-C makes uvicorn skip the lifespan shutdown,
+                # and uvicorn then re-raises the signals it captured, which for
+                # SIGTERM kills the process, so this is the last point to release
+                # before that.
+                await shutdown.stop_gathers_in_loop()
+
+    return ReleasingServer
+
+
+def _serve_and_release(app: Any, host: str, port: int) -> None:
+    """Run `app` under uvicorn with gather on, releasing the gathers however it
+    stops: by a signal (the server's `shutdown`), or by an exception out of
+    uvicorn's main loop, which skips `shutdown` altogether (the `finally`)."""
+    import uvicorn  # noqa: PLC0415
+
+    # uvicorn waits for open connections before it runs the lifespan shutdown, with
+    # no limit by default, so one stalled client (a half-sent request) would keep
+    # the gathers from being released until the runtime's SIGKILL.
+    uv_config = uvicorn.Config(
+        app, host=host, port=port, timeout_graceful_shutdown=DRAIN_TIMEOUT_S
+    )
+    instance = _releasing_server_class()(uv_config)
+    try:
+        instance.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # Runs once: a no-op when `shutdown` already released.
+        shutdown.stop_gathers_guarded()
+    if not instance.started:
+        sys.exit(_UVICORN_STARTUP_FAILURE)
+
+
 def _run_http(server: Any) -> None:
     """Serve the MCP server over Streamable HTTP (R8).
 
@@ -565,4 +625,7 @@ def _run_http(server: Any) -> None:
         f"{fresh['count']} corpora ({fresh['tracked']} tracked, {floor})",
         level=LogLevel.STATUS,
     )
-    uvicorn.run(_http_app(server), host=host, port=port)
+    if not _gather_enabled():
+        uvicorn.run(_http_app(server), host=host, port=port)
+        return
+    _serve_and_release(_http_app(server), host, port)

@@ -407,6 +407,31 @@ hints in tool output.
   search index is the previous one until the atomic swap on both.
 - **Publish only when the gather finished.** A gather skipped by the freshness debounce publishes
   nothing.
+- **Stopping the server stops its gathers** (`mcp/shutdown.py`, `runner.shutdown`). The worker
+  threads are daemons, so without this a stopped server leaves each lease and fleet slot held until
+  its TTL and can orphan the child. `shutdown` refuses new gathers, cancels the ones queued or
+  running, ends their children (one shared SIGTERM grace, then SIGKILL), and waits for the workers
+  to record `interrupted` and release their lease and slot. The whole call has one 5-second
+  deadline (under `docker stop`'s default 10-second grace, which also has to cover uvicorn's 3-second
+  drain of open connections); a worker still stuck then (in a download or upload, which have no
+  cancel checkpoint) is released from outside, one thread per corpus so that a bucket that does not
+  answer cannot hold the rest, and a corpus not released in time is logged and left to lapse. On
+  HTTP it runs in the app's lifespan shutdown, which uvicorn reaches after closing its connections
+  and before it re-raises the signal, so there is no handler of ours to compete with uvicorn's;
+  a second Ctrl-C makes uvicorn skip the lifespan shutdown and re-raise every signal it captured,
+  last first, so SIGTERM then Ctrl-C would end in a SIGTERM death with nothing released; `_run_http`
+  therefore subclasses `uvicorn.Server` and releases at the end of its `shutdown`, before any
+  re-raise (a no-op when the lifespan shutdown already did). `shutdown` runs once: a call made while it
+  runs waits for it, so the process cannot exit mid-release, and a call after it returns at once,
+  so a second path to the same stop does not repeat its 5 seconds. `_run_http` also releases in a
+  `finally`, for an exception out of uvicorn's main loop, which skips its `shutdown`. A stdio server
+  has no uvicorn to defer to: it registers a handler for SIGTERM and SIGINT, and also stops the
+  gathers when the client closes stdin. The handler only starts a thread, since it runs between two
+  bytecodes and could land inside a lock the release needs. While the release runs, a second SIGINT
+  kills the children and ends the process at once and a SIGTERM is ignored, the rule the CLI
+  follows; on stdio a signal that was `SIG_IGN` at start is left ignored (uvicorn replaces both at
+  startup under HTTP). The stop path's own logging survives a closed or broken stderr. Nothing is
+  registered on Windows or when gather is off.
 
 ### The networked read exception: live Datatracker lookups and get_rfc_info
 
@@ -543,7 +568,7 @@ ietf_llm/
 ├── embeddings/     # chunking, sqlite index storage, model loading, search, topic map
 ├── mcp/            # ietf-llm-mcp: server.py (construction, registration), common.py (shared
 │                   # scaffolding), annotations.py (tool behaviour hints), serve.py (HTTP),
-│                   # stdio.py, one module per tool domain
+│                   # stdio.py, shutdown.py (stopping gathers on exit), one module per tool domain
 ├── store/          # CorpusStore + local/cloud backends, KvStore (compare-and-swap), blobs, S3
 ├── config/         # per-corpus config (fs and cloud ConfigStore) and service/deployment settings
 ├── corpus/         # corpus identity (kind/status), canonicalisation, which_corpus routing
