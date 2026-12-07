@@ -36,6 +36,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Set,
     Tuple,
 )
 
@@ -509,18 +510,19 @@ def _embed_progress(
 
 
 class EmbeddingIncomplete(RuntimeError):
-    """A build left files unembedded (a failed or short embed call, a duplicate
-    chunk key). Raised so the gather reports it instead of finishing clean."""
+    """A build embedded too little to use: failed files left the index empty, or
+    a rebuild with a smaller result than the index it would replace. Raised so
+    the gather reports it instead of finishing clean."""
 
 
 class _BuildResult(NamedTuple):
     changed: bool
     limited: Optional[UpstreamRateLimited]
-    #: Files planned but not written. Not counted when `limited` is set: the
-    #: files cancelled by the rate limit are retried on the next gather.
-    failed: int
-    #: The build cleared the index (or started from none) and failed files, so
-    #: promoting it would replace a usable index with a partial or empty one.
+    #: Files planned but not written (embed failure, short vector list,
+    #: duplicate key); with `limited` set, includes files the rate limit cancelled.
+    failed: List[str]
+    #: Files failed and the result is empty or, for a rebuild, smaller than the
+    #: index it would replace: promoting it would lose a usable index.
     discard: bool
 
 
@@ -538,6 +540,11 @@ def build_index(
 
     Incremental: chunks for an unchanged file (same content, same model) are
     skipped. Pass rebuild=True to drop and re-embed everything.
+
+    Files that fail to embed are logged and retried on the next run, and the rest
+    are kept. Raises `EmbeddingIncomplete` only when nothing usable resulted: the
+    index would be empty, or a rebuild embedded fewer files than the index it
+    replaces. The scratch build is then discarded and the live index kept.
 
     `detail`, if given, is called (throttled) with a short progress string like
     `"45%"` during the on-device embed — the gather passes its stage tracker's
@@ -566,21 +573,27 @@ def build_index(
         failed = result.failed
         if result.discard:
             discard_build_db(wg)
+            if result.limited is not None:
+                raise result.limited
             raise EmbeddingIncomplete(
-                f"{wg}: {failed} file(s) not embedded; the rebuilt index was "
-                "discarded and the existing one (if any) kept. Check the "
+                f"{wg}: {len(failed)} file(s) not embedded and nothing usable was "
+                "built; the existing index (if any) was kept. Check the "
                 "embedding errors above."
             )
-        # Files embedded before a rate limit or a failure stopped the build are
-        # kept (each is hash-stamped on its own), then the problem is raised so
-        # the gather reports why the stage did not finish.
+        # Files embedded before a rate limit stopped the build are kept (each
+        # is hash-stamped on its own), then the stop is raised so the gather
+        # reports why the stage did not finish.
         promote_build_db(wg)
         if result.limited is not None:
             raise result.limited
         if failed:
-            raise EmbeddingIncomplete(
-                f"{wg}: {failed} file(s) not embedded (retried on the next "
-                "gather); the rest were kept. Check the embedding errors above."
+            shown = ", ".join(failed[:5])
+            more = f" and {len(failed) - 5} more" if len(failed) > 5 else ""
+            log(
+                f"{len(failed)} file(s) not embedded, retried on the next "
+                f"gather: {shown}{more}",
+                verbose,
+                level=LogLevel.WARN,
             )
         return result.changed
 
@@ -663,7 +676,12 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             )
             rebuild = True
 
+    # The files a rebuild replaces, to tell afterwards whether it embedded fewer.
+    prior_files: Set[str] = set()
     if rebuild:
+        prior_files = {
+            row[0] for row in cur.execute("SELECT DISTINCT file FROM chunks")
+        }
         cur.execute("DELETE FROM chunks")
         cur.execute("DELETE FROM meta")
     elif rechunk:
@@ -818,12 +836,13 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
         # vector/chunk count mismatch, checked before any DELETE) also flips it,
         # which only over-recomputes — the safe direction.
         changed = True
-        written = _write_file(cur, plan, vectors, verbose)
-        if not written:
+        n_written = _write_file(cur, plan, vectors, verbose)
+        if not n_written:
             return
-        total_new += written
+        total_new += n_written
         files_done += 1
-        chunks_since_flush += written
+        written.add(plan.relpath)
+        chunks_since_flush += n_written
         # Periodic maintenance: commit so a crash doesn't discard the whole
         # build (we'd otherwise commit only at the end, and a WAL rollback loses
         # every embedded file), and evict the MPS allocator cache (opt-in =mps
@@ -843,14 +862,14 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     # Lazily plan (skip-check + chunk) each file on the main thread; the embed
     # call is the only off-thread work. The skip-unchanged and empty-file cases
     # fall out as a None plan.
-    planned = 0
+    planned: List[str] = []
+    written: Set[str] = set()
 
     def _plan_all() -> Iterator[_FilePlan]:
-        nonlocal planned
         for path in files:
             plan = _plan_file(cur, path, cache_dir, file_hashes, already)
             if plan is not None:
-                planned += 1
+                planned.append(plan.relpath)
                 yield plan
 
     plans = _plan_all()
@@ -929,9 +948,13 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
             (META_BUILD_ID, uuid.uuid4().hex),
         )
     conn.commit()
-    failed = 0 if limited is not None else planned - files_done
+    failed = [relpath for relpath in planned if relpath not in written]
+    kept = cur.execute("SELECT COUNT(DISTINCT file) FROM chunks").fetchone()[0]
+    # A rebuild that embedded fewer files than the index it replaces would lose
+    # content; one that merely fails the same files each time (a permanently bad
+    # file) matches it and is promoted, so a rebuild can converge.
     discard = bool(failed) and (
-        rebuild or cur.execute("SELECT 1 FROM chunks LIMIT 1").fetchone() is None
+        kept == 0 or (rebuild and kept < len(prior_files & eligible_rel))
     )
     # Finalise into a standalone single file: fold the WAL back in, then switch
     # to DELETE journal mode so the promoted DB carries no -wal/-shm sidecar.
