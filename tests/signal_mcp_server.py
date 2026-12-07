@@ -10,10 +10,17 @@ Releasing a lease writes `$SIG_DIR/releasing` first, so a test can tell the rele
 has begun. `SIG_RELEASE_DELAY=<seconds>` then makes it slow, as a remote object store
 is, and `SIG_STUCK_RELEASE=1` makes it block for good, standing in for one that has
 stopped answering.
+
+`SIG_TIME_SCALE=<factor>` multiplies the server's shutdown budgets (the gather
+runner's wait, release reserve and child grace, and uvicorn's drain), keeping their
+ratios, so a test that only needs a budget to run out or to suffice need not wait
+out the production lengths.
 """
 
+import faulthandler
 import json
 import os
+import signal
 import sys
 import time
 from typing import List, Optional
@@ -94,6 +101,9 @@ class _Store(CloudCorpusStore):
 
 
 def main() -> None:
+    if sys.stderr is not None:
+        # A test whose server will not stop asks for every thread's stack.
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
     kv = FileKv(os.path.join(DIR, "kv"))
     store = _Store(
         KvControlPlane(kv),
@@ -108,6 +118,15 @@ def main() -> None:
         CHILD,
         *spec.to_argv(),
     ]
+    scale = float(os.environ.get("SIG_TIME_SCALE", "1"))
+    if scale != 1:
+        from ietf_llm.gather import runner  # noqa: PLC0415
+        from ietf_llm.mcp import serve as mcp_serve  # noqa: PLC0415
+
+        runner.SHUTDOWN_WAIT_S *= scale
+        runner._RELEASE_RESERVE_S *= scale
+        runner._SHUTDOWN_CHILD_GRACE_S *= scale
+        mcp_serve.DRAIN_TIMEOUT_S *= scale
     from ietf_llm.mcp.server import main as serve  # noqa: PLC0415
 
     serve()

@@ -484,7 +484,7 @@ def request_stop(corpus: str, token: str) -> Dict[str, Any]:
     return {"stopped": True, "corpus": corpus, "state": status.get("state")}
 
 
-def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
+def shutdown(timeout: Optional[float] = None) -> None:
     """Stop the in-session gathers because the server is stopping.
 
     Refuses new gathers from here on, cancels the ones queued or running and ends
@@ -501,6 +501,9 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
     while another is running waits for it, and a call after it returns at once, so
     a second path to the same stop (a signal handler and the end of `main`) does
     not repeat the work or its time."""
+    if timeout is None:
+        # Read here, not bound as the default, so a test harness can shorten it.
+        timeout = SHUTDOWN_WAIT_S
     with _shutdown_lock:
         if _shutdown_ran.is_set():
             return
