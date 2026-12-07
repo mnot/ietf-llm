@@ -505,10 +505,6 @@ def test_mail_outage_with_no_new_mail_keeps_the_year_dumps(
     assert _mail_dump() == before
 
 
-@_xfail(
-    "#512: when one list's sync fails and another brings new mail, the "
-    "rewritten year dump drops the failed list's cached messages"
-)
 def test_mail_one_list_down_while_another_has_new_mail_keeps_the_dump_whole(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
