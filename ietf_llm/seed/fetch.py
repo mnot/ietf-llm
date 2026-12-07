@@ -11,6 +11,7 @@ module owns the mechanics: load, verify, atomically install, and stamp provenanc
 
 from __future__ import annotations
 
+import http.client
 import os
 import shutil
 import tempfile
@@ -69,7 +70,9 @@ def _read_bytes(location: str, timeout: Optional[float] = None) -> bytes:
                 return bytes(resp.read())
         with open(location, "rb") as handle:
             return handle.read()
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
+        # HTTPException (e.g. IncompleteRead on a dropped connection) is not an
+        # OSError, so name it here or it escapes every soft-failing caller.
         raise SeedFetchError(f"cannot read {location}: {err}") from err
 
 
@@ -88,7 +91,7 @@ def _download(location: str, dest_path: str) -> None:
                 shutil.copyfileobj(resp, out)
         else:
             shutil.copyfile(location, dest_path)
-    except OSError as err:
+    except (OSError, http.client.HTTPException) as err:
         raise SeedFetchError(f"cannot download {location}: {err}") from err
 
 
@@ -124,7 +127,11 @@ def load_manifest(seed_url: str, entry: fmt.IndexEntry) -> fmt.Manifest:
     """Fetch and parse one corpus's manifest. Raises `SeedFetchError` /
     `SeedFormatError` (the caller soft-fails)."""
     raw = _read_bytes(_child(seed_url, entry.manifest))
-    return fmt.manifest_from_json(raw.decode("utf-8"))
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise fmt.SeedFormatError(f"malformed manifest: {err}") from err
+    return fmt.manifest_from_json(text)
 
 
 # --------------------------------------------------------------------------- #
