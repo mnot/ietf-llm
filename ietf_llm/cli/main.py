@@ -194,6 +194,11 @@ def _status_spec(args: argparse.Namespace) -> Dict[str, Any]:
     return spec
 
 
+#: Outcomes that make the process exit non-zero: a name that resolved to nothing,
+#: and one Datatracker could not be asked about.
+_FAILED_OUTCOMES = (GatherOutcome.UNUSABLE, GatherOutcome.UNAVAILABLE)
+
+
 def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOutcome]:
     """Gather `args.wg` through the store lifecycle: lease and fleet slot,
     seed/hydrate, the stages, then publish — which on the cloud backend is what
@@ -348,7 +353,7 @@ def main() -> None:  # noqa: PLR0912
             # A sweep refreshes what needs refreshing: a corpus another gatherer
             # is already refreshing (None) needs nothing from this run.
             try:
-                if _gather(one, verbosity) is GatherOutcome.UNUSABLE:
+                if _gather(one, verbosity) in _FAILED_OUTCOMES:
                     failed = True
             except Exception as exc:  # noqa: BLE001
                 # One corpus's publish or backend fault must not leave the rest
@@ -363,7 +368,7 @@ def main() -> None:  # noqa: PLR0912
     else:
         # A named gather is a request for *this* invocation to do the work, so
         # a corpus held elsewhere is a failure here, as is an unusable name.
-        failed = _gather(args, verbosity) in (None, GatherOutcome.UNUSABLE)
+        failed = _gather(args, verbosity) in (None, *_FAILED_OUTCOMES)
 
     model, embed = embed_settings(args)
     _housekeeping(verbosity, embed_model=model, embed=embed)

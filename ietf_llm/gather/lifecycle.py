@@ -86,9 +86,11 @@ class GatherOutcome(enum.Enum):
     """What one run of the gather pipeline did. Only `GATHERED` leaves a tree
     worth publishing: a `SKIPPED` run (freshness debounce, reuse hint) left the
     workspace as it was, and publishing it again would upload an identical
-    version for nothing; `UNUSABLE` means the corpus name resolved to nothing."""
+    version for nothing; `UNUSABLE` means the corpus name resolved to nothing, and
+    `UNAVAILABLE` that Datatracker could not be asked what it is."""
 
     UNUSABLE = "unusable"
+    UNAVAILABLE = "unavailable"
     SKIPPED = "skipped"
     GATHERED = "gathered"
 

@@ -15,6 +15,7 @@ read layer.)
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from .net import fetch_resource
@@ -63,6 +64,23 @@ def _lookup_group(wg_name: str) -> Tuple[Optional[Dict[str, Any]], bool]:
     group = objects[0] if objects else None
     _remember(_group_cache, wg_name, group)
     return group, False
+
+
+@dataclass(frozen=True)
+class GroupLookup:
+    """The answer to a group lookup: found (`group` set), absent (`group` None,
+    Datatracker answered that no such group exists), or `unavailable` (it could
+    not be asked, so nothing is known about the group)."""
+
+    group: Optional[Dict[str, Any]]
+    unavailable: bool = False
+
+
+def lookup_group(wg_name: str) -> GroupLookup:
+    """Look a group up by acronym, telling "no such group" from "could not ask".
+    Cached as `fetch_group_object` is: an unavailable answer is not kept."""
+    group, failed = _lookup_group(wg_name)
+    return GroupLookup(group, unavailable=failed)
 
 
 def fetch_group_object(wg_name: str) -> Optional[Dict[str, Any]]:

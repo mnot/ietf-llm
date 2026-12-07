@@ -22,7 +22,7 @@ from ..atomicio import sweep_abandoned_dirs, sweep_stale_tmp
 from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
-from ..datatracker_api import fetch_group_object
+from ..datatracker_api import lookup_group
 from ..digest import generate_digests
 from ..digest.timeline import write_timeline_digest
 from ..embeddings import (
@@ -143,6 +143,10 @@ def _default_llm_model(verbose: Verbosity) -> str:
         return "claude-haiku-4-5"
 
 
+class GroupLookupUnavailable(Exception):
+    """Datatracker could not say whether the corpus name is a group."""
+
+
 def _resolve_corpus_shape(
     args: argparse.Namespace,
     persisted: Dict[str, Any],
@@ -160,6 +164,10 @@ def _resolve_corpus_shape(
     group, a known list, nor configured with sources is almost
     certainly a typo'd WG name, so we reject it rather than silently
     produce an empty corpus.
+
+    Raises `GroupLookupUnavailable` when the group lookup fails rather than
+    answers: guessing "custom" would skip every group stage, persist the name
+    as a mailing list, and stamp the corpus fresh.
     """
     if is_synthetic_wg(args.wg):
         return (True, False)
@@ -174,7 +182,16 @@ def _resolve_corpus_shape(
     ):
         return (False, False)
 
-    if fetch_group_object(args.wg) is not None:
+    lookup = lookup_group(args.wg)
+    if lookup.unavailable:
+        log(
+            f"Datatracker could not be reached to look up '{args.wg}'; not "
+            "gathering it, since it may be a Working Group. Try again later.",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        raise GroupLookupUnavailable(args.wg)
+    if lookup.group is not None:
         return (False, True)
 
     has_sources = bool(
@@ -720,7 +737,8 @@ def run_gather(
     CLI exactly, then runs the pipeline. Returns what it did: `GATHERED`,
     `SKIPPED` (fresh, or a reuse hint -- nothing worth publishing), or
     `UNUSABLE` (a typo'd WG that is neither a group, a known list, nor
-    configured with sources). Used by the MCP gather runner; not wired to
+    configured with sources), or `UNAVAILABLE` (Datatracker could not say
+    whether the name is a group). Used by the MCP gather runner; not wired to
     any console script. `note_fn` forwards one-line outcome notes (e.g.
     auto-tracked GitHub repos) to the caller's status.
     """
@@ -732,8 +750,8 @@ def run_gather(
 class Preflight:
     """What `preflight` decided about one corpus before any gather work.
 
-    `outcome` is `UNUSABLE` or `SKIPPED` when the run should stop there, and
-    None to proceed with the classification below."""
+    `outcome` is `UNUSABLE`, `UNAVAILABLE` or `SKIPPED` when the run should stop
+    there, and None to proceed with the classification below."""
 
     outcome: Optional[GatherOutcome]
     persisted: Dict[str, Any]
@@ -767,7 +785,10 @@ def preflight(
     persisted = config.load(args.wg, SCOPE)
     _migrate_global_keys(args.wg, persisted, verbosity)
 
-    shape = _resolve_corpus_shape(args, persisted, verbosity)
+    try:
+        shape = _resolve_corpus_shape(args, persisted, verbosity)
+    except GroupLookupUnavailable:
+        return Preflight(GatherOutcome.UNAVAILABLE, persisted, False, False)
     if shape is None:
         # Unusable name (typo); _resolve_corpus_shape logged why.
         return Preflight(GatherOutcome.UNUSABLE, persisted, False, False)
@@ -806,8 +827,9 @@ def _gather_one(
     place via config.merge; safe to call repeatedly with different args.wg
     values for --all. Returns `GATHERED` when the stages ran, `SKIPPED`
     when the freshness debounce or a reuse hint left the cache as it was
-    (success, but nothing new to publish), or `UNUSABLE` if the corpus
-    name resolved to nothing (logged). `progress`, when given, is called
+    (success, but nothing new to publish), `UNUSABLE` if the corpus
+    name resolved to nothing, or `UNAVAILABLE` if Datatracker could not say
+    whether it is a group (both logged). `progress`, when given, is called
     as each stage begins (see `_stage_plan`).
 
     On the cloud backend the stages run against the corpus's own ETag file,

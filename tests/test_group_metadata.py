@@ -355,3 +355,19 @@ def test_overview_surfaces_group_facts(tmp_path: Any) -> None:
     assert "**Area:** Web and Internet Transport (wit)" in out
     assert "## Resources" in out
     assert "- home page: https://httpwg.org/" in out
+
+
+def test_lookup_group_tells_absent_from_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_api(monkeypatch, {"id": 1, "acronym": "tls"})
+    assert datatracker_api.lookup_group("tls").group == {"id": 1, "acronym": "tls"}
+    _stub_api(monkeypatch, None)  # 200 with no objects: Datatracker says no such group
+    absent = datatracker_api.lookup_group("ghostwg")
+    assert absent.group is None and not absent.unavailable
+    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
+    datatracker_api.clear_group_caches()
+    down = datatracker_api.lookup_group("tls")
+    assert down.group is None and down.unavailable
+    assert datatracker_api.fetch_group_object("tls") is None  # unchanged signature
+

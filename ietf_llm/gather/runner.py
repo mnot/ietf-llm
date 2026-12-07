@@ -866,6 +866,12 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
                 # version unchanged: publishing it would upload an identical copy.
                 recorder.note("nothing to gather (up to date); nothing published")
                 status["state"] = "done"
+            elif outcome is lifecycle.GatherOutcome.UNAVAILABLE:
+                status["state"] = "failed"
+                status["error"] = (
+                    f"Datatracker could not be reached to look up '{corpus}', so "
+                    "it was not gathered. Try again once Datatracker is back."
+                )
             else:
                 status["state"] = "failed"
                 status["error"] = (
