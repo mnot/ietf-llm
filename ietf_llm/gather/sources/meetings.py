@@ -5,7 +5,8 @@ import re
 import shutil
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
@@ -513,7 +514,7 @@ def _process_cluster(
     for session in cluster.sessions:
         for link in session["links"]:
             if link["type"] == "slides":
-                _download_slide(link["url"], slides_out, verbose)
+                _download_slide(link["url"], slides_out, verbose, manifest)
 
     span = (
         cluster.start.strftime("%Y-%m-%d")
@@ -640,10 +641,53 @@ def _cleanup_absorbed_dirs(
             shutil.rmtree(full, ignore_errors=True)
 
 
-def _download_slide(url: str, out_dir: str, verbose: Verbosity) -> bool:
+#: How long a deck the server said it does not have as a PDF (a PPTX upload, a
+#: 404) is left unrequested. Bounded so a deck later re-uploaded as a PDF is
+#: still picked up.
+NEGATIVE_TTL_DAYS = 30
+
+#: Statuses that say the deck is not there, as opposed to the server being
+#: unwell (5xx, 429), which must be retried next gather.
+_GONE_STATUSES = (404, 410)
+
+
+class _Fetch(Enum):
+    WRITTEN = "written"
+    #: Definitive: the server answered and has no PDF at this URL.
+    ABSENT = "absent"
+    #: Transient, or past a size / time bound; ask again next gather.
+    FAILED = "failed"
+
+
+def _skip_key(pdf_name: str) -> str:
+    """Manifest key recording that a deck is not a downloadable PDF. The
+    colon keeps it clear of document names, which share the manifest."""
+    return f"skip:slides/{pdf_name}"
+
+
+def _skip_is_live(recorded: Optional[str]) -> bool:
+    """True if a recorded `YYYY-MM-DD` is younger than `NEGATIVE_TTL_DAYS`;
+    an unreadable value counts as expired."""
+    try:
+        when = date.fromisoformat(recorded or "")
+    except ValueError:
+        return False
+    return date.today() - when < timedelta(days=NEGATIVE_TTL_DAYS)
+
+
+def _download_slide(
+    url: str,
+    out_dir: str,
+    verbose: Verbosity,
+    manifest: Optional[Dict[str, str]] = None,
+) -> bool:
     """Download one slide deck (a material content URL that resolves to
     a PDF) into the meeting's slides/ subdir. The doc name is the
-    filename; existing files are left alone so re-gathers are cheap."""
+    filename; existing files are left alone so re-gathers are cheap.
+
+    A deck the server has no PDF for is recorded in `manifest` and not asked
+    for again until `NEGATIVE_TTL_DAYS` pass. It goes in the manifest, not a
+    stub `.pdf.txt`, which the chunker would index as a document."""
     os.makedirs(out_dir, exist_ok=True)
     base = url.rstrip("/").rsplit("/", maxsplit=1)[-1]
     if not base.lower().endswith(".pdf"):
@@ -654,7 +698,16 @@ def _download_slide(url: str, out_dir: str, verbose: Verbosity) -> bool:
     # idempotency token — don't re-download a deck we've already extracted).
     if os.path.exists(pdf_dest) or os.path.exists(pdf_dest + ".txt"):
         return False
-    return _download_if_pdf(url, pdf_dest, verbose)
+    key = _skip_key(base)
+    if manifest is not None and _skip_is_live(manifest.get(key)):
+        return False
+    outcome = _download_if_pdf(url, pdf_dest, verbose)
+    if manifest is not None:
+        if outcome is _Fetch.ABSENT:
+            manifest[key] = date.today().isoformat()
+        else:
+            manifest.pop(key, None)
+    return outcome is _Fetch.WRITTEN
 
 
 #: Largest slide deck we will download. Decks are normally a few MB; this
@@ -675,9 +728,11 @@ class _Abandon(Exception):
         self.oversize = oversize
 
 
-def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
+def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> _Fetch:
     """Download `url` to `dest_path` if it serves a PDF within `MAX_PDF_BYTES`
-    and `MAX_PDF_SECONDS`; returns True if it was written.
+    and `MAX_PDF_SECONDS`. `ABSENT` means the server answered that there is no
+    PDF (a 200 with another Content-Type, a 404 or 410); anything else that
+    stops a write is `FAILED`.
 
     The body is streamed so it can be bounded, which means the per-host slot
     (normally held by `governed_get` only until it returns) is held here
@@ -695,10 +750,13 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
                 raise
             meter_stream(url, res)
             try:
+                if res.status_code in _GONE_STATUSES:
+                    return _Fetch.ABSENT
                 res.raise_for_status()
                 c_type = res.headers.get("Content-Type", "").lower()
                 if "application/pdf" not in c_type:
-                    return False
+                    # A missing Content-Type says nothing about the deck.
+                    return _Fetch.ABSENT if c_type else _Fetch.FAILED
                 if _too_big(res.headers.get("Content-Length")):
                     raise _Abandon(oversize=True)
                 log(
@@ -707,7 +765,7 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
                     level=LogLevel.PROGRESS,
                 )
                 _write_bounded(res, dest_path, deadline)
-                return True
+                return _Fetch.WRITTEN
             finally:
                 res.close()
     except _Abandon as bound:
@@ -718,9 +776,9 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
         )
         if bound.oversize:
             _mark_oversize(dest_path, url)
-        return False
+        return _Fetch.FAILED
     except (requests.RequestException, OSError):
-        return False
+        return _Fetch.FAILED
 
 
 def _too_big(content_length: Optional[str]) -> bool:
