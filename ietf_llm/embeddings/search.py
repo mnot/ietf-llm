@@ -285,6 +285,16 @@ def _plan_file(
     return _FilePlan(relpath, hash_key, cur_hash, chunks, texts, reused, hashes)
 
 
+def _pack_usable(vec: Any, width: int) -> Optional[bytes]:
+    """`_pack` of `vec`, or None when it is not `width` wide or not finite."""
+    if len(vec) != width:
+        return None
+    try:
+        return _pack(vec)
+    except ValueError:
+        return None
+
+
 def _write_file(
     cur: sqlite3.Cursor,
     plan: _FilePlan,
@@ -294,9 +304,10 @@ def _write_file(
 ) -> int:
     """Replace one file's chunk rows with the freshly embedded set and stamp
     its content hash. Returns chunks written, or 0 when the file is skipped
-    (a vector/chunk count mismatch, a vector of the wrong width or with a
-    non-finite value, or a duplicate key). DB-only and main-thread; the
-    caller owns commit cadence and progress."""
+    (a vector/chunk count mismatch, no chunk with a usable vector, or a
+    duplicate key). A chunk whose vector is the wrong width or non-finite is
+    dropped and the rest kept. DB-only and main-thread; the caller owns
+    commit cadence and progress."""
     n_embed = sum(1 for r in plan.reused if r is None)
     if len(vectors) != n_embed:
         # A short vector list would silently drop the trailing chunks (zip
@@ -310,28 +321,45 @@ def _write_file(
         )
         return 0
     # One stored vector of another width makes every scan batch holding it
-    # raise on reshape, and a NaN one poisons ranking and per-file pooling.
-    # `embed_dim` is None when the build's dimension probe failed.
-    width = embed_dim if embed_dim is not None else len(vectors[0]) if vectors else 0
-    if any(len(v) != width or not np.isfinite(v).all() for v in vectors):
+    # raise on reshape, and a non-finite one poisons ranking and per-file
+    # pooling. Such a chunk is dropped (the provider's `[]` for an unusable
+    # row lands here too) and the rest of the file kept; only a file left with
+    # no chunk at all counts as failed. `embed_dim` is None when no width is
+    # known, in which case the first usable vector sets it.
+    width = embed_dim
+    if width is None:
+        width = next((len(v) for v in vectors if len(v)), 0)
+    packed = iter(_pack_usable(v, width) for v in vectors)
+    blobs = [r if r is not None else next(packed) for r in plan.reused]
+    skipped = [
+        c.chunk_idx for c, blob in zip(plan.chunks, blobs, strict=True) if not blob
+    ]
+    if len(skipped) == len(blobs):
         log(
-            f"Embedding returned a vector of the wrong width (expected {width}) "
-            f"or with a non-finite value in {plan.relpath}; skipping (retried "
-            "next run).",
+            f"No usable embedding vector for any chunk of {plan.relpath}; "
+            "skipping (retried next run).",
             verbose,
             level=LogLevel.ERROR,
         )
         return 0
-    fresh = iter(vectors)
+    if skipped:
+        log(
+            f"Skipping {len(skipped)} chunk(s) of {plan.relpath} whose embedding "
+            f"vector was unusable (chunk_idx {', '.join(map(str, skipped[:10]))}"
+            f"{', ...' if len(skipped) > 10 else ''}).",
+            verbose,
+            level=LogLevel.WARN,
+        )
     try:
         # Drop any stale chunks for this file, then insert the new set — each
         # chunk carrying either its reused stored vector or a freshly embedded
         # one, plus its content hash for the next build's reuse (issue #183).
         cur.execute("DELETE FROM chunks WHERE file=?", (plan.relpath,))
-        for chunk, reuse, chash in zip(
-            plan.chunks, plan.reused, plan.hashes, strict=True
+        for chunk, embedding, chash in zip(
+            plan.chunks, blobs, plan.hashes, strict=True
         ):
-            embedding = reuse if reuse is not None else _pack(next(fresh))
+            if not embedding:
+                continue
             cur.execute(
                 "INSERT INTO chunks "
                 "(file, chunk_idx, sub_idx, title, text, embedding, "
@@ -381,7 +409,7 @@ def _write_file(
         verbose,
         level=LogLevel.PROGRESS,
     )
-    return len(plan.chunks)
+    return len(plan.chunks) - len(skipped)
 
 
 def _flush_window(
@@ -696,6 +724,14 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
 
     # The files a rebuild replaces, to tell afterwards whether it embedded fewer.
     prior_files: Set[str] = set()
+    # The width fresh vectors must match: the probe's, else the stored one (a
+    # rebuild discards it, so only a build that keeps the index can lean on it).
+    check_dim = embed_dim
+    if check_dim is None and not rebuild:
+        cur.execute("SELECT value FROM meta WHERE key='embed_dim'")
+        row = cur.fetchone()
+        check_dim = int(row[0]) if row and row[0] else None
+
     if rebuild:
         prior_files = {
             row[0] for row in cur.execute("SELECT DISTINCT file FROM chunks")
@@ -854,7 +890,7 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
         # vector/chunk count mismatch, checked before any DELETE) also flips it,
         # which only over-recomputes — the safe direction.
         changed = True
-        n_written = _write_file(cur, plan, vectors, verbose, embed_dim)
+        n_written = _write_file(cur, plan, vectors, verbose, check_dim)
         if not n_written:
             return
         total_new += n_written

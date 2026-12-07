@@ -331,6 +331,9 @@ class _OpenAICompatEmbeddingModel:
     rate-sensitive); ``embed`` is the single-input query-time case, where
     someone is waiting (on the serve path, an anyio worker thread is pinned),
     so it gets its own small retry budget and a shorter ``Retry-After`` cap.
+
+    ``embed_multi`` returns ``[]`` in place of a row the provider sent empty or
+    non-finite; ``embed`` raises instead.
     """
 
     def __init__(
@@ -373,11 +376,14 @@ class _OpenAICompatEmbeddingModel:
         self._session.mount("http://", adapter)
 
     def embed(self, text: str) -> list[float]:
-        return self._embed_batch(
+        vec = self._embed_batch(
             [text],
             max_retries=self._query_retries,
             retry_after_max=_QUERY_RETRY_AFTER_MAX,
         )[0]
+        if not vec:
+            raise ValueError("embed backend returned an empty or non-finite vector")
+        return vec
 
     def embed_multi(self, texts: Iterable[str]) -> list[list[float]]:
         items = list(texts)
@@ -466,16 +472,10 @@ class _OpenAICompatEmbeddingModel:
                 )
             result[idx] = [float(x) for x in row["embedding"]]
             filled[idx] = True
-        # A truncated, empty or non-finite row would be stored as-is and break
-        # every search on the corpus, so refuse the batch (the file is retried).
-        width = len(result[0])
-        for vec in result:
-            if len(vec) != width or not width or not all(map(math.isfinite, vec)):
-                raise ValueError(
-                    "embed backend returned an empty, mixed-width or "
-                    "non-finite vector"
-                )
-        return result
+        # An empty or non-finite row is blanked to [] rather than failing the
+        # batch: the caller skips just that chunk, where raising would retry
+        # the whole file forever on a deterministic bad row.
+        return [vec if vec and all(map(math.isfinite, vec)) else [] for vec in result]
 
 
 def _load_openai_compat(model_name: str, verbose: Verbosity) -> Any:
