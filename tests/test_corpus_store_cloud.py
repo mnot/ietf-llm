@@ -192,6 +192,19 @@ def test_publish_reaps_failed_publish_orphan(tmp_path: Path) -> None:
     assert store._list_versions("tls") == ["v2"]
 
 
+def test_reap_keeps_previous_complete_version_past_a_manifestless_orphan(
+    tmp_path: Path,
+) -> None:
+    # A publish that died mid-upload leaves a prefix with no manifest and an id
+    # newer than the previous version. It must not take the "previous" slot.
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    store._blobs.put("corpora/tls/versions/v3/files/digests/index.md", b"partial")
+    store.publish("tls", _workspace(tmp_path, "w4", "4"), version="v4")
+    assert store._list_versions("tls") == ["v2", "v4"]
+
+
 def test_reap_failure_never_fails_an_already_succeeded_publish(tmp_path: Path) -> None:
     store, _ = _store(tmp_path)
     store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")

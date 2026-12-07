@@ -728,24 +728,33 @@ class CloudCorpusStore(CorpusStore):
             if os.path.isdir(full):
                 shutil.rmtree(full, ignore_errors=True)
 
-    def _list_versions(self, corpus: str) -> List[str]:
+    def _scan_versions(self, corpus: str) -> Tuple[List[str], Set[str]]:
         """Every version id that has content staged under `corpus`'s versions
         prefix, sorted ascending (the id embeds a UTC timestamp, so sort order is
-        publish order). Includes failed-publish prefixes that were never pointed
-        to — they carry a version id too, and the reaper treats them like any
-        other non-retained version."""
+        publish order), plus the subset that lists a manifest. The manifest is
+        written after the last file and before the pointer flip, so a prefix
+        without one is a failed publish's orphan: it carries a version id but
+        was never complete or pointed to."""
         prefix = _versions_prefix(corpus)
         seen: Set[str] = set()
+        complete: Set[str] = set()
         for key in self._blobs.list_prefix(prefix):
             rest = key[len(prefix) :] if key.startswith(prefix) else ""
-            head = rest.split("/", 1)[0]
+            head, _, tail = rest.partition("/")
             if head:
                 seen.add(head)
-        return sorted(seen)
+                if tail == _MANIFEST:
+                    complete.add(head)
+        return sorted(seen), complete
+
+    def _list_versions(self, corpus: str) -> List[str]:
+        """Every version id with content staged under `corpus`, ascending,
+        including failed-publish orphans."""
+        return self._scan_versions(corpus)[0]
 
     def _reap_versions(self, corpus: str, current_version: str) -> None:
         """Delete the blob content of `corpus`'s superseded versions, keeping the
-        current one plus the next-newest `retain_versions - 1` by sort order.
+        current one plus the next-newest `retain_versions - 1` complete ones.
 
         Run on the write path **after** the pointer flip, under the gather lease,
         so no other publish is staging a prefix for this corpus concurrently —
@@ -758,12 +767,16 @@ class CloudCorpusStore(CorpusStore):
         (not its id age): a version that stayed current for months then got
         superseded has an ancient id but its predecessor is the one a stale
         replica might still read, so the rule is `current + next-newest`, never
-        `anything newer than X`."""
-        versions = self._list_versions(corpus)
+        `anything newer than X`. Only complete versions count as "next-newest":
+        an orphan's newer id would otherwise take the slot of the real previous
+        version, which is what a stale replica needs."""
+        versions, complete = self._scan_versions(corpus)
         keep = {current_version}
         # Next-newest first; current may or may not be the lexically-highest
         # (it usually is), so exclude it before taking the previous ones.
-        others = [v for v in reversed(versions) if v != current_version]
+        others = [
+            v for v in reversed(versions) if v != current_version and v in complete
+        ]
         keep.update(others[: max(0, self._retain_versions - 1)])
         for version in versions:
             if version in keep:
