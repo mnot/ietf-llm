@@ -24,10 +24,11 @@ dependencies = [
     "typing_extensions",
     # Pure-Python git client used to sync the meeting-transcripts data repo,
     # so gather needs no `git` binary and isn't subject to the GitHub REST
-    # API rate limit (it speaks the smart-HTTP git protocol). Floor: 0.21.7
-    # is the oldest release whose `porcelain.pull` updates the working tree
-    # (older releases only moved refs, leaving the checkout stale).
-    "dulwich>=0.21.7",
+    # API rate limit (it speaks the smart-HTTP git protocol). Floor: 1.2.19
+    # is the oldest release that neither writes (clone, pull) nor deletes
+    # (pull) a checked-out file through a symlinked leading directory, so a
+    # hostile tree cannot reach outside the clone.
+    "dulwich>=1.2.19",
     # Digests, semantic search index, MCP server — all first-class features.
     # On-device embeddings (sentence-transformers / torch) are the optional
     # `local-embeddings` extra so a plain install stays torch-free and can
