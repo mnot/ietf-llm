@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -9,7 +11,13 @@ import pytest
 from ietf_llm.digest.overview import _digest_path, _leadership_summary, _section_lines
 from ietf_llm.gather.sources import datatracker
 from ietf_llm.log import Verbosity
-from ietf_llm.paths import get_wg_file_cache_dir
+from ietf_llm.mcp.corpus import tool_list_files
+from ietf_llm.mcp.grep import tool_grep_corpus
+from ietf_llm.paths import get_cache_dir, get_wg_file_cache_dir
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
+from ietf_llm.store.kv import InMemoryKvStore
 from ietf_llm.people import build as people_build
 from ietf_llm.people.build import build_registry
 from ietf_llm.people.digest import write_people_digest
@@ -100,6 +108,30 @@ def test_a_failed_roles_fetch_keeps_the_saved_leadership(
     before = _leadership(_gather_people(monkeypatch, [good]))
     assert "**Chairs:** Person 1, Person 2" in before[1]
     assert _leadership(_gather_people(monkeypatch, [failed])) == before
+
+
+def test_saved_roles_stay_out_of_the_read_tools_but_travel_with_the_corpus(
+    isolated_home: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The file holds chair emails as raw JSON; the read tools serve `files/`,
+    # while a cloud version carries the whole corpus root.
+    assert isolated_home
+    _gather_people(monkeypatch, [{"objects": [_row(1)], "meta": {"next": None}}])
+    root = Path(get_cache_dir()) / "wg"
+    assert (root / "roles.json").is_file()
+    assert "roles.json" not in tool_list_files("wg")
+    hits = tool_grep_corpus("wg", "p1@example.com")
+    assert "people.md" in hits and "roles.json" not in hits
+
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()), FileBlobStore(str(tmp_path / "bucket")), str(tmp_path / "scratch")
+    )
+    store.publish("wg", str(root), "v1")
+    manifest = json.loads((tmp_path / "bucket" / "corpora" / "wg" / "versions" / "v1" / "manifest.json").read_text())
+    assert "roles.json" in manifest["files"]
+    fresh = tmp_path / "fresh" / "wg"
+    assert store.seed_workspace("wg", str(fresh)) == "v1"
+    assert (fresh / "roles.json").read_text() == (root / "roles.json").read_text()
 
 
 def test_an_empty_roles_reply_clears_the_leadership(

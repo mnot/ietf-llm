@@ -177,18 +177,22 @@ def _ingest_datatracker_roles(wg: str, registry: Registry, verbose: Verbosity) -
 
     A good fetch is saved; a failed one reuses the saved roles, so an outage
     doesn't drop the leadership from `people.md` and the overview."""
-    path = roles_data_path(get_wg_file_cache_dir(wg))
+    path = roles_data_path(wg)
     roles = fetch_wg_roles(wg, verbose=verbose)
     if roles is None:
         roles = _saved_roles(path)
     else:
         payload = [dataclasses.asdict(role) for role in roles]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         write_if_changed(path, json.dumps(payload, indent=1, sort_keys=True) + "\n")
     for role in roles:
         registry.add_datatracker_role(role.name, role.email, role.label)
 
 
 def _saved_roles(path: str) -> List[Role]:
+    """The roles a previous good fetch saved at `path`, or [] if there are
+    none or the file can't be read (the registry then has no roles, as
+    before any good fetch)."""
     try:
         with open(path, encoding="utf-8") as fh:
             rows = json.load(fh)

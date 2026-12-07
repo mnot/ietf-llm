@@ -273,10 +273,11 @@ def group_path(cache_dir: str) -> str:
     return os.path.join(cache_dir, "group.md")
 
 
-def roles_data_path(cache_dir: str) -> str:
+def roles_data_path(wg_name: str) -> str:
     """The WG's Datatracker roles from the last good fetch, reused when a
-    later fetch fails."""
-    return os.path.join(cache_dir, "roles.json")
+    later fetch fails. At the corpus root beside `materials.json`, outside
+    `files/`, so it is published and seeded but the read tools never see it."""
+    return os.path.join(get_cache_dir(), wg_name, "roles.json")
 
 
 def digest_path(cache_dir: str, kind: str) -> str:
