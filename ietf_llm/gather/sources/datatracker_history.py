@@ -31,9 +31,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ...digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
+from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects
 from .datatracker import _get_json
-
-_API_BASE = "https://datatracker.ietf.org/api/v1"
 
 #: Datatracker timestamps look like "2024-09-12T14:21:33". They lack
 #: tz suffix; the database stores UTC, so we attach it on parse.
@@ -77,7 +76,7 @@ def fetch_group_events(
     # Only these two types are classified below; the rest of a busy group's
     # log (milestone changes, meeting notifications) is most of its rows.
     objects = _paged_objects(
-        f"{_API_BASE}/group/groupevent/?group__acronym={wg}"
+        f"{API_BASE}/group/groupevent/?group__acronym={wg}"
         "&type__in=info_changed,changed_state&limit=500"
     )
     if not objects:
@@ -140,7 +139,7 @@ def fetch_doc_events(
     # group's history just to discard most of it. All history has no bound.
     since = f"&time__gte={cutoff.strftime('%Y-%m-%dT%H:%M:%S')}" if cutoff else ""
     objects = _paged_objects(
-        f"{_API_BASE}/doc/docevent/"
+        f"{API_BASE}/doc/docevent/"
         f"?doc__group__acronym={wg}"
         # The group's charter document is in the group too; its events would
         # render as document events beside the group's own charter event.
@@ -257,19 +256,15 @@ def _paged_objects(path: str) -> List[Dict[str, Any]]:
     default newest-first ordering).
     """
     objects: List[Dict[str, Any]] = []
-    next_path: Optional[str] = path
-    while next_path:
-        body = _get_json(next_path)
-        if not body:
-            if objects:
-                log(
-                    f"Datatracker: stopped paging at {next_path}; "
-                    "older rows are missing.",
-                    level=LogLevel.WARN,
-                )
-            break
-        objects.extend(body.get("objects") or [])
-        next_path = (body.get("meta") or {}).get("next") or None
+    try:
+        for obj in iter_objects(path, _get_json):
+            objects.append(obj)
+    except DatatrackerUnavailable as err:
+        if objects:
+            log(
+                f"Datatracker: stopped paging ({err}); older rows are missing.",
+                level=LogLevel.WARN,
+            )
     return objects
 
 

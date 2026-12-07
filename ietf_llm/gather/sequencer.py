@@ -73,7 +73,7 @@ from .sources.citations import (
     scan_citations,
     write_citations_digest,
 )
-from .sources.datatracker import DatatrackerListingError
+from ..net.datatracker import DatatrackerUnavailable
 from .sources.drafts import (
     confirm_draft_names,
     fetch_current_revs,
@@ -284,7 +284,7 @@ def _gather_dynamic_drafts(
         else:
             try:
                 author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
-            except DatatrackerListingError:
+            except DatatrackerUnavailable:
                 author_unknown = True
                 _note_discovery_failure(
                     args.wg, "author draft lookup", verbosity, note_fn
@@ -305,7 +305,7 @@ def _gather_dynamic_drafts(
     elif args.new_drafts:
         try:
             new_names = fetch_new_draft_names(args.months, verbose=verbosity)
-        except DatatrackerListingError:
+        except DatatrackerUnavailable:
             _note_discovery_failure(args.wg, "new-draft discovery", verbosity, note_fn)
         else:
             process_extra_drafts(new_names, cache_dir, verbose=verbosity)

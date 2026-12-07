@@ -38,10 +38,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from ...log import LogLevel, Verbosity, log
+from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects
 from .datatracker import _get_json
 
-_DOCAUTHOR_API = "https://datatracker.ietf.org/api/v1/doc/documentauthor/"
-_PERSON_API = "https://datatracker.ietf.org/api/v1/person/person/"
+_DOCAUTHOR_API = f"{API_BASE}/doc/documentauthor/"
+_PERSON_API = f"{API_BASE}/person/person/"
 
 #: Names per request. Keeps the URL well inside any sane limit while
 #: holding a whole working group to two or three calls.
@@ -79,28 +80,41 @@ def _fetch_rows(names: Sequence[str]) -> List[Dict[str, Any]]:
     """Every documentauthor row for `names`, or [] if the fetch fails."""
     rows: List[Dict[str, Any]] = []
     for chunk in _chunks(names, _BATCH):
-        url: Optional[str] = (
-            f"{_DOCAUTHOR_API}?document__name__in={','.join(chunk)}&limit={_PAGE}"
-        )
-        while url:
-            body = _get_json(url)
-            if not body:
-                # Best-effort: this chunk simply contributes nothing and
-                # its documents fall back to the text parser.
-                break
-            rows.extend(body.get("objects") or [])
-            url = (body.get("meta") or {}).get("next") or None
+        try:
+            chunk_rows = list(
+                iter_objects(
+                    f"{_DOCAUTHOR_API}?document__name__in={','.join(chunk)}"
+                    f"&limit={_PAGE}",
+                    _get_json,
+                )
+            )
+        except DatatrackerUnavailable:
+            # Best-effort: this chunk simply contributes nothing and its
+            # documents fall back to the text parser. Keeping the pages read
+            # before the failure would make a document with some of its rows
+            # look authoritative, dropping the rest of its authors.
+            continue
+        rows.extend(chunk_rows)
     return rows
 
 
-def _fetch_person_names(person_ids: Sequence[str]) -> Dict[str, str]:
-    """Map Datatracker person id → display name, best-effort."""
+def _fetch_person_names(person_ids: Sequence[str]) -> Optional[Dict[str, str]]:
+    """Map Datatracker person id → display name, or None if any batch fails:
+    an author with no name and no email would drop out of a document that
+    still reads as authoritative."""
     names: Dict[str, str] = {}
     for chunk in _chunks(person_ids, _BATCH):
-        body = _get_json(f"{_PERSON_API}?id__in={','.join(chunk)}&limit={_PAGE}")
-        if not body:
-            continue
-        for obj in body.get("objects") or []:
+        try:
+            objects = list(
+                iter_objects(
+                    f"{_PERSON_API}?id__in={','.join(chunk)}&limit={_PAGE}",
+                    _get_json,
+                    max_pages=1,
+                )
+            )
+        except DatatrackerUnavailable:
+            return None
+        for obj in objects:
             ident, name = obj.get("id"), obj.get("name")
             if ident is not None and name:
                 names[str(ident)] = str(name)
@@ -119,7 +133,14 @@ def fetch_document_authors(
     if not document_names:
         return {}
     rows = _fetch_rows(sorted(set(document_names)))
-    if not rows:
+    person_names = (
+        _fetch_person_names(
+            sorted({_tail(row.get("person")) for row in rows if row.get("person")})
+        )
+        if rows
+        else None
+    )
+    if person_names is None:
         log(
             "  no Datatracker authorship available; "
             "reading affiliations from draft text",
@@ -127,10 +148,6 @@ def fetch_document_authors(
             level=LogLevel.PROGRESS,
         )
         return {}
-
-    person_names = _fetch_person_names(
-        sorted({_tail(row.get("person")) for row in rows if row.get("person")})
-    )
     out: Dict[str, List[DocumentAuthor]] = {}
     for row in rows:
         document = _tail(row.get("document"))

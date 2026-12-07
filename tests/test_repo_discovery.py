@@ -25,7 +25,7 @@ import pytest
 
 import ietf_llm.gather.sources.repo_discovery as rd
 from ietf_llm import config
-from ietf_llm.gather.sources.datatracker import DatatrackerListingError
+from ietf_llm.net.datatracker import DatatrackerUnavailable
 from ietf_llm.log import Verbosity
 
 # A timestamp far in the future is always "recent" relative to the staleness
@@ -253,7 +253,7 @@ def test_discovery_unreadable_document_listing_is_incomplete(
     )
 
     def _fail(wg: str, verbose: object = None) -> Any:  # noqa: ARG001
-        raise DatatrackerListingError("down")
+        raise DatatrackerUnavailable("down")
 
     monkeypatch.setattr(rd, "get_wg_documents", _fail)
 
