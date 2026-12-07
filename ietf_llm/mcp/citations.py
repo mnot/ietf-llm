@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -11,13 +12,19 @@ from ..gather.sources.citations import normalize_draft_name
 from ..paths import digest_path
 from .annotations import offline_read
 from .common import _files_dir, _offload, _requires_corpus, _with_freshness
+from .drafts import _MAX_WINDOW_CHARS, _fitting_globs, _partial_notice
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
 
+_SOURCE_ORDER = ("issues", "pulls", "threads")
+
+
 @_requires_corpus
-def tool_find_citations(wg: str, draft_name: str) -> str:
+def tool_find_citations(
+    wg: str, draft_name: str, file_pattern: Optional[str] = None
+) -> str:
     """Return every thread / issue / PR file that cites the given draft.
 
     A "citation" is one distinct source (thread, issue or PR) that references
@@ -32,6 +39,12 @@ def tool_find_citations(wg: str, draft_name: str) -> str:
     same way the scanner normalises matches (lowercase, version
     suffix stripped), so `draft-Foo-Bar-07` and `draft-foo-bar` both
     yield the same result.
+
+    `file_pattern` is a glob over the citing file's path (`issues/*`,
+    `threads/2025-*`). A reply over the character budget is cut: each source
+    (issues, pulls, threads) gets an equal share, keeping its newest bullets
+    (by issue / PR number, or thread date), and the banner says how many of
+    each were shown and which globs reach the rest.
     """
     cache = _files_dir(wg)
     citations_md = digest_path(cache, "citations")
@@ -64,9 +77,98 @@ def tool_find_citations(wg: str, draft_name: str) -> str:
             f'{wg}", pattern="drafts/{normalised}*")` to confirm '
             "the draft itself is in the corpus.)",
         )
-    body = match.group("body").strip()
-    out = [f"# Citations for `{normalised}` in {wg}\n", body]
-    return _with_freshness(wg, "\n".join(out))
+    bullets = match.group("body").strip().split("\n")
+    if file_pattern is not None:
+        bullets = [b for b in bullets if _bullet_matches(b, file_pattern)]
+        if not bullets:
+            return _with_freshness(
+                wg,
+                f"No citations of `{normalised}` in {wg} from a file matching "
+                f"`{file_pattern}`. Paths start `issues/`, `pulls/` or `threads/`.",
+            )
+    title = f"# Citations for `{normalised}` in {wg}\n"
+    body = "\n".join(bullets)
+    if len(title) + 1 + len(body) > _MAX_WINDOW_CHARS:
+        return _with_freshness(wg, _cap_citations(title, bullets))
+    return _with_freshness(wg, f"{title}\n{body}")
+
+
+def _bullet_file(bullet: str) -> str:
+    """The file named in a `- `<file>` [chunk N] ...` bullet."""
+    return bullet.split("`", 2)[1] if bullet.count("`") >= 2 else ""
+
+
+def _natural_key(path: str) -> List[Any]:
+    """Sort key putting `issues/r/159.md` before `issues/r/1014.md`; the
+    scanner sorts by path string. Thread files start with their date, so they
+    come out oldest first too."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path)]
+
+
+def _cap_citations(title: str, bullets: List[str]) -> str:
+    """The bullets cut to the character budget, with the budget shared evenly
+    between sources (issues, pulls, threads) so one cannot crowd out the rest;
+    a source that needs less than its share releases the remainder. Each
+    source keeps its newest bullets, whole lines only."""
+    by_source: Dict[str, List[str]] = {}
+    for bullet in sorted(bullets, key=lambda b: _natural_key(_bullet_file(b))):
+        by_source.setdefault(_bullet_file(bullet).split("/", 1)[0], []).append(bullet)
+    names = sorted(
+        by_source,
+        key=lambda n: (_SOURCE_ORDER.index(n) if n in _SOURCE_ORDER else 9, n),
+    )
+    globs = {
+        name: _fitting_globs([(_bullet_file(b), len(b) + 1) for b in by_source[name]])
+        for name in names
+    }
+
+    def notice(kept: Dict[str, int]) -> str:
+        parts = [f"{name} {kept[name]:,} of {len(by_source[name]):,}" for name in names]
+        examples: List[str] = []
+        for name in names:
+            omitted = {
+                _bullet_file(b)
+                for b in by_source[name][: len(by_source[name]) - kept[name]]
+            }
+            examples += [
+                f'`file_pattern="{glob}"`'
+                for glob, _count, _size in globs[name]
+                if any(fnmatch.fnmatchcase(f, glob) for f in omitted)
+            ][:2]
+        return _partial_notice(
+            f"citations shown per source, newest kept ({', '.join(parts)})",
+            "Reach the rest by passing one of "
+            + (", ".join(examples) or "`file_pattern=`")
+            + "; each fits the budget.",
+        )
+
+    # The banner is sized for the case where nothing is kept, its longest form.
+    reserve = 2 * len(notice({name: 0 for name in names})) + len(title) + 6
+    remaining = _MAX_WINDOW_CHARS - reserve
+    kept_lines: Dict[str, int] = {}
+    pending = sorted(names, key=lambda n: sum(len(b) + 1 for b in by_source[n]))
+    for position, name in enumerate(pending):
+        share = remaining // (len(pending) - position)
+        used = 0
+        count = 0
+        for bullet in reversed(by_source[name]):
+            if used + len(bullet) + 1 > share:
+                break
+            used += len(bullet) + 1
+            count += 1
+        kept_lines[name] = count
+        remaining -= used
+    banner = notice(kept_lines)
+    shown = [
+        bullet
+        for name in names
+        for bullet in by_source[name][len(by_source[name]) - kept_lines[name] :]
+    ]
+    return f"{title}\n{banner}\n\n" + "\n".join(shown) + f"\n\n{banner}"
+
+
+def _bullet_matches(bullet: str, pattern: str) -> bool:
+    return fnmatch.fnmatch(_bullet_file(bullet), pattern)
 
 
 # digests/message_citations.md structure (gather.sources.message_citations):
@@ -234,7 +336,9 @@ def tool_find_message_citations(
 
 def register(server: "MCPServer") -> None:
     @server.tool(**offline_read("Find draft citations"))
-    async def find_citations(corpus: str, draft_name: str) -> str:
+    async def find_citations(
+        corpus: str, draft_name: str, file_pattern: Optional[str] = None
+    ) -> str:
         """Find every mailing-list thread, GitHub issue or pull request in
         an IETF/IRTF effort that cites a given Internet-Draft.
 
@@ -255,8 +359,17 @@ def register(server: "MCPServer") -> None:
 
         `draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,
         `draft-foo-bar.txt` — version suffix stripped before lookup.
+
+        `file_pattern` is a glob over the citing file's path (`issues/*`,
+        `pulls/*`, `threads/2025-*`). A heavily cited draft can have
+        hundreds of citations: a reply over 40,000 characters gives issues,
+        pulls and threads an equal share, newest kept, says `PARTIAL RESULT`
+        at both ends with how many of each were shown, and names
+        `file_pattern` globs that reach the rest and fit the budget.
         """
-        return await _offload(tool_find_citations, corpus, draft_name)
+        return await _offload(
+            tool_find_citations, corpus, draft_name, file_pattern=file_pattern
+        )
 
     @server.tool(**offline_read("Find message citations"))
     async def find_message_citations(
