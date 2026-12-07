@@ -18,7 +18,7 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .. import config, paths
-from ..atomicio import sweep_stale_tmp
+from ..atomicio import sweep_abandoned_dirs, sweep_stale_tmp
 from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
@@ -633,8 +633,10 @@ def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
     `atomicio.sweep_stale_tmp`): across this corpus and its IMAP `.eml` cache,
     and in the shared dirs a gather also writes through `atomic_open` (the
     cache root's identity caches, the `_rfc` / `_catalog` mirrors, the `_groups`
-    singleton). Gather path only, so a read tool never deletes anything;
-    best-effort, never fatal."""
+    singleton). Also the staging dirs a killed seed or install left beside the
+    corpus dirs, in the cache root and the index dir (`atomicio.sweep_abandoned_dirs`,
+    which leaves any that a live process holds). Gather path only, so a read
+    tool never deletes anything; best-effort, never fatal."""
     root = get_cache_dir()
     targets = (
         (os.path.join(root, wg), True),
@@ -651,6 +653,18 @@ def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
                 log(f"Removed leaked temp file {path}", verbosity, LogLevel.PROGRESS)
             for message in errors:
                 log(f"Temp sweep: {message}", verbosity, LogLevel.PROGRESS)
+        for directory in dict.fromkeys(
+            os.path.realpath(d) for d in (root, get_index_dir())
+        ):
+            removed, errors = sweep_abandoned_dirs(directory)
+            for path in removed:
+                log(
+                    f"Removed abandoned staging dir {path}",
+                    verbosity,
+                    LogLevel.PROGRESS,
+                )
+            for message in errors:
+                log(f"Staging sweep: {message}", verbosity, LogLevel.PROGRESS)
     except Exception as err:  # noqa: BLE001
         log(f"Temp sweep failed: {err}", verbosity, LogLevel.PROGRESS)
 

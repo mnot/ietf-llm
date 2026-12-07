@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -50,8 +51,11 @@ from typing_extensions import override
 from .. import freshness
 from ..atomicio import (
     FLOCK_AVAILABLE,
+    STALE_STAGING_SECONDS,
     TMP_SUFFIX,
     exclusive_if_free,
+    hold_dir,
+    remove_if_abandoned,
     scratch_sibling_name,
     shared_lock,
     stage_split_dir,
@@ -74,6 +78,9 @@ from .kv import KvStore
 from .singleton import is_singleton, publishable
 
 _T = TypeVar("_T")
+
+#: The staging dir `_materialise_version` names `<version>.tmp.<hex>`.
+_STAGING_TMP_RE = re.compile(r".+\.tmp\.[0-9a-f]{8}")
 
 #: Per-version manifest, stored as a blob inside the version prefix and stripped
 #: from the materialised tree so it never re-enters a re-gather workspace.
@@ -591,7 +598,9 @@ class CloudCorpusStore(CorpusStore):
         silently dropping a file from the materialised tree."""
         tmp = f"{dest_root}.tmp.{uuid.uuid4().hex[:8]}"
         try:
-            self._fetch_version_to(corpus, version, tmp)
+            os.makedirs(tmp)
+            with hold_dir(tmp):
+                self._fetch_version_to(corpus, version, tmp)
             os.makedirs(os.path.dirname(dest_root), exist_ok=True)
             try:
                 os.rename(tmp, dest_root)
@@ -624,7 +633,9 @@ class CloudCorpusStore(CorpusStore):
         tmp = scratch_sibling_name(dest_root, "seed")
         index_tmp: Optional[str] = None
         try:
-            self._fetch_version_to(corpus, version, tmp)
+            os.makedirs(tmp)
+            with hold_dir(tmp):
+                self._fetch_version_to(corpus, version, tmp)
             if split_index:
                 # Relocate the version's index files (only) so `files/` plus
                 # the root-level machinery a gather writes beside it
@@ -786,11 +797,19 @@ class CloudCorpusStore(CorpusStore):
         except OSError:
             return
         for name in names:
-            # Skip in-use versions and any `.tmp.` staging dir (an in-progress or
-            # crashed fetch; the owning materialise cleans its own).
-            if name in keep or ".tmp." in name:
+            if name in keep:
                 continue
             full = os.path.join(corpus_root, name)
+            if ".tmp." in name:
+                # A staging dir: the owning materialise cleans its own, so only
+                # one whose owner died (no `hold_dir`, long idle) is removed.
+                # Another process on this scratch dir may be fetching into it.
+                if _STAGING_TMP_RE.fullmatch(name):
+                    try:
+                        remove_if_abandoned(full, STALE_STAGING_SECONDS)
+                    except OSError:
+                        pass
+                continue
             if not os.path.isdir(full):
                 self._reap_orphan_lock(corpus_root, name, keep)
                 continue

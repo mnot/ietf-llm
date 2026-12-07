@@ -127,7 +127,9 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
   Without `s3:DeleteObject` publishes still succeed but every old version is kept; each publish
   then logs a `store: could not reap old versions of <corpus>` warning.
 - **Scratch** in `IETF_LLM_SCRATCH_DIR`, where a replica materialises the versions it serves
-  (superseded ones are reaped). Size it for about twice the combined size of the corpora a replica
+  (superseded ones are reaped, as are staging directories a killed process left behind). Use a
+  local filesystem (tmpfs, ext4, overlayfs): the cleanup relies on `flock` on directories, which
+  NFS and EFS refuse, so there leaked staging directories are not removed and a warning is logged. Size it for about twice the combined size of the corpora a replica
   reads, since it briefly holds the old and new version of each; on tmpfs it is RAM. The RFC
   full-text index is about 650 MB on its own, so a replica that serves `search_rfc_text` needs
   about 1.3 GB more for it, and the first read of it (`search_rfc_text`, `get_rfc_section`,
