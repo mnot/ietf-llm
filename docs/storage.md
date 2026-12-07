@@ -124,6 +124,8 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
   `s3:prefix` = `prefix/*` if the role shares the bucket; grant the multipart listing on the bucket
   without assuming that condition applies to it). Without the two multipart actions a failed large
   upload cannot be aborted. R2 and MinIO need the equivalents.
+  Without `s3:DeleteObject` publishes still succeed but every old version is kept; each publish
+  then logs a `store: could not reap old versions of <corpus>` warning.
 - **Scratch** in `IETF_LLM_SCRATCH_DIR`, where a replica materialises the versions it serves
   (superseded ones are reaped). Size it for about twice the combined size of the corpora a replica
   reads, since it briefly holds the old and new version of each; on tmpfs it is RAM. The RFC

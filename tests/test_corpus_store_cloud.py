@@ -325,6 +325,40 @@ def test_reap_failure_never_fails_an_already_succeeded_publish(tmp_path: Path) -
     assert store.resolve_current("tls") == "v2"
 
 
+def test_reap_failure_is_logged_at_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, _ = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+
+    def _boom(_prefix: str) -> None:
+        raise RuntimeError("503 SlowDown")
+
+    store._blobs.delete_prefix = _boom  # type: ignore[method-assign]
+    assert store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3") == "v3"
+    err = capsys.readouterr().err
+    assert "could not reap old versions of tls: RuntimeError: 503 SlowDown" in err
+
+
+def test_routing_merge_failure_is_logged_at_warn(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    control = KvControlPlane(InMemoryKvStore())
+    blobs = FileBlobStore(str(tmp_path / "bucket"))
+    store = CloudCorpusStore(
+        control, blobs, str(tmp_path / "scratch"), kv=InMemoryKvStore()
+    )
+
+    def _boom(_corpus: str) -> None:
+        raise RuntimeError("conflict storm")
+
+    store._merge_routing_entry = _boom  # type: ignore[method-assign]
+    assert store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1") == "v1"
+    err = capsys.readouterr().err
+    assert "could not merge the routing entry for tls: RuntimeError: conflict storm" in err
+
+
 # --- vanished-version recovery on the read path (couples with version GC) -----
 
 

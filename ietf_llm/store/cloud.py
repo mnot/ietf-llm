@@ -957,18 +957,30 @@ class CloudCorpusStore(CorpusStore):
         # current + previous. Best-effort: the publish has already succeeded, so a
         # reap failure must never surface as a publish failure (mirrors
         # `_reap_scratch`'s stance for local scratch).
+        # The failure is logged: a role that cannot delete otherwise accumulates a
+        # full copy per publish with no other sign.
         try:
             self._reap_versions(corpus, version)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"store: could not reap old versions of {corpus}: "
+                f"{type(err).__name__}: {err}",
+                Verbosity.STATUS,
+                level=LogLevel.WARN,
+            )
         # Make the just-published version routable: merge its centroids into the
         # fleet routing key. Best-effort, like the reap — the publish has already
         # succeeded, so a routing-merge failure must never surface as one.
         if not is_singleton(corpus):
             try:
                 self._merge_routing_entry(corpus)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                log(
+                    f"store: could not merge the routing entry for {corpus}: "
+                    f"{type(err).__name__}: {err}",
+                    Verbosity.STATUS,
+                    level=LogLevel.WARN,
+                )
         return version
 
     @override
