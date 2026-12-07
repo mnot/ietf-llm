@@ -39,6 +39,11 @@ pytestmark = pytest.mark.skipif(
 
 _SERVER = Path(__file__).with_name("signal_mcp_server.py")
 _WAIT = 30.0
+#: The server's shutdown budgets (and the slow release below) at a quarter of their
+#: production length, ratios kept: a test that needs a budget to run out or to
+#: suffice takes the same path in less time. The tests that time the stop against
+#: `docker stop` run with `real_budgets`, so the defaults stay covered.
+_TIME_SCALE = 0.25
 
 _ENVELOPE = {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -99,6 +104,7 @@ class _Run:
         child_ignores_term: bool = False,
         dead_stderr: bool = False,
         closed_stderr: bool = False,
+        real_budgets: bool = False,
     ) -> None:
         self.home = home
         self.transport = transport
@@ -120,10 +126,12 @@ class _Run:
             IETF_LLM_EMBED_MODEL="openai-embed/test",
             IETF_LLM_EMBED_BASE_URL="http://127.0.0.1:9",
         )
+        scale = 1.0 if real_budgets else _TIME_SCALE
+        env["SIG_TIME_SCALE"] = str(scale)
         if stuck_release:
             env["SIG_STUCK_RELEASE"] = "1"
         if release_delay:
-            env["SIG_RELEASE_DELAY"] = str(release_delay)
+            env["SIG_RELEASE_DELAY"] = str(release_delay * scale)
         if child_ignores_term:
             env["SIG_CHILD_IGNORES_TERM"] = "1"
         self._stderr = (home / "stderr.txt").open("w", encoding="utf-8")
@@ -377,7 +385,8 @@ def test_a_server_with_gather_off_stops_as_it_did(
 
 # A repeated SIGTERM does not abandon the release (a supervisor may send it twice a
 # few milliseconds apart, and an MCP client sends it after closing stdin). The
-# release is slow here (a second), so the second signal lands inside it.
+# release is slow here (a second, scaled by `_TIME_SCALE`), so the second signal
+# lands inside it.
 
 
 def test_a_repeated_sigterm_is_ignored_on_stdio(start: Callable[..., _Run]) -> None:
@@ -445,7 +454,7 @@ def test_a_second_sigint_exits_at_once(
 def test_a_stuck_store_does_not_hold_the_server_past_its_budget(
     start: Callable[..., _Run],
 ) -> None:
-    run, _ = _gathering(start, "http", stuck_release=True)
+    run, _ = _gathering(start, "http", stuck_release=True, real_budgets=True)
     begun = time.monotonic()
     run.proc.send_signal(signal.SIGTERM)
     assert run.wait(timeout=15.0) == -signal.SIGTERM
@@ -545,7 +554,7 @@ def test_sigterm_then_ctrl_c_during_the_drain_still_releases(
 
 
 def test_a_release_that_gave_up_is_not_repeated(start: Callable[..., _Run]) -> None:
-    run, _ = _gathering(start, "http", stuck_release=True)
+    run, _ = _gathering(start, "http", stuck_release=True, real_budgets=True)
     begun = time.monotonic()
     run.proc.send_signal(signal.SIGINT)
     run.wait(timeout=15.0)
