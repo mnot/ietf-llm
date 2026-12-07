@@ -644,7 +644,11 @@ def write_codec(conn: sqlite3.Connection, codec: VectorCodec) -> None:
 
 def _pack(vec: Iterable[float]) -> bytes:
     """Pack and L2-normalise a vector for storage."""
-    arr = np.asarray(list(vec), dtype=np.float32)
+    # The cast can overflow a finite float64 to inf; the check follows it.
+    with np.errstate(over="ignore"):
+        arr = np.asarray(list(vec), dtype=np.float32)
+    if not np.isfinite(arr).all():
+        raise ValueError("cannot store a non-finite embedding vector")
     norm = float(np.linalg.norm(arr))
     if norm:
         arr = arr / norm

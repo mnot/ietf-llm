@@ -14,6 +14,7 @@ Also covers the one-time migration that sweeps an older index's stale
 from __future__ import annotations
 
 import importlib
+import math
 import os
 import sqlite3
 from pathlib import Path
@@ -23,7 +24,7 @@ import pytest
 
 from ietf_llm import embeddings
 from ietf_llm.embeddings.oai_compat import UpstreamRateLimited
-from ietf_llm.embeddings.search import EmbeddingIncomplete, build_index
+from ietf_llm.embeddings.search import EmbeddingIncomplete, build_index, search
 from ietf_llm.embeddings.storage import _db_building_path, _db_path
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
@@ -603,3 +604,113 @@ def test_failed_remote_embed_keeps_live_index(isolated_home: Path) -> None:
 
     assert _chunk_count("wg") == before
     assert _index_model("wg") == "openai-embed/a"
+
+
+class _OddVector(_CountingStub):
+    """Returns `odd` for any text containing `needle`, the normal 4-wide vector
+    otherwise: a provider handing back one bad row."""
+
+    def __init__(self, needle: str, odd: List[float]) -> None:
+        super().__init__()
+        self.needle = needle
+        self.odd = odd
+
+    def embed(self, text: str) -> Iterable[float]:
+        super().embed(text)
+        if text != "dimension probe" and self.needle in text:
+            return list(self.odd)
+        return [1.0, 0.0, 0.0, 0.0]
+
+
+_POISON_MSG = "### [2] 2025-01-02 11:00 — Bob\n\npoison body\n"
+
+_BAD_VECTORS = pytest.mark.parametrize(
+    "odd",
+    [
+        [1.0, 0.0, 0.0],
+        [],
+        [float("nan"), 0.0, 0.0, 0.0],
+        [1e39, 0.0, 0.0, 0.0],  # finite as float64, inf once stored as float32
+    ],
+    ids=["wrong-width", "empty", "nan", "float32-overflow"],
+)
+
+
+@_BAD_VECTORS
+def test_bad_vector_drops_only_its_chunk(isolated_home: Path, odd: List[float]) -> None:
+    # One bad vector must not be stored: a wrong-width row makes every scan
+    # batch holding it raise, and a non-finite row poisons ranking and file
+    # pooling. The file's other chunks are kept and the file is stamped, so a
+    # deterministically bad row does not leave it unindexed forever.
+    embeddings._MODEL_CACHE["stub"] = _OddVector("poison", odd)  # noqa
+    write_cache_file(
+        isolated_home, "wg", "threads/b.md", _THREAD_HEAD + _MSG1 + _POISON_MSG
+    )
+
+    assert _build("wg") > 0
+    # Chunk 0 is the thread header, 1 the first message, 2 the poisoned one.
+    assert [r[0] for r in _chunk_rows("wg", "threads/b.md")] == [0, 1]
+    assert _meta_keys("wg", "hash:threads/b.md") == ["hash:threads/b.md"]
+    hits = search("wg", "message", model_name="stub", verbose=Verbosity.QUIET)
+    assert hits
+    assert all(math.isfinite(h.score) for h in hits)
+
+
+@_BAD_VECTORS
+def test_file_with_no_usable_vector_is_left_unstamped_and_retried(
+    isolated_home: Path, odd: List[float]
+) -> None:
+    # A file that ends up with no chunk at all still counts as failed.
+    embeddings._MODEL_CACHE["stub"] = _OddVector("", odd)  # noqa
+    write_cache_file(isolated_home, "wg", "threads/a.md", _THREAD_HEAD + _MSG1)
+    write_cache_file(isolated_home, "wg", "threads/b.md", _THREAD_HEAD + _MSG2)
+
+    # Nothing usable came out, so the build fails and promotes no index.
+    with pytest.raises(EmbeddingIncomplete):
+        _build("wg")
+    assert not os.path.exists(_db_path("wg"))
+
+    embeddings._MODEL_CACHE["stub"] = _CountingStub()  # noqa
+    assert _build("wg") > 0
+    assert _chunk_rows("wg", "threads/a.md")
+    assert _chunk_rows("wg", "threads/b.md")
+
+
+class _ProbeFails(_CountingStub):
+    """A provider whose single-input probe errors while bulk embeds work, and
+    which has drifted to a 3-wide vector."""
+
+    def embed(self, text: str) -> Iterable[float]:
+        if text == "dimension probe":
+            raise RuntimeError("probe failed")
+        return [1.0, 0.0, 0.0]
+
+
+def test_width_checked_against_stored_dim_when_probe_fails(
+    isolated_home: Path,
+) -> None:
+    # With no probe, the file's own first vector must not set the expected
+    # width: a uniformly wrong-width file would be stored and break search.
+    embeddings._MODEL_CACHE["stub"] = _CountingStub()  # noqa
+    write_cache_file(isolated_home, "wg", "threads/t.md", _THREAD_HEAD + _MSG1)
+    assert _build("wg") > 0
+    before = _chunk_rows("wg", "threads/t.md")
+
+    embeddings._MODEL_CACHE["stub"] = _ProbeFails()  # noqa
+    write_cache_file(
+        isolated_home, "wg", "threads/t.md", _THREAD_HEAD + _MSG1 + _MSG2 + _MSG3
+    )
+    _build("wg")
+    rows = _chunk_rows("wg", "threads/t.md")
+    # The 3-wide new chunks are dropped; what was stored before is untouched.
+    assert [r[1] for r in rows] == [r[1] for r in before]
+    embeddings._MODEL_CACHE["stub"] = _CountingStub()  # noqa
+    assert search("wg", "message", model_name="stub", verbose=Verbosity.QUIET)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 1e39])
+def test_pack_refuses_non_finite_vector(bad: float) -> None:
+    from ietf_llm.embeddings.storage import _pack
+
+    with pytest.raises(ValueError, match="non-finite"):
+        _pack([bad, 1.0])
