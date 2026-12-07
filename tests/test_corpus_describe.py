@@ -132,3 +132,10 @@ def test_persist_author_name_records_resolved_identity(isolated_home: Path) -> N
         "author": "ekr@example.com",
         "author_name": "Eric Rescorla",
     }
+
+
+def test_status_cell_unknown_kind_says_not_loaded() -> None:
+    assert (
+        corpus.status_cell("unknown", "")
+        == "not yet loaded on this server; any read of it loads details"
+    )

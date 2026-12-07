@@ -82,7 +82,9 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   way, say "no list traffic was gathered" rather than "this group doesn't
   discuss things on its list".
 - A corpus existing here implies nothing about IETF standing: a `list` /
-  `custom` / `x-` corpus is not a chartered effort. `list_corpora` tags each.
+  `custom` / `x-` corpus is not a chartered effort. `list_corpora` tags each;
+  `unknown` means a server that hasn't loaded the corpus yet, not that it is
+  ad hoc.
 
 ## The tools (each tool's own description carries the detail)
 
