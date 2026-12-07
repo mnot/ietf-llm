@@ -172,3 +172,8 @@ class FileBlobStore(BlobStore):
         root = os.path.join(self._base, _safe_key(prefix.rstrip("/")))
         if os.path.isdir(root):
             shutil.rmtree(root, ignore_errors=True)
+        elif os.path.isfile(root):
+            try:
+                os.remove(root)
+            except OSError:
+                pass
