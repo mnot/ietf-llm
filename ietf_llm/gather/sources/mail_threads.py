@@ -133,19 +133,36 @@ def _extract_references(value: Optional[str]) -> List[str]:
     return _MSGID_RE.findall(value)
 
 
-def _from_header(msg: email.message.Message) -> str:
-    """The From header as one line of text.
+_CONTROL_RUN_RE = re.compile(r"[\x00-\x20\x7f]+")
 
-    An RFC 2047 encoded word can decode to a newline, and the default policy
-    then raises on reading the header. Decode the raw value ourselves and
-    collapse the line breaks, so one odd sender cannot abort a gather.
+
+def _from_header(msg: email.message.Message) -> str:
+    """The From header as one line of text. Never raises.
+
+    The default policy raises on some From values (an RFC 2047 word that
+    decodes to a newline, or input its address parser trips over), and one
+    odd sender must not abort a gather. Fall back to the raw value, decoded
+    leniently.
     """
     try:
-        return str(msg.get("From") or "")
-    except ValueError:
-        raw = next((v for k, v in msg.raw_items() if k.lower() == "from"), "")
-        decoded = str(email.header.make_header(email.header.decode_header(str(raw))))
-        return " ".join(decoded.split())
+        text = str(msg.get("From") or "")
+    except Exception:  # noqa: BLE001
+        raw = str(next((v for k, v in msg.raw_items() if k.lower() == "from"), ""))
+        try:
+            text = "".join(
+                part if isinstance(part, str) else _decode_lenient(part, charset)
+                for part, charset in email.header.decode_header(raw)
+            )
+        except Exception:  # noqa: BLE001
+            text = raw
+    return _CONTROL_RUN_RE.sub(" ", text).strip()
+
+
+def _decode_lenient(data: bytes, charset: Optional[str]) -> str:
+    try:
+        return data.decode(charset or "ascii", errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
 
 
 def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Message]:
