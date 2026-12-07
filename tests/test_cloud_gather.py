@@ -12,6 +12,7 @@ import pytest
 
 from ietf_llm.gather import sequencer as main_mod
 from ietf_llm import corpus
+from ietf_llm.mcp import corpus as mcp_corpus
 from ietf_llm.gather import lifecycle
 from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.gather import runner as gather_runner
@@ -92,9 +93,10 @@ def test_listing_classification_degrades_then_reads_through_seam(
     store = get_corpus_store()
     store.publish("tls", str(workspace))
 
-    # Before any read materialises tls, classification degrades to config-only
-    # (no config -> custom / empty) WITHOUT downloading blobs or creating a dir.
-    assert corpus.kind_status("tls") == ("custom", "")
+    # Before any read materialises tls, classification has nothing to go on
+    # (no staged group.md, no config): `unknown`, not a claim that it is
+    # ad hoc. It must not download blobs or create a dir either.
+    assert corpus.kind_status("tls") == ("unknown", "")
     assert corpus.describe("tls") == ""
     assert not (Path(get_cache_dir()) / "tls" / "files").exists()
     assert not (base / "scratch" / "tls").exists()
@@ -107,6 +109,35 @@ def test_listing_classification_degrades_then_reads_through_seam(
     assert corpus.describe("tls") == "Transport Layer Security"
     # Still no junk dir under the local cache root — the seam owns scratch.
     assert not (Path(get_cache_dir()) / "tls" / "files").exists()
+
+
+def test_list_corpora_does_not_call_a_cold_group_ad_hoc(
+    cloud_replica: Path, isolated_home: Path
+) -> None:
+    """A replica that has not staged a corpus yet cannot tell a chartered group
+    from an ad-hoc corpus; the listing must say so rather than label every
+    group "ad-hoc corpus, not a chartered group" until something reads it."""
+    workspace = isolated_home / "ws"
+    (workspace / "files").mkdir(parents=True)
+    (workspace / "files" / "group.md").write_text(
+        "# tls\n**Name:** Transport Layer Security\n**Status:** active\n"
+    )
+    get_corpus_store().publish("tls", str(workspace))
+
+    def _row() -> str:
+        out = mcp_corpus.tool_list_corpora()
+        return next(ln for ln in out.splitlines() if ln.startswith("tls"))
+
+    cold = _row()
+    assert "ad-hoc" not in cold
+    assert "not a chartered group" not in cold
+    assert "unknown" in cold
+    assert not (isolated_home / "store" / "scratch" / "tls").exists()
+
+    assert get_corpus_store().local_cache_dir("tls") is not None
+    warm = _row()
+    assert "group · active" in warm
+    assert "Transport Layer Security" in warm
 
 
 def test_all_statuses_includes_control_plane_on_cloud(cloud_replica: Path) -> None:

@@ -8,6 +8,8 @@ A cached corpus is one of:
   - **list**      — a mailing list gathered on its own (no WG).
   - **custom**    — explicit --draft / --github / mixed sources.
   - **synthetic** — an `x-` corpus (no Datatracker lookups at all).
+  - **unknown**   — a cloud replica that has not yet staged the corpus and has
+                    no gather config for it: not classifiable without a fetch.
 
 `kind_status` classifies from on-disk artifacts only — no network — so
 both `ietf-llm --list` and the MCP discovery tool can describe a corpus
@@ -40,7 +42,8 @@ def kind_status(wg: str) -> Tuple[str, str]:
     read-only: it never creates a dir, and on the cloud backend it reads
     only an already-staged version (`materialised_cache_dir`) rather than
     downloading every corpus's blobs for a listing — so a corpus not yet
-    materialised there degrades to the config-only classification below.
+    materialised there degrades to the config-only classification below, or
+    to `unknown` when there is no config either.
     """
     if is_synthetic_wg(wg):
         return ("synthetic", "")
@@ -57,6 +60,10 @@ def kind_status(wg: str) -> Tuple[str, str]:
         ):
             return ("group", "")
     cfg = config.load(wg, _GATHER_SCOPE)
+    if cache is None and not cfg and get_corpus_store().holds_singletons():
+        # A replica with nothing staged and no gather config has no evidence
+        # either way; `custom` would mislabel every chartered group.
+        return ("unknown", "")
     if cfg.get("mailing_list") and not cfg.get("draft") and not cfg.get("github"):
         return ("list", "")
     return ("custom", "")
@@ -70,6 +77,7 @@ _NO_STATUS_LABEL = {
     "synthetic": "local bundle, not an IETF effort",
     "list": "mailing list, not a chartered group",
     "custom": "ad-hoc corpus, not a chartered group",
+    "unknown": "not yet loaded on this server; any read of it loads details",
 }
 
 

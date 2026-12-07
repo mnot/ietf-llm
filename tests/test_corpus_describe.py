@@ -132,3 +132,9 @@ def test_persist_author_name_records_resolved_identity(isolated_home: Path) -> N
         "author": "ekr@example.com",
         "author_name": "Eric Rescorla",
     }
+
+
+def test_status_cell_unknown_kind_does_not_disclaim_a_group() -> None:
+    cell = corpus.status_cell("unknown", "")
+    assert "not a chartered group" not in cell
+    assert "ad-hoc" not in cell
