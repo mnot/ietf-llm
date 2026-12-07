@@ -137,7 +137,7 @@ def test_persisted_sources_count_on_rerun(
 
 class _Resp:
     def json(self) -> Dict[str, Any]:
-        return {"objects": [{"id": 1, "acronym": "httpbis"}]}
+        return {"objects": [{"id": 1, "acronym": "httpbis"}], "meta": {}}
 
 
 def _datatracker(monkeypatch: pytest.MonkeyPatch, *, up: List[bool]) -> None:
@@ -156,6 +156,33 @@ def test_group_lookup_outage_is_not_a_custom_corpus(
     # classified custom, its name persisted as a mailing list, and the gather
     # went on to stamp it fresh.
     _datatracker(monkeypatch, up=[False])
+    monkeypatch.setattr(
+        sequencer,
+        "validate_list_names",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("list probe ran")),
+    )
+    args = _args("httpbis")
+    with pytest.raises(sequencer.GroupLookupUnavailable):
+        sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    assert args.mailing_list is None
+
+
+class _BodyResp:
+    def __init__(self, body: Dict[str, Any]) -> None:
+        self._body = body
+
+    def json(self) -> Dict[str, Any]:
+        return self._body
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}]
+)
+def test_malformed_group_reply_is_not_a_custom_corpus(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any]
+) -> None:
+    datatracker_api.clear_group_caches()
+    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: _BodyResp(body))
     monkeypatch.setattr(
         sequencer,
         "validate_list_names",

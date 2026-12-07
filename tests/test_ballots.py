@@ -41,7 +41,9 @@ def _stub_get_json(
     """Install a stub `_get_json` that returns a canned response per
     URL substring match. The first key the URL contains wins; this
     keeps test fixtures readable (we don't have to reproduce the full
-    Datatracker URL including format=json appendages).
+    Datatracker URL including format=json appendages). A list body that
+    leaves out `meta` gets an empty one, as every Datatracker list reply
+    carries it; other bodies pass through as given.
     """
     calls: list[str] = []
     # Unless a test says otherwise, the people it uses are sitting balloters.
@@ -57,6 +59,8 @@ def _stub_get_json(
         calls.append(url)
         for needle, body in responses.items():
             if needle in url:
+                if body and isinstance(body.get("objects"), list) and "meta" not in body:
+                    return {**body, "meta": {}}
                 return body
         return None
 
@@ -627,6 +631,58 @@ def test_failed_history_fetch_is_none(
         "doc__name__in=": None,
     })
     assert fetch_ballots("wg", months=12, verbose=Verbosity.QUIET) is None
+
+
+_NOT_A_LISTING = [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}]
+
+
+@pytest.mark.parametrize("bad", _NOT_A_LISTING)
+@pytest.mark.parametrize("where", ["doc__group__acronym", "doc__name__in=", "group__acronym=iesg"])
+def test_a_reply_that_is_not_a_listing_is_a_failed_fetch(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, where: str, bad: Dict[str, Any],
+) -> None:
+    events = [_position_event("draft-foo", 101, "yes", _iso(5), ballot=1)]
+    _stub_get_json(monkeypatch, {
+        "doc__group__acronym": {"objects": events},
+        "doc__name__in=": {"objects": events},
+        where: bad,
+    })
+    assert fetch_ballots("wg", months=12, verbose=Verbosity.QUIET) is None
+
+
+def test_a_listing_without_meta_is_a_failed_fetch(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake(url: str, timeout: float = 10.0) -> Dict[str, Any]:  # noqa: ARG001
+        return {"objects": []}
+
+    monkeypatch.setattr(ballots_module, "_get_json", fake)
+    assert fetch_ballots("wg", months=12, verbose=Verbosity.QUIET) is None
+
+
+def test_a_malformed_later_page_is_a_failed_fetch(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = [_position_event("draft-foo", 101, "yes", _iso(5), ballot=1)]
+    _stub_get_json(monkeypatch, {
+        "page2": {"detail": "throttled"},
+        "doc__group__acronym": {"objects": events, "meta": {"next": "/api/v1/x/?page2=1"}},
+        "doc__name__in=": {"objects": events},
+    })
+    assert fetch_ballots("wg", months=12, verbose=Verbosity.QUIET) is None
+
+
+@pytest.mark.parametrize("bad", _NOT_A_LISTING)
+def test_a_reply_that_is_not_a_listing_leaves_the_ballot_files_alone(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, bad: Dict[str, Any],
+) -> None:
+    cache = get_wg_file_cache_dir("wg")
+    ballot_file = Path(cache) / "ballots" / "draft-foo.md"
+    ballot_file.parent.mkdir(parents=True)
+    ballot_file.write_text("# last good gather\n", encoding="utf-8")
+    _stub_get_json(monkeypatch, {"doc__group__acronym": bad})
+    timeline.build_events("wg", cache, Registry(), verbose=Verbosity.QUIET)
+    assert ballot_file.read_text(encoding="utf-8") == "# last good gather\n"
 
 
 def test_no_ballot_activity_is_still_an_empty_list(

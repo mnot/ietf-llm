@@ -30,6 +30,19 @@ _resources_cache: Dict[str, Tuple[Tuple[str, str, str], ...]] = {}
 _CACHE_MAX = 128
 
 
+def listing_page(body: Any) -> Optional[Tuple[List[Any], Dict[str, Any]]]:
+    """`(objects, meta)` from a Tastypie list response, or None unless `body`
+    has an `objects` list and a `meta` block. An error body, a proxy page that
+    parses as JSON, or a changed API must not read as an empty listing."""
+    if not isinstance(body, dict):
+        return None
+    objects = body.get("objects")
+    meta = body.get("meta")
+    if not isinstance(objects, list) or not isinstance(meta, dict):
+        return None
+    return objects, meta
+
+
 def clear_group_caches() -> None:
     """Forget every cached group answer (tests, and a long-lived server)."""
     _group_cache.clear()
@@ -58,9 +71,12 @@ def _lookup_group(wg_name: str) -> Tuple[Optional[Dict[str, Any]], bool]:
     if not res:
         return None, True
     try:
-        objects = res.json().get("objects") or []
+        page = listing_page(res.json())
     except ValueError:
+        page = None
+    if page is None:
         return None, True
+    objects = page[0]
     group = objects[0] if objects else None
     _remember(_group_cache, wg_name, group)
     return group, False
@@ -128,11 +144,13 @@ def get_group_resources(wg_name: str) -> Optional[Tuple[Tuple[str, str, str], ..
     if not res:
         return None
     try:
-        objects = res.json().get("objects") or []
+        page = listing_page(res.json())
     except ValueError:
+        page = None
+    if page is None:
         return None
     out: List[Tuple[str, str, str]] = []
-    for obj in objects:
+    for obj in page[0]:
         slug = (obj.get("name") or "").rstrip("/").rsplit("/", 1)[-1]
         value = obj.get("value") or ""
         if slug and value:

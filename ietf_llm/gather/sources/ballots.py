@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...atomicio import write_if_changed
+from ...datatracker_api import listing_page
 from ...digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
@@ -224,14 +225,15 @@ def _fetch_current_balloters() -> Optional[frozenset[str]]:
     for query in _BALLOTER_QUERIES:
         path: Optional[str] = f"{_API_BASE}{query}&limit=200"
         while path:
-            body = _get_json(path)
-            if not body:
+            page = listing_page(_get_json(path))
+            if page is None:
                 return None
-            for obj in body.get("objects") or []:
+            objects, meta = page
+            for obj in objects:
                 match = _PERSON_URL_RE.search(obj.get("person") or "")
                 if match:
                     ids.add(match.group(1))
-            path = (body.get("meta") or {}).get("next") or None
+            path = meta.get("next") or None
     return frozenset(ids) or None
 
 
@@ -263,14 +265,15 @@ def _fetch_ballot_bodies(
             "&limit=500"
         )
         while path:
-            body = _get_json(path)
-            if not body:
+            page = listing_page(_get_json(path))
+            if page is None:
                 return None
-            for obj in body.get("objects") or []:
+            objects, meta = page
+            for obj in objects:
                 slug = _slug_from_doc_url(obj.get("doc") or "")
                 if slug in grouped:
                     grouped[slug].append(obj)
-            path = (body.get("meta") or {}).get("next") or None
+            path = meta.get("next") or None
     return grouped
 
 
@@ -303,8 +306,8 @@ def fetch_ballots(
     )
     in_window: List[Dict[str, Any]] = []
     while path:
-        body = _get_json(path)
-        if not body:
+        page = listing_page(_get_json(path))
+        if page is None:
             log(
                 f"Could not read ballot positions for {wg} from Datatracker; "
                 "leaving existing ballot files as they are.",
@@ -312,8 +315,9 @@ def fetch_ballots(
                 level=LogLevel.WARN,
             )
             return None
-        in_window.extend(body.get("objects") or [])
-        path = (body.get("meta") or {}).get("next") or None
+        objects, meta = page
+        in_window.extend(objects)
+        path = meta.get("next") or None
     if not in_window:
         log(
             f"No ballot data for {wg} from Datatracker.",

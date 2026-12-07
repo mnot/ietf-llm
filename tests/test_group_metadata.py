@@ -40,9 +40,9 @@ def _stub_api(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
     ) -> Optional[_FakeResp]:
         if "/group/group/" in url:
-            return _FakeResp({"objects": [group] if group else []})
+            return _FakeResp({"objects": [group] if group else [], "meta": {}})
         if "/group/groupextresource/" in url:
-            return _FakeResp({"objects": resources or []})
+            return _FakeResp({"objects": resources or [], "meta": {}})
         return None
 
     monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
@@ -131,7 +131,7 @@ def _stub_failing_resources(
     ) -> Optional[_FakeResp]:
         asked.append(url)
         if "/group/group/" in url:
-            return _FakeResp({"objects": [group]})
+            return _FakeResp({"objects": [group], "meta": {}})
         return None
 
     monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
@@ -161,13 +161,51 @@ def test_failed_resources_request_is_not_cached(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
     ) -> Optional[_FakeResp]:
         if "/group/groupextresource/" in url:
-            return _FakeResp({"objects": resources})
+            return _FakeResp({"objects": resources, "meta": {}})
         return None
 
     monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
     assert datatracker_api.get_group_resources("httpbis") == (
         ("webpage", "webpage", "https://httpwg.org/"),
     )
+
+
+def _stub_bodies(
+    monkeypatch: pytest.MonkeyPatch, group_body: Dict[str, Any], resources_body: Dict[str, Any]
+) -> None:
+    datatracker_api.clear_group_caches()
+
+    def fake_fetch(
+        url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
+    ) -> Optional[_FakeResp]:
+        if "/group/group/" in url:
+            return _FakeResp(group_body)
+        return _FakeResp(resources_body)
+
+    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}, {"objects": []}]
+)
+def test_resources_body_without_objects_is_not_an_empty_answer(
+    monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any]
+) -> None:
+    _stub_bodies(monkeypatch, {"objects": [{"id": 1718}], "meta": {}}, body)
+    assert datatracker_api.get_group_resources("httpbis") is None
+    assert "httpbis" not in datatracker_api._resources_cache
+
+
+@pytest.mark.parametrize(
+    "body", [{"detail": "throttled"}, {"meta": {}}, {"objects": None, "meta": {}}, {"objects": []}]
+)
+def test_group_body_without_objects_is_unavailable_not_absent(
+    monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any]
+) -> None:
+    _stub_bodies(monkeypatch, body, {"objects": [], "meta": {}})
+    assert datatracker_api.lookup_group("httpbis").unavailable
+    assert "httpbis" not in datatracker_api._group_cache
+    assert datatracker_api.get_group_resources("httpbis") is None
 
 
 def test_group_with_no_resources_is_an_empty_answer(
@@ -235,7 +273,7 @@ def test_group_state_and_area(monkeypatch: pytest.MonkeyPatch) -> None:
                 "id": 1718,
                 "state": "/api/v1/name/groupstatename/active/",
                 "parent": "/api/v1/group/group/2412/",
-            }]})
+            }], "meta": {}})
         if "/group/group/2412/" in url:
             return _FakeResp({"acronym": "wit", "name": "Web and Internet Transport"})
         return None
@@ -252,7 +290,7 @@ def test_group_name(monkeypatch: pytest.MonkeyPatch) -> None:
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
     ) -> Optional[_FakeResp]:
         if "/group/group/?acronym=" in url:
-            return _FakeResp({"objects": [{"id": 1718, "name": "HTTP"}]})
+            return _FakeResp({"objects": [{"id": 1718, "name": "HTTP"}], "meta": {}})
         return None
 
     monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)

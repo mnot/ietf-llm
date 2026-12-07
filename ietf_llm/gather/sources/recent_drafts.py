@@ -22,6 +22,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Iterable, List, Optional
 
+from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
 from ...paths import drafts_dir
 from .datatracker import DatatrackerListingError, _get_json
@@ -55,15 +56,16 @@ def fetch_new_draft_names(
     seen: set[str] = set()
     names: List[str] = []
     while path:
-        body = _get_json(path)
-        if not body:
+        page = listing_page(_get_json(path))
+        if page is None:
             raise DatatrackerListingError(f"could not read {path}")
-        for obj in body.get("objects") or []:
+        objects, meta = page
+        for obj in objects:
             name = obj.get("name")
             if name and name not in seen:
                 seen.add(name)
                 names.append(str(name))
-        path = (body.get("meta") or {}).get("next") or None
+        path = meta.get("next") or None
     log(
         f"  {len(names)} new draft(s) in the window.",
         verbose,

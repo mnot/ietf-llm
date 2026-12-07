@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
+from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
 from .datatracker import DatatrackerListingError, _get_json
 
@@ -121,16 +122,17 @@ def fetch_author_draft_names(
     seen: set[str] = set()
     names: List[str] = []
     while path:
-        body = _get_json(path)
-        if not body:
+        page = listing_page(_get_json(path))
+        if page is None:
             raise DatatrackerListingError(f"could not read {path}")
-        for obj in body.get("objects") or []:
+        objects, meta = page
+        for obj in objects:
             doc = str(obj.get("document") or "").rstrip("/")
             name = doc.rsplit("/", 1)[-1] if doc else ""
             if name.startswith("draft-") and name not in seen:
                 seen.add(name)
                 names.append(name)
-        path = (body.get("meta") or {}).get("next") or None
+        path = meta.get("next") or None
     log(
         f"  {len(names)} authored draft(s).",
         verbose,
