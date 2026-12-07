@@ -43,6 +43,8 @@ from __future__ import annotations
 
 import email
 import email.errors
+import email.header
+import email.message
 import email.policy
 import os
 import re
@@ -131,6 +133,21 @@ def _extract_references(value: Optional[str]) -> List[str]:
     return _MSGID_RE.findall(value)
 
 
+def _from_header(msg: email.message.Message) -> str:
+    """The From header as one line of text.
+
+    An RFC 2047 encoded word can decode to a newline, and the default policy
+    then raises on reading the header. Decode the raw value ourselves and
+    collapse the line breaks, so one odd sender cannot abort a gather.
+    """
+    try:
+        return str(msg.get("From") or "")
+    except ValueError:
+        raw = next((v for k, v in msg.raw_items() if k.lower() == "from"), "")
+        decoded = str(email.header.make_header(email.header.decode_header(str(raw))))
+        return " ".join(decoded.split())
+
+
 def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Message]:
     """Parse one .eml file. Returns None on unrecoverable read errors.
 
@@ -146,7 +163,7 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
         return None
 
     subject = str(msg.get("Subject") or "(no subject)")
-    raw_from = str(msg.get("From") or "")
+    raw_from = _from_header(msg)
     if registry is not None:
         sender = registry.canonical_for_email(raw_from) or _short_addr(raw_from)
     else:
