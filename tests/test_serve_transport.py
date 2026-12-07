@@ -7,6 +7,9 @@ plus an end-to-end check that a disallowed Host is rejected.
 from __future__ import annotations
 from ietf_llm import mcp
 
+import json
+from typing import Callable
+
 import pytest
 from mcp.server.mcpserver import MCPServer
 from starlette.testclient import TestClient
@@ -98,6 +101,9 @@ def test_posture_reports_host_allowlist(monkeypatch: pytest.MonkeyPatch) -> None
     )
     monkeypatch.delenv("IETF_LLM_MCP_ALLOWED_HOSTS", raising=False)
     assert mcp.serve._serve_posture("0.0.0.0", 8000)["host_allowlist"] == "off"
+    monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", "loopback")
+    loopback = mcp.serve._serve_posture("127.0.0.1", 8000)["host_allowlist"]
+    assert "localhost:8000" in loopback.split(",")
 
 
 def test_stateless_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,3 +289,155 @@ def test_disallowed_host_is_rejected_on_the_2026_07_28_path(
         )
     assert bad.status_code == 421
     assert good.status_code == 200
+
+
+@pytest.fixture
+def _env(monkeypatch: pytest.MonkeyPatch) -> "Callable[..., None]":
+    """Set the bind host and allow-lists, from a clean slate and the default port."""
+    for var in (
+        "IETF_LLM_MCP_ALLOWED_HOSTS",
+        "IETF_LLM_MCP_ALLOWED_ORIGINS",
+        "IETF_LLM_MCP_PORT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    def env(bind: str, hosts: str = "", origins: str = "") -> None:
+        monkeypatch.setenv("IETF_LLM_MCP_HOST", bind)
+        if hosts:
+            monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", hosts)
+        if origins:
+            monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_ORIGINS", origins)
+
+    return env
+
+
+def test_loopback_bind_unchecked_without_configuration(
+    _env: "Callable[..., None]",
+) -> None:
+    _env("127.0.0.1")
+    assert mcp.serve._transport_security_settings().enable_dns_rebinding_protection is False
+
+
+@pytest.mark.parametrize("bind", ["127.0.0.1", "localhost", "::1", "0.0.0.0"])
+def test_loopback_keyword_expands_to_loopback_names(
+    _env: "Callable[..., None]", bind: str
+) -> None:
+    _env(bind, hosts="loopback")
+    settings = mcp.serve._transport_security_settings()
+    assert settings.enable_dns_rebinding_protection is True
+    assert set(settings.allowed_hosts) == {
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "[::1]:8000",
+    }
+    assert "http://localhost:*" in settings.allowed_origins
+    assert all("example" not in o for o in settings.allowed_origins)
+
+
+def test_loopback_keyword_adds_another_loopback_bind_address(
+    _env: "Callable[..., None]",
+) -> None:
+    _env("127.0.0.2", hosts="loopback")
+    assert "127.0.0.2:8000" in mcp.serve._transport_security_settings().allowed_hosts
+
+
+def test_loopback_keyword_combines_with_names_and_origins(
+    _env: "Callable[..., None]",
+) -> None:
+    _env("127.0.0.1", hosts="mcp.example.org, loopback", origins="https://app.example.org")
+    settings = mcp.serve._transport_security_settings()
+    assert "mcp.example.org" in settings.allowed_hosts
+    assert "localhost:8000" in settings.allowed_hosts
+    assert "loopback" not in settings.allowed_hosts
+    assert settings.allowed_origins == ["https://app.example.org"]
+
+
+def test_loopback_keyword_refuses_foreign_host_and_origin_end_to_end(
+    _env: "Callable[..., None]",
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # DNS rebinding: a page on attacker.example resolves its name to 127.0.0.1,
+    # so the browser sends the attacker's Host and Origin to this server.
+    _env("127.0.0.1", hosts="loopback")
+    monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
+    monkeypatch.setenv("IETF_LLM_LOG_FORMAT", "json")
+    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+
+    def post(**headers: str) -> int:
+        resp = client.post("/mcp", json=_INITIALIZE, headers={**_HEADERS, **headers})
+        return resp.status_code
+
+    with TestClient(app) as client:
+        capsys.readouterr()
+        assert post(Host="attacker.example", Origin="http://attacker.example") == 421
+        assert post(Host="localhost:8000", Origin="http://attacker.example") == 403
+        assert post(Host="localhost:8000") == 200
+        assert post(Host="127.0.0.1:8000", Origin="http://localhost:8000") == 200
+        assert post(Host="localhost:8000", Origin="http://localhost:6274") == 200
+        assert post(Host="localhost:8000", Origin="https://localhost:8000") == 403
+        assert post(Host="[::1]:8000") == 200
+    records = [
+        json.loads(line)
+        for line in capsys.readouterr().err.splitlines()
+        if line.startswith("{")
+    ]
+    refused = [r for r in records if r.get("event") == "request_refused"]
+    assert [(r["status"], r["header"], r["value"]) for r in refused] == [
+        (421, "host", "attacker.example"),
+        (403, "origin", "http://attacker.example"),
+        (403, "origin", "https://localhost:8000"),
+    ]
+    assert "replaces the whole list" in refused[0]["msg"]
+    assert "IETF_LLM_MCP_ALLOWED_HOSTS" in refused[0]["msg"]
+    assert "IETF_LLM_MCP_ALLOWED_ORIGINS" in refused[1]["msg"]
+
+
+def test_allowed_origins_without_hosts_warns(_env: "Callable[..., None]") -> None:
+    _env("127.0.0.1", origins="https://app.example.org")
+    for bind in ("127.0.0.1", "0.0.0.0"):
+        warnings = mcp.serve._serve_config_problems(bind)[1]
+        assert any("IETF_LLM_MCP_ALLOWED_ORIGINS" in w for w in warnings)
+    _env("127.0.0.1", hosts="loopback", origins="https://app.example.org")
+    warnings = mcp.serve._serve_config_problems("127.0.0.1")[1]
+    assert not any("IETF_LLM_MCP_ALLOWED_ORIGINS" in w for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "bind,hosts,noted",
+    [("127.0.0.1", "", True), ("127.0.0.1", "loopback", False), ("0.0.0.0", "", False)],
+)
+def test_boot_notes_the_loopback_setting_once(
+    _env: "Callable[..., None]",
+    capsys: pytest.CaptureFixture[str],
+    isolated_home: object,
+    bind: str,
+    hosts: str,
+    noted: bool,
+) -> None:
+    _env(bind, hosts=hosts)
+    mcp.serve._validate_serve_config(bind, 8000)
+    err = capsys.readouterr().err
+    assert err.count("IETF_LLM_MCP_ALLOWED_HOSTS=loopback") == (1 if noted else 0)
+
+
+def test_loopback_keyword_uses_the_port_an_ephemeral_bind_got(
+    _env: "Callable[..., None]", monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # IETF_LLM_MCP_PORT=0 binds whatever port the OS hands out; the lists are
+    # built before that, so they must pick it up from the requests.
+    _env("127.0.0.1", hosts="loopback")
+    monkeypatch.setenv("IETF_LLM_MCP_PORT", "0")
+    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+
+    def post(**headers: str) -> int:
+        resp = client.post("/mcp", json=_INITIALIZE, headers={**_HEADERS, **headers})
+        return resp.status_code
+
+    with TestClient(app, base_url="http://127.0.0.1:51593") as client:
+        # The first request names another port; the lists must still follow
+        # the listening socket (scope["server"]), not the client's Host.
+        assert post(Host="localhost:6666") == 421
+        assert post(Host="localhost:51593", Origin="http://localhost:51593") == 200
+        assert post(Host="[::1]:51593") == 200
+        assert post(Host="localhost:0") == 421

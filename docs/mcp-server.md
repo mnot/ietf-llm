@@ -106,8 +106,8 @@ Variables the serve path reads. Storage and embedding variables are in [Storage]
 | `IETF_LLM_MCP_HOST` | bind address | `127.0.0.1` |
 | `IETF_LLM_MCP_PORT` | bind port | `8000` |
 | `IETF_LLM_MCP_STATELESS` | stateless sessions; `0`/`false`/`no`/`off` for stateful | on |
-| `IETF_LLM_MCP_ALLOWED_HOSTS` | comma-separated `Host` allow-list; setting it turns on DNS-rebinding protection | unset (off) |
-| `IETF_LLM_MCP_ALLOWED_ORIGINS` | comma-separated `Origin` allow-list; applies only with `ALLOWED_HOSTS` | unset (any) |
+| `IETF_LLM_MCP_ALLOWED_HOSTS` | comma-separated `Host` allow-list; setting it turns on DNS-rebinding protection and allows only the values listed; `loopback` stands for `localhost`, `127.0.0.1` and `[::1]` at the bound port | unset (off) |
+| `IETF_LLM_MCP_ALLOWED_ORIGINS` | comma-separated `Origin` allow-list, replacing the default; applies only with `ALLOWED_HOSTS` | `http://` loopback origins on any port if `ALLOWED_HOSTS` lists `loopback`, otherwise none (a request with no `Origin` passes) |
 | `IETF_LLM_SYSTEM_TRUST_STORE` | `off` verifies outbound TLS against certifi instead of the OS store, for an image without `ca-certificates` | unset (OS store) |
 | `IETF_LLM_LOG_FORMAT` | `text` or `json` | `text` |
 | `IETF_LLM_LOG_LEVEL` | `quiet`, `status` or `verbose` | `status` on HTTP, `quiet` on stdio |
@@ -135,8 +135,11 @@ sessions idle out after 30 minutes, at most 10,000 are held, and a request body 
 
 **Host / Origin.** With `IETF_LLM_MCP_ALLOWED_HOSTS` unset the server does no `Host` validation and
 relies on the proxy. Set it when exposing the server directly; a request whose `Host` is not listed
-gets `421 Misdirected Request`. Entries are `host`, `host:port` or `host:*`
-(for example `mcp.example.org,localhost:*`).
+gets `421 Misdirected Request`, one whose `Origin` is not listed gets `403`, and both are logged
+with `event=request_refused`. Entries are `host`, `host:port` or `host:*`
+(for example `mcp.example.org,localhost:*`). On a workstation, `IETF_LLM_MCP_ALLOWED_HOSTS=loopback`
+keeps web pages from reaching the server by DNS rebinding. Each variable replaces its whole list, so
+keep `loopback` (or the loopback origins) alongside any other value local clients still need.
 
 ## Boot-time config validation
 
@@ -548,6 +551,6 @@ that is not implemented; see [#384](https://github.com/mnot/ietf-llm/issues/384)
 | Replica serves stale content | The write side did not publish, or the resolve cache is stale | Compare `corpora.oldest` in `/health`. On cloud, lower `IETF_LLM_RESOLVE_TTL` and confirm the gather published; on local, confirm the sync or mount updated. |
 | `grep_corpus` replies `INCOMPLETE SCAN` | A regex outran its 20 s budget | Narrow with `file_pattern` or search a literal phrase. |
 | `start_gather` refused (queue full) | Backlog reached `IETF_LLM_GATHER_QUEUE_MAX` | Wait, or raise the cap and `IETF_LLM_GATHER_MAX_INFLIGHT` if upstreams tolerate it. |
-| `421 Misdirected Request` | `IETF_LLM_MCP_ALLOWED_HOSTS` is set and the `Host` is not listed | Add the host, or unset the variable if a proxy validates `Host`. |
+| `421 Misdirected Request` | `IETF_LLM_MCP_ALLOWED_HOSTS` is set and the `Host` is not listed | List the host too (the variable replaces the whole list, so keep `loopback` for local clients), or unset the variable if a proxy validates `Host`. |
 | Cloud store errors about credentials | Missing or invalid AWS credentials, or an IAM policy lacking an operation | Check `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (or the instance role) and the policy in [Storage](storage.md). |
 | Concurrent gathers clobber each other on cloud | The bucket ignores conditional writes (`If-Match` / `If-None-Match`) | The control plane needs them; use an object store that supports them. |
