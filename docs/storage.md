@@ -191,8 +191,9 @@ refreshes only corpora read recently. A reader records this at most once every s
 corpus per process: a `last-accessed` file in `<cache>/<corpus>/` locally, the
 `corpora/<corpus>/access` key on cloud. A rejected write never fails a read.
 
-If the serve fleet's role is read-only, either allow `s3:PutObject` on `…/corpora/*/access` or set
-`IETF_LLM_RECORD_ACCESS=off` on the serve side; the filter then counts every corpus from its first gather, so each is skipped once it is older than the window.
+If the serve fleet's role is read-only, allow `s3:PutObject` on `…/corpora/*/access`. Without it
+`--used-within` cannot see any read: it refuses to run with `IETF_LLM_RECORD_ACCESS=off`, and when
+no corpus has a recorded read it skips nothing and warns.
 
 ### Gather accelerator caches
 

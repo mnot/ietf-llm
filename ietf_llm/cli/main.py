@@ -17,6 +17,7 @@ import sys
 import traceback
 from typing import Any, Callable, Dict, Optional
 
+from ..access_stamp import record_access_enabled
 from ..config import service as service_config
 from ..gather import lifecycle
 from ..gather.cli import build_parser
@@ -327,6 +328,11 @@ def main() -> None:  # noqa: PLR0912
             parser.error("--used-within is only valid with --all")
         if args.used_within < 1:
             parser.error("--used-within DAYS must be a positive integer")
+        if not record_access_enabled():
+            parser.error(
+                "--used-within needs read access to be recorded, but "
+                "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
+            )
 
     if args.all:
         targets = cli_list.all_corpora()

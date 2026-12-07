@@ -92,14 +92,16 @@ A name that is none of these and has no configured sources is rejected as a like
   [Storage & locations](storage.md#the-cloud-backend). On the cloud backend it also runs the RFC,
   group and catalog housekeeping when there is nothing to gather, without changing the exit status.
 - `--all --used-within DAYS` — only corpora read within the last DAYS days through the MCP read
-  tools. A corpus with no recorded access counts from its first gather. Set
-  `IETF_LLM_RECORD_ACCESS=off` on the read deployment to stop recording access.
+  tools. A corpus with no recorded access counts from its first gather. Refused when
+  `IETF_LLM_RECORD_ACCESS=off`, since nothing would then count as read. If no corpus has any
+  recorded read, nothing is skipped and a warning says so.
 - `--clear-cache` — wipe everything cached for this corpus and re-download: its gathered files and
   index, its cached mailing-list mail, and on the cloud backend the copies of that mail and of the
   Datatracker ETag store in the bucket. Other corpora and shared caches are untouched. Mail older
   than `--months` can't be downloaded again, so it is lost for good. If the bucket can't be cleared,
   the gather fails.
-- `--clear-config` — clear this corpus's persisted gather config.
+- `--clear-config` — clear this corpus's persisted gather config, including the creation time and
+  last-read stamp `--used-within` counts from.
 - `--discover-github NAME` — print the GitHub repos recommended for a WG and the matching `--github`
   flags, then exit. Gathers nothing and writes no config.
 - `--init` — set the machine up without gathering: see [the RFC series](gathering.md#the-rfc-series-which-no-gather-brings).

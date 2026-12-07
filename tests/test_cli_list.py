@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import pytest
+
+from ietf_llm.config import fs as config_fs
 
 from ietf_llm.cli.list import discover_gathered_wgs, print_cached_wgs
 
@@ -119,14 +123,17 @@ def test_filter_falls_back_to_gather_time_when_never_accessed(
 
     class _Store:
         def last_accessed(self, name: str):
-            return None  # never read
+            return now if name == "reader" else None  # the rest never read
 
         def gathered_at(self, name: str):
             # Gathered today -> within window despite no access record.
             return now if name == "newish" else now - datetime.timedelta(days=99)
 
     monkeypatch.setattr(cli_list, "get_corpus_store", lambda: _Store())
-    assert cli_list.filter_recently_used(["newish", "ancient"], 30) == ["newish"]
+    assert cli_list.filter_recently_used(["reader", "newish", "ancient"], 30) == [
+        "reader",
+        "newish",
+    ]
 
 
 def test_filter_keeps_corpus_with_no_timestamps(
@@ -165,16 +172,23 @@ def _local_corpus(
     accessed: float | None = None,
 ) -> None:
     """A local-backend corpus as the writers leave it: `last-gathered` and
-    `last-accessed` sentinels, and `created` in the gather config."""
+    `last-gathered` sentinel, the access stamp and `created` in config."""
     from ietf_llm import config
 
     write_cache_file(home, name, "digests/index.md", "# x\n")
     wg_dir = home / ".cache" / "ietf-llm" / name
     (wg_dir / "last-gathered").write_text(_ago(gathered))
     if accessed is not None:
-        (wg_dir / "last-accessed").write_text(_ago(accessed))
+        access = config_fs.config_path(name, "access")
+        os.makedirs(os.path.dirname(access), exist_ok=True)
+        Path(access).write_text(json.dumps({"at": _ago(accessed)}))
     if created is not None:
         config.save(name, "gather", {"created": _ago(created)})
+
+
+def _reader(home: Path) -> None:
+    """A corpus that was read yesterday: proof that access recording works."""
+    _local_corpus(home, "reader", created=90, gathered=1, accessed=1)
 
 
 def test_never_read_corpus_retires_however_often_it_is_gathered(
@@ -183,8 +197,9 @@ def test_never_read_corpus_retires_however_often_it_is_gathered(
     from ietf_llm.cli import list as cli_list
 
     # Gathered by yesterday's cron, but created 90 days ago and never read.
+    _reader(isolated_home)
     _local_corpus(isolated_home, "zombie", created=90, gathered=1)
-    assert cli_list.filter_recently_used(["zombie"], 30) == []
+    assert cli_list.filter_recently_used(["reader", "zombie"], 30) == ["reader"]
 
 
 def test_never_read_corpus_is_kept_inside_the_window_from_creation(
@@ -192,8 +207,9 @@ def test_never_read_corpus_is_kept_inside_the_window_from_creation(
 ) -> None:
     from ietf_llm.cli import list as cli_list
 
+    _reader(isolated_home)
     _local_corpus(isolated_home, "new", created=5, gathered=1)
-    assert cli_list.filter_recently_used(["new"], 30) == ["new"]
+    assert cli_list.filter_recently_used(["reader", "new"], 30) == ["reader", "new"]
 
 
 def test_recent_read_keeps_an_old_corpus(isolated_home: Path) -> None:
@@ -215,9 +231,13 @@ def test_missing_created_falls_back_to_gather_time(isolated_home: Path) -> None:
 
     # Gathered before `created` was recorded: the old rule still applies until
     # the next gather writes it.
+    _reader(isolated_home)
     _local_corpus(isolated_home, "legacy", created=None, gathered=1)
     _local_corpus(isolated_home, "legacy-old", created=None, gathered=90)
-    assert cli_list.filter_recently_used(["legacy", "legacy-old"], 30) == ["legacy"]
+    assert cli_list.filter_recently_used(["reader", "legacy", "legacy-old"], 30) == [
+        "reader",
+        "legacy",
+    ]
 
 
 def test_record_created_stamps_once(isolated_home: Path) -> None:
@@ -260,11 +280,12 @@ def test_simulated_daily_cron_retires_a_never_read_corpus(
         freshness.record_gather("zombie")
         freshness.record_created("zombie")
 
+    _reader(isolated_home)
     gather()
     regathers = 0
     for day in range(1, 121):
         Clock.sim = real_now + datetime.timedelta(days=day)
-        if cli_list.filter_recently_used(["zombie"], 30):
+        if "zombie" in cli_list.filter_recently_used(["reader", "zombie"], 30):
             regathers += 1
             gather()
     assert regathers == 29
@@ -279,9 +300,94 @@ def test_retired_corpora_are_listed_with_when_they_were_last_used(
     _local_corpus(isolated_home, "busy", created=90, gathered=1, accessed=2)
     note = cli_list.retired_note(["busy", "zombie"], ["busy"], 30)
     assert note is not None
-    assert "zombie (not read since " in note
+    assert "zombie (no read recorded since " in note
     assert "busy" not in note
     assert cli_list.retired_note(["busy"], ["busy"], 30) is None
+    _local_corpus(isolated_home, "lapsed", created=90, gathered=1, accessed=45)
+    lapsed = cli_list.retired_note(["lapsed"], [], 30)
+    assert lapsed is not None
+    assert "lapsed (last read " in lapsed
+
+
+def test_read_stamp_survives_clear_cache_and_reinstall(isolated_home: Path) -> None:
+    from ietf_llm import freshness
+    from ietf_llm.cli import list as cli_list
+    from ietf_llm.gather.lifecycle import clear_local_state
+
+    _reader(isolated_home)
+    _local_corpus(isolated_home, "busy", created=90, gathered=1)
+    freshness.record_access("busy")  # read just now, as the serve path does
+    assert cli_list.filter_recently_used(["reader", "busy"], 30) == ["reader", "busy"]
+
+    # `--clear-cache` removes the workspace; a seed install swaps in a new tree.
+    workspace = isolated_home / ".cache" / "ietf-llm" / "busy"
+    clear_local_state("busy", str(workspace))
+    assert not workspace.exists()
+    write_cache_file(isolated_home, "busy", "digests/index.md", "# x\n")
+    assert cli_list.filter_recently_used(["reader", "busy"], 30) == ["reader", "busy"]
+    assert cli_list.retired_note(["reader", "busy"], ["reader", "busy"], 30) is None
+
+
+def test_no_recorded_reads_anywhere_retires_nothing(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.cli import list as cli_list
+
+    # Access recording is off or failing: every corpus looks unread.
+    _local_corpus(isolated_home, "aa", created=90, gathered=1)
+    _local_corpus(isolated_home, "bb", created=90, gathered=1)
+    assert cli_list.filter_recently_used(["aa", "bb"], 30) == ["aa", "bb"]
+    assert "No read of any corpus is recorded" in capsys.readouterr().err
+
+
+def test_used_within_is_refused_when_access_recording_is_off(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ietf_llm.cli import main as cli_main
+
+    monkeypatch.setenv("IETF_LLM_RECORD_ACCESS", "off")
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all", "--used-within", "30"])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    assert exc.value.code == 2
+    assert "IETF_LLM_RECORD_ACCESS=off" in capsys.readouterr().err
+
+
+def test_record_created_for_a_legacy_corpus_uses_the_earliest_known_time(
+    isolated_home: Path,
+) -> None:
+    from ietf_llm import freshness
+
+    def created(name: str) -> str:
+        return str(freshness.corpus_created(name))[:10]
+
+    def day(days: float) -> str:
+        return _ago(days)[:10]
+
+    # Gathered 50 days ago, never read: created is that gather.
+    _local_corpus(isolated_home, "gathered", created=None, gathered=50)
+    freshness.record_created("gathered")
+    assert created("gathered") == day(50)
+
+    # Read before it was last gathered: the earlier read wins.
+    _local_corpus(isolated_home, "read", created=None, gathered=50, accessed=70)
+    freshness.record_created("read")
+    assert created("read") == day(70)
+
+    # Seeded: the snapshot's gather time predates this host having it, so the
+    # seed's fetch time stands in for it.
+    _local_corpus(isolated_home, "seeded", created=None, gathered=50)
+    seed = isolated_home / ".cache" / "ietf-llm" / "seeded" / "seed-source"
+    seed.write_text(json.dumps({"fetched": _ago(2)}))
+    freshness.record_created("seeded")
+    assert created("seeded") == day(2)
+
+    # Brand new: now.
+    write_cache_file(isolated_home, "fresh", "digests/index.md", "# x\n")
+    freshness.record_created("fresh")
+    assert created("fresh") == day(0)
 
 
 # --- the same, on the cloud backend ----------------------------------------

@@ -1153,8 +1153,8 @@ def _gather_stages(  # noqa: PLR0915
 
     # Record successful gather so freshness checks (the MCP
     # staleness banner) know when to nag. Best-effort; never fatal.
+    record_created(args.wg)  # before record_gather, which overwrites what it reads
     record_gather(args.wg)
-    record_created(args.wg)
     http_metrics.persist(wg_cache_dir)  # baseline for cross-run comparison
 
     if verbosity != Verbosity.QUIET:

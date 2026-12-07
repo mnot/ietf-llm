@@ -1,15 +1,16 @@
 """Per-WG cache freshness tracking.
 
-Two per-corpus sentinel files under `~/.cache/ietf-llm/<wg>/`, each an
-ISO 8601 UTC timestamp:
+Two per-corpus timestamps (ISO 8601 UTC):
 
-  - `last-gathered` — the most recent successful gather. Written by
-    `gather.sequencer._gather_one`; read by `ietf_llm.mcp` (one-line freshness
-    note on top-level tool responses).
-  - `last-accessed` — the most recent read-path use of the corpus. Written
+  - `last-gathered` — the most recent successful gather, a sentinel file under
+    `~/.cache/ietf-llm/<wg>/`. Written by `gather.sequencer._gather_one`; read by
+    `ietf_llm.mcp` (one-line freshness note on top-level tool responses).
+  - last access — the most recent read-path use of the corpus. Written
     (coarsely) by `access.note_access` off the MCP read chokepoint; read by
     the `--all --used-within` refresh filter so a cron re-gathers only
-    corpora that are actually being used.
+    corpora that are actually being used. The local backend keeps it in the
+    corpus's `access` config scope, not the cache tree, so replacing the tree
+    (seed install, `--clear-cache`) leaves it alone.
 
 We deliberately don't warn when `last-gathered` is *missing* (the cache
 predates this feature, or the user populated it some other way) —
@@ -17,8 +18,8 @@ forcing a re-gather to populate the sentinel would be noisier than
 useful. One real gather and we're tracking it from there on.
 
 The `local`-backend `CorpusStore` reaches these through `record_access` /
-`last_accessed` / `last_gathered`; the `cloud` backend keeps `last-accessed`
-in its control plane instead (a sentinel on ephemeral scratch would not
+`local_last_accessed` / `last_gathered`; the `cloud` backend keeps the access
+stamp in its control plane instead (a sentinel on ephemeral scratch would not
 survive), but `last-gathered` (and the `seed-source` provenance sentinel
 below) ride along in the published version like any other corpus-root
 artifact, so their *readers* resolve the current version through the
@@ -61,6 +62,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
 from . import config
+from .atomicio import atomic_open
+from .config import fs as config_fs
+from .config.store import ConfigStore
 from .paths import checked_corpus, get_cache_dir, readable_corpus_name
 
 #: Cache older than this prompts the warning. Picked to be long enough
@@ -78,7 +82,8 @@ STALE_AFTER_DAYS = 7
 GATHER_MIN_INTERVAL_DEFAULT_HOURS = 6.0
 
 _GATHERED_SENTINEL = "last-gathered"
-_ACCESSED_SENTINEL = "last-accessed"
+_ACCESSED_SENTINEL = "last-accessed"  # legacy, in the corpus tree
+_ACCESS_SCOPE = "access"
 _MIN_INTERVAL_ENV = "IETF_LLM_GATHER_MIN_INTERVAL"
 
 
@@ -328,22 +333,45 @@ _CREATED_KEY = "created"
 _GATHER_SCOPE = "gather"
 
 
-def corpus_created(wg: str) -> Optional[datetime]:
+def corpus_created(
+    wg: str, config_store: Optional[ConfigStore] = None
+) -> Optional[datetime]:
     """When `wg`'s first successful gather was recorded, or None for a corpus
-    gathered before `created` existed."""
-    return parse_iso(str(config.load(wg, _GATHER_SCOPE).get(_CREATED_KEY) or ""))
+    gathered before `created` existed. A caller checking many corpora passes one
+    `config_store`, since the cloud one is built per `get_config_store()` call."""
+    cfg = (config_store or config.get_config_store()).load(wg, _GATHER_SCOPE)
+    return parse_iso(str(cfg.get(_CREATED_KEY) or ""))
 
 
 def record_created(wg: str) -> None:
     """Stamp `wg`'s `created` time, once (best-effort, like `record_gather`).
-    A corpus gathered before this existed gets it on its next gather."""
+
+    Call it before `record_gather`, which overwrites the earlier stamp this
+    reads. A corpus gathered before `created` existed gets the earliest time
+    known for it (its previous gather, or last read), so upgrading does not give
+    a long-unread corpus a fresh window; a new corpus gets now."""
     try:
         cfg = config.load(wg, _GATHER_SCOPE)
         if parse_iso(str(cfg.get(_CREATED_KEY) or "")) is None:
-            cfg[_CREATED_KEY] = iso_now()
+            known = _earliest_known(wg) or datetime.now(timezone.utc)
+            cfg[_CREATED_KEY] = known.strftime("%Y-%m-%dT%H:%M:%SZ")
             config.save(wg, _GATHER_SCOPE, cfg)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _earliest_known(wg: str) -> Optional[datetime]:
+    """The earliest time this host has any record of `wg` being gathered or
+    read. A seeded corpus carries the snapshot's gather time, which says nothing
+    about when this host took it up, so for one the seed's `fetched` time stands
+    in for it."""
+    from .store.corpus import get_corpus_store  # noqa: PLC0415
+
+    seed = local_seed_source(wg)
+    fetched = parse_iso(str(seed.get("fetched") or "")) if seed else None
+    store = get_corpus_store()
+    stamps = [fetched or store.gathered_at(wg), store.last_accessed(wg)]
+    return min((when for when in stamps if when is not None), default=None)
 
 
 def last_gathered(wg: str) -> Optional[datetime]:
@@ -361,27 +389,33 @@ def local_last_gathered(wg: str) -> Optional[datetime]:
     return _parse_sentinel_datetime(_local_sentinel_text(wg, _GATHERED_SENTINEL))
 
 
+def _access_path(wg: str) -> str:
+    """Where the local backend keeps `wg`'s read-access stamp: its own config
+    scope, outside the corpus tree, so a seed re-install or `--clear-cache`
+    (which replace the tree) does not lose it."""
+    return config_fs.config_path(checked_corpus(wg), _ACCESS_SCOPE)
+
+
 def record_access(wg: str) -> None:
-    """Stamp the WG's `last-accessed` sentinel (best-effort; see
-    `_write_sentinel`). The `local` backend's read-path access marker; the
-    cloud backend records the same thing in its control plane instead."""
-    _write_sentinel(wg, _ACCESSED_SENTINEL)
-
-
-def last_accessed(wg: str) -> Optional[datetime]:
-    """The WG's last read-path access time for its current version, resolved
-    through the `CorpusStore` seam, or None if unrecorded / unreadable / the
-    version isn't staged on this replica. See the module docstring; callers
-    that must ignore the ambient store backend want `local_last_accessed`
-    instead."""
-    return _parse_sentinel_datetime(_read_sentinel_text(wg, _ACCESSED_SENTINEL))
+    """Stamp the WG's read-access time (best-effort, like `_write_sentinel`).
+    The `local` backend's read-path access marker; the cloud backend records the
+    same thing in its control plane instead."""
+    path = _access_path(wg)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with atomic_open(path) as fh:
+            json.dump({"at": iso_now()}, fh)
+    except OSError:
+        pass
 
 
 def local_last_accessed(wg: str) -> Optional[datetime]:
-    """The WG's last read-path access time, read straight off the local
-    gather workspace regardless of the ambient `IETF_LLM_STORE_BACKEND`. See
-    the module docstring for which callers want this over `last_accessed`."""
-    return _parse_sentinel_datetime(_local_sentinel_text(wg, _ACCESSED_SENTINEL))
+    """The WG's last read-path access time on the local backend, regardless of
+    the ambient `IETF_LLM_STORE_BACKEND`, or None if never recorded. Also reads
+    the `last-accessed` sentinel older versions kept inside the corpus tree."""
+    stamps = [_parse_sentinel_datetime(_local_sentinel_text(wg, _ACCESSED_SENTINEL))]
+    stamps.append(parse_iso(str(config_fs.load(wg, _ACCESS_SCOPE).get("at") or "")))
+    return max((when for when in stamps if when is not None), default=None)
 
 
 #: Provenance sentinel written when a corpus is (re-)seeded from the seed store
