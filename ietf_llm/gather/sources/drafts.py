@@ -194,9 +194,10 @@ RevOutcome = Literal["found", "missing", "unavailable"]
 def _lookup_rev(draft_name: str) -> Tuple[RevOutcome, Optional[int]]:
     """Resolve a draft's current revision: found, missing, or unavailable.
 
-    `missing` is a definitive 404, or a well-formed answer with no usable
-    `rev`; anything that suggests Datatracker itself is unwell (transport
-    error, 5xx, Cloudflare block, non-JSON body) is `unavailable`.
+    `unavailable` covers what suggests Datatracker itself is unwell: a
+    transport error, 5xx, 429, or a body that is not JSON. Any other 4xx
+    (404, 400, 403, ...) is `missing`, as is a well-formed answer with no
+    usable `rev`, so a typo is not kept for want of a clear answer.
     """
     if not valid_draft_name(draft_name):
         return "missing", None
@@ -206,7 +207,7 @@ def _lookup_rev(draft_name: str) -> Tuple[RevOutcome, Optional[int]]:
     )
     try:
         res = governed_get(url, headers=dict(DEFAULT_HEADERS), timeout=30)
-        if res.status_code == 404:
+        if 400 <= res.status_code < 500 and res.status_code != 429:
             return "missing", None
         res.raise_for_status()
         body = res.json()
@@ -217,25 +218,14 @@ def _lookup_rev(draft_name: str) -> Tuple[RevOutcome, Optional[int]]:
         )
         return "unavailable", None
     rev = body.get("rev") if isinstance(body, dict) else None
-    if not isinstance(rev, str) or not rev.isdigit():
+    if not isinstance(rev, str) or not (rev.isascii() and rev.isdigit()):
         return "missing", None
     return "found", int(rev)
 
 
-def validate_draft_names(
-    names: List[str], verbose: Verbosity = Verbosity.STATUS
+def _check_draft_names(
+    names: List[str], verbose: Verbosity, keep_unverified: bool
 ) -> List[str]:
-    """Return the subset of `names` that resolve on Datatracker.
-
-    Used by the CLI to drop typo'd `--draft` arguments BEFORE
-    `config.merge` writes them to disk: a bad name shouldn't end up
-    sticky in `gather.json`, where it would re-fail every subsequent
-    run. Only a definitive "no such draft" drops a name; if Datatracker
-    is unavailable the name is kept, as `validate_github_repos` does.
-    Names are normalised (version suffix stripped) before
-    lookup; the returned list preserves the user's original casing /
-    form so the persisted value matches what they typed.
-    """
     valid: List[str] = []
     for raw in names:
         normalised = normalize_draft_name(raw)
@@ -258,12 +248,45 @@ def validate_draft_names(
         if outcome == "unavailable":
             log(
                 f"--draft {raw}: could not verify (Datatracker unavailable); "
-                "keeping it.",
+                + ("keeping it." if keep_unverified else "not persisting."),
                 verbose,
                 level=LogLevel.STATUS,
             )
+            if not keep_unverified:
+                continue
         valid.append(raw)
     return valid
+
+
+def validate_draft_names(
+    names: List[str], verbose: Verbosity = Verbosity.STATUS
+) -> List[str]:
+    """Return the subset of `names` that resolve on Datatracker.
+
+    Used by the CLI to drop typo'd `--draft` arguments BEFORE
+    `config.merge` writes them to disk: a bad name shouldn't end up
+    sticky in `gather.json`, where it would re-fail every subsequent
+    run. Only a definitive "no such draft" drops a name; if Datatracker
+    is unavailable the name is kept, as `validate_github_repos` does. A
+    typo kept this way stays persisted (it is never re-validated) and
+    is skipped, with a log line, on each gather until removed.
+    Names are normalised (version suffix stripped) before
+    lookup; the returned list preserves the user's original casing /
+    form so the persisted value matches what they typed.
+    """
+    return _check_draft_names(names, verbose, keep_unverified=True)
+
+
+def confirm_draft_names(
+    names: List[str], verbose: Verbosity = Verbosity.STATUS
+) -> List[str]:
+    """Like `validate_draft_names`, but only names Datatracker confirmed.
+
+    For callers fed unvetted candidates (the citation scan's tokens): a name
+    that could not be checked is left out, so it is not persisted and the
+    next gather checks it again.
+    """
+    return _check_draft_names(names, verbose, keep_unverified=False)
 
 
 #: Upper bound on concurrent document fetches. The per-host governor (see

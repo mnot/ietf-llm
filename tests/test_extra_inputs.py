@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from types import SimpleNamespace
 
 import requests
 
@@ -125,9 +126,7 @@ def test_validate_draft_names_drops_unresolved(
             return _DtResp(200, {"rev": "07"})
         return _DtResp(404, {})
 
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        drafts, "governed_get", fake_get,
-    )
+    _patch_dt(monkeypatch, fake_get)
     valid = drafts.validate_draft_names(
         ["draft-real-thing", "draft-typo-name", "not-a-draft"],
         verbose=Verbosity.QUIET,
@@ -146,7 +145,7 @@ def test_draft_names_with_path_or_query_make_no_request(
     def boom(*_a: object, **_k: object) -> object:
         raise AssertionError("should not request a malformed draft name")
 
-    monkeypatch.setattr(drafts, "governed_get", boom)  # type: ignore[attr-defined]
+    _patch_dt(monkeypatch, boom)
     bad = [
         "draft-x/../../y", "draft-x?a=b", "draft-x#frag", "draft-x/y",
         "draft-x\\y", "draft-x%2fy", "draft-x y", "draft-x\ny", "draft-",
@@ -172,7 +171,7 @@ def test_legacy_draft_names_are_still_looked_up(
         urls.append(url)
         return _DtResp(200, {"rev": "03"})
 
-    monkeypatch.setattr(drafts, "governed_get", fake_get)  # type: ignore[attr-defined]
+    _patch_dt(monkeypatch, fake_get)
     legacy = [
         "draft-ietf-dnsind-dynDNS",
         "draft-ietf-kille-x_400mapping",
@@ -187,7 +186,18 @@ def test_legacy_draft_names_are_still_looked_up(
     ]
 
 
+def _patch_dt(monkeypatch: object, fake_get: object) -> None:
+    # Stub the shared session's GET, below governed_get, so the tests hold
+    # whichever helper issues the Datatracker request.
+    monkeypatch.setattr(  # type: ignore[attr-defined]
+        "ietf_llm.net.transport.http_session",
+        lambda retrying=True: SimpleNamespace(get=fake_get),
+    )
+
+
 class _DtResp:
+    content = b""
+
     def __init__(self, status: int, body: object) -> None:
         self.status_code = status
         self._body = body
@@ -215,16 +225,31 @@ def test_validate_draft_names_keeps_on_unavailable(
 
     for fake in (
         lambda url, **kw: _DtResp(503, {}),
+        lambda url, **kw: _DtResp(429, {}),
         lambda url, **kw: _DtResp(200, None),
         boom,
     ):
-        monkeypatch.setattr(  # type: ignore[attr-defined]
-            drafts, "governed_get", fake,
-        )
+        _patch_dt(monkeypatch, fake)
         valid = drafts.validate_draft_names(
             ["draft-ietf-foo-bar-07"], verbose=Verbosity.QUIET,
         )
         assert valid == ["draft-ietf-foo-bar-07"]
+
+
+def test_validate_draft_names_drops_other_4xx(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # Only 429 among the 4xx suggests an unwell Datatracker; a 400/403/410 is
+    # an answer about the name, so a typo is not kept for want of a 404.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    for status in (400, 403, 404, 410):
+        _patch_dt(monkeypatch, lambda url, status=status, **kw: _DtResp(status, {}))
+        valid = drafts.validate_draft_names(
+            ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+        )
+        assert valid == [], status
 
 
 def test_validate_draft_names_drops_on_missing_rev(
@@ -235,13 +260,16 @@ def test_validate_draft_names_drops_on_missing_rev(
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        drafts, "governed_get", lambda url, **kw: _DtResp(200, {"name": "x"}),
-    )
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"name": "x"}))
     valid = drafts.validate_draft_names(
         ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
     )
     assert valid == []
+    # A non-ASCII "digit" is not a revision (and int() would raise on it).
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"rev": "\u00b2"}))
+    assert drafts.validate_draft_names(
+        ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+    ) == []
 
 
 def test_process_extra_drafts_unavailable_is_not_unknown(
@@ -252,9 +280,7 @@ def test_process_extra_drafts_unavailable_is_not_unknown(
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        drafts, "governed_get", lambda url, **kw: _DtResp(503, {}),
-    )
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(503, {}))
     out = drafts.process_extra_drafts(
         ["draft-ietf-foo-bar"], str(isolated_home / "dest"), Verbosity.STATUS,
     )
