@@ -18,7 +18,8 @@ from typing import Dict, List, Optional, Tuple
 
 import pytest
 
-from ietf_llm.gather.sources import cache_sync, mbox
+from ietf_llm.gather.sources import mbox
+from ietf_llm.store import cache_sync
 from ietf_llm.log import Verbosity
 from ietf_llm.store.corpus import GatherCacheRestoreError
 from ietf_llm.store.kv import ANY, InMemoryKvStore, Record

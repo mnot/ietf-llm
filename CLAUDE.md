@@ -169,7 +169,7 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   status}`, content (and its manifest) under `corpora/<name>/versions/<version>/`,
   and the cross-corpora keys at `fleet/slots` (the gather-slot semaphore) and
   `fleet/last-run` (the latest `--all` sweep, CAS so the later finisher wins).
-  The same bucket also holds the **gather accelerator caches** (`gather/sources/cache_sync.py`),
+  The same bucket also holds the **gather accelerator caches** (`store/cache_sync.py`),
   hydrated before a gather and persisted after so an ephemeral host doesn't re-hit
   rate-limited upstreams: the ETag store (a directory of per-URL gzip bodies plus
   an index, `http_cache.py`) sharded per corpus as one tar at

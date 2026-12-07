@@ -699,7 +699,7 @@ class CloudCorpusStore(CorpusStore):
         # gather modules (consistent with the import dodge in get_corpus_store).
         if self._kv is None:
             return []
-        from ..gather.sources import cache_sync  # noqa: PLC0415
+        from . import cache_sync  # noqa: PLC0415
 
         return cache_sync.hydrate(self._kv, corpus)
 
@@ -707,7 +707,7 @@ class CloudCorpusStore(CorpusStore):
     def persist_gather_caches(self, corpus: str) -> List[str]:
         if self._kv is None:
             return []
-        from ..gather.sources import cache_sync  # noqa: PLC0415
+        from . import cache_sync  # noqa: PLC0415
 
         return cache_sync.persist(self._kv, corpus)
 
@@ -715,7 +715,7 @@ class CloudCorpusStore(CorpusStore):
     def clear_gather_caches(self, corpus: str) -> None:
         if self._kv is None:
             return
-        from ..gather.sources import cache_sync  # noqa: PLC0415
+        from . import cache_sync  # noqa: PLC0415
 
         cache_sync.clear(self._kv, corpus)
 
