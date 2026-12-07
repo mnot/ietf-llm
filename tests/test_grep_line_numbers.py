@@ -223,6 +223,59 @@ def test_hit_line_falls_inside_its_chunk_span(isolated_home: Path) -> None:
     assert any(start <= lineno <= end for _, start, end, _ in spans)
 
 
+_THREAD = "threads/topic.md"
+_ALICE = "### [1] 2026-04-10 09:00 — Alice\n\nalpha line one\nalpha line two\n\n"
+_BOB = "### [2] 2026-04-11 09:00 — Bob\n\nbeta needle line\nbeta other line\n"
+
+
+def _build_thread_index(isolated_home: Path, text: str) -> None:
+    write_cache_file(isolated_home, "wg", _THREAD, text)
+    embeddings._MODEL_CACHE["stub"] = _StubModel()
+    build_index(
+        "wg", get_wg_file_cache_dir("wg"), model_name="stub", verbose=Verbosity.QUIET
+    )
+
+
+def test_hit_in_an_unchanged_file_keeps_its_chunk_tag(isolated_home: Path) -> None:
+    _build_thread_index(isolated_home, "# T\n\n## Messages\n\n" + _ALICE + _BOB)
+    out = tool_grep_corpus("wg", "needle")
+    assert "[chunk 2: [2] 2026-04-11 09:00 — Bob]" in out
+    assert "index is older" not in out
+
+
+def test_hit_in_a_file_changed_since_indexing_has_no_chunk_tag(
+    isolated_home: Path,
+) -> None:
+    """A re-gather rewrites files before the index is swapped; the stored line
+    spans then describe the old bytes, so the old chunk's sender would be
+    printed against a line that now belongs to someone else."""
+    _build_thread_index(isolated_home, "# T\n\n## Messages\n\n" + _ALICE + _BOB)
+    # Drop message [1]: Bob's line moves up into Alice's old span.
+    write_cache_file(isolated_home, "wg", _THREAD, "# T\n\n## Messages\n\n" + _BOB)
+    out = tool_grep_corpus("wg", "needle")
+    assert "beta needle line" in out
+    assert "[chunk" not in out
+    assert "Alice" not in out
+    assert "index is older than 1 file(s); chunk tags omitted for them" in out
+
+
+def test_only_the_changed_file_loses_its_tag(isolated_home: Path) -> None:
+    _build_thread_index(isolated_home, "# T\n\n## Messages\n\n" + _ALICE + _BOB)
+    write_cache_file(
+        isolated_home,
+        "wg",
+        "threads/other.md",
+        "# O\n\n## Messages\n\n### [1] 2026-04-12 09:00 — Carol\n\nneedle here\n",
+    )
+    cache = get_wg_file_cache_dir("wg")
+    build_index("wg", cache, model_name="stub", verbose=Verbosity.QUIET)
+    write_cache_file(isolated_home, "wg", _THREAD, "# T\n\n## Messages\n\n" + _BOB)
+    out = tool_grep_corpus("wg", "needle")
+    assert "2026-04-12 09:00 — Carol]" in out
+    assert "Bob" not in out and "Alice" not in out
+    assert "older than 1 file(s)" in out
+
+
 # --- section (RFC) excerpts ---------------------------------------------------
 
 

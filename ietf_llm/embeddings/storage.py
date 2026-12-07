@@ -990,6 +990,34 @@ def chunk_counts(wg: str) -> Dict[str, int]:
         conn.close()
 
 
+def stored_file_hashes(wg: str, files: Iterable[str]) -> Dict[str, str]:
+    """Return {file: SHA-256} as stamped at each named file's last embed.
+
+    Empty dict when no index exists; a file with no stamp is absent.
+    """
+    names = list(dict.fromkeys(files))
+    if not names:
+        return {}
+    conn = _try_connect_ro(wg)
+    if conn is None:
+        return {}
+    try:
+        out: Dict[str, str] = {}
+        # Chunked for SQLite's default 999-variable limit.
+        for i in range(0, len(names), 500):
+            batch = names[i : i + 500]
+            placeholders = ",".join("?" * len(batch))
+            cur = conn.execute(
+                f"SELECT key, value FROM meta WHERE key IN ({placeholders})",
+                [f"hash:{name}" for name in batch],
+            )
+            for key, value in cur.fetchall():
+                out[str(key)[len("hash:") :]] = str(value)
+        return out
+    finally:
+        conn.close()
+
+
 def chunk_spans(
     wg: str, files: Iterable[str]
 ) -> Dict[str, List[Tuple[int, int, int, str]]]:

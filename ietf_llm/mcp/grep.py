@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from .. import coverage
 from ..atomicio import TMP_SUFFIX
-from ..embeddings import chunk_spans
+from ..embeddings import chunk_spans, stale_files
 from ..regexscan import (
     FileScan,
     ScanFailed,
@@ -429,6 +429,12 @@ def _render_hits(
     against either cap: both caps count matching lines.
     """
     spans_by_file = chunk_spans(wg, [hit.file for hit in hits])
+    # Stored spans describe the file as indexed; a file rewritten since (a
+    # re-gather in flight, a failed embed, --no-embed) would be mislabelled,
+    # so its hits go untagged rather than remapped.
+    stale = stale_files(wg, cache, spans_by_file)
+    for name in stale:
+        del spans_by_file[name]
     line_cache: Dict[str, List[str]] = {}
     out = [header, ""]
     current: Optional[str] = None
@@ -467,6 +473,11 @@ def _render_hits(
     footer = _hits_footer(hits, per_file, total, max_per_file)
     if footer:
         out.append(footer)
+    if stale:
+        out.append(
+            f"\n_The index is older than {len(stale)} file(s); chunk tags "
+            "omitted for them. Use `read_file_section` to read a hit._"
+        )
     out.append(_next_footer(wg))
     return "\n".join(out)
 
