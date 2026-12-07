@@ -378,8 +378,10 @@ def _http_app(server: Any) -> Any:
     Prometheus scrape view (issue #40). Neither makes an upstream call.
     """
     security = _transport_security_settings()
+    # Stateless: no `Mcp-Session-Id` state between requests, so any replica
+    # behind a load balancer can answer any request without session affinity.
     app = server.streamable_http_app(
-        stateless_http=_stateless_http_enabled(),
+        stateless_http=True,
         transport_security=security,
     )
     app.add_route("/health", _health_endpoint, methods=["GET"])
@@ -410,22 +412,6 @@ def _csv_env(name: str) -> "List[str]":
     return [
         item.strip() for item in os.environ.get(name, "").split(",") if item.strip()
     ]
-
-
-def _stateless_http_enabled() -> bool:
-    """Whether the HTTP transport runs stateless (no per-client session).
-
-    Default **on**: a stateless server keeps no `Mcp-Session-Id` state between
-    requests, so any replica behind a load balancer can answer any request with
-    no session affinity — the right shape for this read-mostly server, and what
-    a horizontally-scaled deployment wants. Set `IETF_LLM_MCP_STATELESS=0`
-    (or false/no/off) to restore stateful sessions for 2025-era clients;
-    2026-07-28 clients are stateless regardless. stdio ignores this.
-    """
-    raw = os.environ.get("IETF_LLM_MCP_STATELESS", "").strip().lower()
-    if not raw:
-        return True
-    return raw in ("1", "true", "yes", "on")
 
 
 #: The `IETF_LLM_MCP_ALLOWED_HOSTS` entry that stands for the loopback names.
@@ -644,7 +630,6 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
     return {
         "transport": "http",
         "bind": f"{host}:{port}",
-        "stateless": "yes" if _stateless_http_enabled() else "no",
         "gather": "on" if _gather_enabled() else "off",
         "embed_backend": backend,
         "embed_model": model,
@@ -727,6 +712,12 @@ def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
         warnings.append(
             "IETF_LLM_MCP_ALLOWED_ORIGINS is ignored: Host and Origin are "
             "checked only when IETF_LLM_MCP_ALLOWED_HOSTS is set."
+        )
+    # Retired setting: say so for a release rather than ignore it silently.
+    if "IETF_LLM_MCP_STATELESS" in os.environ:
+        warnings.append(
+            "IETF_LLM_MCP_STATELESS is ignored: the HTTP transport is always "
+            "stateless."
         )
 
     # 2b. The telemetry file keeps raw exception text, argv and paths; it is

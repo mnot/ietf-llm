@@ -414,7 +414,7 @@ def main() -> None:
     server_instructions = _load_server_instructions() + _capability_footer()
     # `version` is what the `initialize` handshake and 2026-07-28 `server/discover`
     # report as `serverInfo.version` (what `claude mcp`, Cursor, etc. display);
-    # left unset it would be the `mcp` SDK's. The HTTP knobs (stateless
+    # left unset it would be the `mcp` SDK's. The HTTP settings (stateless
     # sessions, Host/Origin allow-list) are applied in `serve._http_app`.
     # `subscriptions=False`: the tool list is static and there are no
     # resources, so there is nothing to push; left on, 2026-07-28 clients are

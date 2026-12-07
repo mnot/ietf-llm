@@ -106,32 +106,31 @@ def test_posture_reports_host_allowlist(monkeypatch: pytest.MonkeyPatch) -> None
     assert "localhost:8000" in loopback.split(",")
 
 
-def test_stateless_on_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("IETF_LLM_MCP_STATELESS", raising=False)
-    assert mcp.serve._stateless_http_enabled() is True
-
-
-@pytest.mark.parametrize("value", ["0", "false", "no", "off"])
-def test_stateless_can_be_disabled(
-    monkeypatch: pytest.MonkeyPatch, value: str
+@pytest.mark.parametrize("value", [None, "0"])
+def test_http_app_is_always_stateless(
+    monkeypatch: pytest.MonkeyPatch, value: "str | None"
 ) -> None:
-    monkeypatch.setenv("IETF_LLM_MCP_STATELESS", value)
-    assert mcp.serve._stateless_http_enabled() is False
-
-
-def test_stateless_setting_reaches_the_http_app(monkeypatch: pytest.MonkeyPatch) -> None:
     # Observable on the wire: a stateful server hands out an Mcp-Session-Id.
-    def session_id() -> "str | None":
-        app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
-        with TestClient(app) as client:
-            resp = client.post("/mcp", json=_INITIALIZE, headers=_HEADERS)
-        assert resp.status_code == 200
-        return resp.headers.get("mcp-session-id")
+    if value is None:
+        monkeypatch.delenv("IETF_LLM_MCP_STATELESS", raising=False)
+    else:
+        monkeypatch.setenv("IETF_LLM_MCP_STATELESS", value)
+    app = mcp.serve._http_app(MCPServer("ietf-llm", instructions="x"))
+    with TestClient(app) as client:
+        resp = client.post("/mcp", json=_INITIALIZE, headers=_HEADERS)
+    assert resp.status_code == 200
+    assert resp.headers.get("mcp-session-id") is None
 
+
+def test_retired_stateless_setting_warns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_MCP_STATELESS", raising=False)
-    assert session_id() is None
+    warnings = mcp.serve._serve_config_problems("127.0.0.1")[1]
+    assert not any("IETF_LLM_MCP_STATELESS" in w for w in warnings)
     monkeypatch.setenv("IETF_LLM_MCP_STATELESS", "0")
-    assert session_id() is not None
+    warnings = mcp.serve._serve_config_problems("127.0.0.1")[1]
+    assert [w for w in warnings if "IETF_LLM_MCP_STATELESS" in w] == [
+        "IETF_LLM_MCP_STATELESS is ignored: the HTTP transport is always stateless."
+    ]
 
 
 def test_log_verbosity_default_quiet_on_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,13 +178,6 @@ def test_log_verbosity_unrecognised_falls_back_to_transport_default(
 def test_posture_reports_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_LOG_LEVEL", "verbose")
     assert mcp.serve._serve_posture("0.0.0.0", 8000)["log_level"] == "verbose"
-
-
-def test_posture_reports_stateless(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("IETF_LLM_MCP_STATELESS", raising=False)
-    assert mcp.serve._serve_posture("0.0.0.0", 8000)["stateless"] == "yes"
-    monkeypatch.setenv("IETF_LLM_MCP_STATELESS", "0")
-    assert mcp.serve._serve_posture("0.0.0.0", 8000)["stateless"] == "no"
 
 
 @pytest.mark.parametrize(
