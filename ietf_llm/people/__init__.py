@@ -320,16 +320,18 @@ class Registry:
         login = login.strip()
         person = self._by_github.get(login)
         if person is None:
-            # Heuristic link: if any existing Person has an email whose
-            # local-part matches the GitHub login, they're almost
-            # certainly the same actor.
-            for candidate in self.persons:
-                for em in candidate.emails:
-                    if em.split("@", 1)[0] == login.lower():
-                        person = candidate
-                        break
-                if person is not None:
-                    break
+            # Heuristic link: a Person whose email local-part matches the
+            # login is almost certainly the same actor -- but only when
+            # exactly one does. Common logins (`jim`) are mailbox names at
+            # unrelated organisations; with several candidates the login
+            # stays GitHub-only for the Datatracker/user-API passes.
+            matches = [
+                candidate
+                for candidate in self.persons
+                if any(em.split("@", 1)[0] == login.lower() for em in candidate.emails)
+            ]
+            if len(matches) == 1:
+                person = matches[0]
         if person is None:
             # GitHub-only actor; canonical name is the login.
             person = Person(canonical_name=login)

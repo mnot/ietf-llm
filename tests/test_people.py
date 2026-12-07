@@ -129,6 +129,32 @@ def test_github_login_links_via_email_local_part(isolated_home: Path) -> None:
     assert person.github_logins == {"mnot"}
 
 
+def test_github_login_with_ambiguous_local_part_stays_unlinked(
+    isolated_home: Path,
+) -> None:
+    r = Registry()
+    r.add_email_message("Jim Smith <jim@a.example>", None)
+    r.add_email_message("Jimmy Jones <jim@b.example>", None)
+    person = r.add_github_author("jim")
+    assert person is not None
+    assert person.canonical_name == "jim"
+    assert person.github_logins == {"jim"}
+    assert len(r.persons) == 3
+    assert all(not p.github_logins for p in r.persons[:2])
+
+
+def test_github_login_local_part_on_two_emails_of_one_person_links(
+    isolated_home: Path,
+) -> None:
+    r = Registry()
+    r.add_email_message("Jim Smith <jim@a.example>", None)
+    r.add_email_message("Jim Smith <jim@b.example>", None)
+    assert len(r.persons) == 1
+    r.add_github_author("jim")
+    assert len(r.persons) == 1
+    assert r.persons[0].github_logins == {"jim"}
+
+
 def test_github_only_actor_stays_separate(isolated_home: Path) -> None:
     r = Registry()
     r.add_github_author("randomuser")
