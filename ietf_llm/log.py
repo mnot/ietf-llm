@@ -119,6 +119,10 @@ def _say(write: "Callable[[], None]") -> None:
     A write that fails leaves the text buffered, and the flush at interpreter
     shutdown then fails too and turns the status into 120; discarding the
     buffer by pointing stderr at the null device avoids that."""
+    if sys.stderr is None:
+        # Started with fd 2 closed. `print(file=None)` would write to stdout, so
+        # say nothing.
+        return
     try:
         write()
         sys.stderr.flush()

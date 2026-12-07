@@ -22,12 +22,13 @@ import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, ContextManager, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Callable, Dict, Iterator, Optional
 
 from ...log import LogLevel, Verbosity, log
 from ...paths import INDEX_FILE_NAMES, get_index_dir
 from ...store.corpus import CorpusStore, LeaseLost, get_corpus_store
 from ...store.singleton import marker, publishable
+from ..lifecycle import held_lease
 
 if TYPE_CHECKING:
     from ...store.corpus import SingletonCheck  # pragma: no cover
@@ -262,15 +263,6 @@ def _owner() -> str:
     from ..lifecycle import process_owner  # noqa: PLC0415
 
     return process_owner()
-
-
-def held_lease(
-    store: CorpusStore, name: str, owner: str, ttl: float
-) -> "ContextManager[bool]":
-    """`lifecycle.held_lease`, imported late as `_owner` does."""
-    from ..lifecycle import held_lease as held  # noqa: PLC0415
-
-    return held(store, name, owner, ttl)
 
 
 def _publish(

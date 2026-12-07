@@ -234,17 +234,21 @@ def held_lease(
     store: Any, name: str, owner: str, ttl: float
 ) -> Generator[bool, None, None]:
     """Take `name`'s lease for the block, release it however the block ends, and
-    yield whether it was taken. Shared by every holder of a lease (a corpus
-    gather, a singleton refresh, the RFC install), so a stop (SIGTERM, Ctrl-C)
-    landing anywhere, the instant `acquire_lease` returns included, reaches the
-    release.
+    yield whether it was taken. The holders that run inside one block use it (a
+    corpus gather, a singleton refresh, the RFC install), so a stop (SIGTERM,
+    Ctrl-C) landing anywhere, the instant `acquire_lease` returns included,
+    reaches the release. The MCP runner takes its lease at enqueue and hands it
+    to a worker thread, so it releases on its own.
 
     The `try` opens before the acquire for that reason. Nothing is released when
     the lease is held elsewhere or the store itself failed: a second call to a
-    store that is not answering would only add its timeout. The release is
-    fenced on `owner`, so making it after a refusal would be harmless but costs a
-    read; the one case that skips is a conditional write that landed on a retried
-    attempt and was then refused, which leaves the lease held until its TTL."""
+    store that is not answering would only add its timeout. A release after a
+    refusal would be harmless, since it is fenced on `owner`, but costs a read.
+
+    One case slips through, reasoned from how botocore retries and not observed:
+    an acquire whose first attempt reached the store and whose retry was then
+    refused, so the lease is this owner's but the call reported failure. It stays
+    held until its TTL. That was already so before this helper."""
     unheld = False
     try:
         try:

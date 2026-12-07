@@ -64,6 +64,7 @@ class _Run:
         release_s: float,
         backend: str,
         dead_stderr: bool = False,
+        closed_stderr: bool = False,
     ) -> None:
         self.home = home
         self.backend = backend
@@ -91,9 +92,11 @@ class _Run:
             os.close(read_fd)
             target = write_fd
         # -I: don't let the script's directory shadow the stdlib in the child.
-        self.proc = subprocess.Popen(
-            [sys.executable, "-I", str(_CHILD)], env=env, stderr=target
-        )
+        argv = [sys.executable, "-I", str(_CHILD)]
+        if closed_stderr:
+            # fd 2 closed before the interpreter starts, so `sys.stderr` is None.
+            argv = ["/bin/sh", "-c", 'exec "$@" 2>&-', "sh", *argv]
+        self.proc = subprocess.Popen(argv, env=env, stderr=target)
         if dead_stderr:
             os.close(target)
 
@@ -146,10 +149,11 @@ def start(tmp_path: Path) -> Iterator[Callable[..., _Run]]:
         release_s: float = 0,
         backend: str = "cloud",
         dead_stderr: bool = False,
+        closed_stderr: bool = False,
     ) -> _Run:
         home = tmp_path / f"run{len(runs)}"
         home.mkdir()
-        run = _Run(home, mode, release_s, backend, dead_stderr)
+        run = _Run(home, mode, release_s, backend, dead_stderr, closed_stderr)
         runs.append(run)
         return run
 
@@ -217,6 +221,21 @@ def test_a_dead_stderr_does_not_change_the_exit_status_or_the_release(
     run.ready()
     run.proc.send_signal(signal.SIGTERM)
     assert run.wait() == 143
+    assert run.lease_is_free("tls")
+    assert run.slot_is_free()
+
+
+@pytest.mark.parametrize(
+    ("sig", "code"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)]
+)
+def test_a_closed_stderr_does_not_change_the_exit_status_either(
+    start: Callable[..., _Run], sig: signal.Signals, code: int
+) -> None:
+    """Started with fd 2 closed (`2>&-`), `sys.stderr` is None."""
+    run = start("gather", closed_stderr=True)
+    run.ready()
+    run.proc.send_signal(sig)
+    assert run.wait() == code
     assert run.lease_is_free("tls")
     assert run.slot_is_free()
 
