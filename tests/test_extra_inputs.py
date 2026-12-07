@@ -145,12 +145,48 @@ def test_draft_names_with_path_or_query_make_no_request(
         raise AssertionError("should not request a malformed draft name")
 
     monkeypatch.setattr(drafts, "fetch_resource", boom)  # type: ignore[attr-defined]
-    bad = ["draft-x/../../y", "draft-x?a=b", "draft-x#frag", "draft-x/y", "draft-.."]
+    bad = [
+        "draft-x/../../y", "draft-x?a=b", "draft-x#frag", "draft-x/y",
+        "draft-x\\y", "draft-x%2fy", "draft-x y", "draft-x\ny", "draft-",
+    ]
     assert drafts.validate_draft_names(bad, verbose=Verbosity.QUIET) == []
     assert drafts.fetch_current_rev("draft-x/../../y") is None
     assert drafts.process_extra_drafts(
         bad, str(isolated_home), verbose=Verbosity.QUIET
     ) == []
+
+
+def test_legacy_draft_names_are_still_looked_up(
+    isolated_home: Path, monkeypatch: object,
+) -> None:
+    # Real Datatracker names include uppercase, `_` and `+`; they must pass
+    # validation and reach the API percent-encoded as one path segment.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.log import Verbosity
+
+    urls: list[str] = []
+
+    class _Rev:
+        def json(self) -> dict[str, str]:
+            return {"rev": "03"}
+
+    def fake_fetch(url: str, *_a: object, **_k: object) -> _Rev:
+        urls.append(url)
+        return _Rev()
+
+    monkeypatch.setattr(drafts, "fetch_resource", fake_fetch)  # type: ignore[attr-defined]
+    legacy = [
+        "draft-ietf-dnsind-dynDNS",
+        "draft-ietf-kille-x_400mapping",
+        "draft-foo-c++-bar",
+    ]
+    assert drafts.validate_draft_names(legacy, verbose=Verbosity.QUIET) == legacy
+    base = "https://datatracker.ietf.org/api/v1/doc/document/"
+    assert urls == [
+        f"{base}draft-ietf-dnsind-dynDNS/?format=json",
+        f"{base}draft-ietf-kille-x_400mapping/?format=json",
+        f"{base}draft-foo-c%2B%2B-bar/?format=json",
+    ]
 
 
 class _StatusResp:

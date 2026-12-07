@@ -2,6 +2,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
@@ -24,9 +25,10 @@ _DRAFT_VERSION_SUFFIX_RE = re.compile(r"-\d{2}(?:\.txt)?$")
 _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
 
 
-# The only shape interpolated into a Datatracker URL: one path segment, no
-# `/`, `?`, `#` or dot-only segment, whatever the caller passed.
-_DRAFT_NAME_RE = re.compile(r"draft-[a-z0-9][a-z0-9.-]*")
+# Legacy Datatracker names carry uppercase, `_` and `+`, so this excludes only
+# what could change the URL's path (`/ ? # \ %`), whitespace and control
+# characters; `fetch_current_rev` percent-encodes the rest.
+_DRAFT_NAME_RE = re.compile(r"draft-[^/?#\\%\s\x00-\x1f\x7f]+")
 
 
 def valid_draft_name(name: str) -> bool:
@@ -176,7 +178,7 @@ def fetch_current_rev(
         return None
     url = (
         f"https://datatracker.ietf.org/api/v1/doc/document/"
-        f"{draft_name}/?format=json"
+        f"{quote(draft_name, safe='')}/?format=json"
     )
     res = fetch_resource(url)
     if not res:
