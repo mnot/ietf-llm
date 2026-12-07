@@ -443,6 +443,6 @@ def main() -> None:
     # to a daemon thread via a bounded in-process queue, so the loop
     # never awaits a kernel write. See ietf_llm/mcp/stdio.py.
     if _gather_enabled():
-        shutdown.serve_stdio(lambda: anyio.run(_run_with_threaded_writer, server))
+        shutdown.serve_stdio(lambda: _run_with_threaded_writer(server))
         return
     anyio.run(_run_with_threaded_writer, server)

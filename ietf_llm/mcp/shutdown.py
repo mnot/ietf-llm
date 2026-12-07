@@ -33,12 +33,14 @@ it is untouched.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
+import socket
 import sys
 import threading
 from contextlib import asynccontextmanager, contextmanager
-from typing import Any, AsyncGenerator, Callable, Dict, Generator
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Generator
 
 import anyio
 
@@ -149,14 +151,49 @@ def stop_gathers_on_shutdown(app: Any) -> None:
     app.router.lifespan_context = lifespan
 
 
-def serve_stdio(run: Callable[[], None]) -> None:
-    """Run the stdio server `run` so that stopping it stops the gathers.
+def _drain(receive: socket.socket) -> None:
+    try:
+        while receive.recv(4096):
+            pass
+    except (BlockingIOError, InterruptedError):
+        pass
+
+
+async def _woken_by_signals(main: Callable[[], Awaitable[None]]) -> None:
+    """Await `main` with the event loop woken by every signal that has a Python
+    handler.
+
+    Python runs a handler only when the main thread next executes bytecode. When the
+    C handler runs on another thread, or on the main thread just before it blocks in
+    the selector, a loop with nothing due sleeps on and the handler waits for the
+    next line on stdin. Bytes on a wakeup fd that the loop watches end that sleep."""
+    if not _can_register():
+        await main()
+        return
+    loop = asyncio.get_running_loop()
+    receive, send = socket.socketpair()
+    with receive, send:
+        receive.setblocking(False)
+        send.setblocking(False)
+        previous = signal.set_wakeup_fd(send.fileno(), warn_on_full_buffer=False)
+        loop.add_reader(receive.fileno(), _drain, receive)
+        try:
+            await main()
+        finally:
+            loop.remove_reader(receive.fileno())
+            signal.set_wakeup_fd(previous)
+
+
+def serve_stdio(main: Callable[[], Awaitable[None]]) -> None:
+    """Run the stdio server `main` in an event loop so that stopping it stops the
+    gathers.
 
     Registers a SIGTERM and SIGINT handler first. The handler does not do the work
     itself, since it runs on the main thread between two bytecodes and could land
     inside a lock the release needs: it starts a thread to stop the gathers and
-    exit with `128 + signum`. When `run` returns (the client closed stdin) or
-    raises, the gathers are stopped before the process goes."""
+    exit with `128 + signum`. The loop is woken for it (`_woken_by_signals`). When
+    `main` returns (the client closed stdin) or raises, the gathers are stopped
+    before the process goes."""
     stoppers: "list[threading.Thread]" = []
 
     def stop_and_exit(signum: int) -> None:
@@ -187,7 +224,7 @@ def serve_stdio(run: Callable[[], None]) -> None:
             if not _ignored(sig):
                 signal.signal(sig, on_signal)
     try:
-        run()
+        anyio.run(_woken_by_signals, main)
     finally:
         if stoppers:
             # A signal is already stopping them, and ends the process when done;
