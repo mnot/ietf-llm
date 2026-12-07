@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ietf_llm.digest import _inventory
+from ietf_llm.gather.digest import _inventory
 
 from conftest import write_cache_file
 

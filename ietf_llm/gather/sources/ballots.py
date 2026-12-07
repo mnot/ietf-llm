@@ -54,7 +54,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...atomicio import write_if_changed
-from ...digest.events import Event
+from ..digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
 from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects

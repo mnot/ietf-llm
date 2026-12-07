@@ -12,12 +12,12 @@ import requests
 from types import SimpleNamespace
 
 from ietf_llm.embeddings import oai_compat
-from ietf_llm.digest.remote_summarizer import (
+from ietf_llm.gather.digest.remote_summarizer import (
     _OpenAICompatChatModel,
     is_remote_summarize_model,
     load_openai_compat_chat,
 )
-from ietf_llm.digest.summarizer import _Summarizer
+from ietf_llm.gather.digest.summarizer import _Summarizer
 from ietf_llm.log import Verbosity
 
 

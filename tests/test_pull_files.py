@@ -21,9 +21,9 @@ import json
 import os
 from pathlib import Path
 
-from ietf_llm.digest.pulls import _build_pulls_digest
+from ietf_llm.gather.digest.pulls import _build_pulls_digest
 from ietf_llm.digest.query import query_digest
-from ietf_llm.digest.summarizer import _Summarizer
+from ietf_llm.gather.digest.summarizer import _Summarizer
 from ietf_llm.gather.sources.pull_files import (
     _closes,
     _normalised_state,

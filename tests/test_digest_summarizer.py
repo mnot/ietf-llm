@@ -6,15 +6,15 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from ietf_llm.digest.issues import _build_issues_digest
-from ietf_llm.digest.pulls import _build_pulls_digest
-from ietf_llm.digest.summarizer import (
+from ietf_llm.gather.digest.issues import _build_issues_digest
+from ietf_llm.gather.digest.pulls import _build_pulls_digest
+from ietf_llm.gather.digest.summarizer import (
     _MAX_CONSECUTIVE_FAILURES,
     _MAX_SUMMARY_CHARS,
     SUMMARY_COLUMN,
     _Summarizer,
 )
-from ietf_llm.digest.threads import _build_threads_digest
+from ietf_llm.gather.digest.threads import _build_threads_digest
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
 

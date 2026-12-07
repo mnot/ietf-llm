@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 
 import pytest
 
-from ietf_llm.digest import timeline
+from ietf_llm.gather.digest import timeline
 from ietf_llm.digest.overview import build_overview
 from ietf_llm.gather.sources import ballots as ballots_module
 from ietf_llm.gather.sources.ballots import (

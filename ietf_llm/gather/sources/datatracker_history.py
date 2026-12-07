@@ -28,7 +28,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ...digest.events import Event
+from ..digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
 from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects

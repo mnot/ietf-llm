@@ -24,8 +24,8 @@ from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
 from ..datatracker_api import lookup_group
-from ..digest import generate_digests
-from ..digest.timeline import write_timeline_digest
+from .digest import generate_digests
+from .digest.timeline import write_timeline_digest
 from ..embeddings import (
     DEFAULT_EMBED_MODEL,
     build_index,

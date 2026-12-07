@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from ietf_llm.digest.issues import _build_issues_digest
-from ietf_llm.digest.pulls import _build_pulls_digest
-from ietf_llm.digest.summarizer import _Summarizer
+from ietf_llm.gather.digest.issues import _build_issues_digest
+from ietf_llm.gather.digest.pulls import _build_pulls_digest
+from ietf_llm.gather.digest.summarizer import _Summarizer
 from ietf_llm.gather.sources import github
 from ietf_llm.gather.sources.github_records import write_record_files
 from ietf_llm.gather.sources.github_schema import normalise_archive, normalise_cached
