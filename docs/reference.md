@@ -112,7 +112,6 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_MCP_TRANSPORT` | `stdio` | `http` (or `streamable-http`) serves over HTTP |
 | `IETF_LLM_MCP_HOST` | `127.0.0.1` | Bind address. Widen only behind an authenticating proxy |
 | `IETF_LLM_MCP_PORT` | `8000` | Bind port |
-| `IETF_LLM_MCP_STATELESS` | on | `0` keeps per-client sessions, which need session affinity behind a load balancer |
 | `IETF_LLM_MCP_ALLOWED_HOSTS` | unset | Comma-separated `Host` allow-list (`host`, `host:port` or `host:*`); setting it turns on DNS-rebinding protection and rejects others with `421`. `loopback` stands for `localhost`, `127.0.0.1` and `[::1]` at the bound port |
 | `IETF_LLM_MCP_ALLOWED_ORIGINS` | none; `http://` loopback origins if the hosts list `loopback` | Comma-separated `Origin` allow-list, replacing the default; applies only with `IETF_LLM_MCP_ALLOWED_HOSTS`. Others get `403`; a request with no `Origin` passes |
 | `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`) |
