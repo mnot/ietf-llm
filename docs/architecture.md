@@ -50,8 +50,10 @@ and `list_corpora` agree.
 Consumers reach a corpus through `CorpusStore` (`ietf_llm/store/`). A reader asks it for a local
 directory holding a corpus's current version; gather hands it a finished tree to `publish`.
 
-- **local** (the default): the live cache tree is the only version. Publish does nothing and the
-  gather lease is always granted, so two gathers of one corpus in separate processes can overlap.
+- **local** (the default): the live cache tree is the only version. Publish does nothing, and the
+  gather lease is a per-corpus `flock` under `.gather-locks/` in the cache, so a second gather of one
+  corpus on the machine is refused. Without `fcntl` or a filesystem that supports `flock` (Windows,
+  some network mounts), gathers run unexcluded.
 - **cloud**: versions are immutable and live in one S3-compatible bucket. A *version* is the whole
   corpus root (files, index, incremental-gather manifests), written under a fresh prefix that
   nothing references. The corpus's *pointer* then flips to it with a compare-and-swap, so a reader
@@ -116,7 +118,16 @@ overrides either way, and when it's off the tools aren't registered at all.
 A daemon thread owns the queue, leases and status; the pipeline runs in a child process, so a
 CPU-bound index build can't starve the server and a crash fails one gather, not the server. A first
 gather refuses reads, since there's no previous snapshot; a re-gather stays readable on the previous
-version.
+version. On the cloud backend a gather that makes no progress for `IETF_LLM_GATHER_STALL_S` is stopped,
+so a hung one can't hold its lease forever.
+
+Stopping the server stops its gathers (`mcp/shutdown.py`): new ones are refused, the children are
+ended, and each worker records `interrupted` and releases its lease and slot, all within one
+5-second budget so it fits inside `docker stop`'s grace. A worker stuck in a transfer is released
+from outside, and a corpus not released in time is logged and left to lapse. Under HTTP the release
+runs in the app's lifespan shutdown, before uvicorn re-raises the signal; on stdio a signal handler
+starts it, as does the client closing stdin. The CLI follows the same rule: a second Ctrl-C ends the
+process at once and a repeated SIGTERM is ignored, because wrappers often send two.
 
 ### The networked read exception
 
@@ -143,7 +154,10 @@ bytes changed, so a byte-identical re-render leaves the mtime alone and nothing 
 publish, seed bundle) sees a change. Writes go through a temp file and `os.replace`, so a reader sees
 old bytes or new. The embedder skips unchanged content by hash, stable across hosts, so a replica that
 materialises a published version doesn't re-embed it. Temp files are dot-prefixed, skipped by every
-listing, and swept when stale.
+listing, and swept when stale. Staging directories left by a killed download are removed after six
+hours unless their `flock` is still held; an `.old.` directory whose corpus directory is missing is the
+only copy and is kept with a warning. A replica's scratch reaper likewise skips a version another
+process has pinned with `flock`, and reaps nothing where `flock` is unavailable.
 
 ### The index records its model
 
@@ -161,13 +175,24 @@ Where the Datatracker's REST API has the data, gather uses it: it returns struct
 canonical ids. HTML parsing remains only for a few old minutes written in HTML, and new gather code
 that reaches for a rendered page should first confirm the API can't answer. An upstream outage must
 never read as "none": a failed ballot fetch leaves existing ballot files alone, and only a successful
-empty answer removes them.
+empty answer removes them. With the Datatracker unreachable, a due corpus fails, because its name
+might be a group; a fresh one is skipped as usual, and only a custom corpus already gathered on local
+disk goes ahead.
+
+GitHub issues and pull requests come from the repository's published `archive.json`. The REST API is
+the fallback only when there is no archive (404 or 410). If Pages is merely unavailable, the cached
+copy is kept for seven days before the API replaces it. The archive fetch follows at most one
+redirect, to the owner's own `https` custom domain, and stops past 64 MB. A copy written from the API
+is refreshed with `since=`, with a full fetch every 30 days.
 
 ### Be a light client
 
-Datatracker responses are stored with their ETag and revalidated, meetings are resolved in batches,
-material is refetched only when its revision changes, concurrent requests per host are capped, and a
-long `Retry-After` goes back to the stage's own error handling and is not waited out.
+Datatracker responses and each `archive.json` are stored with their ETag and revalidated, meetings
+are resolved in batches, material is refetched only when its revision changes, and a slide link that
+isn't a PDF isn't requested again for 30 days. Concurrent requests per host are capped. A
+`Retry-After` over a minute is not waited out: that host gets nothing until it passes (at most 15
+minutes), and a stage that met the cool-down fails the gather, so a gather never publishes data with
+holes. A host that answers 429 twice running is paused for 30 seconds.
 
 ### Mail outlives the corpus directory
 
@@ -178,8 +203,10 @@ changes its UIDVALIDITY epoch, the old files are kept and collapsed by `Message-
 ## The seed store
 
 A seed store is a static directory. A schema generation (`v<N>/`) holds one immutable `*.tar.gz`
-bundle per corpus version, and `index.json` and `manifest.json` are rewritten last, so a client never
-sees an index that names a bundle not yet uploaded. A release that changes the index format starts a
+bundle per corpus version; a same-version republish writes `<name>-<version>-<n>.tar.gz`, so a bundle
+name is never reused, and clients take the name from the manifest. `index.json` and `manifest.json`
+are rewritten last, so a client never sees an index that names a bundle not yet uploaded, and a lock
+at the store root (`.publish.lock`) makes a second publisher wait. A release that changes the index format starts a
 new generation, which strands no existing client. The RFC full text has its own store under `rfcs/`.
 
 ## Extending it

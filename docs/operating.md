@@ -7,14 +7,18 @@ out of a stuck gather.
 ## Watch it
 
 `GET /health` is the readiness probe. It returns `200` when the index directory is readable and one
-corpus index opens, and `503` otherwise; a server with no corpora yet is ready. It makes no call to
-the embedding endpoint, so an outage there doesn't flap readiness. The JSON body has:
+corpus index opens, and `503` otherwise; a server with no corpora yet is ready. On the cloud backend,
+`200` means the scratch directory is writable and one read of the bucket succeeded. It makes no call
+to the embedding endpoint, so an outage there doesn't flap readiness. The JSON body has:
 
-- `status` (`ok` or `unavailable`), `version`, `index_dir_usable`, `index_probe` (`ok`, `no-corpora`
-  or `failed`) and `embed_endpoint_configured`;
+- `status` (`ok` or `unavailable`), `version`, `index_dir_usable` (the scratch directory, on cloud),
+  `index_probe` (`ok`, `no-corpora` or `failed`) and `embed_endpoint_configured`;
+- on cloud, `scratch_free_bytes`, and `store: unreachable` when the corpora can't be listed. That
+  doesn't fail readiness, so a bucket outage doesn't recycle replicas; alert on it instead;
 - `gathers_inflight`, the in-session gathers running now;
-- `corpora`: `count`, `tracked`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`. A stale
-  corpus on an otherwise healthy replica shows up in `oldest`.
+- `corpora`: `count`, `tracked`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`.
+  A stale corpus on an otherwise healthy replica shows up in `oldest`, which on cloud can overstate
+  an unread corpus's age by up to an hour.
 
 `GET /metrics` is a Prometheus scrape, with every series prefixed `ietf_llm_`. The ones to alert on:
 
@@ -28,8 +32,8 @@ bucket, probe every 30-60 seconds: each replica lists the bucket to check freshn
 
 Logs go to stderr and carry no secrets. `IETF_LLM_LOG_FORMAT=json` gives one record per line, and each
 tool call logs `tool`, `status` and `duration_ms`. `IETF_LLM_LOG_LEVEL=verbose` adds gather progress,
-and `IETF_LLM_DEBUG_LOG=1` writes per-request timing under `_debug/` in the cache and adds a
-`get_session_log` tool.
+and `IETF_LLM_DEBUG_LOG=1` writes per-request timing under `_debug/` in the cache (unredacted, on
+HTTP; stdio also gets a `get_session_log` tool).
 
 At startup the server logs a `serve posture:` line with its transport, embedding backend, store and
 gather settings. It exits 1 with the reason when:
@@ -37,7 +41,11 @@ gather settings. It exits 1 with the reason when:
 - in-session gather and an immutable index are both enabled;
 - in-session gather is on with an on-device model, no torch and embedding not disabled;
 - a remote model has no `IETF_LLM_EMBED_BASE_URL`;
-- the cloud backend lacks `IETF_LLM_STORE_URL` or `IETF_LLM_SCRATCH_DIR`.
+- the cloud backend lacks `IETF_LLM_STORE_URL`, or its scratch directory isn't writable.
+
+SIGTERM (what `docker stop` and Kubernetes send) and SIGINT stop the server's in-session gathers
+first: each releases its lease and records `interrupted`. The release has a 5-second budget, inside
+`docker stop`'s default 10 seconds; raise the runtime's grace period if the bucket is slow.
 
 ## Size it
 

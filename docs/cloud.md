@@ -16,21 +16,27 @@ default).
   hosts gather one corpus at once. To test any other, run `scripts/r2_conditional_write_check.py`
   against it, from a repository checkout with the Python that has `ietf-llm[s3]` installed (`scripts/`
   isn't in the package; the script's header lists the variables). Don't add an age-based lifecycle
-  expiry rule; it would delete content that's still current.
+  expiry rule; it would delete content that's still current. On AWS, do add an
+  `AbortIncompleteMultipartUpload` rule (after 2 days, say): nothing else removes the parts of an
+  upload that failed, and they're billed. How R2 and MinIO treat incomplete uploads is unverified.
 - **Credentials** from the standard AWS environment or instance-role chain.
-  - Gather job: `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on
-    `arn:aws:s3:::BUCKET/PREFIX/*`, and `s3:ListBucket` on `arn:aws:s3:::BUCKET` (with an
-    `s3:prefix` condition of `PREFIX/*` if the role shares the bucket).
+  - Gather job: `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on
+    `arn:aws:s3:::BUCKET/PREFIX/*`, and `s3:ListBucket` and `s3:ListBucketMultipartUploads` on
+    `arn:aws:s3:::BUCKET`. `s3:ListBucket` can take an `s3:prefix` condition of `PREFIX/*` if the
+    role shares the bucket. Without `s3:DeleteObject`, old versions are never removed and each publish
+    logs a warning.
   - Replica: read and list the same, plus `s3:PutObject` on `PREFIX/corpora/*/access`, the key
-    that records which corpora get read, for `--used-within`. Set `IETF_LLM_RECORD_ACCESS=off` instead to
-    give replicas read-only access; the sweep then falls back to gather times.
+    that records which corpora get read, for `--used-within`. Without it, reads go
+    unrecorded and `--used-within` skips nothing, with a warning.
 - **An embedding endpoint** ([Embeddings](embeddings.md#use-a-remote-endpoint)). The container image
   has no torch. `search_rfc_text` can't embed its query on a torch-free replica and says so; the other
   RFC tools work.
-- **Scratch space** on each host, in `IETF_LLM_SCRATCH_DIR`: the corpora it serves, with room for a
-  second copy of each while a new version arrives. A replica that serves the RFC full text also
-  stages its index there (about 650 MB), on first use, and the gather job's host stages it before
-  publishing it. Scratch on tmpfs counts as memory.
+- **Scratch space** on each host, in `IETF_LLM_SCRATCH_DIR` (default `<cache dir>/.scratch`), on a
+  local filesystem such as tmpfs or ext4, since NFS and EFS refuse the `flock` its cleanup needs. It
+  holds the corpora the host serves, with room for a second copy of each while a new version
+  arrives. A replica that serves the RFC full text also stages its index there (about 650 MB), on
+  first use, and the gather job's host stages it before publishing it. Scratch on tmpfs counts as
+  memory.
 - **Network access.** Replicas need HTTPS to the bucket and the embedding endpoint, and nothing
   else. The gather job also needs [what a gather contacts](gathering.md#what-a-gather-contacts).
 - **A proxy** for TLS, authentication, rate limiting and quota, as in
@@ -54,8 +60,7 @@ default).
    ```
 
    `job.env`, for the gather job only: the write credentials (`AWS_ACCESS_KEY_ID` and
-   `AWS_SECRET_ACCESS_KEY`) and `GITHUB_TOKEN`. `replica.env`: the read-only credentials, and
-   `IETF_LLM_RECORD_ACCESS=off` if they have no `PutObject` right at all. Add
+   `AWS_SECRET_ACCESS_KEY`) and `GITHUB_TOKEN`. `replica.env`: the replicas' credentials. Add
    `IETF_LLM_STORE_ENDPOINT_URL` to `ietf-llm.env` for a non-AWS service such as R2.
 
 2. Gather the first corpus from the job host. The image is `ghcr.io/mnot/ietf-llm:X.Y.Z`, tagged with
@@ -81,7 +86,7 @@ default).
 4. Start replicas. The image serves on port 8000 by default. Publish the port to the proxy's network
    only: Docker's `-p 8000:8000` exposes it on every interface. [The image](#the-image) has a
    read-only variant. Without Docker, install `ietf-llm[s3]`, set the `ietf-llm.env` and
-   `replica.env` settings plus `IETF_LLM_SCRATCH_DIR`, and run the server as in
+   `replica.env` settings, and run the server as in
    [Run a shared server](http-server.md).
 
    ```bash
@@ -128,8 +133,8 @@ pipx install 'ietf-llm[local-embeddings,s3]'
 
 The index records its model, so the corpora must have been gathered with the on-device model; a bucket
 built with a remote one needs the remote settings here instead. Set the store settings in
-`~/.config/ietf-llm/config.json` as `store_backend`, `store_url` and `scratch_dir` (a local
-directory), which the CLI and the client's server both read. Credentials come from the standard AWS
+`~/.config/ietf-llm/config.json` as `store_backend` and `store_url`, which the CLI and the client's
+server both read. Credentials come from the standard AWS
 chain: a shared `~/.aws/credentials` profile works, and exported variables don't reach a GUI client.
 For R2 or MinIO, also set `IETF_LLM_STORE_ENDPOINT_URL`, which is environment only, so pass it through
 the client (`claude mcp add -e NAME=value`). Use read-only credentials unless this machine gathers.

@@ -66,7 +66,9 @@ metered embedding call. Keep it behind a proxy you control.
      the MCP SDK rejects a request whose headers disagree with its body.
 
    If nothing in front validates the `Host` header, set `IETF_LLM_MCP_ALLOWED_HOSTS` to the public
-   hostname; other `Host` values then get `421 Misdirected Request`.
+   hostname; other `Host` values then get `421 Misdirected Request`. On a workstation with no proxy,
+   `IETF_LLM_MCP_ALLOWED_HOSTS=loopback` stops web pages reaching the server by DNS rebinding. The
+   variable replaces the whole list, so keep `loopback` beside any other host local clients use.
 
 7. Keep the cache fresh with a scheduled gather, for example daily from cron. The server notices
    new data without a restart.

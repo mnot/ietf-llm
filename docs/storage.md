@@ -8,7 +8,7 @@ the backend you need and, if local, the directories where you want them.
 | Choose it for | the CLI, a stdio server, a server on one host | several replicas that must serve the same corpora |
 | Setup | none | [Cloud deployment](cloud.md) |
 | Sharing | one machine (or a mount you manage) | every replica sees the same published version |
-| Gathering | writes the live cache; two gathers of one corpus in separate processes can overlap | one gatherer per corpus; readers see a new version only when it's published |
+| Gathering | writes the live cache; a second gather of one corpus is refused (not on Windows) | one gatherer per corpus; readers see a new version only when it's published |
 
 Use local unless more than one machine reads the same corpora. A bucket starts empty: caches already
 gathered on disk aren't uploaded, so gather each corpus into it.
@@ -37,8 +37,8 @@ corpora stay on disk. Indexes are SQLite databases, so:
 ## The bucket
 
 One bucket holds every published version of every corpus, plus the coordination records that keep
-gathers from colliding. The settings are `IETF_LLM_STORE_BACKEND=cloud`, `IETF_LLM_STORE_URL` and
-`IETF_LLM_SCRATCH_DIR`, and what to provision is in [Cloud deployment](cloud.md). Per-corpus gather
+gathers from colliding. The settings are `IETF_LLM_STORE_BACKEND=cloud`, `IETF_LLM_STORE_URL` and,
+optionally, `IETF_LLM_SCRATCH_DIR`; what to provision is in [Cloud deployment](cloud.md). Per-corpus gather
 settings live in the bucket, so gather hosts needn't share a config directory. The global
 `config.json` stays on each host.
 

@@ -40,7 +40,8 @@ HTTPS (a web server, S3 or R2, GitHub Pages).
 1. Choose the members and publish them in one run. The store remembers the members, so later runs
    need only `--prune`. `--add CORPUS [--months N]` adds a member and `--remove CORPUS` drops one;
    `--add _groups` adds the chartered-group mirror. Each member is gathered, so a first run is slow.
-   Add `--dry-run` to see the plan, or `--no-gather` to publish the cache as it is.
+   Add `--dry-run` to see the plan, or `--no-gather` to publish the cache as it is. A second run into
+   the same store waits for the first.
 
    ```bash
    python scripts/publish_seeds.py ~/seed-store --add httpbis --add tls --prune
@@ -51,7 +52,7 @@ HTTPS (a web server, S3 or R2, GitHub Pages).
    TTL of a few minutes, since only those change.
 
    ```bash
-   rsync -a ~/seed-store/ host:/var/www/seed/
+   rsync -a --exclude .publish.lock ~/seed-store/ host:/var/www/seed/
    ```
 
 3. Point clients at it.

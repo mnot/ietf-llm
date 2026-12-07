@@ -14,7 +14,9 @@ it.
 | Offline | yes, after the first download | no; search fails if the endpoint is down |
 | Choose it for | one machine, or a server that can carry torch | the container image, or any torch-free install |
 
-Switching backend, model or vector size re-embeds each corpus on its next gather.
+Switching backend, model or vector size re-embeds each corpus on its next gather. A file that fails
+to embed is retried on the next gather; the gather fails only if nothing usable resulted, and a
+failed model switch keeps the old index.
 
 ## Use on-device embeddings
 

@@ -56,9 +56,9 @@ The embedding and summary settings apply to every corpus, not only this one; see
 | Option | Meaning |
 |---|---|
 | `--all` | Refresh every corpus the store knows about, with each one's saved flags. Takes no `NAME`; refuses `--clear-cache` and `--clear-config`. Exits non-zero if any corpus failed. On the cloud backend it also publishes the RFC, group and catalogue data, even with nothing to gather |
-| `--used-within DAYS` | With `--all`, only corpora read through the MCP tools in the last `DAYS` days (a corpus never read counts from its last gather) |
+| `--used-within DAYS` | With `--all`, only corpora read through the MCP tools in the last `DAYS` days. A corpus never read counts from its first gather. Refused with `IETF_LLM_RECORD_ACCESS=off`; skips nothing, with a warning, if no corpus has a recorded read |
 | `--clear-cache` | Wipe a corpus's gathered files, index and cached mail, and (cloud) the stored copies, then re-download. Mail older than `--months` can't be fetched again |
-| `--clear-config` | Clear a corpus's saved flags |
+| `--clear-config` | Clear a corpus's saved flags, and the creation and last-read times `--used-within` counts from |
 | `--init` | Set a machine up without gathering: install the RFC-series, chartered-group and catalogue data (the RFC full text is about 285 MB) and sync the bundled skills |
 | `--install-skills` | Install the bundled IETF skills into each supported agent tool found (Claude Code, Codex, Gemini CLI, opencode), overwriting existing copies |
 | `--list` | List cached corpora with kind, status, last-gathered date and subject |
@@ -103,7 +103,7 @@ The embedding, summariser and seed settings, and the cloud store settings other 
 can also go in `~/.config/ietf-llm/config.json`, under the lower-case name without the prefix
 (`embed_model`, `no_embed`, `summarize`, `summarize_model`, `seed_enabled`, `seed_url`,
 `store_backend`, `store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`,
-`gather_max_inflight`). The environment wins.
+`gather_max_inflight`, `gather_stall_s`). The environment wins.
 
 ### MCP server
 
@@ -113,8 +113,8 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_MCP_HOST` | `127.0.0.1` | Bind address. Widen only behind an authenticating proxy |
 | `IETF_LLM_MCP_PORT` | `8000` | Bind port |
 | `IETF_LLM_MCP_STATELESS` | on | `0` keeps per-client sessions, which need session affinity behind a load balancer |
-| `IETF_LLM_MCP_ALLOWED_HOSTS` | unset | Comma-separated `Host` allow-list (`host`, `host:port` or `host:*`); setting it turns on DNS-rebinding protection and rejects others with `421` |
-| `IETF_LLM_MCP_ALLOWED_ORIGINS` | any | Comma-separated `Origin` allow-list; applies only with `IETF_LLM_MCP_ALLOWED_HOSTS` |
+| `IETF_LLM_MCP_ALLOWED_HOSTS` | unset | Comma-separated `Host` allow-list (`host`, `host:port` or `host:*`); setting it turns on DNS-rebinding protection and rejects others with `421`. `loopback` stands for `localhost`, `127.0.0.1` and `[::1]` at the bound port |
+| `IETF_LLM_MCP_ALLOWED_ORIGINS` | none; `http://` loopback origins if the hosts list `loopback` | Comma-separated `Origin` allow-list, replacing the default; applies only with `IETF_LLM_MCP_ALLOWED_HOSTS`. Others get `403`; a request with no `Origin` passes |
 | `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`) |
 | `IETF_LLM_TOOL_TIMEOUT` | `120` | Per-call deadline in seconds; `0` disables |
 | `IETF_LLM_GATHER_MAX_WAIT` | `10` | Seconds `start_gather` and `gather_status` block; `0` never blocks |
@@ -125,7 +125,7 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_RECORD_ACCESS` | on | `off` stops recording which corpora are read (what `--used-within` uses) |
 | `IETF_LLM_LOG_FORMAT` | `text` | `json` for one structured record per line |
 | `IETF_LLM_LOG_LEVEL` | `status` on HTTP, `quiet` on stdio | `quiet`, `status` or `verbose` |
-| `IETF_LLM_DEBUG_LOG` | off | Per-request timing in `_debug/` under the cache, and a `get_session_log` tool |
+| `IETF_LLM_DEBUG_LOG` | off | Per-request timing in `_debug/` under the cache, and a `get_session_log` tool on stdio. On HTTP only the file is written, unredacted |
 
 ### Locations and storage
 
@@ -138,7 +138,7 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_STORE_BACKEND` | `local` | `local` or `cloud` |
 | `IETF_LLM_STORE_URL` | unset | `s3://bucket/prefix`; required for `cloud` |
 | `IETF_LLM_STORE_ENDPOINT_URL` | AWS | Endpoint for a non-AWS S3-compatible service. Environment only |
-| `IETF_LLM_SCRATCH_DIR` | unset | Where `cloud` materialises published versions; required for `cloud` |
+| `IETF_LLM_SCRATCH_DIR` | `<cache dir>/.scratch` | Where `cloud` materialises published versions. Must be writable, on a local filesystem that supports `flock` |
 | `IETF_LLM_RESOLVE_TTL` | `10` | Seconds a replica caches the current-version lookup and corpus list; `0` disables |
 | `IETF_LLM_RETAIN_VERSIONS` | `2` | Published versions kept after a publish (minimum 1) |
 | `IETF_LLM_S3_CONCURRENCY` | `16` | Parallel object operations |
@@ -181,6 +181,7 @@ instance role).
 |---|---|---|
 | `IETF_LLM_GATHER_MIN_INTERVAL` | `6` | Hours within which a corpus counts as fresh and isn't re-gathered; `0` disables |
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | `3` | Gathers at once, per host and (cloud) across the fleet |
+| `IETF_LLM_GATHER_STALL_S` | `21600` on cloud, off locally | Seconds a running gather may make no progress before it's stopped and marked failed; `0` disables |
 | `IETF_LLM_GATHER_QUEUE_MAX` | `16` | Queued plus running in-session gathers per host before `start_gather` is refused |
 | `IETF_LLM_GATHER_NICE` | `10` | Scheduling-priority increment for in-session gather processes; `0` disables |
 | `IETF_LLM_HTTP_MAX_PER_HOST` | `6` | Concurrent gather requests per upstream host |

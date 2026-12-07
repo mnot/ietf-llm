@@ -26,7 +26,7 @@ Useful targets:
 * `make lint` -- run ruff
 * `make typecheck` -- run Pyrefly
 * `make tidy` -- format the source
-* `make test` -- run the tests
+* `make test` -- run the tests, in parallel (`make test PYTEST_WORKERS=0` runs them serially)
 
 [docs/architecture.md](docs/architecture.md) has the design and the rules a change has to keep.
 

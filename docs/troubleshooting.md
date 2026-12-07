@@ -26,6 +26,10 @@ Find the symptom, then the fix. For stuck gathers on the cloud backend, see
 | RFC or chartered-group tools say "not available" | Their data isn't installed | `ietf-llm --init`; on the cloud backend, run a scheduled `ietf-llm --all` |
 | The seed store is unreachable | Network, or `--no-seed` | Not an error: the gather runs from scratch |
 | `ietf-llm --all` exits non-zero | A corpus failed, or the store is empty | The log names the corpus |
+| A due corpus fails while the Datatracker is down | The name might be a Working Group, so it isn't gathered as a custom corpus | Re-run once the Datatracker is back |
+| A gather fails saying a host asked us to back off | The host sent a `Retry-After` over a minute, and gets no requests until it passes (at most 15 minutes) | Re-run later |
+| `--used-within` is refused | `IETF_LLM_RECORD_ACCESS=off`, so no read is recorded | Turn recording on, or drop `--used-within` |
+| A gather is refused as already running | Another gather of that corpus is running on this machine | Wait for it, or poll `gather_status` |
 
 ## Search
 
@@ -40,9 +44,11 @@ Find the symptom, then the fix. For stuck gathers on the cloud backend, see
 | Symptom | Cause | Fix |
 |---|---|---|
 | The server exits 1 at startup | A configuration check failed | The log names the setting ([list](operating.md#watch-it)) |
-| `/health` is `503` with `index_probe: failed` | A WAL index on a read-only mount, a truncated index, or one on NFS | `IETF_LLM_INDEX_IMMUTABLE=1` for a read-only mount; otherwise re-publish. Keep indexes on local disk |
+| `/health` is `503` with `index_probe: failed` | Local: a WAL index on a read-only mount, a truncated index, or one on NFS. Cloud: the bucket read failed | Local: `IETF_LLM_INDEX_IMMUTABLE=1` for a read-only mount; otherwise re-publish, and keep indexes on local disk. Cloud: check the credentials and store URL; the log has the error |
+| `/health` is `503` with `index_dir_usable: false` (cloud) | The scratch directory is missing or read-only | Fix `IETF_LLM_SCRATCH_DIR` or its permissions |
+| `/health` is `200` with `store: unreachable` (cloud) | The corpora can't be listed | Check the endpoint and credentials; the replica serves what it has |
 | `/health` is `200` with `no-corpora` | Nothing is gathered yet | Expected; gather |
-| `421 Misdirected Request` | `IETF_LLM_MCP_ALLOWED_HOSTS` is set and the `Host` isn't listed | Add the host, or unset it if the proxy validates `Host` |
+| `421 Misdirected Request` or `403` | `IETF_LLM_MCP_ALLOWED_HOSTS` is set and the `Host` (or `Origin`) isn't listed | List it too, keeping `loopback` if local clients need it; or unset it if the proxy validates `Host` |
 | `start_gather` is refused, queue full | `IETF_LLM_GATHER_QUEUE_MAX` reached | Wait, or raise it and `IETF_LLM_GATHER_MAX_INFLIGHT` |
 | A tool call times out | The 120-second deadline | Retry, or raise `IETF_LLM_TOOL_TIMEOUT` |
 

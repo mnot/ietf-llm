@@ -25,7 +25,9 @@ A group's own list and active GitHub repositories are found automatically. Exten
 is in the [reference](reference.md#ietf-llm).
 
 An MCP client can gather too, through `start_gather` and `gather_status`. A stdio server has them on;
-an HTTP server doesn't unless `IETF_LLM_ENABLE_GATHER=1`.
+an HTTP server doesn't unless `IETF_LLM_ENABLE_GATHER=1`. Stopping the server, or closing the client
+of a stdio server, stops its gathers. A second gather of a corpus that is already being gathered, from
+the CLI or a client, is refused as already running.
 
 ## Refresh
 
@@ -41,7 +43,8 @@ The flags you've used are saved, so a bare re-run uses them. New flags add to th
 
 `--all` refreshes every corpus the store knows about, using each one's saved flags. `--used-within`
 skips corpora that no client has read recently, so the rest go stale instead of costing upstream
-requests. From cron, daily:
+requests. A corpus nobody has read counts from its first gather, and the run lists what it skipped.
+Reads must be recorded, so it's refused with `IETF_LLM_RECORD_ACCESS=off`. From cron, daily:
 
 ```bash
 ietf-llm --all --used-within 30
@@ -51,10 +54,15 @@ A corpus that fails is logged and the sweep carries on; the exit status is non-z
 on an empty store. Set `GITHUB_TOKEN` (a read-only token will do) if you hit GitHub's anonymous limit
 of 60 requests an hour.
 
+Ctrl-C and SIGTERM stop a gather cleanly: it releases what it holds, publishes nothing further and
+exits 130 (Ctrl-C) or 143 (SIGTERM). A second Ctrl-C exits at once; a repeated SIGTERM is ignored. A gather killed
+outright leaves its cloud lease to lapse ([Recover](operating.md#recover)).
+
 ## RFC-series data
 
 The RFC and chartered-group tools cover everything the IETF has published and belong to no corpus.
-Any gather installs their data. A machine that serves but never gathers needs it installed directly:
+Any gather run from the command line installs their data; one started through `start_gather`
+doesn't. A machine that serves but never gathers needs it installed directly:
 
 ```bash
 ietf-llm --init
