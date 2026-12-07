@@ -60,6 +60,7 @@ def test_group_events_returns_charter_regardless_of_months(
     # 12-month window — policy (2).
     _stub_get_json(monkeypatch, {
         "/group/groupevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(365 * 5),
@@ -83,6 +84,7 @@ def test_group_events_filters_state_change_to_months_window(
     # state change is dropped; a recent one is kept.
     _stub_get_json(monkeypatch, {
         "/group/groupevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(365 * 5),
@@ -122,6 +124,7 @@ def test_group_events_ignores_uninteresting_types(
     # An info_changed row that is neither a chair nor a charter change.
     _stub_get_json(monkeypatch, {
         "/group/groupevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(5),
@@ -140,7 +143,7 @@ def test_group_events_ignores_uninteresting_types(
 def test_group_events_query_only_the_types_it_classifies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    called = _stub_get_json(monkeypatch, {"/group/groupevent/": {"objects": []}})
+    called = _stub_get_json(monkeypatch, {"/group/groupevent/": {"meta": {"next": None}, "objects": []}})
     datatracker_history.fetch_group_events("wg", months=12, verbose=Verbosity.QUIET)
     assert "type__in=info_changed,changed_state" in called[0]
 
@@ -168,7 +171,7 @@ def test_chair_change_emits_only_the_newly_appointed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             30,
             "Chairs changed to <b>Mark Nottingham, Patrick McManus</b> "
             "from Mark Nottingham",
@@ -185,7 +188,7 @@ def test_chair_events_ignore_months_window(
 ) -> None:
     # Who chaired and when is permanent context, like charter approvals.
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             365 * 10, "Chair changed to <b>A B, C D</b> from A B",
         )]},
     })
@@ -199,7 +202,7 @@ def test_chair_change_with_no_prior_chairs_appoints_everyone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             30, "Chairs changed to <b>A B, C D</b> from ",
         )]},
     })
@@ -215,7 +218,7 @@ def test_chair_departure_is_reported_once_and_appoints_nobody(
     # A name repeated in the old list (seen in real tls data) must not
     # make an existing chair look new or departed.
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [
             _chair_event(30, "Chairs changed to <b>A B</b> from A B, C D"),
             _chair_event(60, "Chairs changed to <b>A B, C D</b> from A B, C D, A B"),
         ]},
@@ -234,7 +237,7 @@ def test_replacing_a_chair_reports_both_sides(
 ) -> None:
     # tls, 2023: one chair replaced by another in a single change.
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             30,
             "Chair changed to <b>Deirdre Connolly, Joseph Salowey</b> "
             "from Christopher Wood, Joseph Salowey",
@@ -253,7 +256,7 @@ def test_chair_names_use_the_canonical_spelling_when_given(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             30, "Chairs changed to <b>joseph salowey</b> from Old Chair",
         )]},
     })
@@ -273,7 +276,7 @@ def test_chair_names_are_unescaped_and_compared_unescaped(
     # Live descriptions HTML-escape names, and the two sides can use
     # different encodings of the same character.
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             30,
             "Chairs changed to <b>Karen O&#x27;Donoghue, A B</b> "
             "from Karen O&#39;Donoghue",
@@ -289,7 +292,7 @@ def test_chair_change_without_from_clause_still_parses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [
             _chair_event(30, "Chair changed to <b>A B</b>"),
         ]},
     })
@@ -303,7 +306,7 @@ def test_emptying_the_chair_list_reports_only_departures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [
             _chair_event(30, "Chairs changed to <b></b> from A B, C D"),
         ]},
     })
@@ -321,7 +324,7 @@ def test_other_info_changes_are_not_chair_events(
 ) -> None:
     # ADs cycle for every WG in an area; listing them is noise.
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [
             _chair_event(30, "Area Director changed to <b>Mike Bishop</b> "
                          "from Francesca Palombini"),
             _chair_event(31, "Info Changed"),
@@ -372,6 +375,7 @@ def test_doc_events_maps_lifecycle_slugs(
 ) -> None:
     _stub_get_json(monkeypatch, {
         "/doc/docevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(60),
@@ -404,6 +408,7 @@ def test_doc_events_detects_adoption_from_desc(
     # not a dedicated type slug. Verify the desc-based classifier.
     _stub_get_json(monkeypatch, {
         "/doc/docevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(45),
@@ -428,7 +433,7 @@ def test_doc_events_tell_ietf_last_call_from_wg_last_call(
     # Call is the stream state moving to "In WG Last Call" (httpbis).
     doc = "/api/v1/doc/document/draft-ietf-wg-x/"
     _stub_get_json(monkeypatch, {
-        "/doc/docevent/": {"objects": [
+        "/doc/docevent/": {"meta": {"next": None}, "objects": [
             {"time": _now_minus(5), "type": "sent_last_call", "doc": doc,
              "desc": "The following Last Call announcement was sent out "
                      "(ends 2026-09-11):<br><br>From: The IESG"},
@@ -458,7 +463,7 @@ def test_leaving_the_adopted_state_is_not_an_adoption(
     # Real httpbis shapes: only the state moved *to* counts.
     doc = "/api/v1/doc/document/draft-ietf-wg-x/"
     _stub_get_json(monkeypatch, {
-        "/doc/docevent/": {"objects": [
+        "/doc/docevent/": {"meta": {"next": None}, "objects": [
             {"time": _now_minus(5), "type": "changed_state", "doc": doc,
              "desc": "IETF WG state changed to <b>Adopted by a WG</b> from "
                      "Candidate for WG Adoption"},
@@ -480,7 +485,7 @@ def test_rg_last_call_is_reported_as_such(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/doc/docevent/": {"objects": [
+        "/doc/docevent/": {"meta": {"next": None}, "objects": [
             {"time": _now_minus(5), "type": "changed_state",
              "doc": "/api/v1/doc/document/draft-irtf-rg-x/",
              "desc": "IRTF state changed to <b>In RG Last Call</b> from "
@@ -503,6 +508,7 @@ def test_doc_events_respects_months_cutoff(
     # digest tractable for long-running WGs.
     _stub_get_json(monkeypatch, {
         "/doc/docevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(365 * 5),
@@ -526,6 +532,7 @@ def test_doc_events_months_zero_is_all_history(
     # keep old events.
     called = _stub_get_json(monkeypatch, {
         "/doc/docevent/": {
+            "meta": {"next": None},
             "objects": [
                 {
                     "time": _now_minus(365 * 5),
@@ -556,7 +563,7 @@ def test_doc_events_handles_missing_body(
 def test_doc_events_exclude_the_charter_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    called = _stub_get_json(monkeypatch, {"/doc/docevent/": {"objects": []}})
+    called = _stub_get_json(monkeypatch, {"/doc/docevent/": {"meta": {"next": None}, "objects": []}})
     datatracker_history.fetch_doc_events("wg", months=12, verbose=Verbosity.QUIET)
     assert "doc__type__in=draft,rfc" in called[0]
 
@@ -593,7 +600,7 @@ def test_milestone_events_quoting_the_charter_are_not_charter_events(
 ) -> None:
     # Real ntp row: the milestone title mentions the charter.
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             365 * 5,
             'Deleted milestone "NTP WG Charter Approved", not present in '
             "approved charter",
@@ -610,7 +617,7 @@ def test_group_state_title_has_markup_stripped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {
-        "/group/groupevent/": {"objects": [_chair_event(
+        "/group/groupevent/": {"meta": {"next": None}, "objects": [_chair_event(
             30,
             "State changed to <b>Concluded</b> from Active",
             type_slug="changed_state",

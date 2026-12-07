@@ -16,6 +16,7 @@ import pytest
 import requests
 
 from ietf_llm.gather.sources import datatracker, drafts
+from ietf_llm.net import datatracker as dt_client
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import drafts_dir
 
@@ -186,7 +187,7 @@ def _store_net(
 ) -> List[Dict[str, str]]:
     seen: List[Dict[str, str]] = []
 
-    def fake_get(url: str, headers: Dict[str, str], timeout: float) -> _Resp:
+    def fake_get(url: str, headers: Dict[str, str], timeout: float, **_kw: Any) -> _Resp:
         seen.append(headers)
         reply = replies.pop(0)
         if isinstance(reply, Exception):
@@ -195,7 +196,7 @@ def _store_net(
 
     datatracker.bind_gather_corpus(None)
     monkeypatch.setattr(datatracker, "_DEFAULT_CACHE", None)
-    monkeypatch.setattr(datatracker, "governed_get", fake_get)
+    monkeypatch.setattr(dt_client, "governed_get", fake_get)
     monkeypatch.setattr(drafts, "_get_json", real_get_json, raising=False)
     return seen
 

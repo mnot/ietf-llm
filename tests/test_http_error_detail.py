@@ -13,6 +13,7 @@ import requests
 
 from ietf_llm.gather.sources import datatracker
 from ietf_llm.live_lookup import cache as live_cache
+from ietf_llm.net import datatracker as dt_client
 from ietf_llm.net import transport
 from ietf_llm.net.transport import fetch_resource, http_error_detail
 
@@ -90,7 +91,7 @@ def test_get_json_warns_with_ray_id(
     monkeypatch.delenv("IETF_LLM_LOG_FORMAT", raising=False)
     monkeypatch.setattr(datatracker, "_get_json", _REAL_GET_JSON)
     monkeypatch.setattr(datatracker, "_DEFAULT_CACHE", None)
-    monkeypatch.setattr(datatracker, "governed_get", _blocked)
+    monkeypatch.setattr(dt_client, "governed_get", _blocked)
     assert datatracker._get_json("/api/v1/group/group/") is None
     err_out = capsys.readouterr().err
     assert "[WARN]" in err_out
@@ -100,7 +101,7 @@ def test_get_json_warns_with_ray_id(
 def test_live_fetch_json_warns_with_ray_id(monkeypatch: Any, capsys: Any) -> None:
     # Same for the live-lookup fetch seam, whose failures were also silent.
     monkeypatch.delenv("IETF_LLM_LOG_FORMAT", raising=False)
-    monkeypatch.setattr(live_cache, "governed_get", _blocked)
+    monkeypatch.setattr(dt_client, "governed_get", _blocked)
     with pytest.raises(requests.RequestException):
         live_cache._fetch_json(_URL)
     err_out = capsys.readouterr().err

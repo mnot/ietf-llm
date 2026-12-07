@@ -15,13 +15,13 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
-from .datatracker import DatatrackerListingError, _get_json
+from ...net.datatracker import API_BASE, iter_objects
+from .datatracker import _get_json
 
-_PERSON_API = "https://datatracker.ietf.org/api/v1/person/person/"
-_EMAIL_API = "https://datatracker.ietf.org/api/v1/person/email/"
-_DOCAUTHOR_API = "https://datatracker.ietf.org/api/v1/doc/documentauthor/"
+_PERSON_API = f"{API_BASE}/person/person/"
+_EMAIL_API = f"{API_BASE}/person/email/"
+_DOCAUTHOR_API = f"{API_BASE}/doc/documentauthor/"
 
 
 def resolve_person(
@@ -117,22 +117,17 @@ def fetch_author_draft_names(
     person_id: int, verbose: Verbosity = Verbosity.STATUS
 ) -> List[str]:
     """Names of every Internet-Draft authored by `person_id`. Raises
-    `DatatrackerListingError` if any page cannot be read."""
-    path: Optional[str] = f"{_DOCAUTHOR_API}?person={person_id}&limit=200"
+    `DatatrackerUnavailable` if any page cannot be read."""
     seen: set[str] = set()
     names: List[str] = []
-    while path:
-        page = listing_page(_get_json(path))
-        if page is None:
-            raise DatatrackerListingError(f"could not read {path}")
-        objects, meta = page
-        for obj in objects:
-            doc = str(obj.get("document") or "").rstrip("/")
-            name = doc.rsplit("/", 1)[-1] if doc else ""
-            if name.startswith("draft-") and name not in seen:
-                seen.add(name)
-                names.append(name)
-        path = meta.get("next") or None
+    for obj in iter_objects(
+        f"{_DOCAUTHOR_API}?person={person_id}&limit=200", _get_json
+    ):
+        doc = str(obj.get("document") or "").rstrip("/")
+        name = doc.rsplit("/", 1)[-1] if doc else ""
+        if name.startswith("draft-") and name not in seen:
+            seen.add(name)
+            names.append(name)
     log(
         f"  {len(names)} authored draft(s).",
         verbose,

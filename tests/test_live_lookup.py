@@ -20,6 +20,7 @@ import pytest
 import requests
 
 from ietf_llm import live_lookup
+from ietf_llm.net import datatracker as dt_client
 from ietf_llm.mcp.drafts import tool_draft_status
 from ietf_llm.mcp.meetings import tool_meeting_schedule
 
@@ -83,7 +84,7 @@ _AGENDA_126 = {
     ]
 }
 
-_MEETING_126 = {"objects": [{"number": "126", "time_zone": "Europe/Vienna"}]}
+_MEETING_126 = {"meta": {"next": None}, "objects": [{"number": "126", "time_zone": "Europe/Vienna"}]}
 
 # An aipref interim: one session on Meetecho (URL in remote_instructions),
 # plus a non-group row that must be filtered out. Same agenda.json shape as a
@@ -109,7 +110,7 @@ _AGENDA_INTERIM = {
         {"group": {"acronym": "tls"}, "start": "2026-04-15T15:00:00Z"},
     ]
 }
-_MEETING_INTERIM = {"objects": [{"number": _INTERIM, "time_zone": "UTC"}]}
+_MEETING_INTERIM = {"meta": {"next": None}, "objects": [{"number": _INTERIM, "time_zone": "UTC"}]}
 
 # The group's sessions (recent first) + their meetings, for the upcoming list.
 # 2099 is future (kept); 126 is past (dropped) relative to a 2026 "today".
@@ -121,6 +122,7 @@ _SESSIONS_AIPREF = {
     ],
 }
 _MEETINGS_BY_ID = {
+    "meta": {"next": None},
     "objects": [
         {
             "number": _INTERIM,
@@ -796,24 +798,24 @@ class _FakeResponse:
 @pytest.mark.parametrize("status", [429, 500, 503])
 def test_fetch_json_raises_on_a_non_404_error(monkeypatch, status):
     monkeypatch.setattr(
-        live_lookup.cache, "governed_get", lambda url, **kw: _FakeResponse(status)
+        dt_client, "governed_get", lambda url, **kw: _FakeResponse(status)
     )
-    with pytest.raises(requests.HTTPError):
+    with pytest.raises(dt_client.DatatrackerUnavailable):
         _REAL_FETCH_JSON("https://datatracker.ietf.org/api/v1/x/")
 
 
 def test_fetch_json_returns_none_only_for_a_404(monkeypatch):
     monkeypatch.setattr(
-        live_lookup.cache, "governed_get", lambda url, **kw: _FakeResponse(404)
+        dt_client, "governed_get", lambda url, **kw: _FakeResponse(404)
     )
     assert _REAL_FETCH_JSON("https://datatracker.ietf.org/api/v1/x/") is None
 
 
 def test_fetch_json_rejects_a_non_object_body(monkeypatch):
     monkeypatch.setattr(
-        live_lookup.cache, "governed_get", lambda url, **kw: _FakeResponse(200, [1])
+        dt_client, "governed_get", lambda url, **kw: _FakeResponse(200, [1])
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(dt_client.DatatrackerUnavailable):
         _REAL_FETCH_JSON("https://datatracker.ietf.org/api/v1/x/")
 
 
@@ -1080,6 +1082,7 @@ def test_a_meeting_in_progress_is_still_upcoming(monkeypatch):
     ietf = "/api/v1/name/meetingtypename/ietf/"
     interim = "/api/v1/name/meetingtypename/interim/"
     meetings = {
+        "meta": {"next": None},
         "objects": [
             # Day two of a seven-day meeting: its first day was yesterday.
             {"number": "126", "type": ietf, "date": "2026-07-19", "days": 7},
@@ -1113,6 +1116,7 @@ def test_upcoming_is_judged_in_the_meetings_own_timezone(monkeypatch):
     )
     interim = "/api/v1/name/meetingtypename/interim/"
     meetings = {
+        "meta": {"next": None},
         "objects": [
             {
                 "number": "interim-2026-a-01",
@@ -1146,7 +1150,7 @@ def _wire(monkeypatch, behave):
         return behave(url)
 
     monkeypatch.setattr(live_lookup.cache, "_fetch_json", _REAL_FETCH_JSON)
-    monkeypatch.setattr(live_lookup.cache, "governed_get", _get)
+    monkeypatch.setattr(dt_client, "governed_get", _get)
     live_lookup._reset_cache()
     return calls
 

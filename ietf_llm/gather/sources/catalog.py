@@ -38,10 +38,11 @@ import requests
 from ...singletons.catalog import CATALOG_FILE, catalog_index_dir
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
+from ...net.datatracker import API_BASE
 from ...store.singleton import CATALOG
 from . import _mirror, singleton_sync
 
-_API = "https://datatracker.ietf.org/api/v1/group/group/"
+_API = f"{API_BASE}/group/group/"
 
 #: Source slices to mirror, each a (local-name, query) pair. `limit=0`
 #: returns the whole slice in one response only while it is under
