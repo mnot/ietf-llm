@@ -42,6 +42,7 @@ def _api_issue(number: int, state: str = "open", comments: int = 1) -> Dict[str,
         "state": state,
         "user": {"login": "alice"},
         "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
         "labels": [],
         "body": "b",
         "comments": comments,
@@ -65,8 +66,11 @@ def _cached(number: int) -> Dict[str, Any]:
 class _Api:
     """A fake GitHub whose `/issues` listing is `changed`, whatever `since` says."""
 
-    def __init__(self, changed: List[Dict[str, Any]]) -> None:
+    def __init__(
+        self, changed: List[Dict[str, Any]], comment_budget: Optional[int] = None
+    ) -> None:
         self.changed = changed
+        self.comment_budget = comment_budget  # None: unlimited
         self.listings: List[str] = []
         self.comment_urls: List[str] = []
 
@@ -74,6 +78,12 @@ class _Api:
         if url.endswith("/archive.json"):
             return _Resp(404)
         if url.endswith("/comments"):
+            if self.comment_budget is not None:
+                if self.comment_budget <= 0:
+                    res = _Resp(429)
+                    res.headers["Retry-After"] = "120"
+                    return res
+                self.comment_budget -= 1
             self.comment_urls.append(url)
             body = [{"user": {"login": "bob"}, "created_at": "t", "body": "new"}]
             return _Resp(200, body if kwargs["params"]["page"] == 1 else [])
@@ -122,7 +132,8 @@ def test_a_complete_api_cache_is_refreshed_incrementally(
     assert api.comment_urls == [f"{BASE}/issues/2/comments", f"{BASE}/issues/4/comments"]
 
     by_number = {i["number"]: i for i in out["issues"]}
-    assert sorted(by_number) == [1, 2, 3, 4]
+    # New issues first, the rest where they were: the order of a full fetch.
+    assert [i["number"] for i in out["issues"]] == [4, 1, 2, 3]
     assert by_number[2]["state"] == "closed"
     assert by_number[2]["comments"][0]["body"] == "new"
     assert by_number[1] == _cached(1) and by_number[3] == _cached(3)
@@ -168,23 +179,112 @@ def test_an_old_full_fetch_is_repeated(
 def test_a_throttle_during_an_incremental_fetch_keeps_unchanged_issues_current(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    api = _Api([_api_issue(2)])
-    real = api.__call__
+    api = _Api([_api_issue(2)], comment_budget=0)
+    cache = _api_cache()
+    out = _gather(monkeypatch, tmp_path, api, cache)
+    assert api.since() is not None
+    # Issue 2 could not be refreshed. The file is still a consistent
+    # incremental base: not partial, and stamped as before so the next gather
+    # asks for the same window.
+    assert "partial" not in out and "staleIssues" not in out
+    assert out["timestamp"] == cache["timestamp"]
+    assert [i["number"] for i in out["issues"]] == [1, 2, 3]
+    assert all(i == _cached(i["number"]) for i in out["issues"])
 
-    def throttled(url: str, **kwargs: Any) -> _Resp:
-        if url.endswith("/comments"):
-            res = _Resp(429)
-            res.headers["Retry-After"] = "120"
-            return res
-        return real(url, **kwargs)
+    # With the throttle lifted the next gather is incremental again: one
+    # listing page and issue 2's comments, from the same `since`, not a full fetch.
+    first = api.since()
+    retry = _Api([_api_issue(2, state="closed")])
+    monkeypatch.setattr(github, "governed_get", retry)
+    assert github.download_github_issues(
+        "o/r", str(tmp_path / "r.json"), verbose=Verbosity.QUIET
+    )
+    assert retry.since() == first
+    assert len(retry.listings) + len(retry.comment_urls) == 2
+    again = json.loads((tmp_path / "r.json").read_text())
+    assert {i["number"]: i for i in again["issues"]}[2]["state"] == "closed"
+    assert again["timestamp"] > cache["timestamp"]
 
-    monkeypatch.setattr(github, "governed_get", throttled)
+
+def test_a_future_or_non_utc_timestamp_gives_a_correct_since() -> None:
+    stamp = datetime(2026, 12, 7, 10, 0, tzinfo=timezone(timedelta(hours=10)))
+    since = github._incremental_since(
+        {"timestamp": stamp.isoformat(), "apiFullFetchAt": NOW.isoformat()}
+    )
+    assert since == "2026-12-06T00:00:00Z"
+    future = {
+        "timestamp": (NOW + timedelta(days=5)).isoformat(),
+        "apiFullFetchAt": NOW.isoformat(),
+    }
+    clamped = github._incremental_since(future)
+    assert clamped is not None
+    assert datetime.fromisoformat(clamped.replace("Z", "+00:00")) <= NOW
+
+
+def test_a_throttled_full_fetch_resumes_where_it_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    listing = [_api_issue(n) for n in (6, 5, 4, 3, 2, 1)]
     dest = tmp_path / "r.json"
-    dest.write_text(json.dumps({"repo": "o/r", **_api_cache()}))
+    monkeypatch.setattr(github, "governed_get", _Api(listing, comment_budget=2))
+    assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
+    first = json.loads(dest.read_text())
+    assert first["partial"] is True and len(first["staleIssues"]) == 4
+
+    # The next gather lists everything but fetches comments only for the four
+    # issues that were not reached, so it finishes within the same budget.
+    api = _Api(listing, comment_budget=4)
+    monkeypatch.setattr(github, "governed_get", api)
+    assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
+    second = json.loads(dest.read_text())
+    assert len(api.comment_urls) == 4
+    assert not {f"{BASE}/issues/{n}/comments" for n in (6, 5)} & set(api.comment_urls)
+    assert "partial" not in second and "staleIssues" not in second
+    assert second["apiFullFetchAt"] == first["apiFullFetchAt"]
+    assert [i["number"] for i in second["issues"]] == [6, 5, 4, 3, 2, 1]
+    assert all(i["comments"][0]["body"] == "new" for i in second["issues"])
+
+    # And now it is complete, so the next gather is incremental.
+    later = _Api([])
+    monkeypatch.setattr(github, "governed_get", later)
+    assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
+    assert later.since() is not None
+
+
+def test_a_resumed_fetch_refreshes_an_issue_updated_since_the_cutoff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    listing = [_api_issue(n) for n in (3, 2, 1)]
+    dest = tmp_path / "r.json"
+    monkeypatch.setattr(github, "governed_get", _Api(listing, comment_budget=1))
+    assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
+    assert json.loads(dest.read_text())["staleIssues"] == [2, 1]
+
+    listing[0] = {**_api_issue(3, state="closed"), "updated_at": NOW.isoformat()}
+    api = _Api(listing)
+    monkeypatch.setattr(github, "governed_get", api)
+    assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
+    assert len(api.comment_urls) == 3
+    out = {i["number"]: i for i in json.loads(dest.read_text())["issues"]}
+    assert out[3]["state"] == "closed"
+
+
+def test_a_published_archive_cannot_claim_api_provenance(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    archive = {
+        "repo": "o/r",
+        "timestamp": (NOW - timedelta(days=1)).isoformat(),
+        "apiFullFetchAt": NOW.isoformat(),
+        "staleIssues": [1],
+        "issues": [_cached(1)],
+    }
+
+    def serve(url: str, **kwargs: Any) -> _Resp:
+        return _Resp(200, archive) if url.endswith("/archive.json") else _Resp(404)
+
+    monkeypatch.setattr(github, "governed_get", serve)
+    dest = tmp_path / "r.json"
     assert github.download_github_issues("o/r", str(dest), verbose=Verbosity.QUIET)
     out = json.loads(dest.read_text())
-    # Issue 2 could not be refreshed, so the copy is flagged for a full fetch;
-    # the others are untouched.
-    assert out["partial"] is True
-    assert out["issues"] and {i["number"] for i in out["issues"]} == {1, 2, 3}
-    assert all(i == _cached(i["number"]) for i in out["issues"])
+    assert out["issues"] and "apiFullFetchAt" not in out and "staleIssues" not in out

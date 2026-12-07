@@ -391,19 +391,38 @@ _SINCE_OVERLAP = timedelta(days=1)
 _FULL_REFETCH_AFTER = timedelta(days=30)
 
 
-def _incremental_since(cached: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The `since` for an incremental fetch on top of `cached`, or None for a full
-    one: only a complete copy that an API fetch wrote (`apiFullFetchAt`; an
-    archive's `timestamp` means something else) and that is not due a refetch."""
-    if not cached or cached.get("partial"):
-        return None
-    full = _parse_iso(cached.get("apiFullFetchAt"))
+def _api_window_start(cached: Optional[Dict[str, Any]]) -> Optional[datetime]:
+    """Where an update to `cached` should reach back to, or None if `cached` is not
+    a copy an API fetch wrote (`apiFullFetchAt`; an archive's `timestamp` means
+    something else) or is due a full refetch."""
+    full = _parse_iso((cached or {}).get("apiFullFetchAt"))
     stamp = _stamp(cached)
-    if full is None or stamp is None:
+    now = datetime.now(timezone.utc)
+    if full is None or stamp is None or now - full > _FULL_REFETCH_AFTER:
         return None
-    if datetime.now(timezone.utc) - full > _FULL_REFETCH_AFTER:
+    return min(stamp, now) - _SINCE_OVERLAP
+
+
+def _incremental_since(cached: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The `since` for an incremental fetch on top of the complete copy `cached`,
+    or None for a full fetch."""
+    start = None if (cached or {}).get("partial") else _api_window_start(cached)
+    if start is None:
         return None
-    return (stamp - _SINCE_OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _resume_plan(
+    cached: Optional[Dict[str, Any]],
+) -> Optional["tuple[datetime, set[Any]]"]:
+    """For a partial API copy, the cutoff and the issues still at stale copies: a
+    fetch resuming from it asks again only for those and for issues updated since
+    the cutoff, so a throttled repo converges over several gathers."""
+    stale = (cached or {}).get("staleIssues")
+    start = _api_window_start(cached)
+    if not (cached or {}).get("partial") or start is None:
+        return None
+    return (start, set(stale)) if isinstance(stale, list) else None
 
 
 def _fetch_via_api(
@@ -426,10 +445,18 @@ def _fetch_via_api(
     )
     previous = {i["number"]: i for i in (cached or {}).get("issues", [])}
     since = _incremental_since(cached)
+    resume = None if since else _resume_plan(cached)
     stale = _StaleReport()
     try:
         all_issues = _fetch_all_issues(
-            owner, repo, headers, verbose, previous=previous, report=stale, since=since
+            owner,
+            repo,
+            headers,
+            verbose,
+            previous=previous,
+            report=stale,
+            since=since,
+            resume=resume,
         )
         if stale.stale:
             log(stale.summary(f"{owner}/{repo}"), verbose, level=LogLevel.WARN)
@@ -439,15 +466,21 @@ def _fetch_via_api(
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "apiFullFetchAt": (
                 (cached or {})["apiFullFetchAt"]
-                if since
+                if since or resume
                 else datetime.now(timezone.utc).isoformat()
             ),
             "issues": all_issues,
         }
-        if stale.stale:
+        if stale.stale and since:
+            # The cached copies are still consistent: keep the old stamp so the
+            # next gather retries the same window.
+            export_data["timestamp"] = (cached or {})["timestamp"]
+        elif stale.stale:
             # Some issues are at their cached copies: not a complete fetch, so a
-            # later gather must not treat this file as current.
+            # later gather must not treat this file as current, and resumes from
+            # these.
             export_data["partial"] = True
+            export_data["staleIssues"] = stale.stale
         _write_json(dest_path, export_data)
         return True
     except (requests.RequestException, OSError) as err:
@@ -521,6 +554,9 @@ def download_github_issues(
                     archive_data, repo_short, archive_url, verbose
                 )
                 if archive_data is not None:
+                    # Ours alone: a published archive must not pass as an API fetch.
+                    archive_data.pop("apiFullFetchAt", None)
+                    archive_data.pop("staleIssues", None)
                     latest = _stale_archive_activity(archive_data, owner, repo, headers)
                     if latest is not None and github_token:
                         return _refresh_stale_archive(
@@ -755,11 +791,14 @@ def _fetch_all_issues(
     previous: Optional[Dict[Any, Dict[str, Any]]] = None,
     report: Optional[_StaleReport] = None,
     since: Optional[str] = None,
+    resume: "Optional[tuple[datetime, set[Any]]]" = None,
 ) -> List[Dict[str, Any]]:
     """Fetch all issues and their comments from GitHub API.
 
     With `since` (an ISO timestamp), only issues updated at or after it are
-    fetched, and every other `previous` issue is carried over unchanged.
+    fetched, and every other `previous` issue is carried over unchanged. With
+    `resume` (see `_resume_plan`) the whole listing is read but a `previous`
+    issue is not fetched again unless it is stale or was updated since the cutoff.
 
     An issue whose comments cannot be fetched completely is not written with a
     partial list: its `previous` cached copy is kept (an issue never cached is
@@ -792,6 +831,12 @@ def _fetch_all_issues(
                 continue
 
             number = issue.get("number")
+            if resume and number in previous and number not in resume[1]:
+                updated = _parse_iso(issue.get("updated_at"))
+                if updated is not None and updated < resume[0]:
+                    all_issues.append(previous[number])
+                    seen.add(number)
+                    continue
             issue_data = {
                 "number": number,
                 "title": issue.get("title"),
@@ -834,14 +879,18 @@ def _fetch_all_issues(
         page += 1
         if len(issues) < 100:
             break
-    if since or report.halted is not None:
-        # Issues not fetched keep their cached copies: unchanged ones under
-        # `since`, and those beyond the point a throttle stopped us.
+    if since:
+        # Unchanged issues stay where they were, so the file's order matches a
+        # full fetch (newest first).
+        fetched = {i["number"]: i for i in all_issues}
+        new = [i for i in all_issues if i["number"] not in previous]
+        return new + [fetched.get(n, c) for n, c in previous.items()]
+    if report.halted is not None:
+        # Issues beyond the point we stopped keep their cached copies.
         for number, cached in previous.items():
             if number not in seen:
                 all_issues.append(cached)
-                if not since and report.halted is not None:
-                    report.add(number, report.halted, True)
+                report.add(number, report.halted, True)
     return all_issues
 
 

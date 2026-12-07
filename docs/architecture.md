@@ -154,7 +154,10 @@ a writer's workspace ([below](#singletons-on-the-cloud-backend)).
   API as fallback). `pulls/` is written but **not embedded**, so `search_corpus`, `read_topic` and
   `find_related` do not see PR text; reach it through `get_issue`, `read_digest(kind="pulls")`,
   `grep_corpus` and `get_by_url`. On the REST fallback, an issue whose comment paging fails keeps its
-  previous cached copy instead of being written truncated. A published archive more than two weeks
+  previous cached copy instead of being written truncated. A complete copy written by the API
+  (`apiFullFetchAt`) is refreshed with `since=` and only the returned issues' comments; a full fetch
+  repeats every 30 days (deleted comments and transferred issues are invisible to `since`), and a
+  throttled full fetch records its `staleIssues` so the next gather resumes from them. A published archive more than two weeks
   behind the repo's latest issue/PR update (one `issues?sort=updated` call; a stopped i-d-template
   workflow causes this) is reported in the
   `gather_status` notes. With a GitHub token the issues are then re-fetched over the API, keeping the
