@@ -10,6 +10,7 @@ cache dir.
 
 from __future__ import annotations
 
+import ast
 import importlib
 import json
 import os
@@ -44,10 +45,12 @@ from ietf_llm.store.kv import InMemoryKvStore
 
 #: Modules that bind `get_corpus_store` by name at import time.
 _BINDERS = (
+    "ietf_llm.store",
     "ietf_llm.store.corpus",
     "ietf_llm.mcp.common",
     "ietf_llm.mcp.rfcs",
     "ietf_llm.gather.sources.singleton_sync",
+    "ietf_llm.gather.sources.documents_manifest",
     "ietf_llm.access_stamp",
     "ietf_llm.corpus.identity",
     "ietf_llm.cli.list",
@@ -186,6 +189,74 @@ def _cloud(
         if sys.modules[module].get_corpus_store is not _REAL_GET_CORPUS_STORE
     ]
     assert not leaked, f"get_corpus_store left patched in {leaked}: bound while patched"
+
+
+def _binds_get_corpus_store(source: str) -> bool:
+    """Whether `source` defines, imports or assigns `get_corpus_store` at module
+    level, so a later reference resolves to the name held in that module."""
+    pending = list(ast.parse(source).body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.FunctionDef) and node.name == "get_corpus_store":
+            return True
+        if isinstance(node, ast.ImportFrom) and any(
+            alias.name == "get_corpus_store" for alias in node.names
+        ):
+            return True
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(t, ast.Name) and t.id == "get_corpus_store" for t in targets):
+                return True
+        elif isinstance(node, (ast.If, ast.Try, ast.With)):
+            # An import under `if TYPE_CHECKING:`, `try:` or `with` still binds a name.
+            pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _module_level_binders(root: Path) -> set[str]:
+    """Modules under `root` that bind `get_corpus_store` at module level."""
+    found: set[str] = set()
+    for path in sorted(root.rglob("*.py")):
+        if _binds_get_corpus_store(path.read_text(encoding="utf-8")):
+            parts = list(path.relative_to(root.parent).with_suffix("").parts)
+            if parts[-1] == "__init__":
+                parts.pop()
+            found.add(".".join(parts))
+    return found
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from .store.corpus import get_corpus_store\n",
+        "from .store.corpus import get_corpus_store as _g\n",
+        "if TYPE_CHECKING:\n    from .store.corpus import get_corpus_store\n",
+        "try:\n    from .store.corpus import get_corpus_store\nexcept ImportError:\n    pass\n",
+        "with suppress(ImportError):\n    from .store.corpus import get_corpus_store\n",
+        "get_corpus_store = store.corpus.get_corpus_store\n",
+        "get_corpus_store: Callable[[], object] = store.corpus.get_corpus_store\n",
+        "def get_corpus_store():\n    pass\n",
+    ],
+)
+def test_binder_scan_recognises_each_way_of_binding_the_name(source: str) -> None:
+    assert _binds_get_corpus_store(source)
+
+
+def test_binder_scan_ignores_call_time_resolution() -> None:
+    source = (
+        "def f():\n    from .store.corpus import get_corpus_store\n"
+        "    return get_corpus_store()\n"
+        "from .store import corpus\n"
+    )
+    assert not _binds_get_corpus_store(source)
+
+
+def test_binders_cover_every_module_holding_get_corpus_store() -> None:
+    """A module that binds `get_corpus_store` by name is not reached by a test
+    that patches the others, and silently reads the local store. A new binder
+    must be added to `_BINDERS`, which this fails until it is."""
+    root = Path(sys.modules["ietf_llm"].__file__ or "").parent
+    assert _module_level_binders(root) == set(_BINDERS)
 
 
 # --- writers: the real entry points, with canned upstream data ----------------
