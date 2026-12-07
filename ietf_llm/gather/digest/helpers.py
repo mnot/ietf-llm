@@ -1,16 +1,16 @@
 """Digest-specific helpers (issue state, size formatting), plus
-re-exports of the generic text helpers so existing callers continue
-to import from `ietf_llm.gather.digest`.
+re-exports of the generic text helpers so the digest package has one
+import surface.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-# Re-exported for backward compatibility (tests and external callers
-# import these from ietf_llm.gather.digest); the real definitions live in
-# ietf_llm.text so non-digest modules can use them without triggering
-# the digest package's other imports.
+# Re-exported so tests can import every digest helper from
+# ietf_llm.gather.digest; the real definitions live in ietf_llm.text so
+# non-digest modules can use them without triggering the digest
+# package's other imports.
 from ...text import _normalize_subject, _parse_date, _short_addr
 
 __all__ = [

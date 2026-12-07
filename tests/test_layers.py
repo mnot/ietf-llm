@@ -25,6 +25,7 @@ _ROOT = Path(ietf_llm.__file__).parent
 _GATHER = "ietf_llm.gather"
 
 # Modules outside `gather/` that run only on the gather path, so may import it.
+# Importing one of these from the read side counts as importing gather.
 _GATHER_SIDE = {
     "ietf_llm.cli.main",  # the `ietf-llm` CLI, which runs gathers
     "ietf_llm.corpus.canonical",  # consulted only by gather.runner / gather.sequencer
@@ -35,14 +36,17 @@ _GATHER_SIDE = {
     "ietf_llm.store.cache_sync",  # gather accelerator caches, hydrated/persisted around a gather
 }
 
-# Sanctioned crossings: (read-side module, gather module it imports lazily).
+# Sanctioned crossings: (read-side module, gather or gather-side module).
 _ALLOWED = {
+    # The `ietf-llm` entry point, which runs gathers.
+    ("ietf_llm.__main__", "ietf_llm.cli.main"),
+    # hydrate / persist / clear of the gather caches, called only around a gather.
+    ("ietf_llm.store.cloud", "ietf_llm.store.cache_sync"),
     # start_gather / gather_status / stop_gather and suggest_github_repos: the
     # tools are registered only when `gather_enabled()`.
     ("ietf_llm.mcp.gather", "ietf_llm.gather.runner"),
     ("ietf_llm.mcp.gather", "ietf_llm.gather.sources.repo_discovery"),
-    # get_rfc on a stale miss: `revalidate_index` fetches only when
-    # `gather_enabled()` on the local backend (the import itself is ungated).
+    # get_rfc on a stale miss, after a `gather_enabled()` check.
     ("ietf_llm.mcp.rfcs", "ietf_llm.gather.sources.rfcs"),
     # Stopping in-session gathers; reached only when `gather_enabled()`.
     ("ietf_llm.mcp.shutdown", "ietf_llm.gather.runner"),
@@ -90,7 +94,7 @@ def _crossings() -> Set[Tuple[str, str]]:
         if mod == _GATHER or mod.startswith(_GATHER + ".") or mod in _GATHER_SIDE:
             continue
         for target in _imports(mod, path, set(modules)):
-            if target == _GATHER or target.startswith(_GATHER + "."):
+            if target == _GATHER or target.startswith(_GATHER + ".") or target in _GATHER_SIDE:
                 found.add((mod, target))
     return found
 
@@ -122,23 +126,23 @@ def test_resolves_relative_and_function_level_imports(tmp_path: Path) -> None:
 _PROBE = r"""
 import sys
 import {target}
-print("\n".join(sorted(m for m in sys.modules if m.startswith("ietf_llm.gather.sources"))))
+print("\n".join(sorted(m for m in sys.modules if m.startswith("{prefix}"))))
 """
 
 
-def _loaded_sources(target: str) -> Set[str]:
+def _loaded(target: str, prefix: str) -> Set[str]:
     proc = subprocess.run(
-        [sys.executable, "-c", _PROBE.format(target=target)],
+        [sys.executable, "-c", _PROBE.format(target=target, prefix=prefix)],
         capture_output=True, text=True, check=False,
     )
     assert proc.returncode == 0, proc.stderr
     return set(proc.stdout.split())
 
 
-def test_serve_path_loads_no_gather_source() -> None:
-    assert not _loaded_sources("ietf_llm.mcp.server")
+def test_serve_path_loads_no_gather_module() -> None:
+    assert not _loaded("ietf_llm.mcp.server", _GATHER)
 
 
 def test_gather_runner_loads_no_gather_source() -> None:
     # banners / guards import it on the read path, ungated.
-    assert not _loaded_sources("ietf_llm.gather.runner")
+    assert not _loaded("ietf_llm.gather.runner", "ietf_llm.gather.sources")
