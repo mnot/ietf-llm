@@ -22,7 +22,7 @@ Find the symptom, then the fix. For stuck gathers on the cloud backend, see
 | GitHub data is incomplete, with a rate-limit warning | Anonymous GitHub access allows 60 requests an hour | Set `GITHUB_TOKEN` |
 | `ietf-llm <name>` does nothing | The corpus was gathered within the last 6 hours | Pass `--force` |
 | `--months 0` is refused | All-history gathers are slow | Add `--force` |
-| A name is rejected as a likely typo | It isn't a group or list, and no sources are saved | Check the name, or give `--draft`, `--mailing-list` or `--github` |
+| A name is rejected as a likely typo | The name isn't a group or list, and no sources are saved | Check the name, or give `--draft`, `--mailing-list` or `--github` |
 | RFC or chartered-group tools say "not available" | Their data isn't installed | `ietf-llm --init`; on the cloud backend, run a scheduled `ietf-llm --all` |
 | The seed store is unreachable | Network, or `--no-seed` | Not an error: the gather runs from scratch |
 | `ietf-llm --all` exits non-zero | A corpus failed, or the store is empty | The log names the corpus |
@@ -33,13 +33,13 @@ Find the symptom, then the fix. For stuck gathers on the cloud backend, see
 |---|---|---|
 | Search returns nothing, or says the query couldn't be embedded | The embedding endpoint is unreachable, or this server can't load the index's model | Check `IETF_LLM_EMBED_BASE_URL` and the token. File and keyword tools keep working |
 | `search_rfc_text` says it's unavailable | A torch-free server can't load the RFC index's on-device model | Use `grep_corpus` on `rfcs` and `get_rfc_section`, or install `local-embeddings` |
-| A `grep_corpus` reply begins `INCOMPLETE SCAN` | A regex outran its 20-second budget | Narrow with `file_pattern`, or search a literal phrase. It isn't a negative result |
+| A `grep_corpus` reply begins `INCOMPLETE SCAN` | A regex outran its 20-second budget | Narrow with `file_pattern`, or search a literal phrase. The reply is not a negative result |
 
 ## HTTP server
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| It exits 1 at startup | A configuration check failed | The log names the setting ([list](operating.md#watch-it)) |
+| The server exits 1 at startup | A configuration check failed | The log names the setting ([list](operating.md#watch-it)) |
 | `/health` is `503` with `index_probe: failed` | A WAL index on a read-only mount, a truncated index, or one on NFS | `IETF_LLM_INDEX_IMMUTABLE=1` for a read-only mount; otherwise re-publish. Keep indexes on local disk |
 | `/health` is `200` with `no-corpora` | Nothing is gathered yet | Expected; gather |
 | `421 Misdirected Request` | `IETF_LLM_MCP_ALLOWED_HOSTS` is set and the `Host` isn't listed | Add the host, or unset it if the proxy validates `Host` |

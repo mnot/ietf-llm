@@ -23,46 +23,61 @@ metered embedding call. Keep it behind a proxy you control.
    pipx install ietf-llm
    ```
 
-2. Gather the corpora to serve. This writes the cache that the server reads.
+2. For a remote endpoint, write its settings to a file only the service user can read, such as
+   `/etc/ietf-llm.env`. Every process that gathers or serves needs them: load the file in your shell
+   for steps 3 and 4 (`set -a; . /etc/ietf-llm.env`), in the systemd unit (`EnvironmentFile=`) and in
+   the crontab entry for step 7.
+   Without them a gather falls back to the on-device model and fails with an error about the
+   `local-embeddings` extra.
+
+   ```
+   IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5
+   IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1
+   IETF_LLM_EMBED_TOKEN=...
+   ```
+
+   Skip this step for on-device embeddings.
+
+3. Gather the corpora to serve, which writes the cache the server reads.
 
    ```bash
    ietf-llm httpbis
    ```
 
-3. Start the server. `ietf-llm-mcp` takes no flags; everything is environment variables. It binds
-   `127.0.0.1:8000`.
+4. Start the server. `ietf-llm-mcp` takes no flags, and `--help` starts it; everything is environment
+   variables. It binds `127.0.0.1:8000`. Run it under systemd or similar.
 
    ```bash
    IETF_LLM_MCP_TRANSPORT=http ietf-llm-mcp
    ```
 
-   On a remote endpoint, also set `IETF_LLM_EMBED_MODEL`, `IETF_LLM_EMBED_BASE_URL` and
-   `IETF_LLM_EMBED_TOKEN`. Run it under systemd or similar.
-
-4. Check it.
+5. Check it.
 
    ```bash
    curl http://127.0.0.1:8000/health
    ```
 
-5. Put a proxy in front, and widen the bind only once it's there (`IETF_LLM_MCP_HOST=0.0.0.0`; boot
+6. Put a proxy in front, and widen the bind only once it's there (`IETF_LLM_MCP_HOST=0.0.0.0`; boot
    logs a warning for any non-loopback bind). The proxy must:
 
    - terminate TLS and handle authentication, rate limiting and quota;
    - route `/mcp` only, since `/health` and `/metrics` are unauthenticated and share the port;
-   - pass the `Mcp-Method` and `Mcp-Name` request headers through.
+   - pass the `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` request headers through unchanged;
+     the MCP SDK rejects a request whose headers disagree with its body.
 
    If nothing in front validates the `Host` header, set `IETF_LLM_MCP_ALLOWED_HOSTS` to the public
    hostname; other `Host` values then get `421 Misdirected Request`.
 
-6. Keep the cache fresh with a scheduled gather, for example daily from cron. The server notices
+7. Keep the cache fresh with a scheduled gather, for example daily from cron. The server notices
    new data without a restart.
 
    ```bash
    ietf-llm --all --used-within 30
    ```
 
-7. [Connect clients](clients.md#http).
+   Cron doesn't read your shell profile: load the step 2 file before the command.
+
+8. [Connect clients](clients.md#http).
 
 In-session gather (`start_gather`) is off on HTTP. `IETF_LLM_ENABLE_GATHER=1` turns it on, which lets
 any client write to the server's cache and reach the network from it.

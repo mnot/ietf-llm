@@ -44,12 +44,12 @@ to the client with the server's
 4. Ask your client about the group.
 
 Other clients, a shared server, and a hosted deployment are covered in the
-[documentation](https://github.com/mnot/ietf-llm/blob/main/docs/README.md), which starts from three
-questions (stdio or HTTP, on-device or remote embeddings, local disk or a bucket) and sends you to the
-page for your answer.
+[documentation](https://github.com/mnot/ietf-llm/blob/main/docs/README.md), which asks how clients
+connect (stdio or HTTP), where embeddings come from (on-device or remote) and where data lives (local
+disk or a bucket), then sends you to the page for your answer.
 
 > **Gathering reaches the network.** To make a first gather fast, `ietf-llm` pulls a prebuilt snapshot
 > of covered corpora from the public
 > [seed store](https://github.com/mnot/ietf-llm/blob/main/docs/seed-store.md) at `seed-store.mnot.net`
 > and fetches only what changed since. `ietf-llm <corpus> --no-seed` turns that off, and an
-> unreachable or unlisted corpus just gathers from scratch.
+> unreachable or unlisted corpus gathers from scratch.

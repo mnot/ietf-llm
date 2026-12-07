@@ -55,11 +55,11 @@ The embedding and summary settings apply to every corpus, not only this one; see
 
 | Option | Meaning |
 |---|---|
-| `--all` | Refresh every corpus the store knows about, with each one's saved flags. Takes no `NAME`; refuses `--clear-cache` and `--clear-config`. Exits non-zero if any corpus failed. On the cloud backend it also publishes the RFC, group and catalog data, even with nothing to gather |
+| `--all` | Refresh every corpus the store knows about, with each one's saved flags. Takes no `NAME`; refuses `--clear-cache` and `--clear-config`. Exits non-zero if any corpus failed. On the cloud backend it also publishes the RFC, group and catalogue data, even with nothing to gather |
 | `--used-within DAYS` | With `--all`, only corpora read through the MCP tools in the last `DAYS` days (a corpus never read counts from its last gather) |
 | `--clear-cache` | Wipe a corpus's gathered files, index and cached mail, and (cloud) the stored copies, then re-download. Mail older than `--months` can't be fetched again |
 | `--clear-config` | Clear a corpus's saved flags |
-| `--init` | Set a machine up without gathering: install the RFC-series, chartered-group and catalog data (the RFC full text is about 285 MB) and sync the bundled skills |
+| `--init` | Set a machine up without gathering: install the RFC-series, chartered-group and catalogue data (the RFC full text is about 285 MB) and sync the bundled skills |
 | `--install-skills` | Install the bundled IETF skills into each supported agent tool found (Claude Code, Codex, Gemini CLI, opencode), overwriting existing copies |
 | `--list` | List cached corpora with kind, status, last-gathered date and subject |
 | `--discover-github NAME` | Print the GitHub repositories recommended for a group, and the matching `--github` flags. Writes nothing |
@@ -115,12 +115,12 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_MCP_STATELESS` | on | `0` keeps per-client sessions, which need session affinity behind a load balancer |
 | `IETF_LLM_MCP_ALLOWED_HOSTS` | unset | Comma-separated `Host` allow-list (`host`, `host:port` or `host:*`); setting it turns on DNS-rebinding protection and rejects others with `421` |
 | `IETF_LLM_MCP_ALLOWED_ORIGINS` | any | Comma-separated `Origin` allow-list; applies only with `IETF_LLM_MCP_ALLOWED_HOSTS` |
-| `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`) |
+| `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`) |
 | `IETF_LLM_TOOL_TIMEOUT` | `120` | Per-call deadline in seconds; `0` disables |
 | `IETF_LLM_GATHER_MAX_WAIT` | `10` | Seconds `start_gather` and `gather_status` block; `0` never blocks |
 | `IETF_LLM_SCAN_CONCURRENCY` | `4` | Concurrent `grep_corpus` scans |
 | `IETF_LLM_LIVE_TTL` | `300` | Seconds a live Datatracker lookup is cached |
-| `IETF_LLM_ROUTING_MIN_SCORE` | `0.30` | Confidence floor for `which_corpus`; recalibrate with `scripts/calibrate_routing.py` after changing the embedding model |
+| `IETF_LLM_ROUTING_MIN_SCORE` | `0.30` | Confidence floor for `which_corpus`; recalibrate after changing the embedding model with `scripts/calibrate_routing.py` (from a repository checkout; `scripts/` isn't in the package) |
 | `IETF_LLM_GROUPS_MIN_SCORE` | `0.62` | Similarity floor for charter matches in `search_groups` and `find_efforts` |
 | `IETF_LLM_RECORD_ACCESS` | on | `off` stops recording which corpora are read (what `--used-within` uses) |
 | `IETF_LLM_LOG_FORMAT` | `text` | `json` for one structured record per line |

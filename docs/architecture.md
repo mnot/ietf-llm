@@ -36,9 +36,9 @@ A corpus is a named bundle of sources. A Working Group is one preset of it (the 
    charter, metadata, meetings, documents, transcripts, roles, ballots and timeline.
 4. A list archived at mailarchive.ietf.org: *list*, which gathers that list alone.
 
-A name that is none of these and has no saved sources is rejected as a likely typo, rather than
-producing an empty corpus. Explicit sources compose onto any kind. Flags persist per corpus, so a
-bare re-run reuses them. Settings that belong to the tool rather than a corpus (embedding model,
+A name that is none of these and has no saved sources is rejected as a likely typo; it never
+produces an empty corpus. Explicit sources compose onto any kind. Flags persist per corpus, so a
+bare re-run reuses them. Settings that belong to the tool, not to a corpus (embedding model,
 whether to embed, summariser) resolve environment, then CLI, then global config, then default, and
 secrets come from the environment only.
 
@@ -59,7 +59,7 @@ directory holding a corpus's current version; gather hands it a finished tree to
 
 The cloud control plane has no SQL and no transactions, only `get` and a conditional `put`
 (`If-None-Match` to create, `If-Match` to swap), which is why the bucket must enforce them. It
-provides three things:
+gives:
 
 - A per-corpus **lease** (one hour, renewed by a heartbeat) makes one host the gatherer. A gatherer
   that loses its lease stops without publishing.
@@ -67,6 +67,10 @@ provides three things:
   has moved the pointer since it started. An interrupted publish leaves the current version current.
 - A fleet **slot semaphore** caps concurrent gathers across all hosts, so aggregate load on shared
   upstreams stays bounded.
+
+Keys: a corpus's `corpora/<name>/` holds `pointer`, `lease`, `status` and `access` (the last-read
+stamp), with each version under `versions/<version>/`. The singletons are under
+`fleet/singletons/<name>/` (each with its own `lease`), and the gather slots are `fleet/slots`.
 
 Retention keeps the current version and the previous one, so a request that resolved the old pointer
 just before a flip still finds its content. Replicas cache the pointer lookup briefly
@@ -82,11 +86,11 @@ again, so stored mail is the one gather cache whose loss is permanent.
 
 ### Cross-corpus singletons
 
-Some questions belong to no corpus: the RFC series, the catalog of active efforts, the chartered
+Some questions belong to no corpus: the RFC series, the catalogue of active efforts, the chartered
 groups, and the full text of RFCs. Each is a singleton (`_rfc`, `_catalog`, `_groups`, `rfcs`)
 refreshed as housekeeping at the end of a gather, under a TTL, so a failing mirror can't fail a
 corpus gather. On the cloud backend they use the corpus machinery (pointer, lease, versions) under
-`fleet/singletons/`, with a fleet-wide freshness record rather than file mtimes, which mean nothing on
+`fleet/singletons/`, with a fleet-wide freshness record, because file mtimes mean nothing on
 a host with wiped scratch. A failed refresh is throttled fleet-wide, not per host. Only the CLI
 housekeeping publishes them; the in-session gather doesn't, so a deployment serves none of them until
 `ietf-llm --all` or `--init` has run on a write host.
@@ -95,12 +99,12 @@ housekeeping publishes them; the in-session gather doesn't, so a deployment serv
 
 ### The serve path is read-only and offline
 
-Read tools touch no network and write nothing that matters: they read files or SQLite rows under the
-cache, and a reader's only writes are best-effort bookkeeping (a last-read stamp, a live-lookup cache,
-the seed catalog mirror, opt-in debug telemetry). A mistyped corpus name is a miss, never a new
+Read tools touch no network. They read files or SQLite rows under the cache, and a reader's only
+writes are best-effort bookkeeping (a last-read stamp, a live-lookup cache,
+the seed catalogue mirror, opt-in debug telemetry). A mistyped corpus name is a miss, never a new
 directory. Each call opens its index read-only, so a read can't create an index or block a writer.
 Each call also runs in a worker thread under a deadline, and `grep_corpus` regex scans run in a child
-process that's killed at a time budget and reports `INCOMPLETE SCAN` rather than zero matches.
+process that's killed at a time budget and reports `INCOMPLETE SCAN`, never zero matches.
 
 ### The one writer exception: in-session gather
 
@@ -122,7 +126,7 @@ schedules and draft states change daily. Results are cached briefly and carry th
 an outage is never reported as absence: a 404 means "no such document", and any other failure falls
 back to a stale entry or says the Datatracker couldn't be reached. `get_rfc_info` revalidates the RFC
 mirror on a stale miss, except on the cloud backend, where a read must not write the bucket and a copy
-refreshed into one replica's scratch would be invisible to the rest. The seed catalog refresh in
+refreshed into one replica's scratch would be invisible to the rest. The seed catalogue refresh in
 `list_corpora` sits behind the same gate. Adding another networked read is a design decision to argue
 here, not a quiet addition.
 
@@ -163,13 +167,20 @@ empty answer removes them.
 
 Datatracker responses are stored with their ETag and revalidated, meetings are resolved in batches,
 material is refetched only when its revision changes, concurrent requests per host are capped, and a
-long `Retry-After` is returned to the stage's own error handling rather than waited out.
+long `Retry-After` goes back to the stage's own error handling and is not waited out.
 
 ### Mail outlives the corpus directory
 
 Raw fetched mail is kept apart from a corpus's `files/`, so rewriting the corpus doesn't lose mail
 that's expensive or impossible to fetch again. Only `--clear-cache` removes it. If the IMAP server
 changes its UIDVALIDITY epoch, the old files are kept and collapsed by `Message-Id`.
+
+## The seed store
+
+A seed store is a static directory. A schema generation (`v<N>/`) holds one immutable `*.tar.gz`
+bundle per corpus version, and `index.json` and `manifest.json` are rewritten last, so a client never
+sees an index that names a bundle not yet uploaded. A release that changes the index format starts a
+new generation, which strands no existing client. The RFC full text has its own store under `rfcs/`.
 
 ## Extending it
 

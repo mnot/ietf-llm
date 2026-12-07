@@ -10,9 +10,10 @@ out of a stuck gather.
 corpus index opens, and `503` otherwise; a server with no corpora yet is ready. It makes no call to
 the embedding endpoint, so an outage there doesn't flap readiness. The JSON body has:
 
-- `index_probe` (`ok`, `no-corpora` or `failed`) and `embed_endpoint_configured`;
+- `status` (`ok` or `unavailable`), `version`, `index_dir_usable`, `index_probe` (`ok`, `no-corpora`
+  or `failed`) and `embed_endpoint_configured`;
 - `gathers_inflight`, the in-session gathers running now;
-- `corpora`: `count`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`. A stale
+- `corpora`: `count`, `tracked`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`. A stale
   corpus on an otherwise healthy replica shows up in `oldest`.
 
 `GET /metrics` is a Prometheus scrape, with every series prefixed `ietf_llm_`. The ones to alert on:
@@ -23,8 +24,7 @@ the embedding endpoint, so an outage there doesn't flap readiness. The JSON body
 - `corpus_last_gathered_age_seconds`, per corpus, for a gather job that stopped.
 
 Neither path is authenticated, so probe and scrape them from inside your network. On a metered
-bucket, probe every 30-60 seconds rather than every few: each replica lists the bucket to check
-freshness.
+bucket, probe every 30-60 seconds: each replica lists the bucket to check freshness.
 
 Logs go to stderr and carry no secrets. `IETF_LLM_LOG_FORMAT=json` gives one record per line, and each
 tool call logs `tool`, `status` and `duration_ms`. `IETF_LLM_LOG_LEVEL=verbose` adds gather progress,
@@ -46,7 +46,7 @@ Measure resident size with your corpora loaded, then add room for:
 - Regex `grep_corpus` scans. Each runs in its own process with no memory limit, so allow for
   `IETF_LLM_SCAN_CONCURRENCY` (4) of them at once.
 - In-session gathers, each a child process: `IETF_LLM_GATHER_MAX_INFLIGHT` (3).
-- The RFC full-text index, about 650 MB on disk.
+- The RFC full-text index, about 650 MB on disk, on a gather host as well as a replica.
 - Indexes on tmpfs, which count as memory.
 
 ## Upgrade
@@ -92,9 +92,12 @@ usually a re-run:
   publishing without it would drop threads. Re-run once the bucket is reachable.
 
 A host killed outright (SIGKILL, power loss) leaves its lease standing until it expires. To free it
-sooner, delete `corpora/<corpus>/lease` from the bucket, once you're sure nothing is gathering that
-corpus. The RFC-series data uses `fleet/singletons/<name>/lease` the same way, and `fleet/slots` holds
-the fleet-wide gather slots, which expire the same way.
+sooner, delete the corpus's lease object from the bucket, once you're sure nothing is gathering that
+corpus. The RFC-series data and the fleet-wide gather slots have leases that expire the same way. The
+[key layout](architecture.md#the-storage-layer) names each.
+
+A first gather that failed leaves keys but no published version, and each bucket listing then costs
+an extra request for that corpus. Delete its keys, then gather again.
 
 ## Next steps
 

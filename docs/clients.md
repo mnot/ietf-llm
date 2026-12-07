@@ -64,10 +64,13 @@ Pass settings to the server through the client. In Claude Code:
 claude mcp add ietf-llm -e IETF_LLM_GATHER_MAX_WAIT=0 -- ietf-llm-mcp
 ```
 
-In JSON configs, add an `"env": { "NAME": "value" }` object beside `"command"`. Two come up often:
-`IETF_LLM_GATHER_MAX_WAIT=0` stops the gather tools blocking, for a client that turns choppy during a
-gather (Claude Desktop's Chat tab seems prone to it), and `IETF_LLM_ENABLE_GATHER=0` removes them, for
-a cache on a read-only mount.
+In JSON configs, add an `"env": { "NAME": "value" }` object beside `"command"`. A GUI client doesn't
+inherit your shell's exports, so this is how the server gets `IETF_LLM_EMBED_*` and store settings,
+and a token set this way sits in plain text in the config file. Two other settings are useful:
+
+- `IETF_LLM_GATHER_MAX_WAIT=0` stops the gather tools blocking, for a client that turns choppy during
+  a gather (Claude Desktop's Chat tab seems prone to it).
+- `IETF_LLM_ENABLE_GATHER=0` removes the gather tools, for a cache on a read-only mount.
 
 ## Under WSL
 

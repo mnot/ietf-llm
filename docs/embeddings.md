@@ -33,8 +33,8 @@ endpoint.
 ## Use a remote endpoint
 
 Anything that serves OpenAI-compatible `/v1/embeddings` works: a hosted service, a gateway, vLLM or
-TEI. Prefix the model name with `openai-embed/` and set the endpoint in the environment of every
-process that gathers or serves:
+TEI. Install the plain package (`pipx install ietf-llm`), prefix the model name with `openai-embed/`,
+and set the endpoint in the environment of every process that gathers or serves:
 
 ```bash
 export IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5
@@ -43,11 +43,19 @@ export IETF_LLM_EMBED_TOKEN=...
 ```
 
 Then gather as usual (`ietf-llm httpbis`). The token is read from the environment and never written
-to disk. For an endpoint that needs more than a bearer token, `IETF_LLM_EMBED_HEADERS` takes extra
+to disk by `ietf-llm`. A GUI client doesn't inherit your shell's exports, so a stdio server gets these
+through the client's `env` setting, which puts the token in plain text in that config file
+([Clients](clients.md#environment-variables)). A service reads them from an env file, a unit's
+`EnvironmentFile=` or the platform's secret store. For an endpoint that needs more than a bearer token, `IETF_LLM_EMBED_HEADERS` takes extra
 headers as a JSON object. Raise `IETF_LLM_EMBED_CONCURRENCY` for throughput against a generous
 endpoint, or lower it if the endpoint rate-limits you; the other tuning settings are in the
 [reference](reference.md#embeddings). An HTTP server with a remote model refuses to start without
 `IETF_LLM_EMBED_BASE_URL`.
+
+When the endpoint is down, `search_corpus`, `search_corpora`, `read_topic`, `search_rfc_text` and
+`which_corpus` return nothing or say the query couldn't be embedded, and `search_groups` and
+`find_efforts` fall back to keyword ranking. The tools that read files or stored data, and
+`grep_corpus`, keep working.
 
 ### Where the setting lives
 
