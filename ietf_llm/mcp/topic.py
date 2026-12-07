@@ -17,18 +17,16 @@ from ..people.positions import (
     tally_thread,
 )
 from .annotations import offline_read
-from .common import (
+from .banners import (
     _append_participation_nudge,
-    _date_refusal,
-    _files_dir,
     _grounding_frame,
-    _offload,
     _participation_nudge,
-    _requires_corpus,
-    _safe_path,
     _thread_sizes,
     _with_freshness,
 )
+from .common import _date_refusal
+from .guards import _files_dir, _requires_corpus, _safe_path
+from .offload import _offload
 from .search import _empty_search_message
 
 if TYPE_CHECKING:

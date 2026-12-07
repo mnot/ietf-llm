@@ -7,7 +7,7 @@ has reviewed which revision — change daily and a gather cache (a 36-month
 window, often days stale) is too coarse for an agenda, or for the question of
 whether anyone has read the text now on the telechat. They are gated exactly
 like the gather tools
-(registered only when `freshness.gather_enabled()` is true: on for a local
+(registered only when `config.service.gather_enabled()` is true: on for a local
 stdio server, off for the shared read-only HTTP replica) and imported
 lazily by `ietf_llm.mcp`, so the default read path never pulls this in.
 

@@ -1,7 +1,7 @@
 """Background gather orchestration for the MCP server.
 
 The MCP server is otherwise read-only and never touches the network; this
-module is the one deliberate exception, gated by `mcp.common._gather_enabled`
+module is the one deliberate exception, gated by `config.service.gather_enabled`
 (on by default for a local stdio server, off for the shared HTTP deployment;
 `IETF_LLM_ENABLE_GATHER` overrides either way). A `start_gather`
 tool call returns immediately, enqueuing the request; a background worker thread
@@ -59,7 +59,7 @@ from ..config import service as service_config
 from ..log import LogLevel, Verbosity, _say, log
 from ..paths import get_cache_dir, valid_corpus_name
 from ..store.corpus import LeaseLost
-from . import lifecycle, pipeline
+from . import debounce, lifecycle, pipeline
 
 # `GatherCancelled` lives in `pipeline` (the raiser) and is re-exported here so
 # callers keep catching it as `gather_runner.GatherCancelled` (this module's
@@ -108,7 +108,7 @@ _shutdown_lock = threading.Lock()
 _shutdown_ran = threading.Event()
 #: The whole time `shutdown` may take: ending the children, waiting for the workers
 #: to unwind, and releasing what is left. The server's HTTP drain (3 seconds, see
-#: `mcp.serve`) and this stay inside the 10 seconds `docker stop` allows by default.
+#: `mcp.http_app`) and this stay inside the 10 seconds `docker stop` allows by default.
 SHUTDOWN_WAIT_S = 5.0
 #: The tail of that budget kept for releasing, from outside, a job whose worker is
 #: still stuck, so a worker that sits out the wait cannot leave no time for it.
@@ -280,7 +280,7 @@ def _pre_start_refusal(spec: GatherSpec) -> Optional[Dict[str, Any]]:
         # The store's gathered time, not the local sentinel: a replica that has
         # not seeded this corpus yet has no sentinel, would admit the request,
         # and would download the published version only to find it fresh.
-        detail = freshness.debounce_reason(
+        detail = debounce.debounce_reason(
             corpus, gathered_at=corpus_store.get_corpus_store().gathered_at
         )
         if detail is not None:

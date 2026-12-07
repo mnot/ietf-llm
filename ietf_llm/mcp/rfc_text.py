@@ -43,7 +43,8 @@ from ..singletons.rfc_rank import rank_documents
 from ..singletons.rfcs import rfc_num_to_name
 from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
 from .annotations import offline_read
-from .common import LooseStr, _offload, float_section_note, loose_str
+from .common import LooseStr, float_section_note, loose_str
+from .offload import _offload
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

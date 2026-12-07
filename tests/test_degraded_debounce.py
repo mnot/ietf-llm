@@ -11,7 +11,8 @@ from typing import Any, List, Optional
 import pytest
 import requests
 
-from ietf_llm import config, freshness, net
+from ietf_llm import config, net
+from ietf_llm.gather import debounce
 from ietf_llm.config import fs as config_fs
 from ietf_llm.gather import runner as gather_runner
 from ietf_llm.gather import sequencer
@@ -56,7 +57,7 @@ def _later(monkeypatch: pytest.MonkeyPatch, minutes: int) -> None:
         def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
             return datetime.now(tz) + timedelta(minutes=minutes)
 
-    monkeypatch.setattr(freshness, "datetime", _Shifted)
+    monkeypatch.setattr(debounce, "datetime", _Shifted)
 
 
 def _refusal(wg: str) -> Optional[str]:
@@ -94,7 +95,7 @@ def test_consecutive_outages_back_off_and_a_clean_gather_resets(
     assert "1h" in notes[0]
     _later(monkeypatch, 45)
     assert _refusal("tls") is not None  # second in a row: 1h
-    monkeypatch.setattr(freshness, "datetime", datetime)
+    monkeypatch.setattr(debounce, "datetime", datetime)
     _gather(monkeypatch, "tls", None)
     assert "degraded" not in config.load("tls", "gather")
     _later(monkeypatch, 90)
@@ -147,15 +148,15 @@ def test_cli_debounce_reads_the_same_record(
     _gather(monkeypatch, "tls", 502)
     _later(monkeypatch, 45)
     args = argparse.Namespace(wg="tls", force=False)
-    assert freshness.cli_debounce_skip(args) is None
+    assert debounce.cli_debounce_skip(args) is None
 
 
 def test_degraded_window_is_capped_by_the_normal_window() -> None:
-    assert freshness.degraded_window_hours(0, 6.0) == 6.0
-    assert freshness.degraded_window_hours(1, 6.0) == 0.5
-    assert freshness.degraded_window_hours(3, 6.0) == 2.0
-    assert freshness.degraded_window_hours(50, 6.0) == 6.0
-    assert freshness.degraded_window_hours(1, 0.25) == 0.25
+    assert debounce.degraded_window_hours(0, 6.0) == 6.0
+    assert debounce.degraded_window_hours(1, 6.0) == 0.5
+    assert debounce.degraded_window_hours(3, 6.0) == 2.0
+    assert debounce.degraded_window_hours(50, 6.0) == 6.0
+    assert debounce.degraded_window_hours(1, 0.25) == 0.25
 
 
 def test_cloud_outage_gather_is_read_from_the_control_plane(

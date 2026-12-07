@@ -112,7 +112,7 @@ def test_zero_byte_index_left_by_an_older_version_reads_as_absent(
 
 
 def _offloaded(fn: Callable[..., str], *args: str) -> str:
-    return asyncio.run(mcp.common._offload(fn, *args))
+    return asyncio.run(mcp.offload._offload(fn, *args))
 
 
 def test_corrupt_index_is_unreadable_not_absent(isolated_home: Path) -> None:

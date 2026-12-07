@@ -6,7 +6,8 @@ from importlib import resources
 from typing import TYPE_CHECKING
 
 from .annotations import offline_read
-from .common import _offload, _strip_frontmatter
+from .common import _strip_frontmatter
+from .offload import _offload
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

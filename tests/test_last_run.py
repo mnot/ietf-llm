@@ -66,10 +66,10 @@ def backend(
         )
         with store_corpus._CLOUD_STORE_LOCK:
             store_corpus._CLOUD_STORE[store_cloud.store_config_key()] = store
-    mcp.serve._reset_sweep_cache()
+    mcp.http_app._reset_sweep_cache()
     yield request.param
     _reset_memo()
-    mcp.serve._reset_sweep_cache()
+    mcp.http_app._reset_sweep_cache()
 
 
 def _add_corpus(isolated_home: Path, backend: str, name: str) -> None:
@@ -149,7 +149,7 @@ def test_a_sweep_is_recorded_and_served(
     assert record["started_at"] <= record["ended_at"]
     assert record["host"] and record["version"]
 
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     body = client.get("/metrics").text
     age = _gauge(body, "ietf_llm_fleet_last_run_age_seconds")
     assert age is not None and 0 <= age < 60
@@ -164,7 +164,7 @@ def test_a_sweep_is_recorded_and_served(
 
 
 def test_no_record_leaves_the_gauges_out(backend: str) -> None:
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     assert "ietf_llm_fleet_last_run" not in client.get("/metrics").text
     assert client.get("/health").json()["last_run"] is None
 
@@ -202,8 +202,8 @@ def _iso(delta: timedelta) -> str:
 
 
 def _scrape() -> "tuple[str, Any]":
-    mcp.serve._reset_sweep_cache()
-    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    mcp.http_app._reset_sweep_cache()
+    client = TestClient(mcp.http_app._http_app(_FakeServer()))
     return client.get("/metrics").text, client.get("/health").json()["last_run"]
 
 
@@ -228,7 +228,7 @@ def test_a_malformed_count_drops_only_its_gauge(
     backend: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logged: List[str] = []
-    monkeypatch.setattr(mcp.serve, "log", lambda msg, **_kw: logged.append(msg))
+    monkeypatch.setattr(mcp.http_app, "log", lambda msg, **_kw: logged.append(msg))
     get_corpus_store().record_last_run(
         {**_run(_iso(timedelta())), "failed": "x", "busy": [1], "exit_status": True}
     )

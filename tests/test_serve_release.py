@@ -13,7 +13,7 @@ from typing import Any, List
 import pytest
 import uvicorn
 
-from ietf_llm.mcp import serve, shutdown
+from ietf_llm.mcp import http_app, shutdown
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def test_an_exception_out_of_uvicorn_still_releases(
 
     monkeypatch.setattr(uvicorn.Server, "run", boom)
     with pytest.raises(RuntimeError, match="main loop failed"):
-        serve._serve_and_release(object(), "127.0.0.1", 0)
+        http_app._serve_and_release(object(), "127.0.0.1", 0)
     assert released == ["sync"]
 
 
@@ -45,7 +45,7 @@ def test_a_server_that_never_started_releases_and_exits_with_uvicorns_status(
 ) -> None:
     monkeypatch.setattr(uvicorn.Server, "run", lambda self, sockets=None: None)
     with pytest.raises(SystemExit) as stopped:
-        serve._serve_and_release(object(), "127.0.0.1", 0)
+        http_app._serve_and_release(object(), "127.0.0.1", 0)
     assert stopped.value.code == 3
     assert released == ["sync"]
 
@@ -57,7 +57,7 @@ def test_a_failing_uvicorn_shutdown_still_releases(
         raise RuntimeError("drain failed")
 
     monkeypatch.setattr(uvicorn.Server, "shutdown", failing)
-    server = serve._releasing_server_class()(uvicorn.Config(object()))
+    server = http_app._releasing_server_class()(uvicorn.Config(object()))
     with pytest.raises(RuntimeError, match="drain failed"):
         asyncio.run(server.shutdown())
     assert released == ["loop"]

@@ -178,7 +178,7 @@ def test_tools_list_on_the_wire_carries_the_hints(
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
     }
-    with TestClient(mcp.serve._http_app(server)) as client:
+    with TestClient(mcp.http_app._http_app(server)) as client:
         init = client.post(
             "/mcp",
             headers=headers,

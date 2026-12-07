@@ -18,6 +18,7 @@ from typing_extensions import override
 from .. import __version__, config, serve_metrics
 from ..config import check as config_check
 from ..config import service as service_config
+from ..config.service import gather_enabled
 from ..embeddings import (
     DEFAULT_EMBED_MODEL,
     any_indexed_wg,
@@ -29,14 +30,8 @@ from ..last_run import CLOCK_SKEW, COUNTS, ended_at
 from ..log import LogLevel, log
 from ..paths import get_index_dir
 from . import debug_log, shutdown
-from .common import (
-    _gather_enabled,
-    _gathered_times,
-    _last_run,
-    _list_wgs,
-    _log_verbosity,
-    _resolve_current,
-)
+from .env import _log_verbosity
+from .guards import _gathered_times, _last_run, _list_wgs, _resolve_current
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
 #: each load balancer and scraper; on the cloud backend an uncached sweep is an S3
@@ -462,7 +457,7 @@ def _http_app(server: Any) -> Any:
     app.add_middleware(_RefusalLog)
     if security.enable_dns_rebinding_protection and _resolve_bind()[1] == 0:
         app.add_middleware(_PinBoundPort, security=security)
-    if _gather_enabled():
+    if gather_enabled():
         # In-session gathers hold a lease and a slot a stopped server must give
         # back; without gather there is nothing to release and nothing changes.
         shutdown.stop_gathers_on_shutdown(app)
@@ -703,7 +698,7 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
     return {
         "transport": "http",
         "bind": f"{host}:{port}",
-        "gather": "on" if _gather_enabled() else "off",
+        "gather": "on" if gather_enabled() else "off",
         "embed_backend": backend,
         "embed_model": model,
         "no_embed": "yes" if _effective_no_embed() else "no",
@@ -728,7 +723,7 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
     problems = config_check.check()
     errors, warnings = problems
 
-    gather = _gather_enabled()
+    gather = gather_enabled()
     model = _effective_embed_model()
     remote = is_remote_embed_model(model)
 
@@ -906,7 +901,7 @@ def _run_http(server: Any) -> None:
         f"{fresh['count']} corpora ({fresh['tracked']} tracked, {floor})",
         level=LogLevel.STATUS,
     )
-    if not _gather_enabled():
+    if not gather_enabled():
         uvicorn.run(_http_app(server), host=host, port=port)
         return
     _serve_and_release(_http_app(server), host, port)

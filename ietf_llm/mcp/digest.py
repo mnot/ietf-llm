@@ -7,16 +7,11 @@ from typing import TYPE_CHECKING, List, Optional
 
 from ..digest.query import SUPPORTED_FILTERS, query_digest, unsupported_filter_message
 from .annotations import offline_read
-from .common import (
-    _date_refusal,
-    _digest_path,
-    _missing_digest_message,
-    _offload,
-    _requires_corpus,
-    _safe_path,
-    _with_freshness,
-)
+from .banners import _with_freshness
+from .common import _date_refusal
 from .drafts import _cap_text
+from .guards import _digest_path, _missing_digest_message, _requires_corpus, _safe_path
+from .offload import _offload
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

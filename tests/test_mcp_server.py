@@ -25,7 +25,7 @@ from conftest import write_cache_file
 
 def test_safe_path_resolves_valid_file(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "ok.txt")
-    resolved = mcp.common._safe_path("wg", "ok.txt")
+    resolved = mcp.guards._safe_path("wg", "ok.txt")
     assert resolved is not None
     assert resolved.endswith("/ok.txt")
 
@@ -34,13 +34,13 @@ def test_safe_path_rejects_traversal(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "ok.txt")
     # Even though /etc/passwd exists on most systems, the function
     # should refuse to resolve outside the WG's files/ dir.
-    assert mcp.common._safe_path("wg", "../../../etc/passwd") is None
-    assert mcp.common._safe_path("wg", "../../other-wg/files/x.txt") is None
+    assert mcp.guards._safe_path("wg", "../../../etc/passwd") is None
+    assert mcp.guards._safe_path("wg", "../../other-wg/files/x.txt") is None
 
 
 def test_safe_path_returns_none_for_missing(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "exists.txt")
-    assert mcp.common._safe_path("wg", "missing.txt") is None
+    assert mcp.guards._safe_path("wg", "missing.txt") is None
 
 
 # --- tool_read_file_section -----------------------------------------------
@@ -215,18 +215,18 @@ def test_list_corpora_states_session_facts(
 ) -> None:
     # Deployment topology and gather availability must be read from the server,
     # not guessed from the transport: list_corpora states both, authoritatively.
-    from ietf_llm import freshness
+    from ietf_llm.config import service as service_config
 
     write_cache_file(isolated_home, "wg1", "x.txt")
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
-    monkeypatch.setattr(freshness, "_DEPLOYMENT_MODE", "stdio")
+    monkeypatch.setattr(service_config, "_DEPLOYMENT_MODE", "stdio")
     on = mcp.corpus.tool_list_corpora()
     assert "single-user stdio server" in on.lower()
     assert "costs only you" in on.lower()  # no shared-cost hedging locally
     assert "in-session gather is available" in on.lower()
     assert "start_gather" in on
     # HTTP + read-only: the shared-cost caution is scoped on, gather off.
-    monkeypatch.setattr(freshness, "_DEPLOYMENT_MODE", "http")
+    monkeypatch.setattr(service_config, "_DEPLOYMENT_MODE", "http")
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
     off = mcp.corpus.tool_list_corpora()
     assert "shared http server" in off.lower()
@@ -235,13 +235,13 @@ def test_list_corpora_states_session_facts(
 
 
 def test_set_deployment_mode_normalises(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ietf_llm import freshness
+    from ietf_llm.config import service as service_config
 
-    monkeypatch.setattr(freshness, "_DEPLOYMENT_MODE", "stdio")
-    freshness.set_deployment_mode("http")
-    assert freshness.deployment_mode() == "http"
-    freshness.set_deployment_mode("streamable-anything-else")
-    assert freshness.deployment_mode() == "stdio"  # anything but 'http'
+    monkeypatch.setattr(service_config, "_DEPLOYMENT_MODE", "stdio")
+    service_config.set_deployment_mode("http")
+    assert service_config.deployment_mode() == "http"
+    service_config.set_deployment_mode("streamable-anything-else")
+    assert service_config.deployment_mode() == "stdio"  # anything but 'http'
 
 
 def test_list_corpora_synthetic_status_disclaims_effort(isolated_home: Path) -> None:
@@ -432,7 +432,7 @@ def test_offload_times_out_slow_calls(monkeypatch: object) -> None:
         return "unreached"
 
     async def run(fn: object) -> str:
-        return await mcp.common._offload(fn)
+        return await mcp.offload._offload(fn)
 
     assert anyio.run(run, fast) == "fast-result"
     out = anyio.run(run, slow)
@@ -448,7 +448,7 @@ def test_offload_timeout_disabled_by_zero(monkeypatch: object) -> None:
         return "ran"
 
     async def run() -> str:
-        return await mcp.common._offload(quick)
+        return await mcp.offload._offload(quick)
 
     assert anyio.run(run) == "ran"
 
@@ -470,7 +470,7 @@ def test_offload_emits_access_record_at_status(
         return "ok"
 
     async def run() -> str:
-        return await mcp.common._offload(tool_overview)
+        return await mcp.offload._offload(tool_overview)
 
     assert anyio.run(run) == "ok"
     records = [
@@ -499,7 +499,7 @@ def test_offload_access_record_silent_on_stdio(
         return "ok"
 
     async def run() -> str:
-        return await mcp.common._offload(tool_overview)
+        return await mcp.offload._offload(tool_overview)
 
     assert anyio.run(run) == "ok"
     assert "tool_call" not in capsys.readouterr().err  # type: ignore[attr-defined]
@@ -588,7 +588,7 @@ def test_inflight_note_omits_zero_index_stage(
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 0,
                     "stage_total": 7, "stage": "mailing list"},
     )
-    note = mcp.common._inflight_refresh_note("wg")
+    note = mcp.banners._inflight_refresh_note("wg")
     assert note is not None
     assert "0/7" not in note
     assert "mailing list" in note
@@ -597,21 +597,21 @@ def test_inflight_note_omits_zero_index_stage(
         gather_runner, "local_inflight",
         lambda wg: {"corpus": wg, "state": "running"},
     )
-    bare = mcp.common._inflight_refresh_note("wg")
+    bare = mcp.banners._inflight_refresh_note("wg")
     assert bare is not None and "in progress" in bare
 
 
 def test_stage_phrase_renders_or_none() -> None:
 
-    assert mcp.common._stage_phrase(None) is None
-    assert mcp.common._stage_phrase({"stage_index": 0, "stage_total": 19}) is None
+    assert mcp.session._stage_phrase(None) is None
+    assert mcp.session._stage_phrase({"stage_index": 0, "stage_total": 19}) is None
     assert (
-        mcp.common._stage_phrase(
+        mcp.session._stage_phrase(
             {"stage_index": 18, "stage_total": 19, "stage": "embedding index"}
         )
         == "stage 18/19 (embedding index)"
     )
-    assert mcp.common._stage_phrase({"stage": "mailing list"}) == "stage: mailing list"
+    assert mcp.session._stage_phrase({"stage": "mailing list"}) == "stage: mailing list"
 
 
 def test_first_gather_guard_refuses_when_never_gathered(
@@ -626,7 +626,7 @@ def test_first_gather_guard_refuses_when_never_gathered(
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 5,
                     "stage_total": 19, "stage": "drafts"},
     )
-    msg = mcp.common._first_gather_guard("wg")
+    msg = mcp.guards._first_gather_guard("wg")
     assert msg is not None
     assert "first gather" in msg.lower()
     assert "5/19" in msg
@@ -647,10 +647,10 @@ def test_first_gather_guard_allows_regather_and_idle(
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 5,
                     "stage_total": 19},
     )
-    assert mcp.common._first_gather_guard("wg") is None
+    assert mcp.guards._first_gather_guard("wg") is None
     # No gather live -> no guard.
     monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
-    assert mcp.common._first_gather_guard("wg") is None
+    assert mcp.guards._first_gather_guard("wg") is None
 
 
 def test_first_gather_guard_refuses_a_seeded_corpus_with_no_index(
@@ -668,19 +668,19 @@ def test_first_gather_guard_refuses_a_seeded_corpus_with_no_index(
                     "stage_total": 22, "stage": "embedding index"},
     )
     # Seeded with its index, or not seeded at all: served (re-gather).
-    assert mcp.common._first_gather_guard("wg") is None
+    assert mcp.guards._first_gather_guard("wg") is None
     freshness.record_seed_source("wg", url="u", version="v",
                                  gathered="2026-07-01T00:00:00Z")
-    assert mcp.common._first_gather_guard("wg") is None
+    assert mcp.guards._first_gather_guard("wg") is None
     # Seeded without it, and no index yet: refused, naming the stage.
     freshness.record_seed_source("wg", url="u", version="v",
                                  gathered="2026-07-01T00:00:00Z", index_seeded=False)
-    msg = mcp.common._first_gather_guard("wg")
+    msg = mcp.guards._first_gather_guard("wg")
     assert msg is not None
     assert "without its index" in msg and "20/22" in msg
     # Once the index exists the same corpus is an ordinary re-gather.
-    monkeypatch.setattr(mcp.common, "probe_index", lambda wg: True)
-    assert mcp.common._first_gather_guard("wg") is None
+    monkeypatch.setattr(mcp.guards, "probe_index", lambda wg: True)
+    assert mcp.guards._first_gather_guard("wg") is None
 
 
 def test_first_gather_guard_runs_inside_the_version_pin(
@@ -711,15 +711,15 @@ def test_first_gather_guard_runs_inside_the_version_pin(
     )
 
     seen: dict = {}
-    real_guard = mcp.common._first_gather_guard
+    real_guard = mcp.guards._first_gather_guard
 
     def _spy_guard(wg: str) -> None:
         seen["pinned_during_guard"] = pinned_version(wg)
         return real_guard(wg)
 
-    monkeypatch.setattr(mcp.common, "_first_gather_guard", _spy_guard)
+    monkeypatch.setattr(mcp.guards, "_first_gather_guard", _spy_guard)
 
-    @mcp.common._requires_corpus
+    @mcp.guards._requires_corpus
     def _tool(wg: str) -> str:
         seen["pinned_during_call"] = pinned_version(wg)
         return "ok"
@@ -749,13 +749,13 @@ def test_first_gather_guard_uses_gathered_at_not_local_staging(
         def gathered_at(self, corpus: str) -> _datetime.datetime:
             return _datetime.datetime(2026, 1, 1, tzinfo=_datetime.timezone.utc)
 
-    monkeypatch.setattr(mcp.common, "get_corpus_store", lambda: _FakeStore())
+    monkeypatch.setattr(mcp.guards, "get_corpus_store", lambda: _FakeStore())
     monkeypatch.setattr(
         gather_runner, "local_inflight",
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 1,
                     "stage_total": 19},
     )
-    assert mcp.common._first_gather_guard("wg") is None
+    assert mcp.guards._first_gather_guard("wg") is None
 
 
 def test_timeout_note_names_running_gather(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -766,18 +766,18 @@ def test_timeout_note_names_running_gather(monkeypatch: pytest.MonkeyPatch) -> N
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 18,
                     "stage_total": 19, "stage": "embedding index"},
     )
-    note = mcp.common._timeout_inflight_note(mcp.search.tool_search, ("wg", "query"))
+    note = mcp.banners._timeout_inflight_note(mcp.search.tool_search, ("wg", "query"))
     assert note is not None
     assert "still running" in note.lower()
     assert "18/19" in note and "embedding index" in note
     assert "not because the server is unresponsive" in note
     # A first arg that is not a valid corpus name (a query, a number) is ignored.
-    assert mcp.common._timeout_inflight_note(mcp.search.tool_search, ("a query!", "q")) is None
+    assert mcp.banners._timeout_inflight_note(mcp.search.tool_search, ("a query!", "q")) is None
     # Empty args (a no-corpus tool) -> no note.
-    assert mcp.common._timeout_inflight_note(mcp.search.tool_search, ()) is None
+    assert mcp.banners._timeout_inflight_note(mcp.search.tool_search, ()) is None
     # No gather live -> no note.
     monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
-    assert mcp.common._timeout_inflight_note(mcp.search.tool_search, ("wg", "query")) is None
+    assert mcp.banners._timeout_inflight_note(mcp.search.tool_search, ("wg", "query")) is None
 
 
 def test_index_rebuilding_note(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -788,15 +788,15 @@ def test_index_rebuilding_note(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 18,
                     "stage_total": 19, "stage": "embedding index"},
     )
-    monkeypatch.setattr(mcp.common, "probe_index", lambda wg: False)
-    note = mcp.common._index_rebuilding_note("wg")
+    monkeypatch.setattr(mcp.banners, "probe_index", lambda wg: False)
+    note = mcp.banners._index_rebuilding_note("wg")
     assert note is not None and "being rebuilt" in note and "18/19" in note
     # A servable index -> the empty result is real, no "not ready" caveat.
-    monkeypatch.setattr(mcp.common, "probe_index", lambda wg: True)
-    assert mcp.common._index_rebuilding_note("wg") is None
+    monkeypatch.setattr(mcp.banners, "probe_index", lambda wg: True)
+    assert mcp.banners._index_rebuilding_note("wg") is None
     # No gather live -> no note.
     monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
-    assert mcp.common._index_rebuilding_note("wg") is None
+    assert mcp.banners._index_rebuilding_note("wg") is None
 
 
 def test_top_level_response_silent_when_no_sentinel(isolated_home: Path) -> None:
@@ -1577,9 +1577,9 @@ def test_load_server_instructions_states_session_mode(
     # The {{SESSION}} placeholder must be substituted with the mode-specific
     # facts (never served raw), so a client reads its deployment/capability
     # instead of inferring it.
-    from ietf_llm import freshness
+    from ietf_llm.config import service as service_config
 
-    monkeypatch.setattr(freshness, "_DEPLOYMENT_MODE", "stdio")
+    monkeypatch.setattr(service_config, "_DEPLOYMENT_MODE", "stdio")
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
     out = mcp.server._load_server_instructions()
     assert "{{SESSION}}" not in out  # placeholder resolved
@@ -1865,7 +1865,7 @@ def test_a_cli_gathered_label_outside_the_gather_rule_is_still_readable(isolated
     for label in ("my corpus", "wg+plus", "wg@x", "-dash", "Ünï"):
         write_cache_file(isolated_home, label, "ok.txt", "hello")
         assert "hello" in mcp.chunks.tool_read_file_section(label, "ok.txt"), label
-        assert mcp.common._corpus_exists(label), label
+        assert mcp.guards._corpus_exists(label), label
 
 
 def test_names_that_are_not_corpus_names_are_refused(isolated_home: Path) -> None:
@@ -1908,7 +1908,7 @@ def test_find_related_records_access_and_keeps_the_no_index_reply(
     write_cache_file(isolated_home, "wg", "threads/x.md")
     monkeypatch.setattr(mcp.search, "gather_enabled", lambda: False)
     noted: list[str] = []
-    monkeypatch.setattr(mcp.common, "note_access", noted.append)
+    monkeypatch.setattr(mcp.guards, "note_access", noted.append)
     out = mcp.search.tool_find_related("wg", "threads/x.md", 1)
     assert "no related chunks" in out
     assert "`ietf-llm wg --embed` has not been run" in out

@@ -22,7 +22,7 @@ import pytest
 
 from ietf_llm import regexscan
 from ietf_llm.embeddings.storage import _open_db
-from ietf_llm.mcp import common, grep, grep_rfc, rfc_text
+from ietf_llm.mcp import grep, grep_rfc, offload, rfc_text
 from ietf_llm.mcp.grep import tool_grep_corpus
 
 from conftest import write_cache_file
@@ -152,10 +152,10 @@ def test_scans_draw_from_their_own_small_pool(
         return "ok"
 
     async def go() -> str:
-        holder.append(common._scan_limiter())
+        holder.append(offload._scan_limiter())
         holder.append(anyio.to_thread.current_default_thread_limiter())
         seen["total"] = int(holder[0].total_tokens)
-        return await common._offload_scan(probe)
+        return await offload._offload_scan(probe)
 
     assert asyncio.run(go()) == "ok"
     assert seen == {"scan": 1, "default": 0, "total": 2}
@@ -173,12 +173,12 @@ def test_a_killed_scan_returns_its_token(
     limiters: List[anyio.CapacityLimiter] = []
 
     async def go() -> List[str]:
-        limiters.append(common._scan_limiter())
+        limiters.append(offload._scan_limiter())
         # Two calls through a one-token pool: the second waits for the first.
         return list(
             await asyncio.gather(
                 *(
-                    common._offload_scan(
+                    offload._offload_scan(
                         tool_grep_corpus, "wg", _EVIL, regex=True
                     )
                     for _ in range(2)

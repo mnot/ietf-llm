@@ -7,24 +7,16 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..config.service import gather_enabled
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
-from ..freshness import gather_enabled
 from ..paths import digest_kind_from_relpath
 from .annotations import offline_read
-from .common import (
-    _DIGEST_KINDS,
-    MAX_CHUNK_RANGE,
-    MAX_LINES_DEFAULT,
-    MAX_LINES_HARD_CAP,
-    _append_participation_nudge,
-    _files_dir,
-    _offload,
-    _regather_call,
-    _requires_corpus,
-    _safe_path,
-    _with_freshness,
-)
+from .banners import _append_participation_nudge, _with_freshness
+from .common import MAX_CHUNK_RANGE, MAX_LINES_DEFAULT, MAX_LINES_HARD_CAP
 from .drafts import _MAX_WINDOW_CHARS, _resolve_issue_file, _truncation_notice
+from .guards import _DIGEST_KINDS, _files_dir, _requires_corpus, _safe_path
+from .offload import _offload
+from .session import _regather_call
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover

@@ -110,9 +110,9 @@ def _reset_host_cooldowns() -> Iterable[None]:
 def _reset_health_sweep() -> None:
     """Drop the /health freshness-sweep cache before each test — it is
     process-global and would otherwise serve one test's corpora to the next."""
-    from ietf_llm.mcp import serve
+    from ietf_llm.mcp import http_app
 
-    serve._reset_sweep_cache()
+    http_app._reset_sweep_cache()
 
 
 @pytest.fixture(autouse=True)
