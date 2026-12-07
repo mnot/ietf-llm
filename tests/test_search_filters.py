@@ -17,7 +17,7 @@ from typing import Iterable, List
 
 from ietf_llm import embeddings
 from ietf_llm.embeddings.chunking import _normalize_to_utc_iso
-from ietf_llm.embeddings.search import build_index, search
+from ietf_llm.embeddings.search import Hit, build_index, search
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
 
@@ -229,6 +229,61 @@ def test_combined_filters_can_return_empty(isolated_home: Path) -> None:
         "wg", "x", k=10, since="2030-01-01T00:00:00Z", verbose=Verbosity.QUIET,
     )
     assert hits == []
+
+
+def _seed_three_days(isolated_home: Path) -> None:
+    write_cache_file(
+        isolated_home, "wg", "threads/2026-04-09-topic.md",
+        (
+            "# Topic\n\n"
+            "## Messages\n\n"
+            "### [1] 2026-04-09 09:00 — Alice\n\nBody one.\n\n"
+            "### [2] 2026-04-10 09:00 — Bob\n\nBody two.\n\n"
+            "### [3] 2026-04-11 09:00 — Carol\n\nBody three.\n"
+        ),
+    )
+    _build_with_stub("wg", isolated_home)
+
+
+def _senders(hits: List[Hit]) -> List[str]:
+    """Sender names of the message chunks hit, one per message (a day each:
+    Alice 04-09, Bob 04-10, Carol 04-11)."""
+    return sorted(n for n in ("Alice", "Bob", "Carol") if any(n in h.title for h in hits))
+
+
+def test_until_date_includes_the_whole_last_day(isolated_home: Path) -> None:
+    _seed_three_days(isolated_home)
+    hits = search(
+        "wg", "x", k=10, until="2026-04-10", verbose=Verbosity.QUIET,
+    )
+    assert _senders(hits) == ["Alice", "Bob"]
+
+
+def test_since_and_until_on_one_date_return_that_day(
+    isolated_home: Path,
+) -> None:
+    _seed_three_days(isolated_home)
+    hits = search(
+        "wg", "x", k=10, since="2026-04-10", until="2026-04-10",
+        verbose=Verbosity.QUIET,
+    )
+    assert _senders(hits) == ["Bob"]
+
+
+def test_until_day_before_excludes_that_day(isolated_home: Path) -> None:
+    _seed_three_days(isolated_home)
+    hits = search(
+        "wg", "x", k=10, until="2026-04-09", verbose=Verbosity.QUIET,
+    )
+    assert _senders(hits) == ["Alice"]
+
+
+def test_until_with_a_time_stays_an_instant_bound(isolated_home: Path) -> None:
+    _seed_three_days(isolated_home)
+    hits = search(
+        "wg", "x", k=10, until="2026-04-10T08:00:00Z", verbose=Verbosity.QUIET,
+    )
+    assert _senders(hits) == ["Alice"]
 
 
 # --- label filter (per-issue file labels in the chunks index) -------------

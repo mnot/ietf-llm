@@ -807,7 +807,8 @@ def register(server: "MCPServer") -> None:
             (e.g. "threads/%" to restrict to mailing-list threads,
             "issues/%" for GitHub issues, "drafts/%" for drafts).
             % is wildcard.
-          - since / until: ISO 8601 dates (e.g. "2026-01-01"). Only
+          - since / until: ISO 8601 dates (e.g. "2026-01-01"), both
+            inclusive: `until` covers the whole of that day. Only
             mailing-list and GitHub chunks have dates; windowed draft
             chunks are excluded when either bound is set.
         """
@@ -867,12 +868,12 @@ def register(server: "MCPServer") -> None:
         issue) — or seed on an issue comment with `file_pattern="threads/%"`
         for the list discussion behind it.
 
-        Facets (`file_pattern`, `since`/`until`, `label`, `state`,
-        `group_by`, `snippet_chars`, `diversify`, `collapse_versions`)
-        behave as in `search_corpus`. `collapse_versions=True` (the
-        default) matters when the seed is near a draft: it hides older
-        revisions of a draft when a newer one also matched, so a query
-        doesn't return `-01`/`-02`/`-03` of the same draft as separate
+        Facets (`file_pattern`, `since`/`until` (both inclusive), `label`,
+        `state`, `group_by`, `snippet_chars`, `diversify`,
+        `collapse_versions`) behave as in `search_corpus`.
+        `collapse_versions=True` (the default) matters when the seed is
+        near a draft: it hides older revisions of a draft when a newer
+        one also matched, so a query doesn't return `-01`/`-02`/`-03` of the same draft as separate
         hits. Unlike `search_corpus` this needs no query embedding — it
         reads the seed's stored vector — so it answers even when the
         embedding backend is unavailable.
