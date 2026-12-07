@@ -94,6 +94,22 @@ def _reset_health_sweep() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _empty_model_cache() -> Iterable[None]:
+    """Start and end each test with an empty embedding-model cache.
+
+    `_MODEL_CACHE` is process-global and a test installs its stub by assigning
+    `_MODEL_CACHE["stub"]` directly, which nothing undoes. Under another test
+    order a later test that expects no model (or its own, differently sized,
+    stub) would find the leftover one."""
+    from ietf_llm.embeddings import models
+
+    cache = models._MODEL_CACHE  # noqa: SLF001
+    cache.clear()
+    yield
+    cache.clear()
+
+
+@pytest.fixture(autouse=True)
 def _drain_gather_worker() -> Iterable[None]:
     """Wait for the shared gather worker to finish any in-flight job before the
     next test runs. The worker is a process-wide daemon, and a job's terminal
