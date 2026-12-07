@@ -14,11 +14,14 @@ from types import SimpleNamespace
 import requests
 
 from ietf_llm import config
-from ietf_llm.gather.sources import github
+from ietf_llm.gather.sources import datatracker, github
 from ietf_llm.gather.sources.drafts import normalize_draft_name
 from ietf_llm.gather.sources.github import normalize_repo_short, validate_github_repos
 from ietf_llm.gather.sources.mbox import normalize_list_name
 from ietf_llm.log import Verbosity
+
+# The real function, captured before conftest's autouse fixture stubs it.
+_REAL_GET_JSON = datatracker._get_json
 
 
 # --- normalize_draft_name -------------------------------------------------
@@ -122,9 +125,7 @@ def test_validate_draft_names_drops_unresolved(
     from ietf_llm.log import Verbosity
 
     def fake_get(url: str, **_kwargs: object) -> object:
-        if "/draft-real-thing/" in url:
-            return _DtResp(200, {"rev": "07"})
-        return _DtResp(404, {})
+        return _DtResp(200, {"objects": [{"name": "draft-real-thing", "rev": "07"}]})
 
     _patch_dt(monkeypatch, fake_get)
     valid = drafts.validate_draft_names(
@@ -151,7 +152,9 @@ def test_draft_names_with_path_or_query_make_no_request(
         "draft-x\\y", "draft-x%2fy", "draft-x y", "draft-x\ny", "draft-",
     ]
     assert drafts.validate_draft_names(bad, verbose=Verbosity.QUIET) == []
-    assert drafts._lookup_rev("draft-x/../../y") == ("missing", None)
+    assert drafts.fetch_current_revs(["draft-x/../../y", "draft-x,y"]) == {
+        "draft-x/../../y": None, "draft-x,y": None,
+    }
     assert drafts.process_extra_drafts(
         bad, str(isolated_home), verbose=Verbosity.QUIET
     ) == []
@@ -161,38 +164,45 @@ def test_legacy_draft_names_are_still_looked_up(
     isolated_home: Path, monkeypatch: object,
 ) -> None:
     # Real Datatracker names include uppercase, `_` and `+`; they must pass
-    # validation and reach the API percent-encoded as one path segment.
+    # validation and reach the API percent-encoded, in one sorted batch.
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
     urls: list[str] = []
 
-    def fake_get(url: str, *_a: object, **_k: object) -> object:
-        urls.append(url)
-        return _DtResp(200, {"rev": "03"})
-
-    _patch_dt(monkeypatch, fake_get)
     legacy = [
         "draft-ietf-dnsind-dynDNS",
         "draft-ietf-kille-x_400mapping",
         "draft-foo-c++-bar",
     ]
+
+    def fake_get(url: str, *_a: object, **_k: object) -> object:
+        urls.append(url)
+        return _DtResp(200, {"objects": [{"name": n, "rev": "03"} for n in legacy]})
+
+    _patch_dt(monkeypatch, fake_get)
     assert drafts.validate_draft_names(legacy, verbose=Verbosity.QUIET) == legacy
-    base = "https://datatracker.ietf.org/api/v1/doc/document/"
     assert urls == [
-        f"{base}draft-ietf-dnsind-dynDNS/?format=json",
-        f"{base}draft-ietf-kille-x_400mapping/?format=json",
-        f"{base}draft-foo-c%2B%2B-bar/?format=json",
+        "https://datatracker.ietf.org/api/v1/doc/document/?name__in="
+        "draft-foo-c%2B%2B-bar,draft-ietf-dnsind-dynDNS,"
+        "draft-ietf-kille-x_400mapping&limit=100&format=json"
     ]
 
 
 def _patch_dt(monkeypatch: object, fake_get: object) -> None:
     # Stub the shared session's GET, below governed_get, so the tests hold
-    # whichever helper issues the Datatracker request.
+    # whichever helper issues the Datatracker request. The draft lookup goes
+    # through the real `_get_json`, with a fresh, empty ETag store.
+    from ietf_llm.gather.sources import drafts
+    from ietf_llm.gather.sources.http_cache import HttpCache
+
     monkeypatch.setattr(  # type: ignore[attr-defined]
         "ietf_llm.net.transport.http_session",
         lambda retrying=True: SimpleNamespace(get=fake_get),
     )
+    monkeypatch.setattr(drafts, "_get_json", _REAL_GET_JSON)  # type: ignore[attr-defined]
+    store = HttpCache(datatracker.http_cache_path(), persist_at_exit=False)
+    monkeypatch.setattr(datatracker, "_DEFAULT_CACHE", store)  # type: ignore[attr-defined]
 
 
 class _DtResp:
@@ -237,20 +247,22 @@ def test_validate_draft_names_keeps_on_unavailable(
         assert valid == ["draft-ietf-foo-bar-07"]
 
 
-def test_validate_draft_names_drops_other_4xx(
+def test_validate_draft_names_drops_a_name_the_answer_omits(
     isolated_home: Path, monkeypatch: object,
 ) -> None:
-    # Only 429 among the 4xx suggests an unwell Datatracker; a 400/403/410 is
-    # an answer about the name, so a typo is not kept for want of a 404.
+    # The batch answer lists the drafts it knows; one it omits is a typo,
+    # whereas an error status on the batch says nothing about any one name.
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    for status in (400, 403, 404, 410):
-        _patch_dt(monkeypatch, lambda url, status=status, **kw: _DtResp(status, {}))
-        valid = drafts.validate_draft_names(
-            ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
-        )
-        assert valid == [], status
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"objects": []}))
+    assert drafts.validate_draft_names(
+        ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+    ) == []
+    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(400, {}))
+    assert drafts.validate_draft_names(
+        ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
+    ) == ["draft-ietf-foo-bar"]
 
 
 def test_validate_draft_names_drops_on_missing_rev(
@@ -267,7 +279,12 @@ def test_validate_draft_names_drops_on_missing_rev(
     )
     assert valid == []
     # A non-ASCII "digit" is not a revision (and int() would raise on it).
-    _patch_dt(monkeypatch, lambda url, **kw: _DtResp(200, {"rev": "\u00b2"}))
+    _patch_dt(
+        monkeypatch,
+        lambda url, **kw: _DtResp(
+            200, {"objects": [{"name": "draft-ietf-foo-bar", "rev": "\u00b2"}]}
+        ),
+    )
     assert drafts.validate_draft_names(
         ["draft-ietf-foo-bar"], verbose=Verbosity.QUIET,
     ) == []
