@@ -126,7 +126,7 @@ def process_github_issues(
             title = issue.get("title", "(No Title)")
             number = issue.get("number", "?")
             state = issue.get("state", "(Unknown State)")
-            author = issue.get("author", "(Unknown Author)")
+            author = issue.get("author") or "(Unknown Author)"
             created_at = format_date(issue.get("createdAt"))
             # A third-party gh-pages archive is ingested verbatim; coerce
             # labels to a list of strings so a malformed shape (objects, a
@@ -164,7 +164,7 @@ def process_github_issues(
                 out_fh.write("\n" + "-" * 40 + "\n")
                 out_fh.write(f"Comments ({len(comments)}):\n\n")
                 for comment in comments:
-                    c_author = comment.get("author", "(Unknown)")
+                    c_author = comment.get("author") or "(Unknown)"
                     c_date = format_date(comment.get("createdAt"))
                     c_body = (comment.get("body") or "").strip()
 
@@ -363,7 +363,9 @@ def _refresh_stale_archive(
             "which is current; PRs are as of the archive."
         )
         return True
-    if _fetch_via_api(owner, repo, dest_path, headers, verbose, cached, archive):
+    if _fetch_via_api(
+        owner, repo, dest_path, headers, verbose, cached, archive, report
+    ):
         report(
             f"{behind}. Issues re-fetched via the API; PRs are as of the archive "
             "(the API path does not fetch them)."
@@ -381,6 +383,51 @@ def _refresh_stale_archive(
     return True
 
 
+#: How far before the cached fetch an incremental request reaches, so an issue
+#: updated while that fetch was running is not missed.
+_SINCE_OVERLAP = timedelta(days=1)
+#: Incremental fetches see only issues GitHub reports as updated, which leaves
+#: out a deleted comment or a transferred issue; a full fetch this often
+#: picks those up.
+_FULL_REFETCH_AFTER = timedelta(days=30)
+
+
+def _api_window_start(cached: Optional[Dict[str, Any]]) -> Optional[datetime]:
+    """Where an update to `cached` should reach back to, or None if `cached` is not
+    a copy an API fetch wrote (`apiFullFetchAt`; an archive's `timestamp` means
+    something else) or is due a full refetch."""
+    full = _parse_iso((cached or {}).get("apiFullFetchAt"))
+    stamp = _stamp(cached)
+    now = datetime.now(timezone.utc)
+    if full is None or stamp is None or now - full > _FULL_REFETCH_AFTER:
+        return None
+    return min(stamp, now) - _SINCE_OVERLAP
+
+
+def _incremental_since(cached: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The `since` for an incremental fetch on top of the complete copy `cached`,
+    or None for a full fetch."""
+    start = None if (cached or {}).get("partial") else _api_window_start(cached)
+    if start is None:
+        return None
+    return start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _resume_plan(
+    cached: Optional[Dict[str, Any]],
+) -> Optional["tuple[datetime, set[Any]]"]:
+    """For a partial API copy, the cutoff and the issues still at stale copies: a
+    fetch resuming from it asks again only for those and for issues updated since
+    the cutoff, so a throttled repo converges over several gathers."""
+    stale = (cached or {}).get("staleIssues")
+    start = _api_window_start(cached)
+    if not (cached or {}).get("partial") or start is None:
+        return None
+    if not isinstance(stale, list) or not all(isinstance(n, int) for n in stale):
+        return None
+    return start, set(stale)
+
+
 def _fetch_via_api(
     owner: str,
     repo: str,
@@ -389,33 +436,60 @@ def _fetch_via_api(
     verbose: Verbosity,
     cached: Optional[Dict[str, Any]],
     base: Optional[Dict[str, Any]] = None,
+    report: Optional[Callable[[str], None]] = None,
 ) -> bool:
     """Write `dest_path` from the issues API (plus `base`'s other keys, when given);
     False, writing nothing, if the fetch fails. `cached` supplies the fallback copy
-    of an issue whose comments cannot be fetched."""
+    of an issue whose comments cannot be fetched, and the issues an incremental
+    fetch (see `_incremental_since`) does not ask for again. `report` receives
+    the note that some issues are not refreshed (default: the log)."""
     log(
         f"Fetching GitHub issues via API for {owner}/{repo}...",
         verbose,
         level=LogLevel.STATUS,
     )
     previous = {i["number"]: i for i in (cached or {}).get("issues", [])}
+    since = _incremental_since(cached)
+    resume = None if since else _resume_plan(cached)
     stale = _StaleReport()
     try:
         all_issues = _fetch_all_issues(
-            owner, repo, headers, verbose, previous=previous, report=stale
+            owner,
+            repo,
+            headers,
+            verbose,
+            previous=previous,
+            report=stale,
+            since=since,
+            resume=resume,
         )
         if stale.stale:
-            log(stale.summary(f"{owner}/{repo}"), verbose, level=LogLevel.WARN)
+            summary = stale.summary(f"{owner}/{repo}")
+            if report is not None:
+                report(summary)
+            else:
+                log(summary, verbose, level=LogLevel.WARN)
         export_data: Dict[str, Any] = {
             **(base or {}),
             "repo": f"{owner}/{repo}",
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "apiFullFetchAt": (
+                (cached or {})["apiFullFetchAt"]
+                if since or resume
+                else datetime.now(timezone.utc).isoformat()
+            ),
             "issues": all_issues,
         }
-        if stale.stale:
+        if stale.stale and since:
+            # The cached copies are still consistent: keep the old stamp so the
+            # next gather retries the same window.
+            export_data["timestamp"] = (cached or {})["timestamp"]
+        elif stale.stale:
             # Some issues are at their cached copies: not a complete fetch, so a
-            # later gather must not treat this file as current.
+            # later gather must not treat this file as current, and resumes from
+            # these.
             export_data["partial"] = True
+            export_data["staleIssues"] = stale.stale
         _write_json(dest_path, export_data)
         return True
     except (requests.RequestException, OSError) as err:
@@ -489,6 +563,9 @@ def download_github_issues(
                     archive_data, repo_short, archive_url, verbose
                 )
                 if archive_data is not None:
+                    # Ours alone: a published archive must not pass as an API fetch.
+                    archive_data.pop("apiFullFetchAt", None)
+                    archive_data.pop("staleIssues", None)
                     latest = _stale_archive_activity(archive_data, owner, repo, headers)
                     if latest is not None and github_token:
                         return _refresh_stale_archive(
@@ -524,7 +601,13 @@ def download_github_issues(
         )
 
     return _fetch_via_api(
-        owner, repo, dest_path, headers, verbose, _read_cached(dest_path, verbose)
+        owner,
+        repo,
+        dest_path,
+        headers,
+        verbose,
+        _read_cached(dest_path, verbose),
+        report=report,
     )
 
 
@@ -722,8 +805,15 @@ def _fetch_all_issues(
     verbose: Verbosity,
     previous: Optional[Dict[Any, Dict[str, Any]]] = None,
     report: Optional[_StaleReport] = None,
+    since: Optional[str] = None,
+    resume: "Optional[tuple[datetime, set[Any]]]" = None,
 ) -> List[Dict[str, Any]]:
     """Fetch all issues and their comments from GitHub API.
+
+    With `since` (an ISO timestamp), only issues updated at or after it are
+    fetched, and every other `previous` issue is carried over unchanged. With
+    `resume` (see `_resume_plan`) the whole listing is read but a `previous`
+    issue is not fetched again unless it is stale or was updated since the cutoff.
 
     An issue whose comments cannot be fetched completely is not written with a
     partial list: its `previous` cached copy is kept (an issue never cached is
@@ -742,6 +832,8 @@ def _fetch_all_issues(
             f"https://api.github.com/repos/{owner}/{repo_name}/issues"
             f"?state=all&page={page}&per_page=100"
         )
+        if since:
+            api_url += f"&since={since}"
         res = governed_get(api_url, headers=headers, timeout=60)
         res.raise_for_status()
         issues = res.json()
@@ -754,11 +846,17 @@ def _fetch_all_issues(
                 continue
 
             number = issue.get("number")
+            if resume and number in previous and number not in resume[1]:
+                updated = _parse_iso(issue.get("updated_at"))
+                if updated is not None and updated < resume[0]:
+                    all_issues.append(previous[number])
+                    seen.add(number)
+                    continue
             issue_data = {
                 "number": number,
                 "title": issue.get("title"),
                 "state": issue.get("state"),
-                "author": issue.get("user", {}).get("login"),
+                "author": _login(issue),
                 "createdAt": issue.get("created_at"),
                 "labels": [lb.get("name") for lb in issue.get("labels", [])],
                 "body": issue.get("body"),
@@ -796,6 +894,10 @@ def _fetch_all_issues(
         page += 1
         if len(issues) < 100:
             break
+    if since:
+        # Newest first, as a full fetch lists them.
+        merged = {**previous, **{i["number"]: i for i in all_issues}}
+        return sorted(merged.values(), key=lambda i: i["number"], reverse=True)
     if report.halted is not None:
         # Issues beyond the point we stopped keep their cached copies.
         for number, cached in previous.items():
@@ -803,6 +905,13 @@ def _fetch_all_issues(
                 all_issues.append(cached)
                 report.add(number, report.halted, True)
     return all_issues
+
+
+def _login(record: Dict[str, Any]) -> Optional[str]:
+    """The author's login, or None: `user` is null for a deleted account."""
+    user = record.get("user")
+    login = user.get("login") if isinstance(user, dict) else None
+    return login if isinstance(login, str) else None
 
 
 def _fetch_issue_comments(
@@ -835,7 +944,7 @@ def _fetch_issue_comments(
             break
         out.extend(
             {
-                "author": comment.get("user", {}).get("login"),
+                "author": _login(comment),
                 "createdAt": comment.get("created_at"),
                 "body": comment.get("body"),
             }
