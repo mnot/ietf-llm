@@ -12,13 +12,13 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from ietf_llm import config, datatracker_api
+from ietf_llm import config, datatracker_api, freshness
 from ietf_llm.cli import main as main_mod
 from ietf_llm.datatracker_api import GroupLookup
 from ietf_llm.gather import sequencer
 from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.log import Verbosity
-from ietf_llm.paths import get_cache_dir
+from ietf_llm.paths import get_cache_dir, get_wg_file_cache_dir
 
 
 def _args(wg: str, **kw: Any) -> argparse.Namespace:
@@ -178,6 +178,65 @@ def test_preflight_reports_unavailable_and_persists_nothing(
     assert pre.outcome is GatherOutcome.UNAVAILABLE
     assert config.load("httpbis", "gather") == before
     assert not os.path.exists(os.path.join(get_cache_dir(), "httpbis"))
+
+
+def test_preflight_skips_a_fresh_corpus_during_an_outage(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Datatracker being down only matters when a gather is due: a corpus inside
+    # the freshness window skips (exit 0) as it would with Datatracker up.
+    _datatracker(monkeypatch, up=[False])
+    freshness.record_gather("httpbis")
+    args = main_mod.build_parser().parse_args(["httpbis"])
+    pre = sequencer.preflight(args, Verbosity.QUIET)
+    assert pre.outcome is GatherOutcome.SKIPPED
+    forced = main_mod.build_parser().parse_args(["httpbis", "--force"])
+    assert (
+        sequencer.preflight(forced, Verbosity.QUIET).outcome
+        is GatherOutcome.UNAVAILABLE
+    )
+
+
+def _gathered(wg: str, *, group_md: bool) -> None:
+    freshness.record_gather(wg)
+    files = get_wg_file_cache_dir(wg)
+    if group_md:
+        Path(files, "group.md").write_text("# group\n")
+
+
+def test_gathered_custom_corpus_proceeds_during_an_outage(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gathered before, persisted sources, no group.md: never a group, so an
+    # outage need not stop it.
+    _datatracker(monkeypatch, up=[False])
+    _gathered("last-call", group_md=False)
+    persisted = {"mailing_list": ["last-call"]}
+    assert sequencer._resolve_corpus_shape(
+        _args("last-call"), persisted, Verbosity.QUIET
+    ) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("gathered", "group_md", "persisted"),
+    [
+        (True, True, {"github": ["httpwg/http-extensions"]}),  # a WG: has group.md
+        (False, False, {"mailing_list": ["last-call"]}),  # never gathered
+        (True, False, {}),  # no persisted sources
+    ],
+)
+def test_outage_still_stops_a_corpus_that_may_be_a_group(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gathered: bool,
+    group_md: bool,
+    persisted: Dict[str, Any],
+) -> None:
+    _datatracker(monkeypatch, up=[False])
+    if gathered:
+        _gathered("httpbis", group_md=group_md)
+    with pytest.raises(sequencer.GroupLookupUnavailable):
+        sequencer._resolve_corpus_shape(_args("httpbis"), persisted, Verbosity.QUIET)
 
 
 def test_group_lookup_failure_is_not_memoised(

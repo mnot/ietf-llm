@@ -36,6 +36,7 @@ from ..embeddings import (
 )
 from ..freshness import (
     GatheredAt,
+    cli_debounce_skip,
     local_last_gathered,
     local_seed_source,
     parse_iso,
@@ -147,6 +148,26 @@ class GroupLookupUnavailable(Exception):
     """Datatracker could not say whether the corpus name is a group."""
 
 
+def _is_gathered_custom_corpus(wg: str, persisted: Dict[str, Any]) -> bool:
+    """Whether a gathered corpus is known to be custom without asking Datatracker.
+
+    gather.json cannot tell a custom corpus from a WG (both persist sources), but
+    every group-backed gather writes `group.md`, so a corpus that has been gathered,
+    has persisted sources and has no `group.md` was never a group. Reads the local
+    workspace: on the cloud backend the CLI classifies before it hydrates one, so
+    this is False there and an outage fails the gather.
+    """
+    if local_last_gathered(wg) is None:
+        return False
+    if os.path.exists(paths.group_path(os.path.join(get_cache_dir(), wg, "files"))):
+        return False
+    return bool(
+        persisted.get("mailing_list")
+        or persisted.get("draft")
+        or persisted.get("github")
+    )
+
+
 def _resolve_corpus_shape(
     args: argparse.Namespace,
     persisted: Dict[str, Any],
@@ -184,12 +205,8 @@ def _resolve_corpus_shape(
 
     lookup = lookup_group(args.wg)
     if lookup.unavailable:
-        log(
-            f"Datatracker could not be reached to look up '{args.wg}'; not "
-            "gathering it, since it may be a Working Group. Try again later.",
-            verbosity,
-            level=LogLevel.ERROR,
-        )
+        if _is_gathered_custom_corpus(args.wg, persisted):
+            return (False, False)
         raise GroupLookupUnavailable(args.wg)
     if lookup.group is not None:
         return (False, True)
@@ -788,6 +805,19 @@ def preflight(
     try:
         shape = _resolve_corpus_shape(args, persisted, verbosity)
     except GroupLookupUnavailable:
+        # Not knowing what the corpus is only matters if it is due: a fresh one
+        # skips, as it would with Datatracker up.
+        _persist_seed_toggle(args)
+        skip = cli_debounce_skip(args, gathered_at=gathered_at)
+        if skip is not None:
+            log(skip, verbosity, level=LogLevel.STATUS)
+            return Preflight(GatherOutcome.SKIPPED, persisted, False, False)
+        log(
+            f"Datatracker could not be reached to look up '{args.wg}'; not "
+            "gathering it, since it may be a Working Group. Try again later.",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
         return Preflight(GatherOutcome.UNAVAILABLE, persisted, False, False)
     if shape is None:
         # Unusable name (typo); _resolve_corpus_shape logged why.
