@@ -34,7 +34,8 @@ from ...paths import (
     poll_path,
     polls_dir,
 )
-from .datatracker import DatatrackerListingError, iter_group_documents
+from ...net.datatracker import DatatrackerUnavailable
+from .datatracker import iter_group_documents
 
 #: Datatracker polls document name: `polls-<meeting>-<wg>-<YYYYMMDDHHmm>`.
 #: Only numbered meetings are matched (interim polls are rare and were
@@ -68,7 +69,7 @@ def process_session_polls(
     docs: List[Dict[str, Any]] = []
     try:
         docs.extend(iter_group_documents(wg, "polls"))
-    except DatatrackerListingError:
+    except DatatrackerUnavailable:
         pass
     for doc in docs:
         name = str(doc.get("name") or "")

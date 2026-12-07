@@ -17,7 +17,8 @@ from typing import Any, Dict, Optional
 import pytest
 
 from ietf_llm.gather.sources import datatracker, http_cache
-from ietf_llm.gather.sources.datatracker import _decode_cached
+from ietf_llm.net import datatracker as dt_client
+from ietf_llm.net.datatracker import _decode_cached
 
 # The real function, captured before conftest's autouse fixture stubs it.
 real_get_json = datatracker._get_json
@@ -441,7 +442,7 @@ class _Net:
         self.replies: list[_Resp] = []
         self.seen: list[Dict[str, str]] = []
 
-    def get(self, url: str, headers: Dict[str, str], timeout: float) -> _Resp:
+    def get(self, url: str, headers: Dict[str, str], timeout: float, **_kw: Any) -> _Resp:
         self.seen.append(headers)
         return self.replies.pop(0)
 
@@ -451,7 +452,7 @@ def net(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> _Net:
     datatracker.bind_gather_corpus(None)
     monkeypatch.setattr(datatracker, "_DEFAULT_CACHE", None)
     stub = _Net()
-    monkeypatch.setattr(datatracker, "governed_get", stub.get)
+    monkeypatch.setattr(dt_client, "governed_get", stub.get)
     return stub
 
 

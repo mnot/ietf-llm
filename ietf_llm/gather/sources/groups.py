@@ -31,10 +31,10 @@ import requests
 
 from ...atomicio import write_if_changed
 from ...config import service as service_config
-from ...datatracker_api import listing_page
 from ...freshness import record_gather
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
+from ...net.datatracker import API_BASE, SITE, DatatrackerUnavailable, iter_objects
 from ...paths import get_index_dir
 from ...store.singleton import holds_singletons
 from ...singletons import groups as reader
@@ -42,7 +42,6 @@ from . import _mirror, singleton_sync
 from .charter import approved_rev
 from .datatracker_history import chair_changes, chair_event_title
 
-_API = "https://datatracker.ietf.org/api/v1"
 _PAGE = 1000
 _TIMEOUT = 30
 
@@ -76,17 +75,20 @@ _GROUP_TYPES = "wg,rg"
 
 #: Feed name -> (path, filters), each paged and merged by row id.
 _FEEDS: Dict[str, str] = {
-    "state-events": f"{_API}/group/groupevent/?type=changed_state&group__type__in={_GROUP_TYPES}",
-    "charter-revs": f"{_API}/doc/docevent/?doc__type=charter&type=new_revision",
-    "charter-approvals": f"{_API}/doc/docevent/?doc__type=charter&type=iesg_approved",
-    # Chair changes: "Chairs changed to <b>A, B</b> from A".
-    "chair-events": (
-        f"{_API}/group/groupevent/?type=info_changed&desc__startswith=Chair"
+    "state-events": (
+        f"{API_BASE}/group/groupevent/?type=changed_state"
         f"&group__type__in={_GROUP_TYPES}"
     ),
-    "milestones": f"{_API}/group/groupmilestone/?group__type__in={_GROUP_TYPES}",
-    "milestone-history": f"{_API}/group/groupmilestonehistory/?group__type__in={_GROUP_TYPES}",
-    "rfc-published": f"{_API}/doc/docevent/?type=published_rfc",
+    "charter-revs": f"{API_BASE}/doc/docevent/?doc__type=charter&type=new_revision",
+    "charter-approvals": f"{API_BASE}/doc/docevent/?doc__type=charter&type=iesg_approved",
+    # Chair changes: "Chairs changed to <b>A, B</b> from A".
+    "chair-events": (
+        f"{API_BASE}/group/groupevent/?type=info_changed&desc__startswith=Chair"
+        f"&group__type__in={_GROUP_TYPES}"
+    ),
+    "milestones": f"{API_BASE}/group/groupmilestone/?group__type__in={_GROUP_TYPES}",
+    "milestone-history": f"{API_BASE}/group/groupmilestonehistory/?group__type__in={_GROUP_TYPES}",
+    "rfc-published": f"{API_BASE}/doc/docevent/?type=published_rfc",
 }
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -101,31 +103,31 @@ Fetcher = Callable[[str, Verbosity], Optional[List[Dict[str, Any]]]]
 def _fetch_all(url: str, verbosity: Verbosity) -> Optional[List[Dict[str, Any]]]:
     """Every object behind a paged Datatracker URL, or None if any page fails.
     All-or-nothing, so a partial result never advances a watermark."""
-    objects: List[Dict[str, Any]] = []
-    next_url: Optional[str] = f"{url}&limit={_PAGE}&format=json"
-    while next_url:
+
+    def fetch(page_url: str) -> Optional[Dict[str, Any]]:
+        if page_url.startswith("/"):
+            page_url = f"{SITE}{page_url}"
         try:
             response = governed_get(
-                next_url, headers=dict(DEFAULT_HEADERS), timeout=_TIMEOUT
+                page_url, headers=dict(DEFAULT_HEADERS), timeout=_TIMEOUT
             )
             response.raise_for_status()
             body = response.json()
         except (requests.RequestException, ValueError) as err:
             log(
-                f"Groups: fetch {next_url} failed: {http_error_detail(err)}",
+                f"Groups: fetch {page_url} failed: {http_error_detail(err)}",
                 verbosity,
                 LogLevel.PROGRESS,
             )
             return None
-        page = listing_page(body)
-        if page is None:
-            log(f"Groups: {next_url} is not a listing", verbosity, LogLevel.PROGRESS)
-            return None
-        rows, meta = page
-        objects.extend(o for o in rows if isinstance(o, dict))
-        nxt = meta.get("next")
-        next_url = f"https://datatracker.ietf.org{nxt}" if nxt else None
-    return objects
+        return body if isinstance(body, dict) else None
+
+    try:
+        rows = list(iter_objects(f"{url}&limit={_PAGE}&format=json", fetch))
+    except DatatrackerUnavailable as err:
+        log(f"Groups: {err}", verbosity, LogLevel.PROGRESS)
+        return None
+    return [o for o in rows if isinstance(o, dict)]
 
 
 # --- Incremental state ------------------------------------------------------
@@ -731,9 +733,9 @@ def _refresh_derived(
     """Fetch every feed and rewrite groups/milestones/timeline JSON. Returns
     (refreshed, changed): whether the group list was obtained at all, and
     whether it or any feed produced something new."""
-    group_rows = fetch(f"{_API}/group/group/?type__in={_GROUP_TYPES}", verbosity)
-    area_rows = fetch(f"{_API}/group/group/?type__in=area,irtf", verbosity)
-    charter_rows = fetch(f"{_API}/doc/document/?type=charter", verbosity)
+    group_rows = fetch(f"{API_BASE}/group/group/?type__in={_GROUP_TYPES}", verbosity)
+    area_rows = fetch(f"{API_BASE}/group/group/?type__in=area,irtf", verbosity)
+    charter_rows = fetch(f"{API_BASE}/doc/document/?type=charter", verbosity)
     # An empty list is as unusable as a failed fetch, and worse: it would be
     # written over the mirror and every charter file deleted with it.
     if not group_rows or not area_rows or not charter_rows:

@@ -24,6 +24,7 @@ import os
 from ietf_llm.gather import child, sequencer
 from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.gather.sources import datatracker, mbox
+from ietf_llm.net import datatracker as dt_client
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_cache_dir
 
@@ -45,7 +46,7 @@ class _Response:
         return {"objects": []}
 
 
-def _governed_get(url, headers=None, timeout=None):  # type: ignore[no-untyped-def]
+def _governed_get(url, headers=None, timeout=None, **_kw):  # type: ignore[no-untyped-def]
     with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as log:
         log.write(json.dumps({"url": url, "headers": dict(headers or {})}) + "\n")
     return _Response(os.environ.get("FAKE_ETAG", "e1"))
@@ -84,7 +85,7 @@ def _stages(args, verbosity, progress, note_fn, pre):  # type: ignore[no-untyped
     return GatherOutcome.GATHERED
 
 
-datatracker.governed_get = _governed_get
+dt_client.governed_get = _governed_get
 mbox._imap_sync_attempt = _attempt
 if not os.environ.get("FAKE_REAL_PREFLIGHT"):
     sequencer.preflight = lambda *a, **k: sequencer.Preflight(None, {}, False, False)

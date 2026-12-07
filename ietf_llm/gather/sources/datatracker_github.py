@@ -50,8 +50,13 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
+from ...net.datatracker import (
+    API_PATH,
+    DatatrackerUnavailable,
+    iter_objects,
+    listing_page,
+)
 from ...paths import get_cache_dir
 from . import identity_cache
 from .datatracker import _get_json
@@ -59,7 +64,9 @@ from .datatracker import _get_json
 _CACHE_FILENAME = "_datatracker-github.json"
 _INDEX_KEY = "_index"
 _INDEX_STAMP_KEY = "_index_fetched_at"
-_EXTRESOURCE_PATH = "/api/v1/person/personextresource/?name=github_username&limit=100"
+_EXTRESOURCE_PATH = (
+    f"{API_PATH}/person/personextresource/?name=github_username&limit=100"
+)
 _PERSON_ID_RE = re.compile(r"/person/(\d+)/?$")
 #: Expired per-login entries refreshed per call (two requests each); the rest
 #: keep their old value until a later call. Not a process-wide budget: the
@@ -202,21 +209,17 @@ def _ensure_index(
         existing = None
 
     index: Dict[str, str] = {}
-    path: Optional[str] = _EXTRESOURCE_PATH
-    while path:
-        page = listing_page(_get_json(path))
-        if page is None:
-            # A partial index still answers this run, but is not saved.
-            if existing is not None:
-                return existing
-            return index or None
-        objects, meta = page
-        for obj in objects:
+    try:
+        for obj in iter_objects(_EXTRESOURCE_PATH, _get_json):
             value = obj.get("value")
             person = obj.get("person")
             if isinstance(value, str) and isinstance(person, str) and value.strip():
                 index[value.strip().lower()] = person
-        path = meta.get("next") or None
+    except DatatrackerUnavailable:
+        # A partial index still answers this run, but is not saved.
+        if existing is not None:
+            return existing
+        return index or None
 
     if not index or (existing is not None and len(index) * 2 < len(existing)):
         # An empty or near-empty walk is far likelier a bad response than a
@@ -256,7 +259,7 @@ def _resolve_one(person_uri: str) -> Optional[DTResolved]:
     cleaned_name = name.strip() if isinstance(name, str) else None
 
     page = listing_page(
-        _get_json(f"/api/v1/person/email/?person={person_id}&limit=100")
+        _get_json(f"{API_PATH}/person/email/?person={person_id}&limit=100")
     )
     if page is None:
         return None

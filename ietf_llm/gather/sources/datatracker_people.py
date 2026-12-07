@@ -41,8 +41,8 @@ import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
-from ...datatracker_api import listing_page
 from ...log import LogLevel, Verbosity, log
+from ...net.datatracker import API_PATH, listing_page
 from ...paths import get_cache_dir
 from . import identity_cache
 from .datatracker import _get_json
@@ -130,7 +130,7 @@ def _resolve_chunk(addresses: List[str]) -> Optional[Dict[str, str]]:
     """
     joined = ",".join(quote(addr, safe="") for addr in addresses)
     page = listing_page(
-        _get_json(f"/api/v1/person/email/?address__in={joined}&limit=100")
+        _get_json(f"{API_PATH}/person/email/?address__in={joined}&limit=100")
     )
     if page is None:
         return None

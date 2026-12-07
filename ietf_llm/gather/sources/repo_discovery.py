@@ -36,7 +36,7 @@ from ... import config
 from ...datatracker_api import get_group_resources
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
-from .datatracker import DatatrackerListingError
+from ...net.datatracker import DatatrackerUnavailable
 from .drafts import get_wg_documents
 
 #: How recently a repo must have been pushed to (and have issue activity) to
@@ -319,7 +319,7 @@ def _live_wg_draft_keys(wg: str, verbose: Verbosity) -> "set[str]":
     Drives the high-confidence test: a repo whose draft files include an
     active WG draft is almost certainly *the* repo. Expired / published /
     replaced drafts are excluded so a repo of finished work doesn't qualify.
-    Raises `DatatrackerListingError` when the listing cannot be read.
+    Raises `DatatrackerUnavailable` when the listing cannot be read.
     """
     docs = get_wg_documents(wg, verbose=verbose)
     keys: "set[str]" = set()
@@ -383,7 +383,7 @@ def discover_group_repos(
         # listing must not read as "none match".
         try:
             live_draft_keys = _live_wg_draft_keys(wg, verbose)
-        except DatatrackerListingError:
+        except DatatrackerUnavailable:
             return DiscoveryResult(
                 wg=wg,
                 incomplete=True,
