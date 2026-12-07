@@ -80,7 +80,9 @@ Changes to how tools render results need no re-gather.
 - **Local:** the settings in `~/.config/ietf-llm/` are small, so keep a copy (`config.json`, and
   each corpus's saved flags in `<corpus>/gather.json`). Everything in the cache can be gathered again
   except mailing-list mail that has aged out of the `--months` window, which the IETF's servers
-  won't give back. Back up `imap-cache/` in the cache directory if that matters.
+  won't give back. Back up `imap-cache/` in the cache directory;
+  [Back up the mail cache](http-server.md#back-up-the-mail-cache) has a timer for it and the restore
+  steps.
 - **Cloud:** back up the bucket prefix. It holds the published corpora, the saved flags for each, and
   the stored mail. Scratch directories hold nothing that isn't in the bucket.
 
