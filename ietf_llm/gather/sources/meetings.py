@@ -276,8 +276,8 @@ def get_meeting_links(
 def _material_revs(wg_name: str) -> Dict[str, str]:
     """Map `<doc-name> → rev` for the rev-gated material kinds, read from
     the document API (a few paginated calls, ETag-cached). Used to decide
-    whether a cached minutes / agenda file needs re-fetching. A listing that
-    cannot be read in full yields the revs read so far: a doc without one falls
+    whether a cached minutes / agenda file needs re-fetching. A kind whose listing
+    cannot be read in full contributes the revs read before the failure: a doc without one falls
     back to the file-exists check (see `_needs_rebuild`)."""
     revs: Dict[str, str] = {}
     for kind in _REV_GATED_KINDS:
@@ -288,7 +288,7 @@ def _material_revs(wg_name: str) -> Dict[str, str]:
                 if name and rev is not None:
                     revs[name] = str(rev)
         except DatatrackerListingError:
-            break
+            continue
     return revs
 
 

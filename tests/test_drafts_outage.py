@@ -41,14 +41,17 @@ def _draft(name: str, state_uri: str = "/api/v1/doc/state/1/") -> Dict[str, Any]
 def _serve(
     monkeypatch: pytest.MonkeyPatch,
     pages: Callable[[str], Optional[Dict[str, Any]]],
+    group: Optional[Dict[str, Any]] = {"id": 1},  # noqa: B006
 ) -> None:
-    """Answer every Datatracker JSON request through `pages(url)`."""
+    """Answer every Datatracker JSON request through `pages(url)`; `group` is
+    what the group-record lookup returns (None: it failed)."""
     monkeypatch.setattr(
         datatracker,
         "_get_json",
         lambda path_or_url, timeout=10.0: pages(path_or_url),  # noqa: ARG005
     )
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: group)
 
 
 def _forbid_downloads(monkeypatch: pytest.MonkeyPatch) -> List[str]:
@@ -76,13 +79,39 @@ def test_total_outage_keeps_manifest_and_drafts(
     _serve(monkeypatch, lambda url: None)
     asked = _forbid_downloads(monkeypatch)
     kept = _seed(tmp_path)
+    notes: List[str] = []
 
-    result = drafts_mod.process_documents("wg1", str(tmp_path), Verbosity.QUIET)
+    result = drafts_mod.process_documents(
+        "wg1", str(tmp_path), Verbosity.QUIET, note_fn=notes.append
+    )
 
     assert result == []
     assert asked == []
     assert load_workspace_manifest("wg1") == _PREVIOUS
     assert os.path.exists(kept)
+    assert notes and "keeping the existing documents manifest" in notes[0]
+
+
+def test_unreadable_group_record_keeps_manifest(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the group record the type defaults to ietf, so an IRTF group's
+    drafts would all miss the `draft-ietf-` prefix and the listing would look
+    empty even though every page was read."""
+
+    def pages(url: str) -> Optional[Dict[str, Any]]:
+        if "/doc/state/" in url:
+            return {"objects": [{"resource_uri": "/api/v1/doc/state/1/", "slug": "active"}]}
+        return {"objects": [_draft("draft-irtf-wg1-a")], "meta": {}}
+
+    _serve(monkeypatch, pages, group=None)
+    asked = _forbid_downloads(monkeypatch)
+    _seed(tmp_path)
+
+    assert drafts_mod.process_documents("wg1", str(tmp_path), Verbosity.QUIET) == []
+
+    assert asked == []
+    assert load_workspace_manifest("wg1") == _PREVIOUS
 
 
 def test_second_page_failure_keeps_manifest(
@@ -173,6 +202,18 @@ def test_material_revs_degrades_to_what_it_read(
 
     _serve(monkeypatch, pages)
     assert meetings._material_revs("wg1") == {"minutes-1-wg1": "01"}
+
+
+def test_material_revs_reads_later_kinds_after_a_failed_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def pages(url: str) -> Optional[Dict[str, Any]]:
+        if "type=agenda" in url:
+            return {"objects": [{"name": "agenda-1-wg1", "rev": "02"}], "meta": {}}
+        return None
+
+    _serve(monkeypatch, pages)
+    assert meetings._material_revs("wg1") == {"agenda-1-wg1": "02"}
 
 
 def test_session_polls_degrade_to_nothing_written(

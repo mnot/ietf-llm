@@ -958,6 +958,7 @@ def _gather_stages(  # noqa: PLR0915
             verbose=verbosity,
             include_related=bool(args.include_related_drafts),
             include_rfc_bodies=bool(args.rfcs),
+            note_fn=note_fn,
         )
     # Extra drafts added via --draft. These aren't attributed to the WG
     # in the document API (often individual / author submissions the WG

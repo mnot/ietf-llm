@@ -1,12 +1,12 @@
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
-from ...datatracker_api import get_group_type
+from ...datatracker_api import fetch_group_object, get_group_type
 from ...log import LogLevel, Verbosity, log
 from ...net import fetch_resource
 from ...paths import drafts_dir
@@ -76,10 +76,15 @@ def get_wg_documents(
     "Related Internet-Drafts and RFCs" section). Off by default — these
     aren't adopted, so the volume can be large for a popular WG.
 
-    Raises `DatatrackerListingError` if any page of a listing cannot be read:
-    a short list is not a safe answer to build the manifest from.
+    Raises `DatatrackerListingError` if the group record or any page of a
+    listing cannot be read: a short list is not a safe answer to build the
+    manifest from.
     """
     log(f"Finding documents for {wg_name}...", verbose, level=LogLevel.STATUS)
+    if fetch_group_object(wg_name) is None:
+        # `get_group_type` would default to "ietf" and an IRTF group's drafts
+        # would all miss the prefix: an apparently empty listing.
+        raise DatatrackerListingError(f"could not read the {wg_name} group record")
     group_type = get_group_type(wg_name)
     prefix = f"draft-{group_type}-{wg_name}-"
 
@@ -420,6 +425,7 @@ def process_documents(
     verbose: Verbosity = Verbosity.STATUS,
     include_related: bool = False,
     include_rfc_bodies: bool = False,
+    note_fn: Optional[Callable[[str], None]] = None,
 ) -> List[str]:
     """Download the latest revision of each WG draft (and, opt-in, RFC
     bodies) as text.
@@ -450,12 +456,13 @@ def process_documents(
     except DatatrackerListingError as err:
         # Writing the manifest or fetching from a short listing would drop
         # drafts and RFCs the last good gather found; leave them as they are.
-        log(
+        message = (
             f"Datatracker document listing for {wg_name} failed ({err}); "
-            "keeping the existing documents manifest and drafts.",
-            verbose,
-            level=LogLevel.WARN,
+            "keeping the existing documents manifest and drafts."
         )
+        log(message, verbose, level=LogLevel.WARN)
+        if note_fn is not None:
+            note_fn(message)
         return []
     out_dir = drafts_dir(destination)
     os.makedirs(out_dir, exist_ok=True)
