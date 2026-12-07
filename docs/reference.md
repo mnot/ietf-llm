@@ -40,7 +40,6 @@ The embedding and summary settings apply to every corpus, not only this one; see
 | Option | Meaning |
 |---|---|
 | `--months N` | Months of mailing list, meeting and new-draft history (default 12). `0` is all history and requires `--force` |
-| `--github-label LABEL`, `--exclude-github-label LABEL` | Include only, or exclude, issues with this label. Repeatable |
 | `--force` | Gather even within the freshness window: 6 hours (see `IETF_LLM_GATHER_MIN_INTERVAL`), or 30 minutes after a gather that hit an upstream outage, doubling for each such gather in a row |
 | `--embed-model MODEL` | Embedding model id: the on-device default, or `openai-embed/<model>` |
 | `--no-embed`, `--embed` | Skip, or restore, the search index |
@@ -48,7 +47,7 @@ The embedding and summary settings apply to every corpus, not only this one; see
 | `--summarize`, `--summarize-model MODEL` | Add one-line summaries to the digests, with this model |
 | `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on (remembered) |
 | `--refresh-base` | Re-pull the seed snapshot even when a local copy exists |
-| `--no-raw` | Skip the regenerable `raw/` text dumps. On automatically for MCP gathers and the cloud backend |
+| `--no-raw`, `--github-label`, `--exclude-github-label` | No effect; accepted for one release. Gathers no longer write the `raw/` text dumps, the only thing the label flags filtered, and the next gather of a corpus deletes its old `files/raw/` directory |
 | `--no-pdf` | Delete slide PDFs after extracting their text. On automatically for MCP gathers and the cloud backend |
 
 ### Sweeps, housekeeping and information

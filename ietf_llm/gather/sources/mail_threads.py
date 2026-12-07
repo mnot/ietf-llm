@@ -1,10 +1,9 @@
 """Reconstruct real email threads from the IMAP cache and write one
 markdown file per thread to the WG's files/ cache.
 
-This turns the mailing list from a flat year-dump into navigable
-conversations. The per-thread .md files are what an LLM agent should
-actually read when following a discussion — orders of magnitude more
-legible than grepping through `<wg>-mailing-list-YYYY.txt`.
+This turns the mailing list into navigable conversations. The
+per-thread .md files are what an LLM agent should read when following
+a discussion.
 
 Threading uses the same approach every mail client does:
 

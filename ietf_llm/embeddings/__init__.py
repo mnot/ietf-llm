@@ -17,11 +17,8 @@ from __future__ import annotations
 from .chunking import (
     EMBED_CHAR_BUDGET,
     EMBED_CHAR_OVERLAP,
-    MAX_CHUNK_CHARS,
     Chunk,
     _chunk_file,
-    _chunk_issues_file,
-    _chunk_message_file,
     _chunk_windowed,
     _eligible_files,
     _window_text,
@@ -93,10 +90,7 @@ __all__ = [
     # Used by tests
     "EMBED_CHAR_BUDGET",
     "EMBED_CHAR_OVERLAP",
-    "MAX_CHUNK_CHARS",
     "_chunk_file",
-    "_chunk_issues_file",
-    "_chunk_message_file",
     "_chunk_windowed",
     "_eligible_files",
     "_window_text",

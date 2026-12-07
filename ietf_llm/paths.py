@@ -37,9 +37,6 @@ WG's cache directory.
       <repo-slug>.json             (raw archive)
     ballots/
       <draft-name>.md              (IESG ballot positions per draft)
-    raw/                           (NOT indexed; grep only)
-      mail-archive-<YYYY>.txt      (was <wg>-mail-archive-<YYYY>.txt)
-      github-<repo-slug>.txt       (was <wg>-github-<repo-slug>.txt)
 
 Embeddings DB and the `last-gathered` sentinel live at <wg>/ (one
 level above files/) — they're machinery, not corpus.
@@ -248,6 +245,9 @@ DIR_THREADS = "threads"
 DIR_ISSUES = "issues"
 DIR_PULLS = "pulls"
 DIR_GITHUB = "github"
+#: Text dumps older gathers wrote. A gather now deletes it; until every cache
+#: has been re-gathered, readers skip it so a leftover copy is never indexed,
+#: bundled into a seed or grepped twice.
 DIR_RAW = "raw"
 DIR_BALLOTS = "ballots"
 
@@ -434,18 +434,6 @@ def github_dir(cache_dir: str) -> str:
 
 def github_archive_path(cache_dir: str, repo: str) -> str:
     return os.path.join(github_dir(cache_dir), f"{_repo_slug(repo)}.json")
-
-
-def raw_dir(cache_dir: str) -> str:
-    return os.path.join(cache_dir, DIR_RAW)
-
-
-def raw_mail_archive_path(cache_dir: str, year: int) -> str:
-    return os.path.join(raw_dir(cache_dir), f"mail-archive-{year}.txt")
-
-
-def raw_github_text_path(cache_dir: str, repo: str) -> str:
-    return os.path.join(raw_dir(cache_dir), f"github-{_repo_slug(repo)}.txt")
 
 
 # --- Predicates -----------------------------------------------------------

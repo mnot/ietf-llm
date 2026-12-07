@@ -156,18 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
         "page 'Related Internet-Drafts' section). Off by default — can "
         "be large for popular WGs. Persisted.",
     )
-    parser.add_argument(
-        "--github-label",
-        action="append",
-        metavar="LABEL",
-        help="Include only GitHub issues with this label (repeat for multiple).",
-    )
-    parser.add_argument(
-        "--exclude-github-label",
-        action="append",
-        metavar="LABEL",
-        help="Exclude GitHub issues with this label (repeat for multiple).",
-    )
+    # No effect: they only ever filtered the GitHub text dump, which gather no
+    # longer writes. Accepted for one release so existing scripts don't break.
+    for retired in ("--github-label", "--exclude-github-label"):
+        parser.add_argument(retired, action="append", help=argparse.SUPPRESS)
     parser.add_argument(
         "--months",
         type=int,
@@ -223,13 +215,9 @@ def build_parser() -> argparse.ArgumentParser:
         "updating). Useful after a schema migration that adds a new "
         "per-chunk column.",
     )
-    parser.add_argument(
-        "--no-raw",
-        action="store_true",
-        help="Don't write the regenerable raw/ text dumps (merged "
-        "mail-archive-<year>.txt and github-<repo>.txt) — never indexed or "
-        "read by a tool. Auto-enabled for MCP gathers and the cloud backend.",
-    )
+    # No effect: gather no longer writes the raw/ dumps it suppressed. Accepted
+    # for one release so existing scripts don't break.
+    parser.add_argument("--no-raw", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--no-pdf",
         action="store_true",

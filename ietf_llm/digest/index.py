@@ -43,7 +43,6 @@ def _inventory(cache_dir: str) -> Dict[str, List[Tuple[str, int]]]:
         "threads": [],
         "issues": [],
         "pulls": [],
-        "raw": [],
         "other": [],
     }
     for dirpath, _dirnames, filenames in os.walk(cache_dir):
@@ -56,8 +55,9 @@ def _inventory(cache_dir: str) -> Dict[str, List[Tuple[str, int]]]:
             # intro, not bucketed as cache content).
             if relpath.startswith(f"{DIR_DIGESTS}/"):
                 continue
-            # Skip raw github archive JSON (internal data, not corpus).
-            if relpath.startswith(f"{DIR_GITHUB}/"):
+            # Skip raw github archive JSON (internal data, not corpus), and
+            # any text dumps an older gather left.
+            if relpath.startswith((f"{DIR_GITHUB}/", f"{DIR_RAW}/")):
                 continue
             try:
                 size = os.path.getsize(path)
@@ -85,8 +85,6 @@ def _inventory(cache_dir: str) -> Dict[str, List[Tuple[str, int]]]:
                 buckets["issues"].append(entry)
             elif relpath.startswith(f"{DIR_PULLS}/"):
                 buckets["pulls"].append(entry)
-            elif relpath.startswith(f"{DIR_RAW}/"):
-                buckets["raw"].append(entry)
             else:
                 buckets["other"].append(entry)
     for bucket_list in buckets.values():
@@ -153,13 +151,7 @@ def _build_index(
                 "(drafts published, issues opened/closed, meetings, "
                 "WGLCs, chair changes recorded in the Datatracker).\n"
             )
-        fh.write(
-            "\nThe `raw/` directory holds large unstructured artefacts "
-            "(per-year mailing-list dumps, legacy GitHub text dumps) "
-            "kept only for grep. They're excluded "
-            "from the search index and are usually multi-MB — "
-            "grep or targeted reads only.\n\n"
-        )
+        fh.write("\n")
 
         sections = [
             ("Charter", "charter"),
@@ -170,7 +162,6 @@ def _build_index(
             ("Mailing list threads", "threads"),
             ("GitHub issues", "issues"),
             ("GitHub pull requests", "pulls"),
-            ("Raw artefacts (not indexed)", "raw"),
             ("Other", "other"),
         ]
         for heading, key in sections:

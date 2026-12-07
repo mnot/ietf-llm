@@ -86,8 +86,8 @@ _SKIP_SUFFIXES = (
 )
 
 #: Directories holding a second copy of material that already has a
-#: first-class per-item file: `raw/` is the year-bundled mail dump behind
-#: `threads/`, `github/` the issue-archive JSON behind `issues/`. Scanning them
+#: first-class per-item file: `github/` is the issue-archive JSON behind
+#: `issues/`, and `raw/` holds text dumps an older gather left. Scanning them
 #: by default would report every mailing-list hit twice and spend the render
 #: budget on the duplicate. Excluded unless the caller's `file_pattern` names
 #: one of them explicitly — which is what makes the exclusion safe: it is a
@@ -780,11 +780,11 @@ def register(server: "MCPServer") -> None:
           - `files_only=True`: one row per file with its match count — the
             breadth view for "which threads mention X at all".
 
-        `raw/` (the year-bundled mail dump) and `github/` (the issue-archive
-        JSON) hold a second copy of what `threads/` and `issues/` already
-        carry, so they are skipped by default — otherwise every list hit
-        reports twice. A `file_pattern` starting `raw/` or `github/` scans
-        them anyway, and the scope line always says when the skip applied.
+        `github/` (the issue-archive JSON) holds a second copy of what
+        `issues/` already carries, so it is skipped by default — otherwise
+        every issue hit reports twice. A `file_pattern` starting `github/`
+        scans it anyway, and the scope line always says when the skip
+        applied.
 
         Read-only, offline, and needs no embedding index — only the gathered
         files. Pivot to `read_file_section` or `get_chunk_text` to read a hit

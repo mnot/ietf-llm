@@ -1,13 +1,10 @@
 """Per-issue Markdown files for GitHub issues — symmetric with the
 per-thread files written by `mail_threads`.
 
-The existing `<wg>-github-<repo>.txt` file dumps every issue + every
-comment into one multi-MB blob. An agent reading the issues digest
-can see the issue's author and a comment count, but to learn who
-commented (let alone what they said), it has to read the giant
-text file. The threads digest already had this problem solved — per-
-conversation `.md` files with structured headers — so we apply the
-same pattern here.
+An agent reading the issues digest sees an issue's author and a
+comment count; to learn who commented, and what they said, it reads
+the issue's own `.md` file, with structured headers like the
+per-thread files.
 
 For each issue we emit:
 

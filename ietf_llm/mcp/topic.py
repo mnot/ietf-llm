@@ -48,9 +48,9 @@ _READ_TOPIC_MAX_MESSAGES = 60
 _READ_TOPIC_MAX_K = 50
 
 
-# Per-message body cap. Chunks are themselves capped at MAX_CHUNK_CHARS
-# (8 KB) but stitching 60 of those is ~480 KB; truncate long messages
-# so total output stays bounded. 4 KB is plenty for a typical post.
+# Per-message body cap: stitching 60 long messages can run to hundreds of
+# KB, so truncate them to keep total output bounded. 4 KB is plenty for a
+# typical post.
 _READ_TOPIC_MAX_BODY_CHARS = 4000
 
 

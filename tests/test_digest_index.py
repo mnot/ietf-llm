@@ -41,8 +41,8 @@ def test_inventory_categorises_files(isolated_home: Path) -> None:
     assert "meetings/ietf124/minutes.md" in flat
     assert "meetings/ietf124/slides/foo-00.pdf.txt" in flat
     assert "meetings/ietf124/transcripts/202511052100.md" in flat
-    assert "raw/mail-archive-2025.txt" in flat
-    assert "raw/github-org-repo.txt" in flat
+    # Text dumps an older gather left are not listed.
+    assert not any(name.startswith("raw/") for name in flat)
 
 
 def test_inventory_excludes_internal_json(isolated_home: Path) -> None:

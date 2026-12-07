@@ -46,8 +46,6 @@ def stage_plan(args: argparse.Namespace, group_backed: bool) -> List[str]:
     if has_github:
         plan.append("github archives")
     plan.append("identity registry")
-    if has_github:
-        plan.append("github issues")
     plan += [
         "issue + PR files",
         "thread files",
