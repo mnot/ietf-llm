@@ -840,9 +840,9 @@ def sync_mailing_list(
             wg_name,
             list_name,
         )
-        if not uids:
-            continue
-        yearly = process_cache(cache_dir, uids, verbose)
+        # No UIDs (the sync failed, or the window is empty): use the list's
+        # whole cache, or the rewritten dumps would drop a list that is down.
+        yearly = process_cache(cache_dir, uids or None, verbose)
         for year, content in yearly.items():
             combined.setdefault(year, []).append(content)
 
