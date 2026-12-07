@@ -64,6 +64,24 @@ def _safe_key(key: str) -> str:
     return key
 
 
+def check_prefix(prefix: str, *, allow_empty: bool = False) -> str:
+    """Validate a blob prefix (a safe relative directory path ending in `/`)
+    and return it. `""` (the whole store) passes only with `allow_empty`.
+
+    A prefix without the trailing slash is refused, not guessed at: S3 would
+    match it as a raw string prefix (`tls/v1` also reaches `tls/v10/`) where the
+    file store reads it as a directory, so the same call would list or delete
+    different keys."""
+    if not prefix:
+        if allow_empty:
+            return prefix
+        raise ValueError("blob prefix must not be empty")
+    if not prefix.endswith("/"):
+        raise ValueError(f"blob prefix must end with '/': {prefix!r}")
+    _safe_key(prefix[:-1])
+    return prefix
+
+
 class BlobDeleteError(RuntimeError):
     """A delete the store accepted but did not carry out for some keys (a role
     without delete rights, an object lock)."""
@@ -101,12 +119,14 @@ class BlobStore(ABC):
 
     @abstractmethod
     def list_prefix(self, prefix: str) -> List[str]:
-        """Keys of every object under `prefix`, sorted."""
+        """Keys of every object under `prefix`, sorted. `prefix` ends with `/`
+        (`""` lists the whole store); anything else raises ValueError."""
 
     @abstractmethod
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
         """Copy every object under `prefix` into `dest_dir`, stripping `prefix`
-        from each key to form the destination-relative path."""
+        from each key to form the destination-relative path. `prefix` ends with
+        `/`; anything else raises ValueError."""
 
     @abstractmethod
     def delete(self, key: str) -> None:
@@ -119,7 +139,8 @@ class BlobStore(ABC):
         whole content tree (and any failed-publish orphan prefix). A no-op when
         nothing is stored under `prefix`. Raises `BlobDeleteError` if some keys
         could not be deleted (S3 reports refused deletes per key); the local file
-        store is best-effort and does not."""
+        store is best-effort and does not. `prefix` ends with `/`; anything else
+        (including `""`) raises ValueError."""
 
 
 class FileBlobStore(BlobStore):
@@ -159,7 +180,7 @@ class FileBlobStore(BlobStore):
         return os.path.isfile(self._path(key))
 
     def list_prefix(self, prefix: str) -> List[str]:
-        root = os.path.join(self._base, prefix) if prefix else self._base
+        root = os.path.join(self._base, check_prefix(prefix, allow_empty=True))
         if not os.path.isdir(root):
             return []
         keys: List[str] = []
@@ -170,7 +191,7 @@ class FileBlobStore(BlobStore):
         return sorted(keys)
 
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
-        src_root = os.path.join(self._base, _safe_key(prefix.rstrip("/")))
+        src_root = os.path.join(self._base, check_prefix(prefix))
         if not os.path.isdir(src_root):
             return
         for dirpath, _dirs, files in os.walk(src_root):
@@ -187,6 +208,6 @@ class FileBlobStore(BlobStore):
             pass
 
     def delete_prefix(self, prefix: str) -> None:
-        root = os.path.join(self._base, _safe_key(prefix.rstrip("/")))
+        root = os.path.join(self._base, check_prefix(prefix))
         if os.path.isdir(root):
             shutil.rmtree(root, ignore_errors=True)
