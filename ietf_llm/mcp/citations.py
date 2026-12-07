@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -11,13 +12,16 @@ from ..gather.sources.citations import normalize_draft_name
 from ..paths import digest_path
 from .annotations import offline_read
 from .common import _files_dir, _offload, _requires_corpus, _with_freshness
+from .drafts import _cap_text
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
 
 @_requires_corpus
-def tool_find_citations(wg: str, draft_name: str) -> str:
+def tool_find_citations(
+    wg: str, draft_name: str, file_pattern: Optional[str] = None
+) -> str:
     """Return every thread / issue / PR file that cites the given draft.
 
     A "citation" is one distinct source (thread, issue or PR) that references
@@ -32,6 +36,11 @@ def tool_find_citations(wg: str, draft_name: str) -> str:
     same way the scanner normalises matches (lowercase, version
     suffix stripped), so `draft-Foo-Bar-07` and `draft-foo-bar` both
     yield the same result.
+
+    `file_pattern` is a glob over the citing file's path (`issues/*`,
+    `threads/2025-*`). A reply over the character budget keeps the last
+    bullets (the scanner writes issues, then pulls, then threads, each oldest
+    first) and says how many it omitted.
     """
     cache = _files_dir(wg)
     citations_md = digest_path(cache, "citations")
@@ -64,9 +73,30 @@ def tool_find_citations(wg: str, draft_name: str) -> str:
             f'{wg}", pattern="drafts/{normalised}*")` to confirm '
             "the draft itself is in the corpus.)",
         )
-    body = match.group("body").strip()
-    out = [f"# Citations for `{normalised}` in {wg}\n", body]
-    return _with_freshness(wg, "\n".join(out))
+    bullets = match.group("body").strip().split("\n")
+    if file_pattern is not None:
+        bullets = [b for b in bullets if _bullet_matches(b, file_pattern)]
+        if not bullets:
+            return _with_freshness(
+                wg,
+                f"No citations of `{normalised}` in {wg} from a file matching "
+                f"`{file_pattern}`. Try `issues/*`, `pulls/*` or `threads/*`.",
+            )
+    title = f"# Citations for `{normalised}` in {wg}\n"
+    hint = (
+        "Each line is one citation, oldest first within issues, pulls and "
+        "threads; the earlier ones are not shown. Narrow with "
+        '`file_pattern=`, e.g. `"issues/*"`, `"pulls/*"` or `"threads/2025-*"`.'
+    )
+    body = _cap_text("\n".join(bullets), hint, keep_last=True)
+    return _with_freshness(wg, f"{title}\n{body}")
+
+
+def _bullet_matches(bullet: str, pattern: str) -> bool:
+    """Whether the file named in a `- `<file>` [chunk N] ...` bullet matches
+    the glob."""
+    file = bullet.split("`", 2)[1] if bullet.count("`") >= 2 else ""
+    return fnmatch.fnmatch(file, pattern)
 
 
 # digests/message_citations.md structure (gather.sources.message_citations):
@@ -234,7 +264,9 @@ def tool_find_message_citations(
 
 def register(server: "MCPServer") -> None:
     @server.tool(**offline_read("Find draft citations"))
-    async def find_citations(corpus: str, draft_name: str) -> str:
+    async def find_citations(
+        corpus: str, draft_name: str, file_pattern: Optional[str] = None
+    ) -> str:
         """Find every mailing-list thread, GitHub issue or pull request in
         an IETF/IRTF effort that cites a given Internet-Draft.
 
@@ -255,8 +287,17 @@ def register(server: "MCPServer") -> None:
 
         `draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,
         `draft-foo-bar.txt` — version suffix stripped before lookup.
+
+        `file_pattern` is a glob over the citing file's path (`issues/*`,
+        `pulls/*`, `threads/2025-*`). A heavily cited draft can have
+        hundreds of citations: a reply over 40,000 characters keeps the last
+        ones (issues, then pulls, then threads, each oldest first), says
+        `PARTIAL RESULT` at both ends, and the rest is reached by narrowing
+        with `file_pattern`.
         """
-        return await _offload(tool_find_citations, corpus, draft_name)
+        return await _offload(
+            tool_find_citations, corpus, draft_name, file_pattern=file_pattern
+        )
 
     @server.tool(**offline_read("Find message citations"))
     async def find_message_citations(

@@ -265,6 +265,36 @@ def _truncation_notice(start: int, end: int, total: int, extra: str = "") -> str
     )
 
 
+def _cap_text(text: str, hint: str, keep_last: bool = False) -> str:
+    """`text` unchanged if it fits `_MAX_WINDOW_CHARS`, else cut on a line
+    boundary and stamped with a `PARTIAL RESULT` banner at both ends (a client
+    that truncates further eats the tail first). `hint` names the call that
+    narrows the result. `keep_last` keeps the end of the text rather than the
+    start; a single line over the budget is cut and marked.
+    """
+    if len(text) <= _MAX_WINDOW_CHARS:
+        return text
+    lines = text.splitlines(keepends=True)
+    kept: List[str] = []
+    budget = _MAX_WINDOW_CHARS
+    for line in reversed(lines) if keep_last else lines:
+        if len(line) > budget:
+            if not kept:
+                kept.append(line[:budget].rstrip("\n") + " …[line truncated]\n")
+            break
+        kept.append(line)
+        budget -= len(line)
+    if keep_last:
+        kept.reverse()
+    shown = sum(len(line) for line in kept)
+    notice = (
+        f"**PARTIAL RESULT — the {'last' if keep_last else 'first'} {len(kept):,} "
+        f"of {len(lines):,} lines ({shown:,} of {len(text):,} characters), "
+        f"cut at the {_MAX_WINDOW_CHARS:,}-character budget. {hint}**"
+    )
+    return f"{notice}\n\n{''.join(kept).rstrip()}\n\n{notice}"
+
+
 def _read_file_window(
     path: str,
     start_line: int,

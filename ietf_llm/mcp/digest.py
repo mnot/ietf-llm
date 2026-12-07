@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, List, Optional
 
-from ..digest.query import query_digest, unsupported_filter_message
+from ..digest.query import SUPPORTED_FILTERS, query_digest, unsupported_filter_message
 from .annotations import offline_read
 from .common import (
     _digest_path,
@@ -16,6 +16,7 @@ from .common import (
     _safe_path,
     _with_freshness,
 )
+from .drafts import _cap_text
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -40,6 +41,7 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     exclude_mechanical: bool = False,
     org: Optional[str] = None,
     email_domain: Optional[str] = None,
+    full: bool = False,
 ) -> str:
     path = _digest_path(wg, kind)
     if not path:
@@ -93,7 +95,18 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     )
     if include_bodies and kind in ("issues", "pulls"):
         filtered = filtered + _append_issue_bodies(wg, filtered)
+    if not full:
+        filtered = _cap_text(filtered, _narrowing_hint(kind))
     return _with_freshness(wg, filtered)
+
+
+def _narrowing_hint(kind: str) -> str:
+    """The calls that shrink a digest reply, for its `PARTIAL RESULT` banner."""
+    filters = sorted(SUPPORTED_FILTERS.get(kind, frozenset()) - {"limit", "sort"})
+    narrow = "Narrow with `limit`"
+    if filters:
+        narrow += f" or a filter ({', '.join(f'`{name}`' for name in filters)})"
+    return f"{narrow}, or pass `full=True` to read the whole digest."
 
 
 # Regex tuned to the issues / pulls digest schema: the File column carries
@@ -179,6 +192,7 @@ def register(server: "MCPServer") -> None:
         exclude_mechanical: bool = False,
         org: Optional[str] = None,
         email_domain: Optional[str] = None,
+        full: bool = False,
     ) -> str:
         """Read filtered catalogue digests of an IETF/IRTF effort — its
         GitHub issues and pull requests, mailing-list threads, participants
@@ -269,10 +283,12 @@ def register(server: "MCPServer") -> None:
                             individual IESG ballot positions) so the human
                             discussion / decision events stand out.
 
-        Pass no filters to get the full digest (same bytes as before).
-        Filters compose (AND); `limit` truncates after filtering. A filter
-        the chosen kind does not support is REJECTED with a message naming
-        the kinds it applies to, not ignored.
+        A reply over 40,000 characters is cut on a line boundary and says
+        `PARTIAL RESULT` at both ends, naming the filters that narrow it;
+        pass `full=True` to read it all regardless. A digest under that size
+        needs no filters. Filters compose (AND); `limit` truncates after
+        filtering. A filter the chosen kind does not support is REJECTED
+        with a message naming the kinds it applies to, not ignored.
         For catalogue-style queries (e.g. "open issues with label X"),
         always use filters rather than reading the full digest and
         scanning — both faster and easier on context.
@@ -296,4 +312,5 @@ def register(server: "MCPServer") -> None:
             exclude_mechanical=exclude_mechanical,
             org=org,
             email_domain=email_domain,
+            full=full,
         )

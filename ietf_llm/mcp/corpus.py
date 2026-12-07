@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from .. import coverage
 from ..atomicio import TMP_SUFFIX
@@ -21,6 +21,7 @@ from ..gather.sources.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read
+from .drafts import _MAX_WINDOW_CHARS, _cap_text
 from .groups import tool_find_efforts
 from .common import (
     _DIGEST_KINDS,
@@ -368,6 +369,32 @@ def tool_list_labels(wg: str) -> str:
     return _with_freshness(wg, "\n".join(lines))
 
 
+def _directory_summary(entries: List[Tuple[str, str]]) -> str:
+    """One row per top-level directory (file count, total bytes) for an
+    unfiltered listing too long to show, with the `pattern=` call that lists
+    one. A file at the corpus root is its own row."""
+    groups: Dict[str, List[int]] = {}
+    for relpath, path in entries:
+        top = relpath.split(os.sep, 1)[0]
+        key = top + "/" if os.sep in relpath else top
+        count_bytes = groups.setdefault(key, [0, 0])
+        count_bytes[0] += 1
+        count_bytes[1] += os.path.getsize(path)
+    biggest = max(groups, key=lambda key: groups[key][0])
+    example = f"{biggest}*" if biggest.endswith("/") else biggest
+    notice = (
+        f"**PARTIAL RESULT — {len(entries):,} files is over the "
+        f"{_MAX_WINDOW_CHARS:,}-character budget for a listing, so this is a "
+        "summary by top-level directory. Pass `pattern=` to list one, e.g. "
+        f'`pattern="{example}"`.**'
+    )
+    rows = [
+        f"{count:>8} files  {size:>12} bytes  {key}"
+        for key, (count, size) in sorted(groups.items())
+    ]
+    return "\n".join([notice, "", *rows, "", notice])
+
+
 @_requires_corpus
 def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     cache = _files_dir(wg)
@@ -427,6 +454,13 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
             tag = "(not indexed)" if not index_built else "(no chunks)"
             rows.append(f"{size:>10}  {tag}  {relpath}")
     body = "\n".join(rows) or "(empty)"
+    if len(body) > _MAX_WINDOW_CHARS:
+        if pattern is None:
+            body = _directory_summary(entries)
+        else:
+            body = _cap_text(
+                body, "Narrow `pattern=` (e.g. a subdirectory or a filename glob)."
+            )
     body += (
         f'\n\n_Next: `read_file_section("{wg}", "<filename>", '
         "start_line=1)` for a bounded read · "
@@ -740,7 +774,11 @@ def register(server: "MCPServer") -> None:
         semantics), e.g. `"threads/*mlkem*"`, `"meetings/ietf125/*"`,
         `"issues/*/155.md"`. Use it instead of dumping the whole
         inventory when you already know roughly what you're after — a
-        long-running corpus can have 1000+ files.
+        long-running corpus can have 1000+ files. With no `pattern`, a
+        corpus whose full listing passes 40,000 characters is summarised by
+        top-level directory (file count, total bytes) under a `PARTIAL
+        RESULT` banner; pass `pattern="<dir>/*"` to list one directory. A
+        long listing under a `pattern` is cut at the same budget.
 
         `(digest)` rows are the per-corpus summary digests — read them via
         `read_digest`, not `get_chunk_text`.
