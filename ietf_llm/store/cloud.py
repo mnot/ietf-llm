@@ -785,6 +785,7 @@ class CloudCorpusStore(CorpusStore):
             v for v in reversed(versions) if v != current_version and v in complete
         ]
         keep.update(others[: max(0, self._retain_versions - 1)])
+        failed: List[Tuple[str, Exception]] = []
         for version in versions:
             if version in keep or (
                 version not in complete and version > current_version
@@ -792,15 +793,28 @@ class CloudCorpusStore(CorpusStore):
                 continue
             content = _content_prefix(corpus, version)
             # Manifest first: a reap that dies part-way must leave an orphan, not
-            # a manifest-bearing prefix with its files gone.
-            self._blobs.delete(content + _MANIFEST)
-            self._blobs.delete_prefix(content)
+            # a manifest-bearing prefix with its files gone. One version that
+            # cannot be deleted must not stop the others being reaped.
+            try:
+                self._blobs.delete(content + _MANIFEST)
+                self._blobs.delete_prefix(content)
+            except Exception as err:  # noqa: BLE001
+                failed.append((version, err))
+        if failed:
+            version, err = failed[0]
+            raise RuntimeError(
+                f"{len(failed)} version(s) not reaped; first: {version}: "
+                f"{type(err).__name__}: {err}"
+            )
 
     def _discard_staged(self, prefix: str) -> None:
         """Best-effort removal of a refused publish's own staged version. Only
         for a publish that has definitely not flipped the pointer: nothing
         references the prefix, so deleting it cannot hurt a reader."""
         try:
+            # Manifest first, as in the reap: a partial refusal must leave an
+            # orphan, not a manifest-bearing prefix with files missing.
+            self._blobs.delete(prefix + _MANIFEST)
             self._blobs.delete_prefix(prefix)
         except Exception as err:  # noqa: BLE001
             log(
@@ -957,18 +971,30 @@ class CloudCorpusStore(CorpusStore):
         # current + previous. Best-effort: the publish has already succeeded, so a
         # reap failure must never surface as a publish failure (mirrors
         # `_reap_scratch`'s stance for local scratch).
+        # The failure is logged: a role that cannot delete otherwise accumulates a
+        # full copy per publish with no other sign.
         try:
             self._reap_versions(corpus, version)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"store: could not reap old versions of {corpus}: "
+                f"{type(err).__name__}: {err}",
+                Verbosity.STATUS,
+                level=LogLevel.WARN,
+            )
         # Make the just-published version routable: merge its centroids into the
         # fleet routing key. Best-effort, like the reap — the publish has already
         # succeeded, so a routing-merge failure must never surface as one.
         if not is_singleton(corpus):
             try:
                 self._merge_routing_entry(corpus)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                log(
+                    f"store: could not merge the routing entry for {corpus}: "
+                    f"{type(err).__name__}: {err}",
+                    Verbosity.STATUS,
+                    level=LogLevel.WARN,
+                )
         return version
 
     @override

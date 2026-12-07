@@ -22,7 +22,7 @@ from typing_extensions import override
 from botocore.exceptions import ClientError
 
 from ..log import LogLevel, Verbosity, log
-from .blobs import BlobStore, _safe_key, parallel_each
+from .blobs import BlobDeleteError, BlobStore, _safe_key, parallel_each
 from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 
 # Re-exported for callers / tests that import it from here.
@@ -174,22 +174,37 @@ class S3BlobStore(BlobStore):
 
     def delete(self, key: str) -> None:
         bkt = self._b
-        bkt.call(
-            "delete an object",
-            lambda: self._s3.delete_object(Bucket=bkt.bucket, Key=bkt.key(key)),
-        )
+        try:
+            bkt.call(
+                "delete an object",
+                lambda: self._s3.delete_object(Bucket=bkt.bucket, Key=bkt.key(key)),
+            )
+        except (ClientError, S3AuthError) as err:
+            raise BlobDeleteError(f"{key} was not deleted: {err}") from err
 
     def delete_prefix(self, prefix: str) -> None:
         bkt = self._b
         keys = self.list_prefix(prefix)
 
-        def _delete(objects: List[Dict[str, str]]) -> None:
-            self._s3.delete_objects(
+        def _delete(objects: List[Dict[str, str]]) -> List[Dict[str, str]]:
+            resp = self._s3.delete_objects(
                 Bucket=bkt.bucket, Delete={"Objects": objects, "Quiet": True}
             )
+            return list(resp.get("Errors") or [])
 
         # S3 DeleteObjects takes at most 1000 keys per request; a version is a
-        # whole corpus copy, so chunk. `Quiet` suppresses the per-key result list.
+        # whole corpus copy, so chunk. `Quiet` suppresses only the successes: a
+        # refused delete (no s3:DeleteObject, an object lock) comes back as a 200
+        # with a per-key `Errors` list, so collect those across all batches and
+        # raise once, after deleting what can be deleted.
+        failed: List[Dict[str, str]] = []
         for start in range(0, len(keys), 1000):
             batch = [{"Key": bkt.key(k)} for k in keys[start : start + 1000]]
-            bkt.call("delete objects", partial(_delete, batch))
+            failed.extend(bkt.call("delete objects", partial(_delete, batch)))
+        if failed:
+            first = failed[0]
+            raise BlobDeleteError(
+                f"{len(failed)} of {len(keys)} objects under {prefix} were not "
+                f"deleted; first: {first.get('Key')} ({first.get('Code')}: "
+                f"{first.get('Message')})"
+            )
