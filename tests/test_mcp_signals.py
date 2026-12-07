@@ -210,13 +210,24 @@ class _Run:
         self._reply(99)
 
     def stall_a_connection(self) -> socket.socket:
-        """HTTP: a request that is never finished (a header promising 1000 bytes
-        and one byte of them), which holds the connection open through a drain."""
+        """HTTP: a request whose body never comes, which holds the connection open
+        through a drain.
+
+        Returns once the app is waiting for the body. Before that the connection
+        has no request in progress, and uvicorn's shutdown just closes it, so there
+        is no drain. uvicorn sends the `100 Continue` when the app first reads the
+        body, which marks that point."""
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=_WAIT)
         sock.sendall(
             b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-            b"Content-Length: 1000\r\n\r\n{"
+            b"Expect: 100-continue\r\nContent-Length: 1000\r\n\r\n"
         )
+        interim = b""
+        while not interim.endswith(b"\r\n\r\n"):
+            chunk = sock.recv(256)
+            assert chunk, f"connection closed before 100 Continue: {interim!r}"
+            interim += chunk
+        assert interim.startswith(b"HTTP/1.1 100 "), interim
         return sock
 
     def logged(self, text: str) -> None:
