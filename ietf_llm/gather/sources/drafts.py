@@ -24,6 +24,16 @@ _DRAFT_VERSION_SUFFIX_RE = re.compile(r"-\d{2}(?:\.txt)?$")
 _DRAFT_TXT_SUFFIX_RE = re.compile(r"\.txt$")
 
 
+# The only shape interpolated into a Datatracker URL: one path segment, no
+# `/`, `?`, `#` or dot-only segment, whatever the caller passed.
+_DRAFT_NAME_RE = re.compile(r"draft-[a-z0-9][a-z0-9.-]*")
+
+
+def valid_draft_name(name: str) -> bool:
+    """True for a version-less draft name safe to put in a URL path."""
+    return _DRAFT_NAME_RE.fullmatch(name) is not None
+
+
 def normalize_draft_name(name: str) -> str:
     """Return the version-less base draft name.
 
@@ -162,6 +172,8 @@ def fetch_current_rev(
     failure. Used for `--draft` additions where we don't know what
     revisions exist without asking.
     """
+    if not valid_draft_name(draft_name):
+        return None
     url = (
         f"https://datatracker.ietf.org/api/v1/doc/document/"
         f"{draft_name}/?format=json"
@@ -197,7 +209,7 @@ def validate_draft_names(
     valid: List[str] = []
     for raw in names:
         normalised = normalize_draft_name(raw)
-        if not normalised.startswith("draft-"):
+        if not valid_draft_name(normalised):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; " "not persisting.",
                 verbose,
@@ -358,7 +370,7 @@ def process_extra_drafts(
     os.makedirs(out_dir, exist_ok=True)
     for raw in draft_names:
         name = normalize_draft_name(raw)
-        if not name.startswith("draft-"):
+        if not valid_draft_name(name):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; skipping.",
                 verbose,
