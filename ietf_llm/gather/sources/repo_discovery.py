@@ -319,11 +319,9 @@ def _live_wg_draft_keys(wg: str, verbose: Verbosity) -> "set[str]":
     Drives the high-confidence test: a repo whose draft files include an
     active WG draft is almost certainly *the* repo. Expired / published /
     replaced drafts are excluded so a repo of finished work doesn't qualify.
+    Raises `DatatrackerListingError` when the listing cannot be read.
     """
-    try:
-        docs = get_wg_documents(wg, verbose=verbose)
-    except DatatrackerListingError:
-        return set()
+    docs = get_wg_documents(wg, verbose=verbose)
     keys: "set[str]" = set()
     for draft in docs.get("drafts", []):
         # state None == API couldn't classify; keep it (embed-safe default).
@@ -365,11 +363,35 @@ def discover_group_repos(
     discovery is advisory and must not break a gather.
     """
     client = _GhClient(token)
-    owners, direct = _parse_resources(get_group_resources(wg))
+    resources = get_group_resources(wg)
+    if resources is None:
+        return DiscoveryResult(
+            wg=wg,
+            incomplete=True,
+            note=(
+                "Could not read the group's Additional Resources from "
+                "Datatracker; will retry."
+            ),
+        )
+    owners, direct = _parse_resources(resources)
     if not owners and not direct:
         return DiscoveryResult(
             wg=wg, note="Datatracker lists no GitHub org or repo for this group."
         )
+    if live_draft_keys is None:
+        # Without them no repo can match an active draft, so an unreadable
+        # listing must not read as "none match".
+        try:
+            live_draft_keys = _live_wg_draft_keys(wg, verbose)
+        except DatatrackerListingError:
+            return DiscoveryResult(
+                wg=wg,
+                incomplete=True,
+                note=(
+                    "Could not read the group's documents from Datatracker; "
+                    "will retry."
+                ),
+            )
 
     objs: List[Dict[str, Any]] = []
     for owner in owners:
@@ -403,9 +425,6 @@ def discover_group_repos(
             level=LogLevel.STATUS,
         )
         survivors = survivors[:max_probe]
-
-    if live_draft_keys is None:
-        live_draft_keys = _live_wg_draft_keys(wg, verbose)
 
     for cand in survivors:
         cand.draft_files = _draft_files(client, cand.full_name)
@@ -561,9 +580,8 @@ def autotrack_github(
             # Nothing tracked: withhold the marker so the next gather retries
             # discovery rather than permanently skipping it.
             _emit(
-                "No GitHub repos were auto-tracked because discovery was "
-                "throttled; it will retry on the next gather. Set GITHUB_TOKEN "
-                "to avoid the unauthenticated GitHub rate limit."
+                "No GitHub repos were auto-tracked: "
+                f"{result.note or 'discovery was incomplete; it will retry.'}"
             )
             return
     marker_cfg = config.load(args.wg, scope)
