@@ -85,6 +85,17 @@ def _reset_seed_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_etag_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own process-default ETag store, so a fetch that
+    revalidates through it neither reads nor writes the real `~/.cache` one."""
+    from ietf_llm.gather.sources import datatracker
+    from ietf_llm.gather.sources.http_cache import HttpCache
+
+    store = HttpCache(str(tmp_path / ".etag-store"), persist_at_exit=False)
+    monkeypatch.setattr(datatracker, "_DEFAULT_CACHE", store)
+
+
+@pytest.fixture(autouse=True)
 def _reset_health_sweep() -> None:
     """Drop the /health freshness-sweep cache before each test — it is
     process-global and would otherwise serve one test's corpora to the next."""

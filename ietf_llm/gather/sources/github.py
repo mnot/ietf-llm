@@ -10,8 +10,9 @@ import requests
 from ... import paths
 from ...atomicio import atomic_open
 from ...log import LogLevel, Verbosity, log
-from ...net import DEFAULT_HEADERS, governed_get
+from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
 from ...net.transport import RETRY_AFTER_MAX
+from .datatracker import _active_http_cache
 from .github_schema import load_archive, normalise_archive, valid_repo
 
 if TYPE_CHECKING:
@@ -497,6 +498,60 @@ def _fetch_via_api(
         return False
 
 
+def _fetch_archive(
+    url: str, verbose: Verbosity, revalidate: bool = True
+) -> "tuple[str, Any]":
+    """Request the repo's published `archive.json`, revalidating a stored copy by
+    ETag so an unchanged archive is not downloaded again.
+
+    Returns `("ok", decoded JSON)`, `("missing", None)` for 404/410 -- the only
+    answers that mean the repo publishes no archive -- or `("unavailable", None)`
+    for anything else (5xx, 429, a timeout, a body that is not JSON), none of
+    which says anything about whether an archive exists.
+    """
+    cache = _active_http_cache()
+    entry = cache.get(url) if revalidate else None
+    headers = dict(DEFAULT_HEADERS)
+    if entry:
+        headers["If-None-Match"] = entry["etag"]
+    try:
+        response = governed_get(url, headers=headers, timeout=30)
+    except (requests.RequestException, OSError) as err:
+        log(
+            f"Error checking gh-pages archive: {http_error_detail(err)}",
+            verbose,
+            level=LogLevel.STATUS,
+        )
+        return "unavailable", None
+    status = response.status_code
+    if status in (404, 410):
+        return "missing", None
+    if status == 304 and entry:
+        try:
+            data = json.loads(cache.body(url) or "")
+        except (ValueError, RecursionError):
+            # The stored body is gone or unreadable (and now dropped): ask again
+            # unconditionally.
+            return _fetch_archive(url, verbose, revalidate=False)
+    elif status != 200:
+        log(
+            f"gh-pages archive request returned {status}",
+            verbose,
+            level=LogLevel.STATUS,
+        )
+        return "unavailable", None
+    else:
+        try:
+            data = response.json()
+        except (ValueError, RecursionError) as err:
+            log(f"Error parsing archive JSON: {err}", verbose, level=LogLevel.STATUS)
+            return "unavailable", None
+        etag = response.headers.get("ETag")
+        if etag:
+            cache.store(url, etag, response.text)
+    return "ok", data
+
+
 def download_github_issues(
     repo_short: str,
     dest_path: str,
@@ -538,11 +593,21 @@ def download_github_issues(
         level=LogLevel.STATUS,
     )
     try:
-        response = governed_get(archive_url, headers=DEFAULT_HEADERS, timeout=30)
-        if response.status_code == 200:
+        state, archive_data = _fetch_archive(archive_url, verbose)
+        if state == "unavailable":
+            if _read_cached(dest_path, verbose) is not None:
+                report(
+                    f"{repo_short}: archive temporarily unavailable; kept the cached copy."
+                )
+                return True
+            log(
+                "Archive unavailable and nothing cached.",
+                verbose,
+                level=LogLevel.STATUS,
+            )
+        if state == "ok":
             log("Archive found; downloading...", verbose, level=LogLevel.STATUS)
             try:
-                archive_data = response.json()
                 # Ensure it's in our expected format (dict with 'issues' key)
                 if isinstance(archive_data, list):
                     archive_data = {
@@ -592,7 +657,8 @@ def download_github_issues(
                     Verbosity.VERBOSE,
                     level=LogLevel.STATUS,
                 )
-        log("No archive found on gh-pages.", verbose, level=LogLevel.PROGRESS)
+        if state != "unavailable":
+            log("No archive found on gh-pages.", verbose, level=LogLevel.PROGRESS)
     except (requests.RequestException, OSError) as err:
         log(
             f"Error checking gh-pages archive: {err}",

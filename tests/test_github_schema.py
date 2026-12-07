@@ -284,6 +284,7 @@ def test_valid_repo(name: str, ok: bool) -> None:
 class _Resp:
     def __init__(self, status: int, data: Any = None) -> None:
         self.status_code = status
+        self.headers: dict[str, str] = {}
         self._data = data
 
     def json(self) -> Any:

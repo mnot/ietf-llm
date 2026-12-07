@@ -26,6 +26,7 @@ ISSUES_URL = "https://api.github.com/repos/o/r/issues"
 class _Resp:
     def __init__(self, status: int, data: Any = None) -> None:
         self.status_code = status
+        self.headers: Dict[str, str] = {}
         self._data = data
 
     def json(self) -> Any:
