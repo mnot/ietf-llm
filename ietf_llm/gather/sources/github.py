@@ -382,6 +382,30 @@ def _refresh_stale_archive(
     return True
 
 
+#: How far before the cached fetch an incremental request reaches, so an issue
+#: updated while that fetch was running is not missed.
+_SINCE_OVERLAP = timedelta(days=1)
+#: Incremental fetches see only issues GitHub reports as updated, which leaves
+#: out a deleted comment or a transferred issue; a full fetch this often
+#: picks those up.
+_FULL_REFETCH_AFTER = timedelta(days=30)
+
+
+def _incremental_since(cached: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The `since` for an incremental fetch on top of `cached`, or None for a full
+    one: only a complete copy that an API fetch wrote (`apiFullFetchAt`; an
+    archive's `timestamp` means something else) and that is not due a refetch."""
+    if not cached or cached.get("partial"):
+        return None
+    full = _parse_iso(cached.get("apiFullFetchAt"))
+    stamp = _stamp(cached)
+    if full is None or stamp is None:
+        return None
+    if datetime.now(timezone.utc) - full > _FULL_REFETCH_AFTER:
+        return None
+    return (stamp - _SINCE_OVERLAP).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _fetch_via_api(
     owner: str,
     repo: str,
@@ -393,17 +417,19 @@ def _fetch_via_api(
 ) -> bool:
     """Write `dest_path` from the issues API (plus `base`'s other keys, when given);
     False, writing nothing, if the fetch fails. `cached` supplies the fallback copy
-    of an issue whose comments cannot be fetched."""
+    of an issue whose comments cannot be fetched, and the issues an incremental
+    fetch (see `_incremental_since`) does not ask for again."""
     log(
         f"Fetching GitHub issues via API for {owner}/{repo}...",
         verbose,
         level=LogLevel.STATUS,
     )
     previous = {i["number"]: i for i in (cached or {}).get("issues", [])}
+    since = _incremental_since(cached)
     stale = _StaleReport()
     try:
         all_issues = _fetch_all_issues(
-            owner, repo, headers, verbose, previous=previous, report=stale
+            owner, repo, headers, verbose, previous=previous, report=stale, since=since
         )
         if stale.stale:
             log(stale.summary(f"{owner}/{repo}"), verbose, level=LogLevel.WARN)
@@ -411,6 +437,11 @@ def _fetch_via_api(
             **(base or {}),
             "repo": f"{owner}/{repo}",
             "timestamp": datetime.now(timezone.utc).isoformat(),
+            "apiFullFetchAt": (
+                (cached or {})["apiFullFetchAt"]
+                if since
+                else datetime.now(timezone.utc).isoformat()
+            ),
             "issues": all_issues,
         }
         if stale.stale:
@@ -723,8 +754,12 @@ def _fetch_all_issues(
     verbose: Verbosity,
     previous: Optional[Dict[Any, Dict[str, Any]]] = None,
     report: Optional[_StaleReport] = None,
+    since: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Fetch all issues and their comments from GitHub API.
+
+    With `since` (an ISO timestamp), only issues updated at or after it are
+    fetched, and every other `previous` issue is carried over unchanged.
 
     An issue whose comments cannot be fetched completely is not written with a
     partial list: its `previous` cached copy is kept (an issue never cached is
@@ -743,6 +778,8 @@ def _fetch_all_issues(
             f"https://api.github.com/repos/{owner}/{repo_name}/issues"
             f"?state=all&page={page}&per_page=100"
         )
+        if since:
+            api_url += f"&since={since}"
         res = governed_get(api_url, headers=headers, timeout=60)
         res.raise_for_status()
         issues = res.json()
@@ -797,12 +834,14 @@ def _fetch_all_issues(
         page += 1
         if len(issues) < 100:
             break
-    if report.halted is not None:
-        # Issues beyond the point we stopped keep their cached copies.
+    if since or report.halted is not None:
+        # Issues not fetched keep their cached copies: unchanged ones under
+        # `since`, and those beyond the point a throttle stopped us.
         for number, cached in previous.items():
             if number not in seen:
                 all_issues.append(cached)
-                report.add(number, report.halted, True)
+                if not since and report.halted is not None:
+                    report.add(number, report.halted, True)
     return all_issues
 
 
