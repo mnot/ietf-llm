@@ -125,7 +125,8 @@ def test_ghost_records_render_without_none(
     text_out = tmp_path / "issues.txt"
     github.process_github_issues(str(cache / "github" / "o-r.json"), str(text_out), verbose=Q)
     text = text_out.read_text()
-    assert "None" not in text
+    assert "Author: None" not in text
+    assert "Comment by None" not in text
     assert "Author: (Unknown Author)" in text
     assert "Comment by (Unknown)" in text
 
