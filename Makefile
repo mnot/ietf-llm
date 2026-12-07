@@ -13,9 +13,16 @@ typecheck: typecheck_py
 .PHONY: tidy
 tidy: tidy_py
 
+# Most of the suite's wall time is spent waiting on subprocesses, real signal
+# handling and shutdown budgets rather than on CPU, so it runs in parallel
+# (pytest-xdist, one worker per CPU). Work stealing keeps a run of slow tests
+# in one file (test_mcp_signals.py) from landing on a single worker.
+# `make test PYTEST_WORKERS=0` runs it serially, in one process.
+PYTEST_WORKERS ?= auto
+
 .PHONY: test
 test: venv
-	$(VENV)/python -m pytest tests/
+	$(VENV)/python -m pytest -n $(PYTEST_WORKERS) --dist worksteal tests/
 
 # Re-vendor the Agent Skills from mnot/ietf-skill. `make vendor-skills` tracks
 # the newest upstream tag; `make vendor-skills REF=v0.4.1` pins one.

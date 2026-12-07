@@ -78,10 +78,10 @@ def test_failed_build_does_not_displace_the_cached_store(
 ) -> None:
     _select_cloud(isolated_home / "store", monkeypatch)
     first = get_corpus_store()
-    monkeypatch.delenv("IETF_LLM_SCRATCH_DIR")
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "http://not-s3")
     with pytest.raises(ValueError):
         get_corpus_store()
-    monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(isolated_home / "store" / "scratch"))
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
     assert get_corpus_store() is first
 
 
@@ -118,3 +118,181 @@ def test_boot_validation_unknown_backend(
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "bogus")
     errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
     assert any("not recognised" in e for e in errors)
+
+
+def test_store_url_without_cloud_backend_warns(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
+    errors, warnings = mcp.serve._serve_config_problems("127.0.0.1")
+    assert errors == []
+    assert any("IETF_LLM_STORE_BACKEND=cloud" in w for w in warnings)
+
+
+def test_cloud_backend_with_store_url_does_not_warn(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _select_cloud(isolated_home / "store", monkeypatch)
+    assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
+
+
+def test_scratch_dir_defaults_under_the_cache_dir(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.config import service as service_config
+    from ietf_llm.paths import get_cache_dir
+
+    _select_cloud(isolated_home / "store", monkeypatch)
+    monkeypatch.delenv("IETF_LLM_SCRATCH_DIR")
+    expected = str(Path(get_cache_dir()) / ".scratch")
+    assert service_config.scratch_dir() == expected
+    assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
+    assert build_cloud_store()._scratch == expected  # pyright: ignore
+
+
+def test_scratch_dir_override_wins(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.config import service as service_config
+
+    monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", "/elsewhere")
+    assert service_config.scratch_dir() == "/elsewhere"
+
+
+def _run_cli(
+    monkeypatch: pytest.MonkeyPatch, *argv: str
+) -> "pytest.ExceptionInfo[SystemExit]":
+    from ietf_llm.cli import main as cli_main
+
+    monkeypatch.setattr("sys.argv", ["ietf-llm", *argv])
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    return exc
+
+
+def test_cli_cloud_without_store_url_is_a_one_line_error(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+    exc = _run_cli(monkeypatch, "--all")
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "IETF_LLM_STORE_URL" in err
+    assert "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+
+
+def test_cli_cloud_without_s3_extra_names_the_install_command(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+
+    _select_cloud(isolated_home / "store", monkeypatch)
+    monkeypatch.setitem(sys.modules, "ietf_llm.store.s3", None)  # import fails
+    exc = _run_cli(monkeypatch, "--all")
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "pip install ietf-llm[s3]" in err
+    assert "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+
+
+def test_cli_warns_when_store_url_is_ignored(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
+    exc = _run_cli(monkeypatch, "--all")  # no corpora gathered: exits 1
+    assert exc.value.code == 1
+    assert "IETF_LLM_STORE_BACKEND=cloud" in capsys.readouterr().err
+
+
+def _read_only_cache(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory modes")
+    cache = isolated_home / "ro-cache"
+    cache.mkdir()
+    cache.chmod(0o555)
+    monkeypatch.setenv("IETF_LLM_CACHE_DIR", str(cache))
+    return cache
+
+
+def test_boot_validation_flags_an_unwritable_default_scratch_dir(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = _read_only_cache(isolated_home, monkeypatch)
+    try:
+        _select_cloud(isolated_home / "store", monkeypatch)
+        monkeypatch.delenv("IETF_LLM_SCRATCH_DIR")
+        errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
+        assert any("IETF_LLM_SCRATCH_DIR" in e for e in errors)
+        # The override is the fix.
+        monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(isolated_home / "scratch"))
+        assert mcp.serve._serve_config_problems("127.0.0.1") == ([], [])
+    finally:
+        cache.chmod(0o755)
+
+
+def test_cli_flags_an_unwritable_default_scratch_dir(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cache = _read_only_cache(isolated_home, monkeypatch)
+    try:
+        _select_cloud(isolated_home / "store", monkeypatch)
+        monkeypatch.delenv("IETF_LLM_SCRATCH_DIR")
+        exc = _run_cli(monkeypatch, "--all")
+        assert exc.value.code == 1
+        err = capsys.readouterr().err
+        assert "IETF_LLM_SCRATCH_DIR" in err
+        assert len(err.strip().splitlines()) == 1
+    finally:
+        cache.chmod(0o755)
+
+
+def test_cli_missing_aws_profile_is_a_one_line_error(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _select_cloud(isolated_home / "store", monkeypatch)
+    monkeypatch.setenv("AWS_PROFILE", "no-such-profile")
+    exc = _run_cli(monkeypatch, "--all")
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "no-such-profile" in err
+    assert "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+
+
+def test_list_on_an_empty_cache_ignores_a_bad_cloud_config(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")  # no store URL
+    exc = _run_cli(monkeypatch, "--list")
+    assert exc.value.code == 1
+    assert "No corpora cached yet" in capsys.readouterr().err
+
+
+def test_a_populated_scratch_dir_is_not_a_corpus(isolated_home: Path) -> None:
+    from conftest import write_cache_file
+    from ietf_llm.config import service as service_config
+    from ietf_llm.paths import cached_wg_names
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    write_cache_file(isolated_home, "tls", "digests/index.md", "# x\n")
+    version = Path(service_config.scratch_dir()) / "tls" / "v1" / "files"
+    version.mkdir(parents=True)
+    (version / "a.txt").write_text("x")
+    assert cached_wg_names() == ["tls"]
+    assert LocalCorpusStore().list_corpora() == ["tls"]

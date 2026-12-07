@@ -619,24 +619,22 @@ def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
     # are present, upfront.
     backend = service_config.store_backend()
     if backend == "cloud":
-        missing = [
-            env
-            for env, value in (
-                ("IETF_LLM_STORE_URL", service_config.store_url()),
-                ("IETF_LLM_SCRATCH_DIR", service_config.scratch_dir()),
-            )
-            if not value
-        ]
-        if missing:
+        if not service_config.store_url():
             errors.append(
                 "IETF_LLM_STORE_BACKEND=cloud but the corpus store is "
-                "under-configured: missing " + ", ".join(missing) + "."
+                "under-configured: missing IETF_LLM_STORE_URL."
             )
+        scratch_problem = service_config.scratch_dir_problem()
+        if scratch_problem:
+            errors.append(f"IETF_LLM_STORE_BACKEND=cloud but {scratch_problem}")
     elif backend != "local":
         errors.append(
             f"IETF_LLM_STORE_BACKEND={backend!r} is not recognised "
             "(expected 'local' or 'cloud')."
         )
+    ignored = service_config.store_url_ignored_warning()
+    if ignored:
+        warnings.append(ignored)
 
     return errors, warnings
 

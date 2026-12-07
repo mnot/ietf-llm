@@ -64,6 +64,7 @@ dev = [
     "ruff",
     "pytest",
     "pytest-md",
+    "pytest-xdist",
     "validate-pyproject",
     "build",
     "types-requests",
