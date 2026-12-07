@@ -257,7 +257,27 @@ class _Run:
     # --- stopping it and seeing what is left -----------------------------
 
     def wait(self, timeout: float = _WAIT) -> int:
-        return self.proc.wait(timeout=timeout)
+        try:
+            return self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(
+                f"the server did not exit in {timeout}s\n{self._post_mortem()}"
+            ) from None
+
+    def _post_mortem(self) -> str:
+        """What a server that will not stop is doing: each thread's signal masks
+        (Linux) and, from `faulthandler`, each thread's stack."""
+        masks = []
+        for status in sorted(Path(f"/proc/{self.proc.pid}/task").glob("*/status")):
+            try:
+                lines = status.read_text().splitlines()
+            except OSError:
+                continue
+            keep = ("Name", "SigPnd", "ShdPnd", "SigBlk", "SigIgn", "SigCgt")
+            masks.append(" ".join(ln for ln in lines if ln.startswith(keep)))
+        self.proc.send_signal(signal.SIGUSR1)
+        time.sleep(1.0)
+        return "\n".join(masks) + "\n" + self.stderr[-12000:]
 
     @property
     def stderr(self) -> str:

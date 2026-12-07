@@ -17,8 +17,10 @@ ratios, so a test that only needs a budget to run out or to suffice need not wai
 out the production lengths.
 """
 
+import faulthandler
 import json
 import os
+import signal
 import sys
 import time
 from typing import List, Optional
@@ -99,6 +101,9 @@ class _Store(CloudCorpusStore):
 
 
 def main() -> None:
+    if sys.stderr is not None:
+        # A test whose server will not stop asks for every thread's stack.
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
     kv = FileKv(os.path.join(DIR, "kv"))
     store = _Store(
         KvControlPlane(kv),
