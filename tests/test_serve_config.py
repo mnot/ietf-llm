@@ -182,3 +182,11 @@ def test_effective_embed_model_precedence(isolated_home, monkeypatch):
     assert mcp.serve._effective_embed_model() == mcp.serve.DEFAULT_EMBED_MODEL
     monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/x")
     assert mcp.serve._effective_embed_model() == "openai-embed/x"
+
+
+def test_debug_log_warns_on_http(isolated_home, monkeypatch):
+    monkeypatch.setenv("IETF_LLM_DEBUG_LOG", "1")
+    warnings = _warnings()
+    assert len(warnings) == 1
+    assert "IETF_LLM_DEBUG_LOG" in warnings[0]
+    mcp.serve._validate_serve_config("127.0.0.1", 8000)
