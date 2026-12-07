@@ -10,8 +10,10 @@ cache dir.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -37,7 +39,7 @@ from ietf_llm.store import singleton
 from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane, key_prefix
-from ietf_llm.store.corpus import LocalCorpusStore
+from ietf_llm.store.corpus import LocalCorpusStore, get_corpus_store
 from ietf_llm.store.kv import InMemoryKvStore
 
 #: Modules that bind `get_corpus_store` by name at import time.
@@ -51,6 +53,9 @@ _BINDERS = (
     "ietf_llm.cli.list",
     "ietf_llm.cli.main",
 )
+
+#: Captured at collection, before any fixture has patched anything.
+_REAL_GET_CORPUS_STORE = get_corpus_store
 
 _RFCS: Dict[str, Any] = {
     "RFC9110": {"title": "HTTP Semantics", "status": "current", "wg": "httpbis"},
@@ -113,6 +118,11 @@ class Cloud:
     ttl: float = 0.0
 
     def use(self, store: CloudCorpusStore) -> None:
+        # Import every binder before the first setattr: a module first imported
+        # while `ietf_llm.store.corpus.get_corpus_store` is patched binds the
+        # patch as its original, and monkeypatch then restores the patch.
+        for module in _BINDERS:
+            importlib.import_module(module)
         for module in _BINDERS:
             self.monkeypatch.setattr(f"{module}.get_corpus_store", lambda: store)
 
@@ -168,7 +178,14 @@ def _cloud(
     cloud.use(store)
     _reset_readers()
     yield cloud
+    monkeypatch.undo()
     _clear_resolve_cache()
+    leaked = [
+        module
+        for module in _BINDERS
+        if sys.modules[module].get_corpus_store is not _REAL_GET_CORPUS_STORE
+    ]
+    assert not leaked, f"get_corpus_store left patched in {leaked}: bound while patched"
 
 
 # --- writers: the real entry points, with canned upstream data ----------------
