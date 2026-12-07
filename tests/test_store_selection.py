@@ -126,7 +126,7 @@ def test_store_url_with_local_backend_refuses(
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "local")
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
     errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
-    assert any("IETF_LLM_STORE_BACKEND=local" in e for e in errors)
+    assert any("IETF_LLM_STORE_BACKEND is 'local'" in e for e in errors)
 
 
 def test_cloud_backend_with_store_url_does_not_warn(
@@ -211,7 +211,7 @@ def test_cli_refuses_a_store_url_with_the_local_backend(
     exc = _run_cli(monkeypatch, "--all")
     assert exc.value.code == 1
     err = capsys.readouterr().err
-    assert "IETF_LLM_STORE_BACKEND=local" in err
+    assert "IETF_LLM_STORE_BACKEND is 'local'" in err
     assert len(err.strip().splitlines()) == 1
 
 

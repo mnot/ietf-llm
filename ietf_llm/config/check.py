@@ -1,15 +1,17 @@
 """The startup config check shared by every entry point.
 
-`ietf-llm`, the stdio server and the HTTP server all call `check()` before
-doing any work, and `enforce()` to report the result, so each refuses the same
-bad config with the same line. The HTTP server adds its own serve-only checks
-(bind, Host/Origin, embedding endpoint) to the same `ConfigProblems`.
+`ietf-llm`, `ietf-llm-search`, the stdio server and the HTTP server all call
+`check()` before doing any work, and `enforce()` to report the result, so each
+refuses the same bad config with the same line. The HTTP server adds its own
+serve-only checks (bind, Host/Origin, embedding endpoint) to the same
+`ConfigProblems`.
 """
 
 from __future__ import annotations
 
+import importlib
 import sys
-from typing import List, NamedTuple
+from typing import List, NamedTuple, Optional, Tuple
 
 from ..log import LogLevel, log
 from . import service
@@ -25,7 +27,8 @@ class ConfigProblems(NamedTuple):
 
 
 def check() -> ConfigProblems:
-    """Check the service config, without network access."""
+    """Check the service config. Reads files only: no network access, so it
+    costs nothing at startup even where a request would hang."""
     problems = ConfigProblems([], [])
     _check_store(problems)
     return problems
@@ -42,12 +45,26 @@ def enforce(problems: ConfigProblems) -> None:
         sys.exit(1)
 
 
+def _name(key: Tuple[str, str], source: Optional[str]) -> str:
+    """How to refer to a setting, given where its value came from."""
+    return f"{key[1]} in config.json" if source == "config" else key[0]
+
+
+def _unset(key: Tuple[str, str], source: Optional[str]) -> str:
+    """What to do to remove a setting, given where its value came from."""
+    return (
+        f"remove {key[1]} from config.json" if source == "config" else f"unset {key[0]}"
+    )
+
+
 def _check_store(problems: ConfigProblems) -> None:
     backend, backend_from = service.resolve_with_source(service.STORE_BACKEND)
     url, url_from = service.resolve_with_source(service.STORE_URL)
+    backend_name = _name(service.STORE_BACKEND, backend_from)
+    url_name = _name(service.STORE_URL, url_from)
     if backend is not None and backend not in _BACKENDS:
         problems.errors.append(
-            f"IETF_LLM_STORE_BACKEND={backend!r} is not recognised (expected "
+            f"{backend_name} is {backend!r}, which is not recognised (expected "
             "'local' or 'cloud')."
         )
         return
@@ -61,27 +78,47 @@ def _check_store(problems: ConfigProblems) -> None:
             )
             return
         problems.errors.append(
-            "IETF_LLM_STORE_BACKEND=local conflicts with IETF_LLM_STORE_URL. "
-            "Unset IETF_LLM_STORE_URL to use the local store, or "
-            "IETF_LLM_STORE_BACKEND to use the bucket."
+            f"{backend_name} is 'local' but {url_name} is set. To use the local "
+            f"store, {_unset(service.STORE_URL, url_from)}; to use the bucket, "
+            f"{_unset(service.STORE_BACKEND, backend_from)}."
         )
         return
     if backend == "cloud" and not url:
         problems.errors.append(
-            "IETF_LLM_STORE_BACKEND=cloud needs IETF_LLM_STORE_URL "
-            "(s3://bucket/prefix)."
+            f"{backend_name} is 'cloud' but no store URL is set. Set "
+            "IETF_LLM_STORE_URL (or store_url in config.json) to "
+            "s3://bucket/prefix."
         )
         return
-    if service.store_backend() != "cloud":
+    if url is None or service.store_backend() != "cloud":
         return
-    # Building the store checks the URL scheme, the `s3` extra and the AWS
-    # profile; it makes a client but no request.
-    from ..store.corpus import get_corpus_store  # noqa: PLC0415
+    _check_cloud(problems, url, url_name)
+
+
+def _check_cloud(problems: ConfigProblems, url: str, url_name: str) -> None:
+    if not url.startswith("s3://") or not url[len("s3://") :].partition("/")[0]:
+        problems.errors.append(
+            f"{url_name} must be s3://bucket[/prefix] (got {url!r}); the cloud "
+            "store supports S3-compatible services only."
+        )
+        return
+    try:
+        importlib.import_module("ietf_llm.store.s3")
+    except ImportError:
+        problems.errors.append(
+            "an s3:// store needs the 's3' extra (pip install ietf-llm[s3])."
+        )
+        return
+    # A boto3 session reads the AWS config files, so it catches a missing
+    # AWS_PROFILE. A client would also resolve credentials, which without
+    # static keys probes the instance metadata service over the network.
+    import boto3  # noqa: PLC0415
+    from botocore.exceptions import BotoCoreError  # noqa: PLC0415
 
     try:
-        get_corpus_store()
-    except ValueError as err:
-        problems.errors.append(str(err))
+        boto3.session.Session()
+    except BotoCoreError as err:
+        problems.errors.append(f"cannot set up the S3 client: {err}")
         return
     scratch = service.scratch_dir_problem()
     if scratch:

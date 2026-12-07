@@ -81,7 +81,21 @@ def test_explicit_local_with_url_is_an_error(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_local_and_url_both_in_global_config_is_an_error() -> None:
     config.save_global({"store_backend": "local", "store_url": "s3://b/p"})
-    _one_error_naming_both()
+    (error,) = config_check.check().errors
+    assert "remove store_url from config.json" in error
+    assert "remove store_backend from config.json" in error
+    assert "IETF_LLM_" not in error
+
+
+def test_the_conflict_message_follows_each_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config.save_global({"store_backend": "local"})
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://b/p")
+    (error,) = config_check.check().errors
+    assert "store_backend in config.json is 'local'" in error
+    assert "unset IETF_LLM_STORE_URL" in error
+    assert "remove store_backend from config.json" in error
 
 
 def test_explicit_cloud_without_url_is_an_error(
@@ -102,6 +116,45 @@ def test_env_local_overrides_a_url_in_global_config(
     assert errors == []
     assert len(warnings) == 1 and "store_url" in warnings[0]
     assert isinstance(get_corpus_store(), LocalCorpusStore)
+
+
+def test_the_cloud_check_makes_no_network_call(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    # Without static keys, building a boto3 client probes the instance
+    # metadata service.
+    for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(isolated_home / "no-aws-config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(isolated_home / "no-creds"))
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://b/p")
+    connects: "list[object]" = []
+
+    def refuse(_sock: object, address: object) -> None:
+        connects.append(address)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    assert config_check.check() == ([], [])
+    assert connects == []
+
+
+def test_a_missing_aws_profile_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://b/p")
+    monkeypatch.setenv("AWS_PROFILE", "no-such-profile")
+    (error,) = config_check.check().errors
+    assert "no-such-profile" in error
+
+
+def test_an_s3_url_without_a_bucket_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3:///p")
+    (error,) = config_check.check().errors
+    assert "s3://bucket" in error
 
 
 def test_a_non_s3_url_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,6 +209,18 @@ def test_stdio_server_refuses(
     _assert_refused(exc, capsys.readouterr().err, expected)
 
 
+def test_search_cli_refuses(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.cli import search as search_cli
+
+    expected = _cloud_without_url(monkeypatch)
+    monkeypatch.setattr("sys.argv", ["ietf-llm-search", "httpbis", "caching"])
+    with pytest.raises(SystemExit) as exc:
+        search_cli.main()
+    _assert_refused(exc, capsys.readouterr().err, expected)
+
+
 def test_http_server_refuses(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -188,16 +253,22 @@ def test_mcp_flags_print_and_exit(
     assert __version__ in out if flag == "--version" else "IETF_LLM_" in out
 
 
-def test_mcp_ignores_an_unknown_argument_with_a_warning(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "argv",
+    [["--stdio", "extra"], ["--he"], ["--ver"], ["--version=1"], ["-v"]],
+)
+def test_mcp_ignores_other_arguments_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: "list[str]",
 ) -> None:
     # A bad store config stops main() at the check, which shows it got past
-    # argument parsing without starting a server.
+    # argument handling without starting a server.
     expected = _cloud_without_url(monkeypatch)
     monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
-    monkeypatch.setattr(sys, "argv", ["ietf-llm-mcp", "--stdio", "extra"])
+    monkeypatch.setattr(sys, "argv", ["ietf-llm-mcp", *argv])
     with pytest.raises(SystemExit) as exc:
         mcp.server.main()
     err = capsys.readouterr().err
-    assert "Ignoring arguments: --stdio extra" in err
+    assert f"Ignoring arguments: {' '.join(argv)}" in err
     _assert_refused(exc, err, expected)

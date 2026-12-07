@@ -719,7 +719,8 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
     """Cross-knob consistency check for the HTTP serve path (issue #46): the
     shared `config.check`, plus the checks only serving needs.
 
-    Returns (hard_errors, warnings). Transport is not the thing to gate
+    Returns `ConfigProblems` (errors refuse startup; warnings are logged).
+    Transport is not the thing to gate
     on: HTTP + in-session gather is a supported, trusted-box shape (#41).
     We refuse only configs that cannot work, and warn (not refuse) on
     exposure -- the operator owns that boundary.

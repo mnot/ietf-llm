@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import logging
 import os
 import sqlite3
@@ -377,23 +376,28 @@ def _register_tools(server: Any) -> None:
         drafts.register_live(server)
 
 
+_USAGE = """usage: ietf-llm-mcp [-h | --help] [--version]
+
+Serve the ietf-llm MCP tools over stdio, or over HTTP with
+IETF_LLM_MCP_TRANSPORT=http. Configured by IETF_LLM_* environment variables;
+see docs/reference.md.
+"""
+
+
 def _parse_args() -> None:
-    """Handle `--help` and `--version`. The server is configured by environment
-    variables only. Any other argument is ignored with a warning rather than
-    refused, because a client shows a server that exits at launch as a dead
-    tool with no error, and client configs may pass stray arguments."""
-    parser = argparse.ArgumentParser(
-        prog="ietf-llm-mcp",
-        description=(
-            "Serve the ietf-llm MCP tools over stdio, or over HTTP with "
-            "IETF_LLM_MCP_TRANSPORT=http. Configured by IETF_LLM_* environment "
-            "variables; see docs/reference.md."
-        ),
-    )
-    parser.add_argument("--version", action="version", version=__version__)
-    _known, ignored = parser.parse_known_args()
-    if ignored:
-        log(f"Ignoring arguments: {' '.join(ignored)}", level=LogLevel.WARN)
+    """Handle `--help` and `--version`, matched exactly. The server is configured
+    by environment variables only. Any other argument is ignored with a warning
+    rather than refused, because a client shows a server that exits at launch as
+    a dead tool with no error, and client configs may pass stray arguments."""
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(_USAGE, end="")
+        sys.exit(0)
+    if "--version" in args:
+        print(__version__)
+        sys.exit(0)
+    if args:
+        log(f"Ignoring arguments: {' '.join(args)}", level=LogLevel.WARN)
 
 
 @graceful_keyboard_interrupt
