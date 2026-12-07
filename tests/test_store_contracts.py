@@ -12,13 +12,12 @@ from __future__ import annotations
 import hashlib
 import threading
 from pathlib import Path
-from typing import Any, Callable, Iterator, List
+from typing import Callable, Iterator, List
 
 import boto3
 import pytest
 from botocore.exceptions import ClientError
 from moto import mock_aws
-from moto.core.botocore_stubber import BotocoreStubber
 
 from ietf_llm.store.blobs import BlobStore, FileBlobStore
 from ietf_llm.store.blobs_s3 import S3BlobStore
@@ -29,18 +28,6 @@ from ietf_llm.store.s3 import S3Bucket
 
 @pytest.fixture
 def moto_bucket(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    # moto checks a conditional put's precondition and then writes, with nothing
-    # stopping another thread between the two, so a race can have several
-    # winners; S3 makes the pair atomic. Serialising moto's request handling
-    # restores that while the S3KvStore calls themselves still race.
-    lock = threading.Lock()
-    handle = BotocoreStubber.process_request
-
-    def _serialised(self: BotocoreStubber, request: Any) -> Any:
-        with lock:
-            return handle(self, request)
-
-    monkeypatch.setattr(BotocoreStubber, "process_request", _serialised)
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
