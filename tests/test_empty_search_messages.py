@@ -274,9 +274,11 @@ def test_find_related_does_not_claim_an_embedding_failure(
 def test_find_related_empty_while_index_rebuilds(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from ietf_llm.freshness import record_gather
     from ietf_llm.gather import runner as gather_runner
 
     _seed(isolated_home)
+    record_gather("wg")  # a re-gather: a completed version exists to read
     monkeypatch.setattr(
         gather_runner, "local_inflight",
         lambda wg: {"state": "running", "stage_index": 18, "stage_total": 19},

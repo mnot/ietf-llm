@@ -1814,3 +1814,41 @@ def test_names_that_are_not_corpus_names_are_refused(isolated_home: Path) -> Non
         assert not readable_corpus_name(bad), repr(bad)
     for good in ("httpbis", "x-foo", "my corpus", "a.b"):
         assert readable_corpus_name(good), good
+
+
+def test_find_related_unknown_corpus_is_unknown_not_unembedded(
+    isolated_home: Path,
+) -> None:
+    out = mcp.search.tool_find_related("nosuch", "threads/x.md", 1)
+    assert "Unknown corpus 'nosuch'" in out
+    assert "--embed" not in out
+    assert out == mcp.corpus.tool_list_files("nosuch")
+
+
+def test_find_related_refuses_during_a_first_gather(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather import runner as gather_runner
+
+    write_cache_file(isolated_home, "wg", "threads/x.md")
+    monkeypatch.setattr(
+        gather_runner, "local_inflight",
+        lambda wg: {"corpus": wg, "state": "running", "stage_index": 5,
+                    "stage_total": 19, "stage": "drafts"},
+    )
+    out = mcp.search.tool_find_related("wg", "threads/x.md", 1)
+    assert "first gather" in out.lower() and "5/19" in out
+    assert "no related chunks" not in out
+
+
+def test_find_related_records_access_and_keeps_the_no_index_reply(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_cache_file(isolated_home, "wg", "threads/x.md")
+    monkeypatch.setattr(mcp.search, "gather_enabled", lambda: False)
+    noted: list[str] = []
+    monkeypatch.setattr(mcp.common, "note_access", noted.append)
+    out = mcp.search.tool_find_related("wg", "threads/x.md", 1)
+    assert "no related chunks" in out
+    assert "`ietf-llm wg --embed` has not been run" in out
+    assert noted == ["wg"]

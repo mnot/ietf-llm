@@ -7,9 +7,8 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..embeddings import IndexUnreadable, index_model, probe_index, related, search
-from ..freshness import gather_enabled, staleness_warning, unknown_corpus_message
+from ..freshness import gather_enabled, staleness_warning
 from ..log import Verbosity
-from ..paths import readable_corpus_name
 from .annotations import offline_read
 from .common import (
     _corpus_exists,
@@ -330,11 +329,7 @@ def tool_search(  # noqa: PLR0913, PLR0917
     return _with_freshness(wg, f"{frame}\n{body}" if frame else body)
 
 
-def _related_refusal(
-    wg: str, since: Optional[str], until: Optional[str]
-) -> Optional[str]:
-    if not readable_corpus_name(wg):
-        return unknown_corpus_message(wg)
+def _related_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
     for field, value in (("since", since), ("until", until)):
         date_error = _invalid_date_message(value, field)
         if date_error:
@@ -342,6 +337,7 @@ def _related_refusal(
     return None
 
 
+@_requires_corpus
 def tool_find_related(  # noqa: PLR0913, PLR0917
     wg: str,
     file: str,
@@ -357,9 +353,9 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
     diversify: bool = True,
     collapse_versions: bool = True,
 ) -> str:
-    # Not behind `_requires_corpus` (a missing index is an answer here, not an
-    # unknown corpus), but it still reaches the index dir by name.
-    refusal = _related_refusal(wg, since, until)
+    # A missing index is an answer here, not an unknown corpus: the guard only
+    # refuses a corpus that does not exist or is still on its first gather.
+    refusal = _related_refusal(since, until)
     if refusal:
         return refusal
     try:
