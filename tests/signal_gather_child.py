@@ -8,6 +8,7 @@ server, and reads the pid to check that the child did not outlive it.
 """
 
 import os
+import signal
 import time
 
 from ietf_llm.gather import child, sequencer
@@ -17,6 +18,9 @@ DIR = os.environ.get("SIG_DIR", "")
 
 def _stages(args, verbosity, progress, note_fn, pre):  # type: ignore[no-untyped-def]
     progress("charter", 1, 2, None)
+    if os.environ.get("SIG_CHILD_IGNORES_TERM"):
+        # A stage stuck in a download: only SIGKILL ends it.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     with open(os.path.join(DIR, f"child-{args.wg}.pid"), "w", encoding="utf-8") as pid:
         pid.write(str(os.getpid()))
     with open(os.path.join(DIR, f"ready-{args.wg}"), "w", encoding="utf-8"):

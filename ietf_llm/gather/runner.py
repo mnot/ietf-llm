@@ -47,6 +47,7 @@ import json
 import os
 import queue
 import secrets
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -102,6 +103,10 @@ _FINISH_WAIT_S = 10.0
 #: Set once by `shutdown`, never cleared: the server is stopping, so no gather is
 #: accepted, and a job that finds it set ends as `interrupted` instead of starting.
 _shutdown = threading.Event()
+#: `shutdown` runs once: it holds this lock throughout, and once it has run to its
+#: deadline (finished or given up) later calls return without repeating the work.
+_shutdown_lock = threading.Lock()
+_shutdown_ran = threading.Event()
 #: The whole time `shutdown` may take: ending the children, waiting for the workers
 #: to unwind, and releasing what is left. The server's HTTP drain (3 seconds, see
 #: `mcp.serve`) and this stay inside the 10 seconds `docker stop` allows by default.
@@ -492,8 +497,20 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
 
     `timeout` bounds the whole call, store calls included: the outside release
     runs on daemon threads and is abandoned at the deadline, whatever the store
-    does. Blocks, so the caller runs it off the event loop. Safe to call again,
-    from any thread: a later call waits for whatever is left and returns."""
+    does. Blocks, so the caller runs it off the event loop. Runs once: a call made
+    while another is running waits for it, and a call after it returns at once, so
+    a second path to the same stop (a signal handler and the end of `main`) does
+    not repeat the work or its time."""
+    with _shutdown_lock:
+        if _shutdown_ran.is_set():
+            return
+        try:
+            _shutdown_once(timeout)
+        finally:
+            _shutdown_ran.set()
+
+
+def _shutdown_once(timeout: float) -> None:
     started = time.monotonic()
     deadline = started + timeout
     with _registry_lock:
@@ -505,9 +522,8 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
                 event.set()
     if not live:
         return
-    log(
+    log_quietly(
         f"gather: server stopping; cancelling {', '.join(sorted(live))}",
-        Verbosity.STATUS,
         level=LogLevel.WARN,
     )
     pipeline.reap_children(min(_SHUTDOWN_CHILD_GRACE_S, timeout / 4))
@@ -525,11 +541,26 @@ def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
         if unreleased
         else f"released {len(live)}"
     )
-    log(
+    log_quietly(
         f"gather: server stopped its gathers in {elapsed:.1f}s ({outcome})",
-        Verbosity.STATUS,
         level=LogLevel.ERROR if unreleased else LogLevel.WARN,
     )
+
+
+def log_quietly(message: str, *, level: LogLevel) -> None:
+    """`log`, for the stop path: a stderr that is closed or whose reader has gone
+    must not keep the gathers from being released or change the exit status. A
+    write that fails leaves text buffered, which the flush at interpreter exit
+    would then fail on, so stderr is pointed at the null device."""
+    if sys.stderr is None:
+        # Started with fd 2 closed: `print(file=None)` would write to stdout, which
+        # is the protocol on stdio.
+        return
+    try:
+        log(message, Verbosity.STATUS, level=level)
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
 def _release_left(corpora: List[str], deadline: float) -> List[str]:
@@ -538,13 +569,14 @@ def _release_left(corpora: List[str], deadline: float) -> List[str]:
 
     One daemon thread per corpus, abandoned at the deadline: a store that has
     stopped answering must not hold the process past its grace period. One
-    corpus's error does not keep the rest held."""
-    log(
+    corpus's error does not keep the rest held. A thread that comes back after the
+    deadline writes nothing: the lease may be another host's by then."""
+    log_quietly(
         f"gather: releasing {', '.join(corpora)} without waiting for the worker",
-        Verbosity.STATUS,
         level=LogLevel.WARN,
     )
     done: Dict[str, bool] = {}
+    abandoned = threading.Event()
 
     def release(corpus: str) -> None:
         try:
@@ -554,15 +586,18 @@ def _release_left(corpora: List[str], deadline: float) -> List[str]:
             stored = _read_stored_status(corpus)
             store.release_gather_slot(_slot_owner(_owner(), corpus))
             store.release_lease(corpus, _owner())
-            if stored is not None and stored.get("state") in ("queued", "running"):
+            if (
+                stored is not None
+                and stored.get("state") in ("queued", "running")
+                and not abandoned.is_set()
+            ):
                 _mark_stopped(stored)
                 stored["finished"] = _now_iso()
                 _write_status(store, stored)
             done[corpus] = True
         except Exception as err:  # noqa: BLE001
-            log(
+            log_quietly(
                 f"gather: could not release {corpus}: {type(err).__name__}: {err}",
-                Verbosity.STATUS,
                 level=LogLevel.ERROR,
             )
 
@@ -576,6 +611,7 @@ def _release_left(corpora: List[str], deadline: float) -> List[str]:
         thread.start()
     for thread in threads:
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    abandoned.set()
     return [c for c in corpora if not done.get(c)]
 
 

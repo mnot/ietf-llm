@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -44,8 +45,10 @@ def _a_server_that_is_running_again(monkeypatch: pytest.MonkeyPatch) -> Iterator
     for gate in _GATES:
         gate.set()
     _GATES.clear()
+    gather_runner._shutdown_ran.clear()
     gather_runner.shutdown(timeout=10.0)
     gather_runner._shutdown.clear()
+    gather_runner._shutdown_ran.clear()
 
 
 @pytest.fixture
@@ -187,16 +190,23 @@ def test_shutdown_interrupts_a_queued_gather_without_starting_it(
 
 
 def test_shutdown_releases_a_gather_that_does_not_stop_in_time(
-    cloud: Tuple[KvControlPlane, CloudCorpusStore], monkeypatch: pytest.MonkeyPatch
+    cloud: Tuple[KvControlPlane, CloudCorpusStore],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     control, _ = cloud
     started, proceed = _run_that_blocks(monkeypatch, polite=False)
     assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
     assert started.wait(timeout=10.0)
 
-    gather_runner.shutdown(timeout=0.2)  # the gather is stuck and never checks
+    # The gather is stuck and never checks. The wait for it leaves a share of the
+    # time for the release, so the store is reached inside the deadline rather
+    # than after it.
+    gather_runner.shutdown(timeout=1.0)
 
     try:
+        out = capfd.readouterr().err
+        assert "released 1" in out and "gave up" not in out
         status = gather_runner.read_status("tls")
         assert status is not None and status["state"] == "interrupted"
         assert _holds_nothing(control, "tls")
@@ -205,6 +215,52 @@ def test_shutdown_releases_a_gather_that_does_not_stop_in_time(
         deadline = time.time() + 10.0
         while gather_runner._jobs and time.time() < deadline:
             time.sleep(0.01)
+
+
+def test_one_corpus_that_cannot_be_released_does_not_hold_the_others(
+    cloud: Tuple[KvControlPlane, CloudCorpusStore],
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    control, _ = cloud
+    started, _proceed = _run_that_blocks(monkeypatch, polite=False)
+    for corpus in ("httpbis", "tls"):
+        assert gather_runner.start(gather_runner.GatherSpec(corpus=corpus))["started"]
+    for corpus in ("httpbis", "tls"):
+        _wait_state(corpus, ("running",))  # a queued job would end by itself
+
+    stuck = threading.Event()
+    _GATES.append(stuck)
+    release_lease = control.release_lease
+
+    def release(corpus: str, owner: str) -> None:
+        if corpus == "httpbis":  # first in order, and the store never answers
+            stuck.wait(timeout=30.0)
+        else:
+            time.sleep(0.2)  # slow enough that starting it late would miss the deadline
+        release_lease(corpus, owner)
+
+    monkeypatch.setattr(control, "release_lease", release)
+
+    gather_runner.shutdown(timeout=1.0)
+
+    out = capfd.readouterr().err
+    assert "gave up on httpbis" in out and "tls," not in out.split("gave up on")[1]
+    # A release that went one corpus after another would have spent the whole
+    # deadline on the first.
+    assert control.acquire_lease("tls", "another-host", 60.0)
+
+
+def test_shutdown_runs_once() -> None:
+    gather_runner.shutdown()
+    begun = time.monotonic()
+    gather_runner._shutdown_ran.set()  # as after a first call that gave up
+    gather_runner._jobs["tls"] = object()  # type: ignore[assignment]
+    try:
+        gather_runner.shutdown(timeout=30.0)
+    finally:
+        del gather_runner._jobs["tls"]
+    assert time.monotonic() - begun < 1.0
 
 
 def test_a_child_is_not_started_for_a_gather_already_stopped() -> None:
@@ -250,6 +306,7 @@ def test_shutdown_is_bounded_when_the_store_does_not_answer(
     assert "gave up on tls" in capfd.readouterr().err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and `sleep`")
 def test_kill_children_ends_every_child_without_waiting() -> None:
     procs = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
     try:
@@ -264,6 +321,7 @@ def test_kill_children_ends_every_child_without_waiting() -> None:
             proc.wait()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and `sh`")
 def test_reap_children_ends_all_within_one_grace_and_kills_stragglers() -> None:
     polite = subprocess.Popen(["sleep", "60"])
     # Ignores SIGTERM, so only the kill after the grace period ends it.

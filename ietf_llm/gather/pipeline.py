@@ -338,15 +338,25 @@ def reap_children(grace: float = _CHILD_TERM_GRACE_S) -> None:
         except OSError:
             pass
     deadline = time.monotonic() + grace
+    stragglers = []
     for proc in procs:
         try:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            try:
-                proc.kill()
-                proc.wait(timeout=1.0)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+            stragglers.append(proc)
+    for proc in stragglers:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    # One shared second for all of them to be gone, so the whole call is bounded
+    # by `grace` plus that, however many children there are.
+    deadline = time.monotonic() + 1.0
+    for proc in stragglers:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def kill_children() -> None:
@@ -354,6 +364,8 @@ def kill_children() -> None:
     a process that is about to `os._exit` from a signal handler, which skips
     `reap_children`'s `atexit` and cannot block on a lock another thread holds."""
     for proc in list(_children.values()):
+        if proc.returncode is not None:
+            continue  # already reaped: its pid may belong to something else now
         try:
             os.kill(proc.pid, signal.SIGKILL)
         except OSError:

@@ -415,13 +415,18 @@ hints in tool output.
   answer cannot hold the rest, and a corpus not released in time is logged and left to lapse. On
   HTTP it runs in the app's lifespan shutdown, which uvicorn reaches after closing its connections
   and before it re-raises the signal, so there is no handler of ours to compete with uvicorn's;
-  `_run_http` releases again after uvicorn returns, for the path where a second Ctrl-C makes uvicorn
-  skip the lifespan shutdown. A stdio server has no such handler to defer to: it registers one for
-  SIGTERM and SIGINT, and also stops the gathers when the client closes stdin. The handler only
-  starts a thread, since it runs between two bytecodes and could land inside a lock the release
-  needs. While the release runs, a second SIGINT kills the children and ends the process at once and
-  a SIGTERM is ignored, the rule the CLI follows; a signal that was
-  `SIG_IGN` at start is left ignored. Nothing is registered on Windows or when gather is off.
+  a second Ctrl-C makes uvicorn skip the lifespan shutdown and re-raise every signal it captured,
+  last first, so SIGTERM then Ctrl-C would end in a SIGTERM death with nothing released; `_run_http`
+  therefore subclasses `uvicorn.Server` and releases at the end of its `shutdown`, before any
+  re-raise (a no-op when the lifespan shutdown already did). `shutdown` runs once: a later call
+  returns at once, so a second path to the same stop does not repeat its 5 seconds. A stdio server
+  has no uvicorn to defer to: it registers a handler for SIGTERM and SIGINT, and also stops the
+  gathers when the client closes stdin. The handler only starts a thread, since it runs between two
+  bytecodes and could land inside a lock the release needs. While the release runs, a second SIGINT
+  kills the children and ends the process at once and a SIGTERM is ignored, the rule the CLI
+  follows; on stdio a signal that was `SIG_IGN` at start is left ignored (uvicorn replaces both at
+  startup under HTTP). The stop path's own logging survives a closed or broken stderr. Nothing is
+  registered on Windows or when gather is off.
 
 ### The networked read exception: live Datatracker lookups and get_rfc_info
 

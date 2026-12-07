@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import os
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,6 +42,9 @@ _SWEEP_FAILURE_TTL = 2.0
 #: released). With `gather.runner.SHUTDOWN_WAIT_S` it stays inside the 10 seconds
 #: `docker stop` allows by default.
 DRAIN_TIMEOUT_S = 3
+
+#: What `uvicorn.run` exits with when the server never started.
+_UVICORN_STARTUP_FAILURE = 3
 
 _Sweep = Tuple[int, List[Tuple[str, datetime.datetime]]]
 
@@ -545,6 +549,7 @@ def _run_http(server: Any) -> None:
     threaded-writer transport is stdio-specific and does not apply here.
     """
     import uvicorn  # noqa: PLC0415
+    from typing_extensions import override  # noqa: PLC0415
 
     host, port = _resolve_bind()
     # Boot-time config validation + posture banner (issue #46): fail fast
@@ -569,18 +574,30 @@ def _run_http(server: Any) -> None:
     if not _gather_enabled():
         uvicorn.run(_http_app(server), host=host, port=port)
         return
+    # uvicorn waits for open connections before it runs the lifespan shutdown, with
+    # no limit by default, so one stalled client (a half-sent request) would keep
+    # the gathers from being released until the runtime's SIGKILL.
+    uv_config = uvicorn.Config(
+        _http_app(server),
+        host=host,
+        port=port,
+        timeout_graceful_shutdown=DRAIN_TIMEOUT_S,
+    )
+
+    class ReleasingServer(uvicorn.Server):
+        @override
+        async def shutdown(self, sockets: Any = None) -> None:
+            await super().shutdown(sockets)
+            # The lifespan shutdown released the gathers, and this is then a
+            # no-op. A second Ctrl-C makes uvicorn skip the lifespan shutdown, and
+            # uvicorn then re-raises the signals it captured, which for SIGTERM
+            # kills the process, so this is the last point to release before that.
+            await shutdown.stop_gathers_in_loop()
+
+    instance = ReleasingServer(uv_config)
     try:
-        # uvicorn waits for open connections before it runs the lifespan
-        # shutdown, with no limit by default, so one stalled client (a half-sent
-        # request) would keep the gathers from being released until the runtime's
-        # SIGKILL.
-        uvicorn.run(
-            _http_app(server),
-            host=host,
-            port=port,
-            timeout_graceful_shutdown=DRAIN_TIMEOUT_S,
-        )
-    finally:
-        # A second Ctrl-C makes uvicorn skip the lifespan shutdown; release here
-        # then. A no-op when the lifespan shutdown already did.
-        shutdown.stop_gathers_guarded()
+        instance.run()
+    except KeyboardInterrupt:
+        pass
+    if not instance.started:
+        sys.exit(_UVICORN_STARTUP_FAILURE)

@@ -91,6 +91,9 @@ class _Run:
         stuck_release: bool = False,
         release_delay: float = 0.0,
         ignore_sigint: bool = False,
+        child_ignores_term: bool = False,
+        dead_stderr: bool = False,
+        closed_stderr: bool = False,
     ) -> None:
         self.home = home
         self.transport = transport
@@ -116,20 +119,34 @@ class _Run:
             env["SIG_STUCK_RELEASE"] = "1"
         if release_delay:
             env["SIG_RELEASE_DELAY"] = str(release_delay)
+        if child_ignores_term:
+            env["SIG_CHILD_IGNORES_TERM"] = "1"
         self._stderr = (home / "stderr.txt").open("w", encoding="utf-8")
+        target: Any = self._stderr
+        if dead_stderr:
+            # A pipe whose reader has gone: every write to it fails with EPIPE.
+            read_fd, write_fd = os.pipe()
+            os.close(read_fd)
+            target = write_fd
         # -I: don't let the script's directory shadow the stdlib.
+        argv = [sys.executable, "-I", str(_SERVER)]
+        if closed_stderr:
+            # fd 2 closed before the interpreter starts, so `sys.stderr` is None.
+            argv = ["/bin/sh", "-c", 'exec "$@" 2>&-', "sh", *argv]
         self.proc = subprocess.Popen(
-            [sys.executable, "-I", str(_SERVER)],
+            argv,
             env=env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=self._stderr,
+            stderr=target,
             text=True,
             # A background job in a non-interactive shell starts with SIGINT ignored.
             preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
             if ignore_sigint
             else None,
         )
+        if dead_stderr:
+            os.close(target)
         assert self.proc.stdin is not None and self.proc.stdout is not None
         self._lines: "queue.Queue[str]" = queue.Queue()
         stdout = self.proc.stdout
@@ -474,3 +491,68 @@ def test_an_ignored_sigint_stays_ignored(start: Callable[..., _Run]) -> None:
     run.proc.send_signal(signal.SIGTERM)
     assert run.wait() == 128 + signal.SIGTERM
     _assert_gather_released(run, child)
+
+
+def _assert_dead(pid: int) -> None:
+    deadline = time.time() + 5.0
+    while _alive(pid) and time.time() < deadline:
+        time.sleep(0.02)
+    assert not _alive(pid)
+
+
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+def test_a_hard_exit_takes_the_children_with_it(
+    start: Callable[..., _Run], transport: str
+) -> None:
+    # The child ignores SIGTERM, as a stage stuck in a download does, so only the
+    # hard exit's kill ends it before the process is gone: `os._exit` skips the
+    # `atexit` that would otherwise reap it.
+    run, child = _gathering(start, transport, child_ignores_term=True)
+    run.proc.send_signal(signal.SIGTERM)
+    run.logged("gather: server stopping")
+    run.proc.send_signal(signal.SIGINT)
+    assert run.wait(timeout=10.0) == 128 + signal.SIGINT
+    _assert_dead(child)
+
+
+def test_sigterm_then_ctrl_c_during_the_drain_still_releases(
+    start: Callable[..., _Run],
+) -> None:
+    # uvicorn re-raises the signals it captured last first, so SIGINT is raised and
+    # then SIGTERM kills the process; the release has to be done before either.
+    run, child = _gathering(start, "http")
+    stalled = run.stall_a_connection()
+    try:
+        run.proc.send_signal(signal.SIGTERM)
+        run.logged("Waiting for connections to close")
+        run.proc.send_signal(signal.SIGINT)
+        assert run.wait(timeout=15.0) == -signal.SIGTERM
+    finally:
+        stalled.close()
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+
+
+def test_a_release_that_gave_up_is_not_repeated(start: Callable[..., _Run]) -> None:
+    run, _ = _gathering(start, "http", stuck_release=True)
+    begun = time.monotonic()
+    run.proc.send_signal(signal.SIGINT)
+    run.wait(timeout=15.0)
+    assert time.monotonic() - begun < 8.0, "one 5 second budget, not two"
+    assert run.stderr.count("gave up on tls") == 1
+    assert run.stderr.count("gather: server stopping") == 1
+
+
+@pytest.mark.parametrize("stderr", ["dead", "closed"])
+def test_an_unusable_stderr_changes_neither_the_release_nor_the_exit(
+    start: Callable[..., _Run], stderr: str
+) -> None:
+    run, child = _gathering(
+        start, "stdio", dead_stderr=stderr == "dead", closed_stderr=stderr == "closed"
+    )
+    run.proc.send_signal(signal.SIGTERM)
+    assert run.wait() == 128 + signal.SIGTERM
+    _assert_gather_released(run, child)
+    _assert_interrupted(run)
+    time.sleep(0.2)  # let the reader see the end of stdout
+    assert run._lines.empty(), "nothing but protocol goes to stdout"

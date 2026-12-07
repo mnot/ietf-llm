@@ -8,8 +8,10 @@ is where a stopping server hands that work to `gather.runner.shutdown`:
 - **HTTP.** uvicorn already handles SIGTERM and SIGINT (it stops accepting, closes
   its connections, runs the app's lifespan shutdown, then re-raises the signal), so
   no handler is registered for the first signal: `stop_gathers_on_shutdown` adds the
-  release to that lifespan shutdown. `_run_http` also releases after uvicorn returns,
-  for the path where a second Ctrl-C makes uvicorn skip the lifespan shutdown.
+  release to that lifespan shutdown. A second Ctrl-C makes uvicorn skip the lifespan
+  shutdown, and uvicorn then re-raises every signal it captured, last first, so a
+  SIGTERM-then-SIGINT ends the process with SIGTERM: `_run_http`'s server subclass
+  releases at the end of uvicorn's own `shutdown`, before any re-raise.
 - **stdio.** Nothing handles SIGTERM, which ends the process on the spot, so
   `serve_stdio` registers a handler for it and SIGINT and, whether the client closed
   stdin or signalled, stops the gathers before the process goes.
@@ -19,8 +21,9 @@ keyboard who presses Ctrl-C twice wants out) and a SIGTERM is ignored: the sende
 not a person, a supervisor may send it twice a few milliseconds apart, and a client
 following the MCP stdio sequence closes stdin and then sends it, so acting on it
 would abandon the release the first stop asked for. The runtime's SIGKILL after its
-grace period is the backstop. This is the rule the `ietf-llm` CLI follows. A signal whose
-disposition was `SIG_IGN` when the server started is left ignored.
+grace period is the backstop. This is the rule the `ietf-llm` CLI follows. On stdio a
+signal whose disposition was `SIG_IGN` when the server started is left ignored; under
+HTTP uvicorn replaces every disposition at startup, so the rule applies to both.
 
 POSIX only; Windows delivers no SIGTERM to a Python process, so nothing is
 registered there. Only a server with gather enabled reaches any of this; one without
@@ -38,7 +41,7 @@ from typing import Any, AsyncGenerator, Callable, Dict, Generator
 
 import anyio
 
-from ..log import LogLevel, Verbosity, log
+from ..log import LogLevel
 
 _SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
@@ -59,6 +62,17 @@ def _note(message: bytes) -> None:
     try:
         os.write(2, message)
     except OSError:
+        pass
+
+
+def _flush_stderr() -> None:
+    """Flush stderr before `os._exit` skips the interpreter's flush; a closed or
+    broken stderr must not stop the exit."""
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.flush()
+    except (OSError, ValueError):
         pass
 
 
@@ -121,6 +135,13 @@ def stop_gathers_guarded() -> None:
         stop_gathers()
 
 
+async def stop_gathers_in_loop() -> None:
+    """`stop_gathers_guarded` for the event loop's thread, which is the main thread
+    under uvicorn: the rule is registered there and the wait runs off the loop."""
+    with _while_stopping():
+        await anyio.to_thread.run_sync(stop_gathers)
+
+
 def stop_gathers_on_shutdown(app: Any) -> None:
     """Make `app`'s lifespan shutdown stop the gathers, before the session manager
     and the rest of the app wind down so that a tool call waiting on a gather sees
@@ -133,10 +154,7 @@ def stop_gathers_on_shutdown(app: Any) -> None:
     async def lifespan(scope_app: Any) -> AsyncGenerator[Any]:
         async with inner(scope_app) as state:
             yield state
-            # Runs on the event loop's thread, which is the main thread, so the
-            # signal rule can be registered; the wait itself is off it.
-            with _while_stopping():
-                await anyio.to_thread.run_sync(stop_gathers)
+            await stop_gathers_in_loop()
 
     app.router.lifespan_context = lifespan
 
@@ -153,14 +171,14 @@ def serve_stdio(run: Callable[[], None]) -> None:
 
     def stop_and_exit(signum: int) -> None:
         try:
-            log(
-                f"gather: received {signal.Signals(signum).name}",
-                Verbosity.STATUS,
-                level=LogLevel.WARN,
+            from ..gather import runner  # noqa: PLC0415 -- gather-enabled only
+
+            runner.log_quietly(
+                f"gather: received {signal.Signals(signum).name}", level=LogLevel.WARN
             )
             stop_gathers()
         finally:
-            sys.stderr.flush()
+            _flush_stderr()
             os._exit(128 + signum)
 
     def on_signal(signum: int, _frame: Any) -> None:
