@@ -467,6 +467,24 @@ def test_unmirrored_cache_reports_not_gathered(isolated_home: Path) -> None:  # 
     assert reader.render_timeline("httpbis") == reader.NOT_GATHERED
 
 
+def test_memo_holds_one_entry_per_file_across_published_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader._CACHE.clear()  # noqa: SLF001
+    current: List[Optional[str]] = [None]
+    monkeypatch.setattr(reader, "_path", lambda name: current[0] and f"{current[0]}/{name}")
+    for version in ("v1", "v2", "v3"):
+        directory = tmp_path / version
+        directory.mkdir()
+        (directory / reader.GROUPS_FILE).write_text(json.dumps([{"acronym": version}]))
+        current[0] = str(directory)
+        assert reader.load_groups() == [{"acronym": version}]
+        assert len(reader._CACHE) == 1  # noqa: SLF001
+    (tmp_path / "v3" / reader.GROUPS_FILE).unlink()
+    assert reader.load_groups() is None
+    assert reader._CACHE == {}  # noqa: SLF001
+
+
 # --- chunker -----------------------------------------------------------------
 
 
