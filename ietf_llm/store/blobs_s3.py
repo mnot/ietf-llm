@@ -21,6 +21,7 @@ from typing_extensions import override
 
 from botocore.exceptions import ClientError
 
+from ..log import LogLevel, Verbosity, log
 from .blobs import BlobStore, _safe_key, parallel_each
 from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 
@@ -65,10 +66,39 @@ class S3BlobStore(BlobStore):
         # such as the RFC index is never held in memory.
         os.stat(path)  # a missing file is FileNotFoundError, as for `put`
         bkt = self._b
-        bkt.call(
-            "write an object",
-            lambda: self._s3.upload_file(path, bkt.bucket, bkt.key(key)),
-        )
+        s3_key = bkt.key(key)
+        try:
+            bkt.call(
+                "write an object",
+                lambda: self._s3.upload_file(path, bkt.bucket, s3_key),
+            )
+        except BaseException:
+            self._abort_multipart(s3_key)
+            raise
+
+    def _abort_multipart(self, s3_key: str) -> None:
+        """Best-effort abort of any incomplete multipart upload to `s3_key`.
+        s3transfer aborts after a failed part, but swallows a refusal of that
+        call, and an interrupt can skip it; unlisted by ListObjectsV2, the parts
+        would otherwise sit in the bucket unreaped and billed. Version keys are
+        written by one publisher, so every upload under the exact key is ours."""
+        bkt = self._b
+        try:
+            paginator = self._s3.get_paginator("list_multipart_uploads")
+            for page in paginator.paginate(Bucket=bkt.bucket, Prefix=s3_key):
+                for upload in page.get("Uploads", []):
+                    if upload["Key"] == s3_key:
+                        self._s3.abort_multipart_upload(
+                            Bucket=bkt.bucket, Key=s3_key, UploadId=upload["UploadId"]
+                        )
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"store: could not abort the incomplete multipart upload of "
+                f"{s3_key}: {type(err).__name__}: {err}; a bucket lifecycle rule "
+                "for AbortIncompleteMultipartUpload will clear it",
+                Verbosity.STATUS,
+                level=LogLevel.WARN,
+            )
 
     @override
     def get_file(self, key: str, dest: str) -> None:

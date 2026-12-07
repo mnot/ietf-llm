@@ -183,3 +183,64 @@ def test_materialise_prefix_rejects_keys_that_escape_dest(
         store.materialise_prefix("tls/v1/files/", str(dest))
     # Refused before anything is fetched or any directory is made, in or out of dest.
     assert list(tmp_path.rglob("*")) == []
+
+
+def _incomplete_uploads() -> list[str]:
+    resp = boto3.client("s3").list_multipart_uploads(Bucket="test-bucket")
+    return [u["Key"] for u in resp.get("Uploads", [])]
+
+
+def _fail_third_part(store: S3BlobStore, *, refuse_first_abort: bool) -> None:
+    """Fail the third part. s3transfer's own abort is the first abort call; the
+    documented IAM policy refuses it (no `s3:AbortMultipartUpload`)."""
+    client = store._s3
+    real_upload_part = client.upload_part
+    real_abort = client.abort_multipart_upload
+    calls = {"parts": 0, "aborts": 0}
+
+    def flaky_part(**kwargs: object) -> object:
+        calls["parts"] += 1
+        if calls["parts"] == 3:
+            raise ClientError({"Error": {"Code": "InternalError"}}, "UploadPart")
+        return real_upload_part(**kwargs)
+
+    def abort(**kwargs: object) -> object:
+        calls["aborts"] += 1
+        if refuse_first_abort and calls["aborts"] == 1:
+            raise ClientError({"Error": {"Code": "AccessDenied"}}, "AbortMultipartUpload")
+        return real_abort(**kwargs)
+
+    client.upload_part = flaky_part  # type: ignore[method-assign]
+    client.abort_multipart_upload = abort  # type: ignore[method-assign]
+
+
+def test_failed_put_file_aborts_its_own_multipart_upload(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    src = tmp_path / "big.db"
+    src.write_bytes(b"x" * (30 * 1024 * 1024))
+    boto3.client("s3").create_multipart_upload(
+        Bucket="test-bucket", Key="base/tls/v1/other.db"
+    )
+    _fail_third_part(store, refuse_first_abort=True)
+    with pytest.raises(Exception, match="InternalError"):
+        store.put_file("tls/v1/embeddings.db", str(src))
+    # Its own upload is gone; an in-flight upload to another key is untouched.
+    assert _incomplete_uploads() == ["base/tls/v1/other.db"]
+
+
+def test_failed_put_file_cleanup_never_masks_the_upload_error(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    src = tmp_path / "big.db"
+    src.write_bytes(b"x" * (30 * 1024 * 1024))
+    _fail_third_part(store, refuse_first_abort=True)
+
+    def refuse_list(**kwargs: object) -> object:
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "ListMultipartUploads")
+
+    store._s3.list_multipart_uploads = refuse_list  # type: ignore[method-assign]
+    with pytest.raises(Exception, match="InternalError"):
+        store.put_file("tls/v1/embeddings.db", str(src))
