@@ -21,11 +21,16 @@ from typing_extensions import override
 
 from botocore.exceptions import ClientError
 
+from ..log import LogLevel, Verbosity, log
 from .blobs import BlobStore, _safe_key, parallel_each
 from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 
 # Re-exported for callers / tests that import it from here.
 __all__ = ["S3AuthError", "S3BlobStore"]
+
+#: boto3's default `TransferConfig.multipart_threshold`; `upload_file` sends
+#: smaller files as a single PutObject, so there is nothing to abort.
+_MULTIPART_THRESHOLD = 8 * 1024 * 1024
 
 
 class S3BlobStore(BlobStore):
@@ -63,12 +68,48 @@ class S3BlobStore(BlobStore):
     def put_file(self, key: str, path: str) -> None:
         # Streamed (and multipart above the transfer threshold) so a large object
         # such as the RFC index is never held in memory.
-        os.stat(path)  # a missing file is FileNotFoundError, as for `put`
+        # A missing file is FileNotFoundError, as for `put`.
+        size = os.stat(path).st_size
         bkt = self._b
-        bkt.call(
-            "write an object",
-            lambda: self._s3.upload_file(path, bkt.bucket, bkt.key(key)),
-        )
+        s3_key = bkt.key(key)
+        try:
+            bkt.call(
+                "write an object",
+                lambda: self._s3.upload_file(path, bkt.bucket, s3_key),
+            )
+        except S3AuthError:
+            # Credentials are the problem, so the cleanup calls would be refused too.
+            raise
+        except BaseException:
+            if size > _MULTIPART_THRESHOLD:
+                self._abort_multipart(s3_key)
+            raise
+
+    def _abort_multipart(self, s3_key: str) -> None:
+        """Best-effort abort of any incomplete multipart upload to `s3_key`, for
+        when s3transfer's own abort after a failed part itself failed
+        transiently (it swallows the error). If the role lacks
+        `s3:AbortMultipartUpload` this is refused too, and only a bucket
+        lifecycle rule clears the parts. Aborting every upload under the exact
+        key is safe because `CloudStore.publish` is never given a `version`, so
+        each key carries a fresh uuid and has a single writer."""
+        bkt = self._b
+        try:
+            paginator = self._s3.get_paginator("list_multipart_uploads")
+            for page in paginator.paginate(Bucket=bkt.bucket, Prefix=s3_key):
+                for upload in page.get("Uploads", []):
+                    if upload["Key"] == s3_key:
+                        self._s3.abort_multipart_upload(
+                            Bucket=bkt.bucket, Key=s3_key, UploadId=upload["UploadId"]
+                        )
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"store: could not abort the incomplete multipart upload of "
+                f"{s3_key}: {type(err).__name__}: {err}; a bucket lifecycle rule "
+                "for AbortIncompleteMultipartUpload will clear it",
+                Verbosity.STATUS,
+                level=LogLevel.WARN,
+            )
 
     @override
     def get_file(self, key: str, dest: str) -> None:

@@ -118,9 +118,12 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
 - **The `s3` extra** (`pipx install 'ietf-llm[s3]'`). For a non-AWS service set
   `IETF_LLM_STORE_ENDPOINT_URL`.
 - **Credentials** from the standard AWS environment or instance-role chain.
-- **IAM rights** on the prefix: `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on
-  `arn:aws:s3:::bucket/prefix/*`, plus `s3:ListBucket` on `arn:aws:s3:::bucket` (conditioned on
-  `s3:prefix` = `prefix/*` if the role shares the bucket). R2 and MinIO need the equivalents.
+- **IAM rights** on the prefix: `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and
+  `s3:AbortMultipartUpload` on `arn:aws:s3:::bucket/prefix/*`, plus `s3:ListBucket` and
+  `s3:ListBucketMultipartUploads` on `arn:aws:s3:::bucket` (`s3:ListBucket` can be conditioned on
+  `s3:prefix` = `prefix/*` if the role shares the bucket; grant the multipart listing on the bucket
+  without assuming that condition applies to it). Without the two multipart actions a failed large
+  upload cannot be aborted. R2 and MinIO need the equivalents.
 - **Scratch** in `IETF_LLM_SCRATCH_DIR`, where a replica materialises the versions it serves
   (superseded ones are reaped). Size it for about twice the combined size of the corpora a replica
   reads, since it briefly holds the old and new version of each; on tmpfs it is RAM. The RFC
@@ -131,10 +134,19 @@ mirror) or `rfcs` (the RFC full-text index). They are versioned and published ex
   the bucket and disk (multipart for large ones), so the download and the publish need no heap
   proportional to the index. `get_rfc_info` does not trigger the download: it points at
   `get_rfc_section` from the version's manifest alone.
-- **No bucket lifecycle rule.** Each publish deletes older versions after the flip (keeping the
-  current one plus `IETF_LLM_RETAIN_VERSIONS - 1`) and any failed-publish orphans. Don't add an
+- **No object-expiry lifecycle rule.** Each publish deletes older versions after the flip (keeping
+  the current one plus `IETF_LLM_RETAIN_VERSIONS - 1`) and any failed-publish orphans. Don't add an
   age-based expiry rule: it would delete the blobs of a current version that hasn't been
   re-gathered recently.
+- **On AWS S3, add an `AbortIncompleteMultipartUpload` lifecycle rule** (for example after 2
+  days). A large object (every `embeddings.db`, the RFC index) uploads in parts, and the parts of
+  an upload that failed or whose process was killed are invisible to the listing the reaper uses,
+  so nothing else removes them and AWS bills for them until they are aborted. The rule touches
+  only uploads that never completed, never a stored object, so it does not conflict with the
+  advice above. A failed upload is also aborted on the spot, best-effort, but only where the abort
+  that failed was a transient error: a role without `s3:AbortMultipartUpload` is refused every
+  time, and only the lifecycle rule clears those parts. How R2 and MinIO handle incomplete
+  uploads has not been verified here.
 
 ### Configuration
 
