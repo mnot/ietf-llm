@@ -31,7 +31,7 @@ from ...store.singleton import marker, publishable
 from ..lifecycle import held_lease
 
 if TYPE_CHECKING:
-    from ...store.corpus import SingletonCheck  # pragma: no cover
+    from ...store.capabilities import SingletonCheck  # pragma: no cover
 
 #: How long a refresh holds a singleton's lease before it must renew it. A
 #: crashed holder frees the lease on its own once this lapses.

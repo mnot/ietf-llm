@@ -28,9 +28,9 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..config import service as service_config
 from ..paths import get_cache_dir
 from ..store import singleton
+from ..store.corpus import store_capabilities
 from ..store.singleton import GROUPS
 
 #: Cache subdirectory, and the corpus name the charter index is built under.
@@ -87,7 +87,7 @@ NOT_PUBLISHED = (
 def not_gathered() -> str:
     """The not-gathered message, in terms of the backend: a local cache is
     gathered, a deployment's store is published to."""
-    return NOT_PUBLISHED if service_config.store_backend() == "cloud" else NOT_GATHERED
+    return NOT_PUBLISHED if store_capabilities().publishes_remotely else NOT_GATHERED
 
 
 def groups_dir() -> str:

@@ -49,8 +49,8 @@ import requests
 
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
-from ...config import service as service_config
 from ...singletons.rfcs import RFC_FILES, RFC_TTL_SECONDS, rfc_index_dir
+from ...store.corpus import store_capabilities
 from ...store.singleton import RFC_META
 from . import _mirror, singleton_sync
 
@@ -147,7 +147,7 @@ def revalidate_index() -> None:
     # On the cloud backend a write here lands in this host's scratch, which no
     # reader looks at, so there is nothing a revalidation could persist. The
     # gather host's housekeeping refreshes and publishes the mirror instead.
-    if not gather_enabled() or service_config.store_backend() == "cloud":
+    if not gather_enabled() or store_capabilities().serves_singletons:
         return
     target_dir = rfc_index_dir()
     # Before claiming an attempt: marking one would makedirs the mirror into

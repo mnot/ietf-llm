@@ -29,7 +29,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..config import service as service_config
 from ..embeddings.search import index_model, index_model_unavailable
 from ..embeddings.search import search as _search
 from ..embeddings.storage import (
@@ -41,6 +40,7 @@ from ..embeddings.storage import (
 )
 from ..singletons.rfc_rank import rank_documents
 from ..singletons.rfcs import rfc_num_to_name
+from ..store.corpus import store_capabilities
 from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
 from .annotations import offline_read
 from .common import LooseStr, float_section_note, loose_str
@@ -170,7 +170,7 @@ def model_unavailable(model_id: str) -> str:
 def not_available(what: str) -> str:
     """The reply when the RFC full-text corpus is absent altogether, as distinct
     from a query it has no answer to. Says how it gets here on this backend."""
-    if service_config.store_backend() == "cloud":
+    if store_capabilities().publishes_remotely:
         how = (
             "it has not been published to this deployment's store; whoever "
             "runs the gathers publishes it with `ietf-llm --init` "

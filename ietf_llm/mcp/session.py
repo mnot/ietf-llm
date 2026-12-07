@@ -7,8 +7,8 @@ from __future__ import annotations
 import datetime
 from typing import Any, Dict, Optional
 
-from ..config import service as service_config
 from ..config.service import deployment_mode, gather_enabled
+from ..store.corpus import store_capabilities
 from .env import _gather_max_wait
 
 
@@ -40,7 +40,7 @@ def _store_is_local() -> bool:
     """True on the default filesystem backend, where a gather writes straight
     into the live cache; False on the cloud backend, where readers see the last
     published version until a gather publishes."""
-    return service_config.store_backend() == "local"
+    return not store_capabilities().publishes_remotely
 
 
 def _regather_read_clause() -> str:

@@ -1,5 +1,6 @@
-"""The CorpusStore seam: where a corpus's files and index live, and how a
-gather is published.
+"""The CorpusStore: where a corpus's files and index live, and how a gather is
+published. Its methods are grouped by capability in `store.capabilities`;
+`get_corpus_store` is the factory.
 
 This is deliberately *coarse-grained*. The store does not mediate individual
 file reads or writes — those still go through `paths.py` against a local
@@ -8,14 +9,15 @@ directory. It answers two questions instead:
   - **read side** — "give me the local directory for the current version of
     corpus X" (`resolve_current` + `local_cache_dir`). Callers then read it with
     the `paths.py` helpers exactly as before.
-  - **write side** — "publish this local workspace as a new version" (added in a
-    later step; not yet part of the interface).
+  - **write side** — "publish this local workspace as a new version"
+    (`publish`).
 
 The local filesystem is the default backend and the only one the laptop CLI
 uses: the live cache *is* the single version, so `resolve_current` returns a
 constant sentinel and `local_cache_dir` returns the real
-`~/.cache/ietf-llm/<corpus>/files`. A cloud backend (SQL control plane +
-object-store blob plane) resolves a version pointer and materialises the
+`~/.cache/ietf-llm/<corpus>/files`. The cloud backend (`store.cloud`: a
+compare-and-swap control plane and an immutable blob plane in one
+S3-compatible bucket) resolves a version pointer and materialises the
 immutable blobs into local scratch, returning that path instead — same
 interface, different backend. See `docs/architecture.md`.
 """
@@ -28,17 +30,16 @@ import ntpath
 import os
 import posixpath
 import threading
-from abc import ABC, abstractmethod
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from types import MappingProxyType
 from typing import (
     Any,
+    ClassVar,
     Dict,
     Generator,
     List,
     Mapping,
-    NamedTuple,
     Optional,
     Set,
     Tuple,
@@ -54,6 +55,19 @@ from ..last_run import read_local as read_local_last_run
 from ..last_run import write_local as write_local_last_run
 from ..log import LogLevel, log
 from ..paths import cached_wg_names, checked_corpus, get_cache_dir, get_index_dir
+from .capabilities import (
+    CLOUD,
+    LOCAL,
+    AccessLog,
+    GatherCacheSync,
+    GatherCoordination,
+    Inspection,
+    Publishing,
+    Singletons,
+    StoreCapabilities,
+    VersionInfo,
+    VersionReads,
+)
 
 #: Version token the local backend returns for any present corpus. The local
 #: cache is single-version (the live tree on disk), so the value is opaque — it
@@ -67,14 +81,6 @@ class GatherCacheRestoreError(RuntimeError):
     writer deletes any thread file it doesn't regenerate, so publishing anyway
     would lose the threads whose mail didn't come back). The gather fails; a
     retry can succeed. Every other restore failure stays a note."""
-
-
-class SingletonCheck(NamedTuple):
-    """When a fleet singleton was last confirmed current against its upstream,
-    and whatever the writer recorded with it (`build`, `again_after`)."""
-
-    at: datetime
-    info: Dict[str, Any]
 
 
 class LeaseLost(RuntimeError):
@@ -203,417 +209,48 @@ def pinned_versions_in_use(corpus: str) -> Set[str]:
         return {ver for (cor, ver), n in _pin_counts.items() if cor == corpus and n > 0}
 
 
-class CorpusStore(ABC):
-    """Brokers materialisation (read) and publication (write) of a corpus.
+class CorpusStore(
+    Singletons,  # extends VersionReads, so it comes first
+    VersionReads,
+    Publishing,
+    GatherCoordination,
+    AccessLog,
+    GatherCacheSync,
+    Inspection,
+):
+    """Every capability group (`store.capabilities`) at once: what
+    `get_corpus_store` returns. A caller that uses one group can annotate with
+    it instead.
 
-    Backends: `LocalCorpusStore` (filesystem, single-version) today; a SQL +
-    object-store backend for cloud deployments (`docs/architecture.md`).
+    Backends: `LocalCorpusStore` (filesystem, single-version) and
+    `CloudCorpusStore` (an S3-compatible bucket; `docs/architecture.md`)."""
 
-    A deliberately wide seam: read (resolve/materialise), write (publish/lease/
-    slot), fleet-visible status, the read-path access marker, and routing all
-    cross the local/cloud line here, so the public-method count runs past the
-    default lint cap.
-    """
+    #: What this backend does; see `store_capabilities` for the configured one.
+    capabilities: ClassVar[StoreCapabilities]
 
-    @abstractmethod
-    def list_corpora(self) -> List[str]:
-        """Names of every gathered corpus, sorted."""
-
-    def hold_version(self, corpus: str, version: str) -> "AbstractContextManager[None]":
-        """Keep `version`'s materialised copy alive for the `with` body against
-        other processes sharing this store's scratch. `pin_corpus_version` enters
-        it; the in-process registry covers this process. Nothing to do by default
-        (the local backend has one version)."""
-        return nullcontext()
-
-    @abstractmethod
-    def resolve_current(self, corpus: str) -> Optional[str]:
-        """Current version token for `corpus`, or None if it is not present.
-
-        Read-only — never creates anything. A non-None token identifies the
-        version a request should read and can be pinned for that request's
-        duration; the local backend is single-version, so the token is a
-        constant sentinel.
-        """
-
-    @abstractmethod
-    def local_cache_dir(self, corpus: str) -> Optional[str]:
-        """Local filesystem path to the `files/` tree for the current version
-        of `corpus`, or None if the corpus is not present.
-
-        Callers read it through the `paths.py` helpers. Read-only — never
-        creates the directory. The local backend returns the existing tree; a
-        cloud backend materialises the version's blobs here first.
-        """
-
-    @abstractmethod
-    def has_file(self, corpus: str, relpath: str) -> bool:
-        """True if the current version of `corpus` holds `relpath`, a path inside
-        its `files/` tree (what `local_cache_dir` points at; the same relpath
-        `read_file_section` takes). False for an absent corpus, an absent file,
-        or a path that is not inside `files/`.
-
-        Exact, and answered without fetching the version's content: a caller
-        that only needs to know whether a file is there must not pay for the
-        bytes of a corpus it will never read. `local_cache_dir` stages the whole
-        version on the cloud backend (`files/` and `embeddings.db`), which is
-        the cost this method exists to avoid. Read-only — never creates
-        anything. Honours the request pin like the other read accessors.
-        """
-
-    @abstractmethod
-    def list_files(self, corpus: str, subdir: str) -> List[str]:
-        """Sorted names of the files directly inside `subdir` (a path inside
-        `files/`, e.g. `drafts`) in the current version of `corpus`. Empty for
-        an absent corpus or directory, or a `subdir` that is not inside `files/`.
-
-        The listing counterpart of `has_file`, with the same contract: answered
-        without fetching the version's content, so a caller hunting for a file
-        whose exact name it cannot yet build (a draft's newest revision) can ask
-        every corpus and stage only the one that has it. Read-only; honours the
-        request pin like the other read accessors.
-        """
-
-    @abstractmethod
-    def local_corpus_dir(self, corpus: str) -> Optional[str]:
-        """Local filesystem path to the corpus *root* for the current version of
-        `corpus` — the directory that holds `files/` plus the root-level
-        machinery a gather writes beside it (`documents.json`, …) — or None if
-        the corpus is not present.
-
-        `local_cache_dir` answers "where is the corpus text"; this answers "where
-        is the version's tree", which is what a reader of a root-level artifact
-        needs. Composing such a path from `get_cache_dir()` is wrong on any
-        backend whose current version is not the live cache: the cloud backend
-        materialises into per-version scratch, so a `<cache>/<corpus>/x.json`
-        read there silently finds nothing.
-
-        Read-only — never creates the directory. Abstract rather than derived
-        from `local_cache_dir`: that derivation happens to hold for both backends
-        today, but it is the exact assumption ("the root is wherever files/ is")
-        that produced the bug this method exists to prevent, so a new backend
-        should answer it deliberately.
-        """
-
-    @abstractmethod
-    def local_index_dir(self, corpus: str) -> Optional[str]:
-        """Local filesystem directory holding the current version's
-        `embeddings.db`, or None if the corpus has no current version.
-
-        The read side of the search index resolves the DB path through this, so
-        a cloud reader replica serves the *version's* index rather than an empty
-        local index dir. The local backend returns its index dir directly; a
-        cloud backend materialises the version (same as `local_cache_dir`) and
-        returns the dir that holds `embeddings.db`. (The *write* path —
-        `build_index` during a gather — does not use this; it writes the local
-        index dir.)
-        """
-
-    @abstractmethod
-    def publish(
-        self,
-        corpus: str,
-        workspace: str,
-        *,
-        extra_files: Optional[Dict[str, str]] = None,
-        lease_owner: Optional[str] = None,
-    ) -> str:
-        """Publish the gathered tree at local `workspace` as a new version of
-        `corpus`, atomically, and return its version token.
-
-        `lease_owner` is the owner the caller took the gather lease under. A
-        cloud backend refuses to flip the pointer (raising `LeaseLost`) unless
-        that owner still holds the lease and no one else has moved the pointer
-        since publish began; without it only the pointer check applies.
-
-        `extra_files` maps a version-relative path to an absolute local path for
-        files that live *outside* `workspace` but belong in the version — notably
-        the embeddings index when `IETF_LLM_INDEX_DIR` points away from the cache
-        (so a cloud reader replica still gets the version's `embeddings.db`).
-
-        This is the write-side seam. The local backend treats it as a no-op
-        finalise (the workspace already *is* the live cache, and the index is
-        read from its own dir). A cloud backend uploads the workspace plus any
-        `extra_files` as a fresh immutable version and flips the current-version
-        pointer in one transaction, so readers see the old version or the new,
-        never a half-published one.
-        """
-
-    def corpus_exists(self, corpus: str) -> bool:
-        """True if `corpus` has a resolvable current version. Defined in terms
-        of `resolve_current` so a backend implements only the primitive;
-        read-only, creates nothing."""
-        return self.resolve_current(corpus) is not None
-
-    def materialised_cache_dir(self, corpus: str) -> Optional[str]:
-        """Local `files/` dir for the current version **only if it is already
-        present on local disk** — never fetches, never creates. None otherwise.
-
-        This is the accessor for cheap discovery paths (the corpus-listing
-        classification in `corpus.py`): unlike `local_cache_dir`, it must not
-        trigger a per-corpus blob download when a listing classifies every
-        corpus the control plane knows about. Callers degrade gracefully when
-        it returns None (classify from config alone).
-
-        The default delegates to `local_cache_dir`, correct for any backend
-        whose `local_cache_dir` does not itself fetch — the local backend,
-        whose `local_cache_dir` is already a read-only existence check. The
-        cloud backend overrides it to consult only staged scratch."""
-        return self.local_cache_dir(corpus)
-
-    def materialised_corpus_dir(self, corpus: str) -> Optional[str]:
-        """The corpus-root counterpart of `materialised_cache_dir`: the current
-        version's root **only if already staged on local disk** — never
-        fetches, never creates. None otherwise.
-
-        This is the accessor a reader of a root-level artifact (`documents.json`,
-        the `last-gathered` / `seed-source` sentinels) uses when the read is
-        best-effort discovery rather than a request that has already committed
-        to materialising the corpus — `freshness.py`'s sentinel readers, so a
-        `/health` or `/metrics` scrape (documented as making no upstream call)
-        or a `list_corpora` sweep across every cached corpus cannot turn into a
-        per-corpus blob download. Callers degrade gracefully on None (no
-        freshness info recorded yet on this replica), exactly like an absent
-        sentinel file always has.
-
-        The default delegates to `local_corpus_dir`, correct for the local
-        backend (already a read-only existence check). The cloud backend
-        overrides it to consult only staged scratch, mirroring
-        `materialised_cache_dir`."""
-        return self.local_corpus_dir(corpus)
-
-    def seed_workspace(self, corpus: str, dest_root: str) -> Optional[str]:
-        """Pre-populate a gather workspace at `dest_root` with the current
-        published version of `corpus`, before the gather runs. Returns the
-        seeded version token, or None when there is nothing to seed (no current
-        version) or the backend needs no seeding.
-
-        This is what makes an incremental gather pay off on a *fresh* host: with
-        the prior version's `files/` and `embeddings.db` in place, the gather
-        skips re-downloading immutable inputs (drafts, RFCs — existence-checked)
-        and skips re-embedding unchanged files (the index keys on content hash,
-        so identical bytes are recognised even on new local files). Without it,
-        a second gather on a different replica starts cold on every axis.
-
-        Default (local backend): a no-op returning None — the live cache under
-        `dest_root` already *is* the workspace, so there is nothing to fetch.
-        The cloud backend overrides this to materialise the current version's
-        blobs into `dest_root` (and the index into its configured dir). It only
-        reads the published version; it never publishes."""
-        return None
-
-    # --- gather accelerator caches (default: persistent local disk) -------
-
-    def hydrate_gather_caches(self, corpus: str) -> List[str]:
-        """Pull the gather accelerator caches (the datatracker ETag store, the
-        GitHub/datatracker identity maps, the effort catalog, and the IMAP mail
-        cache) into the local cache dir before a gather of `corpus`, so an
-        ephemeral host revalidates instead of re-hitting rate-limited upstreams
-        to rebuild them (issues #82, #260). Returns notes for failures to
-        surface. Raises `GatherCacheRestoreError` when the IMAP mail cache could
-        not be fetched, since publishing without it would drop threads.
-
-        Default no-op: the local backend keeps these caches on persistent disk
-        under `get_cache_dir()`, so there is nothing to fetch. The cloud backend
-        overrides this to restore them from durable object storage."""
-        return []
-
-    def persist_gather_caches(self, corpus: str) -> List[str]:
-        """Push the gather accelerator caches back to durable storage after a
-        gather of `corpus`; returns notes for failures worth surfacing. Default
-        no-op (local backend); the cloud backend overrides it. Best-effort — a
-        failure must never fail the gather."""
-        return []
-
-    def clear_gather_caches(self, corpus: str) -> None:
-        """Delete the gather state the store holds for `corpus` between gathers
-        (`--clear-cache`), so the next gather can't restore it: on the cloud
-        backend the mailing-list mail and the per-corpus conditional-GET store.
-        Called under the gather lease. Raises if the store can't be cleared --
-        the caller must not carry on as if it had been. Default no-op: the local
-        backend's caches are plain files the caller removes itself."""
-
-    # --- write-side gather lease (default: no-op single writer) -----------
-
-    def acquire_lease(self, corpus: str, owner: str, ttl: float) -> bool:
-        """Take the cross-host gather lease for `corpus` on behalf of `owner`
-        for `ttl` seconds; return True if granted.
-
-        The default always grants. The local backend overrides it with a file
-        lock, so two gather processes on one box exclude each other; a cloud
-        backend overrides it with a real lease in its control plane so two
-        hosts (a cron gather and the serve fleet's in-session gather) cannot
-        write the same corpus at once.
-        """
-        return True
-
-    def renew_lease(self, corpus: str, owner: str, ttl: float) -> bool:
-        """Extend `owner`'s lease by `ttl` seconds; True if still held. Default
-        no-op grants."""
-        return True
-
-    def release_lease(self, corpus: str, owner: str) -> None:
-        """Release `owner`'s lease on `corpus`. Default no-op."""
-
-    # --- fleet-wide gather concurrency cap (default: no global limit) ------
-
-    def acquire_gather_slot(
-        self, owner: str, corpus: str, ttl: float, max_inflight: int
-    ) -> bool:
-        """Claim one of `max_inflight` fleet-wide gather slots for `owner`;
-        True if granted.
-
-        The default always grants: a single-box backend has no fleet to bound —
-        the per-host worker already serialises its own gathers. A cloud backend
-        overrides this with a real global slot in its control plane so the whole
-        deployment runs at most `max_inflight` gathers at once (politeness toward
-        shared upstreams like datatracker)."""
-        return True
-
-    def renew_gather_slot(self, owner: str, ttl: float) -> bool:
-        """Extend `owner`'s gather slot; True if still held. Default no-op
-        grants."""
-        return True
-
-    def release_gather_slot(self, owner: str) -> None:
-        """Release `owner`'s gather slot. Default no-op."""
-
-    # --- fleet-visible gather status (default: backend keeps it locally) ---
-
-    def put_gather_status(self, corpus: str, status: Dict[str, Any]) -> None:
-        """Record fleet-visible gather status for `corpus`. Default no-op: the
-        local backend keeps status in the per-corpus `gather-status.json` (one
-        host), so there is nothing to share across replicas."""
-
-    def get_gather_status(self, corpus: str) -> Optional[Dict[str, Any]]:
-        """Fleet-visible gather status, or None when the backend keeps status
-        locally (the local backend — callers then fall back to the local file)."""
-        return None
-
-    def list_gather_statuses(self) -> List[Dict[str, Any]]:
-        """All fleet-visible gather statuses. Default empty: the local backend
-        keeps status in per-corpus files, which `gather_runner.all_statuses`
-        enumerates by walking the cache."""
-        return []
-
-    # --- read-path access marker (drives the --used-within refresh filter) --
-
-    def record_access(self, corpus: str) -> None:
-        """Record that a reader resolved `corpus` just now, so a refresh cron
-        (`--all --used-within N`) can tell active corpora from zombies.
-
-        Best-effort — the caller (`access.note_access`) swallows failures, so a
-        read never fails on a stamp write. Default no-op; each backend overrides:
-        the local backend writes a `last-accessed` sentinel, the cloud backend
-        the `access` control-plane key. This is the one write the read path
-        makes; it touches no version, blob, or pointer."""
-
-    def last_accessed(self, corpus: str) -> Optional[datetime]:
-        """The most recent `record_access` time for `corpus`, or None if never
-        recorded. Default None; backends override."""
-        return None
-
-    def gathered_at(self, corpus: str) -> Optional[datetime]:
-        """When `corpus`'s current version was gathered, or None if unknown.
-
-        The `--used-within` fallback for a corpus gathered before `created` was
-        recorded (`freshness.corpus_created`) and never read. Default None; the
-        local backend reads the `last-gathered` sentinel, the cloud backend
-        parses the publish timestamp embedded in the version token."""
-        return None
-
-    # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
-
-    def record_last_run(self, run: Dict[str, Any]) -> Optional[str]:
-        """Store `run`, the record of an `--all` sweep that just finished, or
-        return why it was not stored (`last_run.declined`, or a lost write
-        race). Written only by the sweep. Default no-op; each backend
-        overrides."""
-        return None
-
-    def last_run(self) -> Optional[Dict[str, Any]]:
-        """The latest `--all` sweep record, or None if none is stored."""
-        return None
-
-    def gathered_times(self) -> Optional[Dict[str, Optional[datetime]]]:
-        """When each corpus's current version was gathered, from one listing
-        and without staging anything; None when the backend has no such cheap
-        bulk answer, so a caller asks per corpus. A corpus whose time is unknown
-        maps to None. Default None; the cloud backend reads the version tokens
-        its listing already holds."""
-        return None
-
-    # --- fleet singletons (`store.singleton`; default: the local cache) ----
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A backend that forgot to say what it does would otherwise fail only
+        # when a caller first asks, far from the cause.
+        if not isinstance(getattr(cls, "capabilities", None), StoreCapabilities):
+            raise TypeError(
+                f"{cls.__name__} must set `capabilities` to a StoreCapabilities"
+            )
 
     def holds_singletons(self) -> bool:
         """True when readers get the fleet singletons (`_rfc`, `_catalog`,
         `_groups`, `rfcs`) from published versions, so a writer must publish its
         refresh for anyone to see it. False for the local backend, where the
         writer's cache directory is what readers read."""
-        return False
-
-    def singleton_checked(self, name: str) -> Optional[SingletonCheck]:
-        """When the published version of singleton `name` was last confirmed
-        current (its publish time if it never has been), or None when nothing is
-        published or the backend keeps no such record (the local backend: callers
-        use the mirror's file mtime, as they always have)."""
-        return None
-
-    def record_singleton_check(
-        self, name: str, at: datetime, info: Optional[Dict[str, Any]] = None
-    ) -> None:
-        """Record that singleton `name` was confirmed current at `at`, with
-        `info` alongside. Default no-op; written by the refresh that did the
-        confirming, never by a reader."""
-
-    def fresh_singleton_version(self, name: str) -> Optional[str]:
-        """The current version of singleton `name`, read past any resolve cache
-        (and written through it). For a writer that holds the lease and must act
-        on what is published now, not what was published up to a TTL ago."""
-        return self.resolve_current(name)
-
-    def singleton_attempted(self, name: str) -> Optional[datetime]:
-        """When a refresh of singleton `name` last tried and did not confirm it
-        current, or None. Lets a failing upstream be backed off fleet-wide."""
-        return None
-
-    def record_singleton_attempt(self, name: str, at: datetime) -> None:
-        """Record a refresh attempt that did not confirm `name` current, leaving
-        the rest of its record alone. Default no-op."""
-
-    def singleton_has_file(self, name: str, rel: str) -> bool:
-        """Whether the current version of singleton `name` holds `rel` (a path
-        under its root), without fetching the version."""
-        root = self.local_corpus_dir(name)
-        return root is not None and os.path.isfile(os.path.join(root, rel))
-
-    def singleton_staged(self, name: str) -> bool:
-        """Whether the current version of singleton `name` is already on this
-        host's disk, so that reading it costs no download. Always true where a
-        singleton is just the local cache."""
-        return True
-
-    # --- cross-corpus routing table (default: scan local topics.json) ------
-
-    def routing_fleet_table(self) -> Optional[Dict[str, Dict[str, Any]]]:
-        """The cross-corpus centroid routing table when the backend keeps one as
-        shared state — `{corpus: raw entry}`, `routing.read_fleet_table`'s shape
-        — or None when it does not, signalling the caller to assemble the table
-        by scanning each corpus's local `topics.json` instead.
-
-        Default None: the local backend has every sidecar on local disk, so
-        `routing.route` scans them directly (cheap, single host). The cloud
-        backend overrides this to return its one fleet key, so a reader routes
-        the whole fleet with a single GET instead of materialising every version
-        to reach its sidecar. Keeping the topics-sidecar read in `routing` (not
-        here) avoids a corpus_store → embeddings import cycle."""
-        return None
+        return self.capabilities.serves_singletons
 
 
 class LocalCorpusStore(CorpusStore):
     """Filesystem backend: the live cache under `get_cache_dir()` is the corpus,
     single-version. The laptop-CLI default; behaviour matches the direct
     `utils` / `paths.py` access it stands in front of."""
+
+    capabilities = LOCAL
 
     def list_corpora(self) -> List[str]:
         return cached_wg_names()
@@ -762,6 +399,12 @@ class LocalCorpusStore(CorpusStore):
     def last_run(self) -> Optional[Dict[str, Any]]:
         return read_local_last_run()
 
+    @override
+    def list_versions(self, corpus: str) -> List[VersionInfo]:
+        if self.resolve_current(corpus) is None:
+            return []
+        return [VersionInfo(LOCAL_VERSION, complete=True, current=True)]
+
 
 #: The one memoized cloud store: `{store_config_key(): store}`, holding at most
 #: one entry. Reusing it keeps one boto3 client (and its connection pool) per
@@ -771,38 +414,51 @@ _CLOUD_STORE: Dict[Tuple[Any, ...], CorpusStore] = {}
 _CLOUD_STORE_LOCK = threading.Lock()
 
 
+def _selected_backend() -> str:
+    """The configured backend's name. An unrecognised value **raises** rather
+    than silently falling back to local -- so a typo (e.g. `Cloud`) on a
+    cron/CLI gather fails loudly instead of writing to a local cache and never
+    publishing to the fleet. The only reader of `store_backend` outside
+    `config`."""
+    backend = service_config.store_backend()
+    if backend not in (LOCAL.name, CLOUD.name):
+        raise ValueError(
+            f"unrecognised IETF_LLM_STORE_BACKEND={backend!r} "
+            "(expected 'local' or 'cloud')"
+        )
+    return backend
+
+
+def store_capabilities() -> StoreCapabilities:
+    """What the configured backend does, without building it (no S3 client, no
+    config check beyond the backend name)."""
+    return CLOUD if _selected_backend() == CLOUD.name else LOCAL
+
+
 def get_corpus_store() -> CorpusStore:
     """The `CorpusStore` selected by service config.
 
     `store_backend` (an explicit `IETF_LLM_STORE_BACKEND`, else `cloud` when a
-    store URL is set, else `local`)
-    chooses the backend: `local` (the laptop / single-box default, today's
-    behaviour) or `cloud` (a SQL control plane + object-store blob plane; see
-    `corpus_store_cloud`). The local store is a stateless handle, built per
-    call. The cloud store owns an S3 client, so it is memoized on the config it
-    was built from (`cloud.store_config_key`): repeated calls under unchanged
-    config share one store, and a changed config builds a fresh one. An
-    unrecognised backend value **raises** rather than silently falling back to
-    local — so a typo (e.g. `Cloud`) on a cron/CLI gather fails loudly instead
-    of writing to a local cache and never publishing to the fleet."""
-    backend = service_config.store_backend()
-    if backend == "local":
+    store URL is set, else `local`) chooses the backend: `local` (the laptop /
+    single-box default) or `cloud` (one S3-compatible bucket holding both the
+    control plane and the blob plane; see `store.cloud`). The local store is a
+    stateless handle, built per call. The cloud store owns an S3 client, so it
+    is memoized on the config it was built from (`cloud.store_config_key`):
+    repeated calls under unchanged config share one store, and a changed config
+    builds a fresh one."""
+    if _selected_backend() == LOCAL.name:
         return LocalCorpusStore()
-    if backend == "cloud":
-        # Loaded dynamically rather than with a static
-        # `from .cloud import ...`: that module imports CorpusStore
-        # from here, so a static back-import would be a cycle. The cloud
-        # machinery stays out of the default local path entirely.
-        cloud = importlib.import_module(f"{__package__}.cloud")
-        key = cloud.store_config_key()
-        with _CLOUD_STORE_LOCK:
-            store = _CLOUD_STORE.get(key)
-            if store is None:
-                # An under-configured build raises and leaves the cache as it was.
-                store = cast(CorpusStore, cloud.build_cloud_store())
-                _CLOUD_STORE.clear()
-                _CLOUD_STORE[key] = store
-            return store
-    raise ValueError(
-        f"unrecognised IETF_LLM_STORE_BACKEND={backend!r} (expected 'local' or 'cloud')"
-    )
+    # Loaded dynamically rather than with a static `from .cloud import ...`:
+    # that module imports CorpusStore from here, so a static back-import would
+    # be a cycle. The cloud machinery stays out of the default local path
+    # entirely.
+    cloud = importlib.import_module(f"{__package__}.cloud")
+    key = cloud.store_config_key()
+    with _CLOUD_STORE_LOCK:
+        store = _CLOUD_STORE.get(key)
+        if store is None:
+            # An under-configured build raises and leaves the cache as it was.
+            store = cast(CorpusStore, cloud.build_cloud_store())
+            _CLOUD_STORE.clear()
+            _CLOUD_STORE[key] = store
+        return store

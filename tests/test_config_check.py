@@ -238,6 +238,16 @@ def test_http_posture_reports_the_derived_backend(
     assert mcp.http_app._serve_posture("127.0.0.1", 8000)["store_backend"] == "cloud"
 
 
+def test_http_refuses_an_unrecognised_backend_after_logging_the_posture(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "Cloud")
+    with pytest.raises(SystemExit):
+        mcp.http_app._validate_serve_config("127.0.0.1", 8000)
+    err = capsys.readouterr().err
+    assert "store_backend=unrecognised" in err and "not recognised" in err
+
+
 # --- ietf-llm-mcp flags ------------------------------------------------------
 
 

@@ -32,9 +32,9 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from ..config import service as service_config
 from ..paths import get_cache_dir
 from ..store import singleton
+from ..store.corpus import store_capabilities
 from ..store.singleton import RFC_META
 
 #: Cache subdirectory for the RFC index singleton.
@@ -290,7 +290,7 @@ _NOT_PUBLISHED = (
 
 
 def _cloud() -> bool:
-    return service_config.store_backend() == "cloud"
+    return store_capabilities().publishes_remotely
 
 
 def not_gathered() -> str:

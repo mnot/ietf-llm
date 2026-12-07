@@ -15,7 +15,8 @@ from .. import config, corpus
 from ..config.store import ConfigStore
 from ..freshness import corpus_created, local_last_gathered
 from ..paths import cached_wg_names
-from ..store.corpus import CorpusStore, get_corpus_store
+from ..store.capabilities import VersionReads
+from ..store.corpus import get_corpus_store
 
 
 def discover_gathered_wgs() -> List[str]:
@@ -40,7 +41,7 @@ def all_corpora() -> List[str]:
 
 
 def last_used(
-    store: CorpusStore,
+    store: VersionReads,
     name: str,
     accessed: Optional[datetime],
     config_store: Optional[ConfigStore] = None,

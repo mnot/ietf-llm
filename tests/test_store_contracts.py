@@ -21,6 +21,7 @@ from moto import mock_aws
 
 from ietf_llm.store.blobs import BlobStore, FileBlobStore
 from ietf_llm.store.blobs_s3 import S3BlobStore
+from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.kv import ABSENT, InMemoryKvStore, KvStore
 from ietf_llm.store.kv_s3 import S3KvStore
 from ietf_llm.store.s3 import S3Bucket
@@ -158,6 +159,11 @@ def test_kv_list_children_past_one_page(kv: KvStore) -> None:
     for i in range(1001):
         kv.put(f"many/k{i:04d}", b"x")
     assert kv.list_children("many/") == [f"k{i:04d}" for i in range(1001)]
+
+
+def test_kv_passes_the_conditional_write_self_test(kv: KvStore) -> None:
+    assert KvControlPlane(kv).conditional_write_problems() == []
+    assert kv.list_children("doctor/") == []
 
 
 def _race(workers: int, attempt: Callable[[int], object]) -> List[object]:
