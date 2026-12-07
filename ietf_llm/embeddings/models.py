@@ -14,6 +14,7 @@ on first embed()) and the agent would appear to hang.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
@@ -465,6 +466,15 @@ class _OpenAICompatEmbeddingModel:
                 )
             result[idx] = [float(x) for x in row["embedding"]]
             filled[idx] = True
+        # A truncated, empty or non-finite row would be stored as-is and break
+        # every search on the corpus, so refuse the batch (the file is retried).
+        width = len(result[0])
+        for vec in result:
+            if len(vec) != width or not width or not all(map(math.isfinite, vec)):
+                raise ValueError(
+                    "embed backend returned an empty, mixed-width or "
+                    "non-finite vector"
+                )
         return result
 
 

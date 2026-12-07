@@ -87,6 +87,24 @@ def test_embed_multi_raises_on_duplicate_index(monkeypatch):
         _model().embed_multi(["a", "bb", "ccc"])
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [[1.0], [], [float("nan"), 1.0], [float("inf"), 1.0]],
+    ids=["short", "empty", "nan", "inf"],
+)
+def test_embed_multi_raises_on_malformed_vector(monkeypatch, bad):
+    # A truncated, empty or non-finite row would be stored as-is and break
+    # every search on the corpus; reject the batch so the file is retried.
+    def odd_one_out(self, url, headers, json, timeout):
+        rows = _echo(json["input"])
+        rows[1]["embedding"] = bad
+        return _FakeResp(200, rows)
+
+    monkeypatch.setattr(requests.Session, "post", odd_one_out)
+    with pytest.raises(ValueError):
+        _model().embed_multi(["a", "bb", "ccc"])
+
+
 def test_embed_multi_batches_to_configured_size(monkeypatch):
     calls = []
 

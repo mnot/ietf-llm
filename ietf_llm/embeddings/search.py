@@ -286,12 +286,17 @@ def _plan_file(
 
 
 def _write_file(
-    cur: sqlite3.Cursor, plan: _FilePlan, vectors: List[Any], verbose: Verbosity
+    cur: sqlite3.Cursor,
+    plan: _FilePlan,
+    vectors: List[Any],
+    verbose: Verbosity,
+    embed_dim: Optional[int] = None,
 ) -> int:
     """Replace one file's chunk rows with the freshly embedded set and stamp
     its content hash. Returns chunks written, or 0 when the file is skipped
-    (a vector/chunk count mismatch or a duplicate key). DB-only and
-    main-thread; the caller owns commit cadence and progress."""
+    (a vector/chunk count mismatch, a vector of the wrong width or with a
+    non-finite value, or a duplicate key). DB-only and main-thread; the
+    caller owns commit cadence and progress."""
     n_embed = sum(1 for r in plan.reused if r is None)
     if len(vectors) != n_embed:
         # A short vector list would silently drop the trailing chunks (zip
@@ -300,6 +305,19 @@ def _write_file(
         log(
             f"Embedding returned {len(vectors)} vectors for {n_embed} to-embed "
             f"chunks in {plan.relpath}; skipping (retried next run).",
+            verbose,
+            level=LogLevel.ERROR,
+        )
+        return 0
+    # One stored vector of another width makes every scan batch holding it
+    # raise on reshape, and a NaN one poisons ranking and per-file pooling.
+    # `embed_dim` is None when the build's dimension probe failed.
+    width = embed_dim if embed_dim is not None else len(vectors[0]) if vectors else 0
+    if any(len(v) != width or not np.isfinite(v).all() for v in vectors):
+        log(
+            f"Embedding returned a vector of the wrong width (expected {width}) "
+            f"or with a non-finite value in {plan.relpath}; skipping (retried "
+            "next run).",
             verbose,
             level=LogLevel.ERROR,
         )
@@ -836,7 +854,7 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
         # vector/chunk count mismatch, checked before any DELETE) also flips it,
         # which only over-recomputes — the safe direction.
         changed = True
-        n_written = _write_file(cur, plan, vectors, verbose)
+        n_written = _write_file(cur, plan, vectors, verbose, embed_dim)
         if not n_written:
             return
         total_new += n_written
