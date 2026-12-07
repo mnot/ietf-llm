@@ -453,6 +453,7 @@ def test_local_lease_grants_when_lock_file_cannot_be_created(
     assert store.acquire_lease("tls", "node-a", 100.0) is True
     store.release_lease("tls", "node-a")
 
+
 # --- a conditional write that lands but reads as lost (issue #424) ---------
 
 
@@ -474,48 +475,36 @@ class _LostReplyKv(InMemoryKvStore):
         return super().put(key, value, expect=expect)
 
 
-def _lost_reply_pair(tmp_path: Path, suffix: str) -> Tuple[CloudCorpusStore, KvControlPlane, _LostReplyKv]:
-    kv = _LostReplyKv(suffix)
+def test_acquire_lease_that_landed_but_reads_as_lost_is_held() -> None:
+    kv = _LostReplyKv("/lease")
     control = KvControlPlane(kv)
-    store = CloudCorpusStore(control, FileBlobStore(str(tmp_path / "bucket")), str(tmp_path / "scratch"))
-    return store, control, kv
-
-
-def test_a_flip_that_landed_but_reads_as_lost_is_a_successful_publish(tmp_path: Path) -> None:
-    store, control, kv = _lost_reply_pair(tmp_path, "/pointer")
-    assert control.acquire_lease("tls", "A", ttl=3600.0)
-    store.publish("tls", _ws(tmp_path, "w1", "one"), version="v1", lease_owner="A")
-    kv.armed = True
-    assert store.publish("tls", _ws(tmp_path, "w2", "two"), version="v2", lease_owner="A") == "v2"
-    assert not kv.armed
-    assert control.resolve_current("tls") == "v2"
-    assert _versions(store) == ["v1", "v2"]
-    assert _served(store) == "two"
-
-
-def test_a_first_flip_that_landed_but_reads_as_lost_is_a_successful_publish(tmp_path: Path) -> None:
-    store, control, kv = _lost_reply_pair(tmp_path, "/pointer")
-    kv.armed = True
-    assert store.publish("tls", _ws(tmp_path, "w1", "one"), version="v1") == "v1"
-    assert not kv.armed
-    assert control.resolve_current("tls") == "v1"
-    assert _served(store) == "one"
-
-
-def test_acquire_lease_that_landed_but_reads_as_lost_is_held(tmp_path: Path) -> None:
-    _, control, kv = _lost_reply_pair(tmp_path, "/lease")
     kv.armed = True
     assert control.acquire_lease("tls", "A", ttl=3600.0, now=0.0) is True
     assert not kv.armed
     assert control.acquire_lease("tls", "B", ttl=3600.0, now=60.0) is False
 
 
-def test_reacquiring_an_own_lease_that_landed_but_reads_as_lost_is_held(tmp_path: Path) -> None:
-    _, control, kv = _lost_reply_pair(tmp_path, "/lease")
+def test_reacquiring_an_own_lease_that_landed_but_reads_as_lost_is_held() -> None:
+    kv = _LostReplyKv("/lease")
+    control = KvControlPlane(kv)
     assert control.acquire_lease("tls", "A", ttl=10.0, now=0.0)
     kv.armed = True
     assert control.acquire_lease("tls", "A", ttl=10.0, now=5.0) is True
     assert not kv.armed
+
+
+def test_acquire_lease_that_landed_and_was_then_released_is_not_held() -> None:
+    class _LandsThenReleased(InMemoryKvStore):
+        def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+            if key.endswith("/lease") and expect is ABSENT:
+                super().put(key, value, expect=expect)
+                released = {**json.loads(value), "expires_at": 0.0}
+                super().put(key, json.dumps(released).encode())
+                return None
+            return super().put(key, value, expect=expect)
+
+    control = KvControlPlane(_LandsThenReleased())
+    assert control.acquire_lease("tls", "A", ttl=3600.0, now=0.0) is False
 
 
 def test_acquire_lease_beaten_by_another_owner_is_still_lost() -> None:

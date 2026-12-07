@@ -894,7 +894,8 @@ class CloudCorpusStore(CorpusStore):
         if not self._control.set_current(corpus, version, expect=expect_pointer):
             # A transport retry of a flip that already landed fails its own
             # precondition, so a refusal is only a lost race if the pointer
-            # names something else. The id is ours alone (random suffix).
+            # names something else. Generated ids carry a random suffix, so
+            # only this publisher can have written one.
             if self._control.resolve_current(corpus) != version:
                 self._discard_staged(prefix)
                 raise LeaseLost(
