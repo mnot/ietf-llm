@@ -68,9 +68,8 @@ _STATE_LABELS = {
 }
 
 NOT_GATHERED = (
-    "The chartered-group mirror has not been gathered yet. It populates "
-    "automatically the next time you run `ietf-llm <corpus>` (any corpus), or "
-    "with `ietf-llm --init`; run one and retry."
+    "The chartered-group mirror has not been gathered yet. Run "
+    "`ietf-llm --init` in a terminal to fetch it, then retry."
 )
 
 _CLEAN_RE = re.compile(r"""[\]().,?:;"'/]""")

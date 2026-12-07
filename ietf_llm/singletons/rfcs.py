@@ -277,9 +277,8 @@ def _read_json(root: str, name: str) -> Dict[str, Any]:
 
 
 _NOT_GATHERED = (
-    "The RFC index has not been gathered yet. It populates automatically "
-    "the next time you run `ietf-llm <corpus>` (any corpus); run one and "
-    "retry."
+    "The RFC index has not been gathered yet. Run `ietf-llm --init` in a "
+    "terminal to fetch it, then retry."
 )
 
 _NOT_PUBLISHED = (

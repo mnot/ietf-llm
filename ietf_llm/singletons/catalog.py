@@ -117,10 +117,9 @@ def _load() -> Optional[List[Dict[str, Any]]]:
 
 
 _NOT_GATHERED = (
-    "The effort catalog has not been gathered yet. It populates "
-    "automatically the next time you run `ietf-llm <corpus>` (any "
-    "corpus); run one and retry. Meanwhile `list_corpora` shows what is "
-    "already cached here."
+    "The effort catalog has not been gathered yet. Run `ietf-llm --init` in "
+    "a terminal to fetch it, then retry. Meanwhile `list_corpora` shows what "
+    "is already cached here."
 )
 
 _NOT_PUBLISHED = (
