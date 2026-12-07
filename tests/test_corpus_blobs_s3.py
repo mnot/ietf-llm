@@ -190,9 +190,9 @@ def _incomplete_uploads() -> list[str]:
     return [u["Key"] for u in resp.get("Uploads", [])]
 
 
-def _fail_third_part(store: S3BlobStore, *, refuse_first_abort: bool) -> None:
-    """Fail the third part. s3transfer's own abort is the first abort call; the
-    documented IAM policy refuses it (no `s3:AbortMultipartUpload`)."""
+def _fail_third_part(store: S3BlobStore, *, refuse_aborts: int) -> None:
+    """Fail the third part, then refuse the first `refuse_aborts` abort calls
+    (s3transfer's own abort comes first)."""
     client = store._s3
     real_upload_part = client.upload_part
     real_abort = client.abort_multipart_upload
@@ -206,7 +206,7 @@ def _fail_third_part(store: S3BlobStore, *, refuse_first_abort: bool) -> None:
 
     def abort(**kwargs: object) -> object:
         calls["aborts"] += 1
-        if refuse_first_abort and calls["aborts"] == 1:
+        if calls["aborts"] <= refuse_aborts:
             raise ClientError({"Error": {"Code": "AccessDenied"}}, "AbortMultipartUpload")
         return real_abort(**kwargs)
 
@@ -214,33 +214,75 @@ def _fail_third_part(store: S3BlobStore, *, refuse_first_abort: bool) -> None:
     client.abort_multipart_upload = abort  # type: ignore[method-assign]
 
 
-def test_failed_put_file_aborts_its_own_multipart_upload(
-    s3_bucket: None, tmp_path: Path
+@pytest.fixture
+def warnings_logged(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    seen: list[str] = []
+    monkeypatch.setattr(
+        "ietf_llm.store.blobs_s3.log", lambda msg, *_a, **_kw: seen.append(msg)
+    )
+    return seen
+
+
+def _big_file(tmp_path: Path, mib: int = 30) -> Path:
+    src = tmp_path / "big.db"
+    src.write_bytes(b"x" * (mib * 1024 * 1024))
+    return src
+
+
+def test_failed_put_file_aborts_what_s3transfer_could_not(
+    s3_bucket: None, tmp_path: Path, warnings_logged: list[str]
 ) -> None:
     store = S3BlobStore("s3://test-bucket/base")
-    src = tmp_path / "big.db"
-    src.write_bytes(b"x" * (30 * 1024 * 1024))
     boto3.client("s3").create_multipart_upload(
         Bucket="test-bucket", Key="base/tls/v1/other.db"
     )
-    _fail_third_part(store, refuse_first_abort=True)
+    # s3transfer's abort fails once (a transient error); the store's retry works.
+    _fail_third_part(store, refuse_aborts=1)
     with pytest.raises(Exception, match="InternalError"):
-        store.put_file("tls/v1/embeddings.db", str(src))
+        store.put_file("tls/v1/embeddings.db", str(_big_file(tmp_path)))
     # Its own upload is gone; an in-flight upload to another key is untouched.
     assert _incomplete_uploads() == ["base/tls/v1/other.db"]
+    assert warnings_logged == []
 
 
-def test_failed_put_file_cleanup_never_masks_the_upload_error(
-    s3_bucket: None, tmp_path: Path
+def test_failed_put_file_with_every_abort_refused_leaves_the_parts_and_logs_once(
+    s3_bucket: None, tmp_path: Path, warnings_logged: list[str]
+) -> None:
+    # The role lacks s3:AbortMultipartUpload: the store cannot help, the original
+    # error still surfaces, and the leftover is for a lifecycle rule to clear.
+    store = S3BlobStore("s3://test-bucket/base")
+    _fail_third_part(store, refuse_aborts=99)
+    with pytest.raises(Exception, match="InternalError"):
+        store.put_file("tls/v1/embeddings.db", str(_big_file(tmp_path)))
+    assert _incomplete_uploads() == ["base/tls/v1/embeddings.db"]
+    assert len(warnings_logged) == 1
+    assert "AbortIncompleteMultipartUpload" in warnings_logged[0]
+
+
+def test_failed_put_file_skips_cleanup_for_small_files_and_auth_errors(
+    s3_bucket: None, tmp_path: Path, warnings_logged: list[str]
 ) -> None:
     store = S3BlobStore("s3://test-bucket/base")
-    src = tmp_path / "big.db"
-    src.write_bytes(b"x" * (30 * 1024 * 1024))
-    _fail_third_part(store, refuse_first_abort=True)
+    paginated: list[str] = []
 
-    def refuse_list(**kwargs: object) -> object:
-        raise ClientError({"Error": {"Code": "AccessDenied"}}, "ListMultipartUploads")
+    def no_cleanup(name: str) -> object:
+        paginated.append(name)
+        raise AssertionError("no cleanup expected")
 
-    store._s3.list_multipart_uploads = refuse_list  # type: ignore[method-assign]
-    with pytest.raises(Exception, match="InternalError"):
-        store.put_file("tls/v1/embeddings.db", str(src))
+    def fail_upload(*_a: object, **_kw: object) -> None:
+        raise ClientError({"Error": {"Code": "InternalError"}}, "PutObject")
+
+    store._s3.get_paginator = no_cleanup  # type: ignore[method-assign]
+    store._s3.upload_file = fail_upload  # type: ignore[method-assign]
+    small = tmp_path / "small.db"
+    small.write_bytes(b"x" * 1024)
+    with pytest.raises(ClientError):
+        store.put_file("tls/v1/small.db", str(small))  # a single PutObject
+
+    def deny_upload(*_a: object, **_kw: object) -> None:
+        raise ClientError({"Error": {"Code": "AccessDenied"}}, "PutObject")
+
+    store._s3.upload_file = deny_upload  # type: ignore[method-assign]
+    with pytest.raises(S3AuthError):
+        store.put_file("tls/v1/embeddings.db", str(_big_file(tmp_path)))
+    assert paginated == [] and warnings_logged == []
