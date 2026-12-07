@@ -5,15 +5,20 @@ from __future__ import annotations
 import os
 import shutil
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+import boto3
 import pytest
+from moto import mock_aws
 
 from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.blobs_s3 import S3BlobStore
 from ietf_llm.store.corpus import VersionVanished, pin_corpus_version
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.kv import InMemoryKvStore
+from ietf_llm.store.kv_s3 import S3KvStore
+from ietf_llm.store.s3 import S3Bucket
 
 
 def _store(tmp_path: Path) -> Tuple[CloudCorpusStore, KvControlPlane]:
@@ -653,3 +658,71 @@ def test_cloud_gathered_at_parses_version_timestamp(tmp_path: Path) -> None:
 def test_cloud_gathered_at_none_for_absent_corpus(tmp_path: Path) -> None:
     store, _ = _store(tmp_path)
     assert store.gathered_at("ghost") is None
+
+
+# --- a pointer flip that landed but reads as lost (issue #424) -------------
+
+
+@pytest.fixture
+def s3_pointer_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Tuple[CloudCorpusStore, KvControlPlane, List[int]]]:
+    """A cloud store over moto whose pointer PutObject is re-sent once by
+    botocore after moto has applied it, as after a lost reply: the identical
+    conditional request meets its own already-updated object and gets a 412.
+    The list records each attempt number seen for the pointer key."""
+    for var, value in (
+        ("AWS_ACCESS_KEY_ID", "testing"),
+        ("AWS_SECRET_ACCESS_KEY", "testing"),
+        ("AWS_DEFAULT_REGION", "us-east-1"),
+    ):
+        monkeypatch.setenv(var, value)
+    monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
+        bucket = S3Bucket("s3://test-bucket/p")
+        seen: List[int] = []
+
+        def resend_first_pointer_attempt(
+            request_dict: Dict[str, Any], attempts: int = 0, **kw: object
+        ) -> Optional[int]:
+            if not str(request_dict["url"]).endswith("/pointer"):
+                return None
+            seen.append(attempts)
+            return 0 if attempts == 1 else None
+
+        bucket.client.meta.events.register(
+            "needs-retry.s3.PutObject", resend_first_pointer_attempt
+        )
+        control = KvControlPlane(S3KvStore(bucket))
+        store = CloudCorpusStore(control, S3BlobStore(bucket), str(tmp_path / "scratch"))
+        yield store, control, seen
+
+
+def test_first_flip_retried_after_it_landed_is_a_successful_publish(
+    tmp_path: Path, s3_pointer_retry: Tuple[CloudCorpusStore, KvControlPlane, List[int]]
+) -> None:
+    """The create-only flip (`If-None-Match: *`)."""
+    store, control, seen = s3_pointer_retry
+    version = store.publish("tls", _workspace(tmp_path, "w1", "one"))
+    assert seen == [1, 2]
+    assert control.resolve_current("tls") == version
+    cache = store.local_cache_dir("tls")
+    assert cache is not None
+    assert (Path(cache) / "digests" / "index.md").read_text() == "one"
+
+
+def test_cas_flip_retried_after_it_landed_is_a_successful_publish(
+    tmp_path: Path, s3_pointer_retry: Tuple[CloudCorpusStore, KvControlPlane, List[int]]
+) -> None:
+    """The compare-and-swap flip (`If-Match: <etag>`), under a held lease."""
+    store, control, seen = s3_pointer_retry
+    assert control.acquire_lease("tls", "A", ttl=3600.0)
+    store.publish("tls", _workspace(tmp_path, "w1", "one"), version="v1", lease_owner="A")
+    seen.clear()
+    assert store.publish("tls", _workspace(tmp_path, "w2", "two"), version="v2", lease_owner="A") == "v2"
+    assert seen == [1, 2]
+    assert control.resolve_current("tls") == "v2"
+    cache = store.local_cache_dir("tls")
+    assert cache is not None
+    assert (Path(cache) / "digests" / "index.md").read_text() == "two"

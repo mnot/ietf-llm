@@ -877,8 +877,8 @@ class CloudCorpusStore(CorpusStore):
         # keeps the flip and reap under a live lease) and the pointer
         # flips only if still at the token read above, so a publisher that
         # stalled past its lease cannot overwrite a newer gather's version.
-        # A refusal is definitive (nothing was flipped), so the refused publish
-        # removes its own staged prefix: left behind, its newer id would rank as
+        # A confirmed refusal is definitive (nothing was flipped), so the refused
+        # publish removes its own staged prefix: left behind, its newer id would rank as
         # the "previous" version and the reap would drop the real one.
         if lease_owner is not None:
             try:
@@ -892,10 +892,16 @@ class CloudCorpusStore(CorpusStore):
                     corpus, "taken over during the upload; nothing published"
                 )
         if not self._control.set_current(corpus, version, expect=expect_pointer):
-            self._discard_staged(prefix)
-            raise LeaseLost(
-                corpus, "the current version changed during publish; nothing flipped"
-            )
+            # A transport retry of a flip that already landed fails its own
+            # precondition, so a refusal is only a lost race if the pointer
+            # names something else. Generated ids carry a random suffix, so
+            # only this publisher can have written one.
+            if self._control.resolve_current(corpus) != version:
+                self._discard_staged(prefix)
+                raise LeaseLost(
+                    corpus,
+                    "the current version changed during publish; nothing flipped",
+                )
         # Write-through so this process serves the version it just published
         # immediately, without waiting out the resolve TTL. Other replicas /
         # processes pick it up within the TTL.

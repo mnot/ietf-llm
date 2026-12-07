@@ -19,7 +19,7 @@ from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.corpus import LocalCorpusStore
 from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.control import KvControlPlane
-from ietf_llm.store.kv import InMemoryKvStore
+from ietf_llm.store.kv import ABSENT, ANY, InMemoryKvStore
 
 
 posix_only = pytest.mark.skipif(
@@ -151,8 +151,9 @@ def test_cloud_gather_slot_enforces_fleet_cap(tmp_path: Path) -> None:
 
 # --- publish is fenced by the lease and the pointer (issue #288) -----------
 
+import json
 import threading
-from typing import Callable, List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import pytest
 
@@ -451,3 +452,101 @@ def test_local_lease_grants_when_lock_file_cannot_be_created(
     store = LocalCorpusStore()
     assert store.acquire_lease("tls", "node-a", 100.0) is True
     store.release_lease("tls", "node-a")
+
+
+# --- a conditional write that lands but reads as lost (issue #424) ---------
+
+
+class _LostReplyKv(InMemoryKvStore):
+    """Applies the next conditional put to a key ending in `suffix`, then
+    answers None, as a client retry does after an applied-but-unacknowledged
+    first attempt: the retry carries the stale precondition and is refused."""
+
+    def __init__(self, suffix: str) -> None:
+        super().__init__()
+        self.suffix = suffix
+        self.armed = False
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        if self.armed and key.endswith(self.suffix) and expect is not ANY:
+            self.armed = False
+            assert super().put(key, value, expect=expect) is not None
+            return None
+        return super().put(key, value, expect=expect)
+
+
+def test_acquire_lease_that_landed_but_reads_as_lost_is_held() -> None:
+    kv = _LostReplyKv("/lease")
+    control = KvControlPlane(kv)
+    kv.armed = True
+    assert control.acquire_lease("tls", "A", ttl=3600.0, now=0.0) is True
+    assert not kv.armed
+    assert control.acquire_lease("tls", "B", ttl=3600.0, now=60.0) is False
+
+
+def test_reacquiring_an_own_lease_that_landed_but_reads_as_lost_is_held() -> None:
+    kv = _LostReplyKv("/lease")
+    control = KvControlPlane(kv)
+    assert control.acquire_lease("tls", "A", ttl=10.0, now=0.0)
+    kv.armed = True
+    assert control.acquire_lease("tls", "A", ttl=10.0, now=5.0) is True
+    assert not kv.armed
+
+
+def test_acquire_lease_that_landed_and_was_then_released_is_not_held() -> None:
+    class _LandsThenReleased(InMemoryKvStore):
+        def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+            if key.endswith("/lease") and expect is ABSENT:
+                super().put(key, value, expect=expect)
+                released = {**json.loads(value), "expires_at": 0.0}
+                super().put(key, json.dumps(released).encode())
+                return None
+            return super().put(key, value, expect=expect)
+
+    control = KvControlPlane(_LandsThenReleased())
+    assert control.acquire_lease("tls", "A", ttl=3600.0, now=0.0) is False
+
+
+def test_acquire_lease_beaten_by_another_owner_is_still_lost() -> None:
+    """A real lost race: B's write lands between A's read and A's write."""
+
+    class _Raced(InMemoryKvStore):
+        def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+            if key.endswith("/lease") and expect is ABSENT and self.get(key) is None:
+                b = json.dumps({"owner": "B", "acquired_at": 0.0, "expires_at": 100.0, "ttl": 100.0})
+                super().put(key, b.encode(), expect=ABSENT)
+            return super().put(key, value, expect=expect)
+
+    control = KvControlPlane(_Raced())
+    assert control.acquire_lease("tls", "A", ttl=100.0, now=0.0) is False
+    assert control.acquire_lease("tls", "B", ttl=100.0, now=1.0) is True
+
+
+def test_a_botocore_retry_after_an_applied_put_still_acquires_the_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end over moto: botocore re-sends the identical conditional PUT
+    (here forced, as after a lost reply), moto answers 412 to the stale
+    precondition, and the lease must still read as held."""
+    import boto3
+    from moto import mock_aws
+
+    from ietf_llm.store.kv_s3 import S3KvStore
+    from ietf_llm.store.s3 import S3Bucket
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
+        bucket = S3Bucket("s3://test-bucket/p")
+        seen: List[int] = []
+
+        def resend_first_attempt(attempts: int = 0, **kw: object) -> Optional[int]:
+            seen.append(attempts)
+            return 0 if attempts == 1 else None
+
+        bucket.client.meta.events.register("needs-retry.s3.PutObject", resend_first_attempt)
+        control = KvControlPlane(S3KvStore(bucket))
+        assert control.acquire_lease("tls", "A", ttl=3600.0) is True
+        assert seen == [1, 2]
+        assert control.lease_holder("tls") == "A"

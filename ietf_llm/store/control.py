@@ -182,13 +182,26 @@ class KvControlPlane:
                 "ttl": ttl,
             }
         )
-        if record is None:
-            return self._kv.put(key, new, expect=ABSENT) is not None
-        held, token = _loads(record)
-        # Take it over only if the held lease has expired or is already ours.
-        if held["expires_at"] <= clock or held["owner"] == owner:
-            return self._kv.put(key, new, expect=token) is not None
-        return False
+        expect: object = ABSENT
+        if record is not None:
+            held, expect = _loads(record)
+            # Take it over only if the held lease has expired or is already ours.
+            if held["expires_at"] > clock and held["owner"] != owner:
+                return False
+        if self._kv.put(key, new, expect=expect) is not None:
+            return True
+        # A transport retry of a write that already landed fails its own
+        # precondition. Our `clock` in the record is the tell that it did; a
+        # lease we have since released (`_RELEASED`) is not held.
+        landed = self._kv.get(key)
+        if landed is None:
+            return False
+        held, _ = _loads(landed)
+        return (
+            held["owner"] == owner
+            and held["acquired_at"] == clock
+            and held["expires_at"] != _RELEASED
+        )
 
     def _touch_lease(
         self, corpus: str, owner: str, ttl: Optional[float], clock: float
