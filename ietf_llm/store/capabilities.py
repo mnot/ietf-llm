@@ -517,8 +517,10 @@ class GatherCacheSync:
 
 
 class Inspection:
-    """Read-only views of the store's own records, for operators. Never used
-    on the read or gather path."""
+    """Views of the store's own records, for operators. Never used on the
+    read or gather path. Everything here only reads, except
+    `conditional_write_problems`, which writes and deletes one probe key under
+    a scratch prefix outside the corpora and fleet keys."""
 
     def list_versions(self, corpus: str) -> List[VersionInfo]:
         """Every stored version of `corpus`, oldest first, with the current one
@@ -538,8 +540,9 @@ class Inspection:
         return {}
 
     def conditional_write_problems(self) -> List[str]:
-        """Exercise the store's compare-and-swap writes and return what it got
-        wrong; empty when it enforces them. The lease, the slot semaphore and the
-        pointer flip all depend on it. Default empty: the local backend has no
-        bucket to check."""
+        """Exercise the store's compare-and-swap writes, racing concurrent
+        writers on one probe key that is deleted afterwards, and return what it
+        got wrong; empty when it enforces them atomically. The lease, the slot
+        semaphore and the pointer flip all depend on it. Default empty: the
+        local backend has no bucket to check."""
         return []

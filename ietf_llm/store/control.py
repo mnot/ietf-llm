@@ -33,6 +33,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..last_run import declined
@@ -47,6 +48,10 @@ _LAST_RUN_KEY = "fleet/last-run"
 #: Where `conditional_write_problems` writes its throwaway probe: outside
 #: `corpora/` and `fleet/`, so no listing ever sees it.
 _PROBE_PREFIX = "doctor/"
+#: Concurrent writers per race in that probe, and how long they wait for each
+#: other before the probe gives up.
+_PROBE_WRITERS = 8
+_PROBE_BARRIER_S = 30.0
 #: Bounded retries for a multi-writer compare-and-swap loop: `fleet/slots`, the
 #: lease record and `fleet/last-run`.
 _CAS_RETRIES = 8
@@ -488,17 +493,41 @@ class KvControlPlane:
 
     # --- conditional-write self-test --------------------------------------
 
+    def _race(self, key: str, expect: object, label: str) -> int:
+        """How many of `_PROBE_WRITERS` concurrent writes to `key` under `expect`
+        succeed. A barrier releases them together, so a store that checks the
+        precondition and then writes, rather than both at once, lets more than
+        one through. Each body is distinct (`label` keeps it from matching an
+        earlier race's): rewriting identical bytes keeps the ETag, so it would
+        not be a compare-and-swap."""
+        barrier = threading.Barrier(_PROBE_WRITERS, timeout=_PROBE_BARRIER_S)
+
+        def attempt(i: int) -> bool:
+            barrier.wait()
+            body = f"{label}-{i}".encode("utf-8")
+            return self._kv.put(key, body, expect=expect) is not None
+
+        with ThreadPoolExecutor(max_workers=_PROBE_WRITERS) as pool:
+            return sum(pool.map(attempt, range(_PROBE_WRITERS)))
+
     def conditional_write_problems(self) -> List[str]:
-        """Check that the KvStore enforces the preconditions every
-        compare-and-swap above depends on, using a throwaway key it deletes
-        afterwards. Returns what it found wrong; empty when all hold. A bucket
-        that ignores them lets two hosts hold one lease (issue #533). Errors
-        from the store itself (credentials, permissions) propagate."""
+        """Check that the KvStore enforces, atomically, the preconditions every
+        compare-and-swap above depends on. Writes one throwaway key under
+        `_PROBE_PREFIX` and deletes it afterwards. Returns what it found wrong;
+        empty when all hold. A bucket that ignores them, or checks them apart
+        from the write, lets two hosts hold one lease (issue #533). Errors from
+        the store itself (credentials, permissions) propagate."""
         key = f"{_PROBE_PREFIX}{uuid.uuid4().hex}/probe"
         problems: List[str] = []
         try:
-            if self._kv.put(key, b"create", expect=ABSENT) is None:
+            created = self._race(key, ABSENT, "create")
+            if created == 0:
                 return [f"a create-only write to a fresh key ({key}) was refused"]
+            if created > 1:
+                problems.append(
+                    f"{created} of {_PROBE_WRITERS} concurrent create-only writes "
+                    "(If-None-Match: *) succeeded, not exactly one"
+                )
             if self._kv.put(key, b"recreate", expect=ABSENT) is not None:
                 problems.append(
                     "a create-only write (If-None-Match: *) replaced an existing "
@@ -509,15 +538,11 @@ class KvControlPlane:
             record = self._kv.get(key)
             if record is None:
                 return problems + ["the probe object vanished after it was written"]
-            # Two writers holding the same token: exactly one may win.
-            wins = [
-                self._kv.put(key, body, expect=record[1]) is not None
-                for body in (b"first", b"second")
-            ]
-            if wins != [True, False]:
+            swapped = self._race(key, record[1], "swap")
+            if swapped != 1:
                 problems.append(
-                    "two writes with the same If-Match token gave "
-                    f"{sum(wins)} winner(s), not exactly one"
+                    f"{_PROBE_WRITERS} concurrent writes with the same If-Match "
+                    f"token gave {swapped} winner(s), not exactly one"
                 )
         finally:
             self._kv.delete(key)

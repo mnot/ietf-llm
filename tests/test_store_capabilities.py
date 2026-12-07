@@ -4,6 +4,7 @@ inspection group the admin commands build on."""
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -16,7 +17,8 @@ from ietf_llm.store.capabilities import CLOUD, LOCAL, LeaseInfo, VersionInfo
 from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.corpus import LocalCorpusStore, store_capabilities
-from ietf_llm.store.kv import ANY, InMemoryKvStore, KvStore, Record
+from ietf_llm.store.corpus import CorpusStore
+from ietf_llm.store.kv import ABSENT, ANY, InMemoryKvStore, KvStore, Record
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +41,13 @@ def test_cloud_capabilities_come_from_config_without_building_the_store(
     assert store_capabilities() == CLOUD
     assert store_corpus._CLOUD_STORE == before
     assert CloudCorpusStore.capabilities == CLOUD
+
+
+def test_a_backend_without_capabilities_is_refused_at_definition() -> None:
+    with pytest.raises(TypeError, match="must set `capabilities`"):
+
+        class _Unsaid(CorpusStore):  # pyright: ignore[reportUnusedClass]
+            pass
 
 
 def test_unknown_backend_raises(
@@ -160,10 +169,34 @@ def test_conditional_writes_pass_on_a_store_that_enforces_them(tmp_path: Path) -
 def test_conditional_writes_fail_on_a_store_that_ignores_them() -> None:
     kv = _IgnoresPreconditions()
     problems = KvControlPlane(kv).conditional_write_problems()
-    assert len(problems) == 3
-    assert any("If-None-Match" in p for p in problems)
+    assert len(problems) == 4
+    assert any("8 of 8 concurrent create-only" in p for p in problems)
+    assert any("replaced an existing object" in p for p in problems)
     assert any("stale If-Match" in p for p in problems)
-    assert any("2 winner(s)" in p for p in problems)
+    assert any("gave 8 winner(s)" in p for p in problems)
+    assert _probe_keys(kv) == []
+
+
+class _ChecksThenWrites(InMemoryKvStore):
+    """Honours each precondition on its own, but checks it and writes in two
+    steps, so concurrent writers that all pass the check all write."""
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        current = self.get(key)
+        if expect is ABSENT and current is not None:
+            return None
+        if expect not in (ABSENT, ANY) and (current is None or current[1] != expect):
+            return None
+        time.sleep(0.05)
+        return super().put(key, value)
+
+
+def test_conditional_writes_fail_on_a_store_whose_checks_are_not_atomic() -> None:
+    kv = _ChecksThenWrites()
+    problems = KvControlPlane(kv).conditional_write_problems()
+    assert len(problems) == 2
+    assert any("concurrent create-only" in p for p in problems)
+    assert any("same If-Match token" in p for p in problems)
     assert _probe_keys(kv) == []
 
 

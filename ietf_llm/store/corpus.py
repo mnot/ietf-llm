@@ -228,6 +228,15 @@ class CorpusStore(
     #: What this backend does; see `store_capabilities` for the configured one.
     capabilities: ClassVar[StoreCapabilities]
 
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        # A backend that forgot to say what it does would otherwise fail only
+        # when a caller first asks, far from the cause.
+        if not isinstance(getattr(cls, "capabilities", None), StoreCapabilities):
+            raise TypeError(
+                f"{cls.__name__} must set `capabilities` to a StoreCapabilities"
+            )
+
     def holds_singletons(self) -> bool:
         """True when readers get the fleet singletons (`_rfc`, `_catalog`,
         `_groups`, `rfcs`) from published versions, so a writer must publish its
