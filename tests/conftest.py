@@ -202,11 +202,18 @@ def _serialised_moto() -> Iterable[None]:
     writes with nothing stopping another thread between the two, and replacing a
     key closes the buffer a concurrent read of it is still using. S3 makes each
     request atomic, so serialising moto's handling matches it, while the code
-    under test still issues its requests concurrently."""
+    under test still issues its requests concurrently.
+
+    A no-op without moto, so an install without the test extras (the Windows
+    job) can still run the tests that do not use it."""
     import threading
 
-    from moto.core.botocore_stubber import BotocoreStubber
-    from moto.core.utils import convert_to_flask_response
+    try:
+        from moto.core.botocore_stubber import BotocoreStubber
+        from moto.core.utils import convert_to_flask_response
+    except ImportError:
+        yield
+        return
 
     lock = threading.RLock()
     in_process = BotocoreStubber.process_request
