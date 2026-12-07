@@ -1,3 +1,4 @@
+import filecmp
 import hashlib
 import json
 import os
@@ -123,6 +124,20 @@ class MeetingCluster:
     def covers(self, when: datetime) -> bool:
         """True if `when`'s date falls within [start, end] inclusive."""
         return self.start.date() <= when.date() <= self.end.date()
+
+
+#: Directory name of a clustered interim (`cluster_meetings`).
+_DATED_INTERIM_RE = re.compile(r"^interim\d{8}$")
+
+#: Subdirs and files `process_meetings` / `process_attendance` write into a
+#: meeting dir; a dir holding anything else is never removed as stale.
+_MEETING_SUBDIRS = ("slides", "polls", "transcripts")
+_MEETING_FILES = ("agenda.md", "minutes.md", "attendance.md", "attendance.json")
+
+#: The heading `_block_heading` writes: one or more `<date> (<numbers>)` groups.
+_SESSION_HEADING_RE = re.compile(
+    r"^## Sessions? \d{4}-\d{2}-\d{2} \([^()]*\)(; \d{4}-\d{2}-\d{2} \([^()]*\))*$"
+)
 
 
 def _safe_meeting_code(number: str) -> str:
@@ -375,9 +390,13 @@ def _collision_free_path(path: str) -> str:
     return f"{root}-{idx}{ext}"
 
 
-def _absorb_meeting_dir(src_dir: str, dst_dir: str) -> None:
-    """Move slides / polls / transcripts from `src_dir` into `dst_dir`
-    (collision-renaming), then remove `src_dir`.
+def _absorb_meeting_dir(src_dir: str, dst_dir: str, remove_src: bool = True) -> None:
+    """Move slides / polls / transcripts from `src_dir` into `dst_dir`,
+    then remove `src_dir` (unless `remove_src` is False).
+
+    A file already in `dst_dir` with identical bytes is dropped from
+    `src_dir`. A differing one is renamed (`-2`, `-3`, ...) when `src_dir`
+    is being removed, and otherwise left in `src_dir`.
 
     Migration path: a prior gather wrote each interim session to its
     own dir (`interim…06/`, `…07/`); clustering now folds them into
@@ -395,12 +414,21 @@ def _absorb_meeting_dir(src_dir: str, dst_dir: str) -> None:
             continue
         dst_sub = os.path.join(dst_dir, sub)
         os.makedirs(dst_sub, exist_ok=True)
-        for name in os.listdir(src_sub):
-            shutil.move(
-                os.path.join(src_sub, name),
-                _collision_free_path(os.path.join(dst_sub, name)),
-            )
-    shutil.rmtree(src_dir, ignore_errors=True)
+        for name in sorted(os.listdir(src_sub)):
+            src_file = os.path.join(src_sub, name)
+            dst_file = os.path.join(dst_sub, name)
+            if (
+                os.path.isfile(src_file)
+                and os.path.isfile(dst_file)
+                and filecmp.cmp(src_file, dst_file, shallow=False)
+            ):
+                os.remove(src_file)
+            elif os.path.exists(dst_file) and not remove_src:
+                continue
+            else:
+                shutil.move(src_file, _collision_free_path(dst_file))
+    if remove_src:
+        shutil.rmtree(src_dir, ignore_errors=True)
 
 
 def process_meetings(
@@ -434,6 +462,12 @@ def process_meetings(
     clusters = cluster_meetings(meetings)
     canonical_codes = {c.code for c in clusters}
 
+    # Before any download, so decks already held under the old date are not
+    # fetched again.
+    rescheduled = _absorb_rescheduled_dirs(
+        destination, clusters, canonical_codes, verbose
+    )
+
     # Rev-gating: current revisions from the API vs. what we last wrote.
     revs = _material_revs(wg_name)
     manifest = load_manifest(wg_name)
@@ -450,6 +484,7 @@ def process_meetings(
     # gather whose code was absorbed into a canonical cluster is folded
     # in and removed. Numbered-meeting and orphan dirs are left alone.
     _cleanup_absorbed_dirs(destination, clusters, canonical_codes)
+    _remove_rescheduled_dirs(destination, rescheduled)
 
     log(
         f"Done! {len(clusters)} meeting(s) processed into {destination}.",
@@ -644,6 +679,157 @@ def _cleanup_absorbed_dirs(
             continue
         if name in absorbed:
             shutil.rmtree(full, ignore_errors=True)
+
+
+def _file_session_numbers(path: str) -> Optional[Tuple["set[str]", int]]:
+    """Session numbers named in one agenda / minutes file's headings, and the
+    `Sessions: N` count from its header. Only the headings `_block_heading`
+    emits count (each followed by a `URL:` line, which body text does not
+    imitate). Empty for a missing file; None for an unreadable one."""
+    if not os.path.isfile(path):
+        return set(), 0
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    numbers: "set[str]" = set()
+    expected = 0
+    for line, following in zip(lines, lines[1:] + [""], strict=True):
+        count = re.fullmatch(r"Sessions: (\d+)", line)
+        if count:
+            expected = int(count.group(1))
+        elif _SESSION_HEADING_RE.match(line) and following.startswith("URL: "):
+            for group in re.findall(r"\(([^()]*)\)", line):
+                numbers.update(n.strip() for n in group.split(","))
+    return numbers, expected
+
+
+def _dir_session_numbers(path: str) -> "set[str]":
+    """Session numbers a meeting dir's agenda / minutes were written for.
+    Empty unless every session the files' `Sessions: N` header counts is
+    accounted for, so a partly readable dir is never taken for a fully
+    known one."""
+    numbers: "set[str]" = set()
+    expected = 0
+    for name in ("agenda.md", "minutes.md"):
+        parsed = _file_session_numbers(os.path.join(path, name))
+        if parsed is None:
+            return set()
+        numbers |= parsed[0]
+        expected = max(expected, parsed[1])
+    return numbers if expected and len(numbers) >= expected else set()
+
+
+def _only_known_entries(path: str) -> bool:
+    """True if `path` holds just what the gather writes: the known files, and
+    the known subdirs containing plain files."""
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if name in _MEETING_SUBDIRS:
+            if not os.path.isdir(full) or not all(
+                os.path.isfile(os.path.join(full, f)) for f in os.listdir(full)
+            ):
+                return False
+        elif name not in _MEETING_FILES or not os.path.isfile(full):
+            return False
+    return True
+
+
+def _absorb_rescheduled_dirs(
+    destination: str,
+    clusters: List[MeetingCluster],
+    canonical_codes: "set[str]",
+    verbose: Verbosity,
+) -> List[Tuple[str, MeetingCluster]]:
+    """Find date-keyed interim dirs left by a rescheduled session and move
+    their slides / polls / transcripts into the new date's dir.
+
+    Returns the `(old dir, cluster)` pairs to remove once the new dir is
+    written (`_remove_rescheduled_dirs`). A dir qualifies only when every
+    session its files name is in the current listing, all in one cluster:
+    a session missing from a failed or short listing, a split across
+    clusters, an unreadable file or any unknown entry leaves it alone.
+    """
+    by_number = {s["number"]: c for c in clusters for s in c.sessions}
+    root = meetings_dir(destination)
+    if not os.path.isdir(root):
+        return []
+    found: List[Tuple[str, MeetingCluster]] = []
+    for name in sorted(os.listdir(root)):
+        full = os.path.join(root, name)
+        if (
+            not _DATED_INTERIM_RE.match(name)
+            or name in canonical_codes
+            or not os.path.isdir(full)
+        ):
+            continue
+        numbers = _dir_session_numbers(full)
+        targets = {by_number[n].code for n in numbers if n in by_number}
+        if not numbers or len(targets) != 1 or not numbers <= by_number.keys():
+            continue
+        if not _only_known_entries(full):
+            log(
+                f"Keeping {full}: it holds files the gather did not write.",
+                verbose,
+                level=LogLevel.STATUS,
+            )
+            continue
+        cluster = by_number[min(numbers)]
+        dst = meeting_dir(destination, cluster.code)
+        _absorb_meeting_dir(full, dst, remove_src=False)
+        for fname in ("attendance.md", "attendance.json"):
+            if os.path.isfile(os.path.join(full, fname)) and not os.path.exists(
+                os.path.join(dst, fname)
+            ):
+                os.makedirs(dst, exist_ok=True)
+                shutil.move(os.path.join(full, fname), os.path.join(dst, fname))
+        found.append((full, cluster))
+    return found
+
+
+def _remove_rescheduled_dirs(
+    destination: str, rescheduled: List[Tuple[str, MeetingCluster]]
+) -> None:
+    """Remove each old dir only when all of these hold: the new dir exists;
+    for each of agenda / minutes the old dir has, the new dir's file exists
+    and names every session the old one did; nothing is left in the old
+    dir's slides / polls / transcripts; and any attendance file both dirs
+    hold is identical (a differing roster keeps the old dir)."""
+    for old, cluster in rescheduled:
+        new = meeting_dir(destination, cluster.code)
+        if not os.path.isdir(new):
+            continue
+        # Per file: a first-write agenda or minutes missing a session's block
+        # must not stand in for the complete old one.
+        complete = True
+        for name in ("agenda.md", "minutes.md"):
+            if not os.path.isfile(os.path.join(old, name)):
+                continue
+            was = _file_session_numbers(os.path.join(old, name))
+            now = _file_session_numbers(os.path.join(new, name))
+            if (
+                was is None
+                or now is None
+                or not os.path.isfile(os.path.join(new, name))
+                or not was[0] <= now[0]
+            ):
+                complete = False
+        unmoved = any(
+            os.listdir(os.path.join(old, sub))
+            for sub in _MEETING_SUBDIRS
+            if os.path.isdir(os.path.join(old, sub))
+        )
+        stale_roster = any(
+            os.path.isfile(os.path.join(old, name))
+            and os.path.isfile(os.path.join(new, name))
+            and not filecmp.cmp(
+                os.path.join(old, name), os.path.join(new, name), shallow=False
+            )
+            for name in ("attendance.md", "attendance.json")
+        )
+        if complete and not unmoved and not stale_roster:
+            shutil.rmtree(old, ignore_errors=True)
 
 
 #: How long a deck the server said it does not have as a PDF (a PPTX upload, a
