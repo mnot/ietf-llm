@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 from typing import Callable, List, Optional
 
+from ..net import http_metrics
+
 #: A progress callback receives `(stage_name, index, total, detail)`: once as
 #: each gather stage begins (1-based index, `detail=None`), and optionally again
 #: mid-stage with a human-readable `detail` string for long stages — e.g. the
@@ -60,6 +62,15 @@ def stage_plan(args: argparse.Namespace, group_backed: bool) -> List[str]:
     return plan
 
 
+class HostCoolingDownError(RuntimeError):
+    """A stage ran while a host was refusing requests, so it is incomplete.
+
+    The sources treat a failed request as "nothing there", which for a host that
+    has said stop is wrong: raising here fails the gather rather than letting
+    it publish data with holes.
+    """
+
+
 class StageTracker:
     """Drives the progress callback and guards against drift between the
     inline stage sequence and `stage_plan`."""
@@ -69,8 +80,26 @@ class StageTracker:
         self._progress = progress
         self._i = 0
         self._name: Optional[str] = None
+        self._cooldown_events = http_metrics.current().cooldown_events
+
+    def finish_stage(self) -> None:
+        """Fail the gather if a host started refusing requests, or had requests
+        refused, since the last call. Run at each stage boundary, and once after
+        the last stage."""
+        metrics = http_metrics.current()
+        if metrics.cooldown_events == self._cooldown_events:
+            return
+        self._cooldown_events = metrics.cooldown_events
+        hosts = ", ".join(sorted(set(metrics.cooldowns) | set(metrics.skipped)))
+        skipped = sum(metrics.skipped.values())
+        raise HostCoolingDownError(
+            f"stage {self._name!r} was cut short: {hosts} asked us to back off "
+            f"({skipped} requests not sent); re-run once the host has cooled down"
+        )
 
     def begin(self, name: str) -> None:
+        if self._name is not None:
+            self.finish_stage()
         expected = self._plan[self._i] if self._i < len(self._plan) else None
         if name != expected:
             raise RuntimeError(

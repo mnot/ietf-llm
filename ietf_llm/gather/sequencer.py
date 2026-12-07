@@ -1204,6 +1204,8 @@ def _gather_stages(  # noqa: PLR0915
                 level=LogLevel.PROGRESS,
             )
 
+    tracker.finish_stage()  # a host that cooled down mid-stage fails the gather
+
     # Record successful gather so freshness checks (the MCP
     # staleness banner) know when to nag. Best-effort; never fatal.
     record_created(args.wg)  # before record_gather, which overwrites what it reads

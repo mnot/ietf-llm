@@ -30,12 +30,20 @@ from the environment here rather than through `config.service`:
 Both are operational knobs (env only; no config.json layer). IMAP is not
 governed here: it is a single persistent connection per list, already naturally
 serial.
+
+The governor also holds the per-host *cool-down*: when a host has told us to
+stop (a long `Retry-After`, or repeated 429s), `block` records a deadline and
+the transport refuses further requests to that host until it passes. It is
+process-local and per host (`www.ietf.org` and `datatracker.ietf.org` are
+separate limiters), so concurrent gathers in one process back off together and a
+fresh process starts clean.
 """
 
 from __future__ import annotations
 
 import os
 import threading
+import time
 from contextlib import contextmanager
 from typing import Dict, Generator
 from urllib.parse import urlsplit
@@ -50,8 +58,23 @@ _ENV_MAX_DATATRACKER = "IETF_LLM_HTTP_MAX_DATATRACKER"
 _DEFAULT_MAX_PER_HOST = 6
 _DEFAULT_MAX_DATATRACKER = 2
 
+#: Longest cool-down `block` will record. A gather is a background job, not a
+#: vigil: a host that asks for more than this is retried at the next gather.
+COOLDOWN_MAX = 900.0
+
 _lock = threading.Lock()
 _sems: Dict[str, threading.BoundedSemaphore] = {}
+_blocked_until: Dict[str, float] = {}
+_runs_of_429: Dict[str, int] = {}
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def host_of(url: str) -> str:
+    """The governor's key for `url`: its netloc."""
+    return urlsplit(url).netloc or "?"
 
 
 def _env_cap(name: str, default: int) -> int:
@@ -94,8 +117,7 @@ def host_slot(url: str) -> "Generator[None, None, None]":
     """Hold a per-host concurrency slot for the body, blocking until one is
     free. Keyed on the URL's netloc, so all gather egress to one host shares a
     single pool regardless of which stage or gather thread issued it."""
-    host = urlsplit(url).netloc or "?"
-    sem = _sem_for(host)
+    sem = _sem_for(host_of(url))
     sem.acquire()
     try:
         yield
@@ -103,9 +125,48 @@ def host_slot(url: str) -> "Generator[None, None, None]":
         sem.release()
 
 
+def block(host: str, seconds: float) -> float:
+    """Refuse requests to `host` for `seconds` (capped at `COOLDOWN_MAX`),
+    extending but never shortening an existing cool-down. Returns the seconds
+    now remaining."""
+    until = _now() + min(max(seconds, 0.0), COOLDOWN_MAX)
+    with _lock:
+        until = max(until, _blocked_until.get(host, 0.0))
+        _blocked_until[host] = until
+    return until - _now()
+
+
+def remaining(host: str) -> float:
+    """Seconds left on `host`'s cool-down; 0 when it is not cooling down."""
+    with _lock:
+        until = _blocked_until.get(host)
+        if until is None:
+            return 0.0
+        left = until - _now()
+        if left <= 0:
+            del _blocked_until[host]
+            return 0.0
+        return left
+
+
+def count_429s(host: str, throttled: bool) -> int:
+    """Length of the run of consecutive 429 answers from `host` including this
+    one (`throttled`), or 0 for any other answer, which ends the run."""
+    with _lock:
+        if not throttled:
+            _runs_of_429.pop(host, None)
+            return 0
+        run = _runs_of_429.get(host, 0) + 1
+        _runs_of_429[host] = run
+        return run
+
+
 def reset() -> None:
     """Drop the cached per-host semaphores so the next `host_slot` rebuilds
-    them from current config. For tests that vary the caps; not needed in
-    normal operation, where config is constant for the process lifetime."""
+    them from current config, and clear every cool-down. For tests that vary
+    the caps; not needed in normal operation, where config is constant for the
+    process lifetime."""
     with _lock:
         _sems.clear()
+        _blocked_until.clear()
+        _runs_of_429.clear()
