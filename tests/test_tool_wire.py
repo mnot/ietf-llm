@@ -206,8 +206,8 @@ CASES: Dict[str, Case] = {
     ),
     "find_citations": Case(
         citations.tool_find_citations,
-        {"corpus": "wg", "draft_name": DRAFT},
-        {"wg": "wg", "draft_name": DRAFT},
+        {"corpus": "wg", "draft_name": DRAFT, "file_pattern": "threads/*"},
+        {"wg": "wg", "draft_name": DRAFT, "file_pattern": "threads/*"},
     ),
     "find_message_citations": Case(
         citations.tool_find_message_citations,
@@ -234,6 +234,7 @@ CASES: Dict[str, Case] = {
             "exclude_mechanical": True,
             "org": "Example",
             "email_domain": "example.com",
+            "full": True,
         },
         {
             "wg": "wg",
@@ -253,6 +254,7 @@ CASES: Dict[str, Case] = {
             "exclude_mechanical": True,
             "org": "Example",
             "email_domain": "example.com",
+            "full": True,
         },
     ),
     "search_corpus": Case(
@@ -720,6 +722,16 @@ def _seeded(isolated_home: Path) -> Path:
         "| Subject | Msgs | Participants | First | Last | File |\n"
         "|---|---|---|---|---|---|\n"
         f"| MLKEM | 2 | 2 | 2026-04-10 | 2026-04-11 | `{THREAD}` |\n",
+    )
+    # A thread and an issue cite the draft, so `file_pattern` changes the reply.
+    write_cache_file(
+        isolated_home,
+        "wg",
+        "digests/citations.md",
+        "# Draft citations\n\n"
+        f"## `{DRAFT}` (2 citations)\n\n"
+        "- `issues/org-repo/1.md` [chunk 1] — _see the draft_\n"
+        f"- `{THREAD}` [chunk 1] — _the draft again_\n\n",
     )
     write_cache_file(
         isolated_home, "wg", "group.md", "# wg\n**Name:** Test Group\n**Status:** active\n"
