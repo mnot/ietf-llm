@@ -4,7 +4,11 @@ corpus's reply is untouched."""
 
 from __future__ import annotations
 
+import fnmatch
+import re
 from pathlib import Path
+
+import pytest
 
 from ietf_llm import mcp
 from ietf_llm.digest import generate_digests
@@ -15,7 +19,7 @@ from ietf_llm.gather.sources.citations import (
     write_citations_digest,
 )
 from ietf_llm.log import Verbosity
-from ietf_llm.mcp.drafts import _MAX_WINDOW_CHARS
+from ietf_llm.mcp.drafts import _MAX_WINDOW_CHARS, _cap_text
 from ietf_llm.paths import get_wg_file_cache_dir
 
 from conftest import write_cache_file, write_eml
@@ -25,15 +29,45 @@ BANNER = "PARTIAL RESULT"
 SLACK = 3000
 
 
+# --- _cap_text ------------------------------------------------------------
+
+
+def test_cap_text_stays_within_the_budget_banners_included() -> None:
+    text = "".join(f"row {i:05d} {'x' * 60}\n" for i in range(2000))
+    for keep_last in (False, True):
+        out = _cap_text(text, "Narrow it.", keep_last=keep_last)
+        assert len(out) <= _MAX_WINDOW_CHARS
+        assert out.count(BANNER) == 2
+        assert "characters" in out.splitlines()[0]
+
+
+def test_cap_text_cuts_a_single_overlong_line_and_says_so() -> None:
+    out = _cap_text("head\n" + "x" * 100_000 + "\ntail\n", "Narrow it.")
+    assert len(out) <= _MAX_WINDOW_CHARS
+    assert "head" in out  # whole lines before it are kept
+    out = _cap_text("x" * 100_000 + "\ntail\n", "Narrow it.")
+    assert len(out) <= _MAX_WINDOW_CHARS
+    assert "…[line truncated]" in out
+    assert out.count(BANNER) == 2
+
+
+def test_cap_text_only_breaks_on_newline() -> None:
+    # U+2028 and form feed split `str.splitlines`; neither may cut a row.
+    row = "| a b\x0cc | " + "y" * 50 + " |\n"
+    out = _cap_text(row * 2000, "Narrow it.")
+    body = out.split("\n\n")[1]
+    assert body and set(body.split("\n")) == {row.rstrip("\n")}
+
+
+# --- list_files -----------------------------------------------------------
+
+
 def _seed_many_files(home: Path, n: int = 700) -> None:
     for i in range(n):
         write_cache_file(home, "wg", f"threads/2026-01-01-topic-number-{i:04d}.md")
     for i in range(30):
         write_cache_file(home, "wg", f"issues/org-repo/{i}.md")
     write_cache_file(home, "wg", "charter.txt")
-
-
-# --- list_files -----------------------------------------------------------
 
 
 def test_list_files_unfiltered_over_budget_is_a_directory_summary(
@@ -45,20 +79,35 @@ def test_list_files_unfiltered_over_budget_is_a_directory_summary(
     assert len(out) < _MAX_WINDOW_CHARS
     assert "700 files" in out and "30 files" in out
     assert "threads/2026-01-01-topic-number-0001.md" not in out
-    assert '`pattern="threads/*"`' in out  # the biggest directory
     assert "charter.txt" in out
+    # threads/ alone is over budget, so it is never itself the suggestion.
+    assert 'pattern="threads/*"' not in out
+    assert 'pattern="issues/*"' in out  # this one fits
 
 
-def test_list_files_banner_pattern_returns_the_listing(isolated_home: Path) -> None:
+def test_list_files_suggested_globs_each_fit_and_cover_everything(
+    isolated_home: Path,
+) -> None:
     _seed_many_files(isolated_home)
-    out = mcp.corpus.tool_list_files("wg", pattern="issues/*")
-    assert BANNER not in out
-    assert "issues/org-repo/29.md" in out
-    # The call named in the banner works on the big directory too: capped,
-    # but with rows rather than a summary.
-    big = mcp.corpus.tool_list_files("wg", pattern="threads/*")
-    assert "threads/2026-01-01-topic-number-0000.md" in big
-    assert len(big) < _MAX_WINDOW_CHARS + SLACK
+    out = mcp.corpus.tool_list_files("wg")
+    globs = re.findall(r'`pattern="([^"]+)"`', out)
+    assert len(globs) > 2
+    for glob in globs:
+        listed = mcp.corpus.tool_list_files("wg", pattern=glob)
+        assert BANNER not in listed, glob
+        assert "(no files match" not in listed, glob
+    names = [f"threads/2026-01-01-topic-number-{i:04d}.md" for i in range(700)]
+    assert all(any(fnmatch.fnmatch(n, g) for g in globs) for n in names)
+
+
+def test_list_files_pattern_hint_globs_fit(isolated_home: Path) -> None:
+    _seed_many_files(isolated_home)
+    out = mcp.corpus.tool_list_files("wg", pattern="threads/*")
+    assert out.count(BANNER) == 2
+    globs = re.findall(r'`"([^"]+)"`', out.splitlines()[0])
+    assert globs
+    for glob in globs:
+        assert BANNER not in mcp.corpus.tool_list_files("wg", pattern=glob), glob
 
 
 def test_list_files_pattern_listing_is_cut_on_a_line_boundary(
@@ -66,7 +115,6 @@ def test_list_files_pattern_listing_is_cut_on_a_line_boundary(
 ) -> None:
     _seed_many_files(isolated_home)
     out = mcp.corpus.tool_list_files("wg", pattern="threads/*")
-    assert out.count(BANNER) == 2
     rows = [ln for ln in out.splitlines() if "threads/" in ln and ln[:1] == " "]
     assert rows and all(ln.endswith(".md") for ln in rows)
 
@@ -82,54 +130,91 @@ def test_list_files_small_corpus_is_unchanged(isolated_home: Path) -> None:
 # --- find_citations -------------------------------------------------------
 
 
-def _seed_citations(home: Path, n_threads: int = 400) -> str:
-    """Write the digest; return the file of its last bullet."""
+def _seed_citations(
+    home: Path, n_issues: int = 200, n_pulls: int = 200, n_threads: int = 800
+) -> None:
     cache = get_wg_file_cache_dir("wg")
     write_cache_file(home, "wg", "keep.txt")
     context = "x" * 100
-    entries = [Citation(f"issues/org-repo/{i}.md", 1, context) for i in range(100)]
+    entries = [Citation(f"issues/org-repo/{i}.md", 1, context) for i in range(n_issues)]
+    entries += [Citation(f"pulls/org-repo/{i}.md", 1, context) for i in range(n_pulls)]
     entries += [
         Citation(f"threads/2026-01-{1 + i % 28:02d}-t{i:04d}.md", 1, context)
         for i in range(n_threads)
     ]
+    # The scanner's order: by path string, so 1000 sorts before 159.
     entries.sort(key=lambda c: (c.file, c.chunk_idx))
     write_citations_digest(cache, {"draft-ietf-foo-bar": entries}, Verbosity.QUIET)
-    return entries[-1].file
 
 
-def test_find_citations_over_budget_keeps_the_newest_end(
+def _numbers(out: str, source: str) -> list[int]:
+    return [int(n) for n in re.findall(rf"`{source}/org-repo/(\d+)\.md`", out)]
+
+
+def test_find_citations_over_budget_shares_the_budget_across_sources(
     isolated_home: Path,
 ) -> None:
-    last = _seed_citations(isolated_home)
+    _seed_citations(isolated_home)
     out = mcp.citations.tool_find_citations("wg", "draft-ietf-foo-bar")
     assert out.count(BANNER) == 2
     assert len(out) < _MAX_WINDOW_CHARS + SLACK
-    assert last in out  # the last bullet survives
-    assert "issues/org-repo/0.md" not in out  # the earliest are omitted
-    assert "`file_pattern=`" in out
-    # Every kept line is a whole bullet: the cut is on a line boundary.
+    issues, pulls = _numbers(out, "issues"), _numbers(out, "pulls")
+    threads = re.findall(r"- `threads/", out)
+    # No source is crowded out, and the banner counts what each kept.
+    assert issues and pulls and threads
+    assert f"issues {len(issues)} of 200" in out
+    assert f"pulls {len(pulls)} of 200" in out
+    assert f"threads {len(threads)} of 800" in out
+    assert len(issues) < 200  # the banner reports a real cut
+    # Newest kept, in numeric (not string) order: 199 present, 0 omitted.
+    assert issues == sorted(issues) and issues[-1] == 199 and 0 not in issues
+    assert pulls == sorted(pulls) and pulls[-1] == 199
     bullets = [ln for ln in out.splitlines() if ln.startswith("- ")]
-    assert bullets and all(ln.endswith("_") for ln in bullets)
+    assert all(ln.endswith("_") for ln in bullets)  # whole lines only
 
 
-def test_find_citations_file_pattern_reaches_the_omitted_part(
+def test_find_citations_small_source_releases_its_share(isolated_home: Path) -> None:
+    _seed_citations(isolated_home, n_issues=5, n_pulls=0, n_threads=900)
+    out = mcp.citations.tool_find_citations("wg", "draft-ietf-foo-bar")
+    assert len(_numbers(out, "issues")) == 5
+    assert "issues 5 of 5" in out
+    assert BANNER in out
+
+
+def test_find_citations_banner_globs_fit_and_reach_the_omitted(
     isolated_home: Path,
 ) -> None:
+    _seed_citations(isolated_home)
+    out = mcp.citations.tool_find_citations("wg", "draft-ietf-foo-bar")
+    globs = re.findall(r'`file_pattern="([^"]+)"`', out.splitlines()[2])
+    assert globs
+    kept = set(re.findall(r"- `([^`]+)`", out))
+    reached: set[str] = set()
+    for glob in globs:
+        got = mcp.citations.tool_find_citations(
+            "wg", "draft-ietf-foo-bar", file_pattern=glob
+        )
+        assert BANNER not in got, glob
+        reached |= set(re.findall(r"- `([^`]+)`", got))
+    assert reached - kept  # something the capped reply left out
+
+
+def test_find_citations_file_pattern_selects_one_source(isolated_home: Path) -> None:
     _seed_citations(isolated_home)
     out = mcp.citations.tool_find_citations(
         "wg", "draft-ietf-foo-bar", file_pattern="issues/*"
     )
     assert BANNER not in out
-    assert "issues/org-repo/0.md" in out and "issues/org-repo/99.md" in out
+    assert "issues/org-repo/0.md" in out and "issues/org-repo/199.md" in out
     assert "threads/" not in out
 
 
 def test_find_citations_pattern_matching_nothing_says_so(isolated_home: Path) -> None:
     _seed_citations(isolated_home, n_threads=2)
     out = mcp.citations.tool_find_citations(
-        "wg", "draft-ietf-foo-bar", file_pattern="pulls/*"
+        "wg", "draft-ietf-foo-bar", file_pattern="nothing/*"
     )
-    assert "matching `pulls/*`" in out
+    assert "matching `nothing/*`" in out
 
 
 def test_find_citations_small_section_is_unchanged(isolated_home: Path) -> None:
@@ -195,6 +280,65 @@ def test_read_digest_small_digest_is_byte_identical(isolated_home: Path) -> None
     assert BANNER not in out
 
 
+_BIG_DIGESTS = {
+    "issues": (
+        "| # | Title | State | Labels | Author | File |\n|---|---|---|---|---|---|\n",
+        "| [#{i}](x) | {pad} | open | | a | `issues/r/{i}.md` |\n",
+        "state",
+    ),
+    "pulls": (
+        "| # | Title | State | Labels | Author | File |\n|---|---|---|---|---|---|\n",
+        "| [#{i}](x) | {pad} | open | | a | `pulls/r/{i}.md` |\n",
+        "state",
+    ),
+    "people": (
+        "## Participants (1)\n\n| Name | Emails |\n|---|---|\n",
+        "| Person {i} {pad} | p{i}@example.org |\n",
+        "email_domain",
+    ),
+    "timeline": (
+        "## 2026\n\n",
+        "- **2026-05-{d:02d}** — event {i} {pad}\n",
+        "event_kind",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_BIG_DIGESTS))
+def test_read_digest_every_kind_is_capped_and_names_its_own_filters(
+    isolated_home: Path, kind: str
+) -> None:
+    head, row, own_filter = _BIG_DIGESTS[kind]
+    rows = "".join(
+        row.format(i=i, d=1 + i % 28, pad="p" * 60) for i in range(700)
+    )
+    write_cache_file(
+        isolated_home, "wg", f"digests/{kind}.md", f"# wg: {kind}\n\n{head}{rows}"
+    )
+    out = mcp.digest.tool_read_digest("wg", kind)
+    assert out.count(BANNER) == 2
+    assert len(out) < _MAX_WINDOW_CHARS + SLACK
+    assert f"`{own_filter}`" in out.splitlines()[0]
+    assert BANNER not in mcp.digest.tool_read_digest("wg", kind, full=True)
+
+
+def test_read_digest_unicode_line_separators_do_not_split_a_row(
+    isolated_home: Path,
+) -> None:
+    rows = "".join(
+        f"| [#{i}](x) | a b\x0cc {'p' * 60} | open | | a | `issues/r/{i}.md` |\n"
+        for i in range(700)
+    )
+    write_cache_file(
+        isolated_home, "wg", "digests/issues.md",
+        "# wg: issues\n\n| # | Title | State | Labels | Author | File |\n"
+        "|---|---|---|---|---|---|\n" + rows,
+    )
+    out = mcp.digest.tool_read_digest("wg", "issues")
+    shown = [ln for ln in out.split("\n") if ln.startswith("| [#")]
+    assert shown and all(ln.endswith("|") for ln in shown)
+
+
 def test_read_digest_include_bodies_counts_toward_the_budget(
     isolated_home: Path,
 ) -> None:
@@ -214,5 +358,6 @@ def test_read_digest_include_bodies_counts_toward_the_budget(
     out = mcp.digest.tool_read_digest("wg", "issues", include_bodies=True)
     assert out.count(BANNER) == 2
     assert len(out) < _MAX_WINDOW_CHARS + SLACK
+    assert "bodies follow the table, so they are cut first" in out
     full = mcp.digest.tool_read_digest("wg", "issues", include_bodies=True, full=True)
     assert BANNER not in full and len(full) > _MAX_WINDOW_CHARS

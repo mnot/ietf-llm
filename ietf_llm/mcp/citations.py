@@ -12,10 +12,13 @@ from ..gather.sources.citations import normalize_draft_name
 from ..paths import digest_path
 from .annotations import offline_read
 from .common import _files_dir, _offload, _requires_corpus, _with_freshness
-from .drafts import _cap_text
+from .drafts import _MAX_WINDOW_CHARS, _fitting_globs, _partial_notice
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
+
+
+_SOURCE_ORDER = ("issues", "pulls", "threads")
 
 
 @_requires_corpus
@@ -38,9 +41,10 @@ def tool_find_citations(
     yield the same result.
 
     `file_pattern` is a glob over the citing file's path (`issues/*`,
-    `threads/2025-*`). A reply over the character budget keeps the last
-    bullets (the scanner writes issues, then pulls, then threads, each oldest
-    first) and says how many it omitted.
+    `threads/2025-*`). A reply over the character budget is cut: each source
+    (issues, pulls, threads) gets an equal share, keeping its newest bullets
+    (by issue / PR number, or thread date), and the banner says how many of
+    each were shown and which globs reach the rest.
     """
     cache = _files_dir(wg)
     citations_md = digest_path(cache, "citations")
@@ -80,23 +84,91 @@ def tool_find_citations(
             return _with_freshness(
                 wg,
                 f"No citations of `{normalised}` in {wg} from a file matching "
-                f"`{file_pattern}`. Try `issues/*`, `pulls/*` or `threads/*`.",
+                f"`{file_pattern}`. Paths start `issues/`, `pulls/` or `threads/`.",
             )
     title = f"# Citations for `{normalised}` in {wg}\n"
-    hint = (
-        "Each line is one citation, oldest first within issues, pulls and "
-        "threads; the earlier ones are not shown. Narrow with "
-        '`file_pattern=`, e.g. `"issues/*"`, `"pulls/*"` or `"threads/2025-*"`.'
-    )
-    body = _cap_text("\n".join(bullets), hint, keep_last=True)
+    body = "\n".join(bullets)
+    if len(title) + 1 + len(body) > _MAX_WINDOW_CHARS:
+        return _with_freshness(wg, _cap_citations(title, bullets))
     return _with_freshness(wg, f"{title}\n{body}")
 
 
+def _bullet_file(bullet: str) -> str:
+    """The file named in a `- `<file>` [chunk N] ...` bullet."""
+    return bullet.split("`", 2)[1] if bullet.count("`") >= 2 else ""
+
+
+def _natural_key(path: str) -> List[Any]:
+    """Sort key putting `issues/r/159.md` before `issues/r/1014.md`; the
+    scanner sorts by path string. Thread files start with their date, so they
+    come out oldest first too."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path)]
+
+
+def _cap_citations(title: str, bullets: List[str]) -> str:
+    """The bullets cut to the character budget, with the budget shared evenly
+    between sources (issues, pulls, threads) so one cannot crowd out the rest;
+    a source that needs less than its share releases the remainder. Each
+    source keeps its newest bullets, whole lines only."""
+    by_source: Dict[str, List[str]] = {}
+    for bullet in sorted(bullets, key=lambda b: _natural_key(_bullet_file(b))):
+        by_source.setdefault(_bullet_file(bullet).split("/", 1)[0], []).append(bullet)
+    names = sorted(
+        by_source,
+        key=lambda n: (_SOURCE_ORDER.index(n) if n in _SOURCE_ORDER else 9, n),
+    )
+    globs = {
+        name: _fitting_globs([(_bullet_file(b), len(b) + 1) for b in by_source[name]])
+        for name in names
+    }
+
+    def notice(kept: Dict[str, int]) -> str:
+        parts = [f"{name} {kept[name]:,} of {len(by_source[name]):,}" for name in names]
+        examples: List[str] = []
+        for name in names:
+            omitted = {
+                _bullet_file(b)
+                for b in by_source[name][: len(by_source[name]) - kept[name]]
+            }
+            examples += [
+                f'`file_pattern="{glob}"`'
+                for glob, _count, _size in globs[name]
+                if any(fnmatch.fnmatchcase(f, glob) for f in omitted)
+            ][:2]
+        return _partial_notice(
+            f"citations shown per source, newest kept ({', '.join(parts)})",
+            "Reach the rest by passing one of "
+            + (", ".join(examples) or "`file_pattern=`")
+            + "; each fits the budget.",
+        )
+
+    # The banner is sized for the case where nothing is kept, its longest form.
+    reserve = 2 * len(notice({name: 0 for name in names})) + len(title) + 6
+    remaining = _MAX_WINDOW_CHARS - reserve
+    kept_lines: Dict[str, int] = {}
+    pending = sorted(names, key=lambda n: sum(len(b) + 1 for b in by_source[n]))
+    for position, name in enumerate(pending):
+        share = remaining // (len(pending) - position)
+        used = 0
+        count = 0
+        for bullet in reversed(by_source[name]):
+            if used + len(bullet) + 1 > share:
+                break
+            used += len(bullet) + 1
+            count += 1
+        kept_lines[name] = count
+        remaining -= used
+    banner = notice(kept_lines)
+    shown = [
+        bullet
+        for name in names
+        for bullet in by_source[name][len(by_source[name]) - kept_lines[name] :]
+    ]
+    return f"{title}\n{banner}\n\n" + "\n".join(shown) + f"\n\n{banner}"
+
+
 def _bullet_matches(bullet: str, pattern: str) -> bool:
-    """Whether the file named in a `- `<file>` [chunk N] ...` bullet matches
-    the glob."""
-    file = bullet.split("`", 2)[1] if bullet.count("`") >= 2 else ""
-    return fnmatch.fnmatch(file, pattern)
+    return fnmatch.fnmatch(_bullet_file(bullet), pattern)
 
 
 # digests/message_citations.md structure (gather.sources.message_citations):
@@ -290,10 +362,10 @@ def register(server: "MCPServer") -> None:
 
         `file_pattern` is a glob over the citing file's path (`issues/*`,
         `pulls/*`, `threads/2025-*`). A heavily cited draft can have
-        hundreds of citations: a reply over 40,000 characters keeps the last
-        ones (issues, then pulls, then threads, each oldest first), says
-        `PARTIAL RESULT` at both ends, and the rest is reached by narrowing
-        with `file_pattern`.
+        hundreds of citations: a reply over 40,000 characters gives issues,
+        pulls and threads an equal share, newest kept, says `PARTIAL RESULT`
+        at both ends with how many of each were shown, and names
+        `file_pattern` globs that reach the rest and fit the budget.
         """
         return await _offload(
             tool_find_citations, corpus, draft_name, file_pattern=file_pattern

@@ -265,34 +265,106 @@ def _truncation_notice(start: int, end: int, total: int, extra: str = "") -> str
     )
 
 
+_LINE_CUT_MARK = " …[line truncated]"
+
+
+def _split_lines(text: str) -> List[str]:
+    """Lines of `text`, newline kept, split on newline only: `str.splitlines`
+    also breaks on U+2028, form feed and the like, which can sit inside a
+    table row."""
+    pieces = text.split("\n")
+    lines = [piece + "\n" for piece in pieces[:-1]]
+    if pieces[-1]:
+        lines.append(pieces[-1])
+    return lines
+
+
+def _partial_notice(summary: str, hint: str) -> str:
+    return (
+        f"**PARTIAL RESULT — {summary}; the reply is capped at the "
+        f"{_MAX_WINDOW_CHARS:,}-character budget. {hint}**"
+    )
+
+
 def _cap_text(text: str, hint: str, keep_last: bool = False) -> str:
-    """`text` unchanged if it fits `_MAX_WINDOW_CHARS`, else cut on a line
-    boundary and stamped with a `PARTIAL RESULT` banner at both ends (a client
-    that truncates further eats the tail first). `hint` names the call that
-    narrows the result. `keep_last` keeps the end of the text rather than the
-    start; a single line over the budget is cut and marked.
+    """`text` unchanged if it fits `_MAX_WINDOW_CHARS` characters, else cut on
+    a line boundary and stamped with a `PARTIAL RESULT` banner at both ends (a
+    client that truncates further eats the tail first). The reply, banners
+    included, stays within the budget. `hint` names the call that narrows the
+    result. `keep_last` keeps the end of the text rather than the start; a
+    single line over the budget is cut and marked.
     """
     if len(text) <= _MAX_WINDOW_CHARS:
         return text
-    lines = text.splitlines(keepends=True)
+    lines = _split_lines(text)
+    first_or_last = "last" if keep_last else "first"
+    # Sized for the largest figures it can carry, so the real one is shorter.
+    reserve = 2 * len(
+        _partial_notice(
+            f"the {first_or_last} {len(lines):,} of {len(lines):,} lines "
+            f"({len(text):,} of {len(text):,} characters)",
+            hint,
+        )
+    )
     kept: List[str] = []
-    budget = _MAX_WINDOW_CHARS
+    budget = _MAX_WINDOW_CHARS - reserve - 4
     for line in reversed(lines) if keep_last else lines:
         if len(line) > budget:
             if not kept:
-                kept.append(line[:budget].rstrip("\n") + " …[line truncated]\n")
+                cut = max(0, budget - len(_LINE_CUT_MARK))
+                kept.append(line[:cut].rstrip("\n") + _LINE_CUT_MARK + "\n")
             break
         kept.append(line)
         budget -= len(line)
     if keep_last:
         kept.reverse()
     shown = sum(len(line) for line in kept)
-    notice = (
-        f"**PARTIAL RESULT — the {'last' if keep_last else 'first'} {len(kept):,} "
-        f"of {len(lines):,} lines ({shown:,} of {len(text):,} characters), "
-        f"cut at the {_MAX_WINDOW_CHARS:,}-character budget. {hint}**"
+    notice = _partial_notice(
+        f"the {first_or_last} {len(kept):,} of {len(lines):,} lines "
+        f"({shown:,} of {len(text):,} characters)",
+        hint,
     )
     return f"{notice}\n\n{''.join(kept).rstrip()}\n\n{notice}"
+
+
+def _glob_escape(prefix: str) -> str:
+    """`prefix` as literal text in an fnmatch pattern."""
+    return re.sub(r"([*?\[])", r"[\1]", prefix)
+
+
+def _fitting_globs(
+    items: List[Tuple[str, int]], budget: int = _MAX_WINDOW_CHARS - 2000
+) -> List[Tuple[str, int, int]]:
+    """`(glob, count, size)` groups of `(path, size)` items, each a path-prefix
+    glob whose items total at most `budget` (a lone item over it is its own
+    group), shortest prefixes first. These are the narrowing calls a banner
+    can name that will themselves fit; the default leaves room for the banner
+    and headings."""
+    out: List[Tuple[str, int, int]] = []
+
+    def split(group: List[Tuple[str, int]], depth: int) -> None:
+        size = sum(item[1] for item in group)
+        if size <= budget or len(group) == 1:
+            prefix = group[0][0][:depth]
+            exact = len(group) == 1 and len(group[0][0]) == depth
+            glob = _glob_escape(prefix) + ("" if exact else "*")
+            out.append((glob, len(group), size))
+            return
+        buckets: Dict[str, List[Tuple[str, int]]] = {}
+        for item in group:
+            buckets.setdefault(item[0][depth : depth + 1], []).append(item)
+        for key in sorted(buckets):
+            members = buckets[key]
+            if key == "":  # paths that end here
+                for item in members:
+                    out.append((_glob_escape(item[0]), 1, item[1]))
+            else:
+                split(members, depth + 1)
+
+    if items:
+        start = len(os.path.commonprefix([path for path, _size in items]))
+        split(sorted(items), start)
+    return out
 
 
 def _read_file_window(

@@ -96,17 +96,20 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     if include_bodies and kind in ("issues", "pulls"):
         filtered = filtered + _append_issue_bodies(wg, filtered)
     if not full:
-        filtered = _cap_text(filtered, _narrowing_hint(kind))
+        filtered = _cap_text(filtered, _narrowing_hint(kind, include_bodies))
     return _with_freshness(wg, filtered)
 
 
-def _narrowing_hint(kind: str) -> str:
+def _narrowing_hint(kind: str, include_bodies: bool = False) -> str:
     """The calls that shrink a digest reply, for its `PARTIAL RESULT` banner."""
     filters = sorted(SUPPORTED_FILTERS.get(kind, frozenset()) - {"limit", "sort"})
     narrow = "Narrow with `limit`"
     if filters:
         narrow += f" or a filter ({', '.join(f'`{name}`' for name in filters)})"
-    return f"{narrow}, or pass `full=True` to read the whole digest."
+    hint = f"{narrow}, or pass `full=True` to read the whole digest."
+    if include_bodies and kind in ("issues", "pulls"):
+        hint += " Issue bodies follow the table, so they are cut first."
+    return hint
 
 
 # Regex tuned to the issues / pulls digest schema: the File column carries
