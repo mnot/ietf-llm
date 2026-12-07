@@ -74,7 +74,9 @@ gather settings. It exits 1 with the reason when:
 - in-session gather and an immutable index are both enabled;
 - in-session gather is on with an on-device model, no torch and embedding not disabled;
 - a remote model has no `IETF_LLM_EMBED_BASE_URL`;
-- the cloud backend lacks `IETF_LLM_STORE_URL`, or its scratch directory isn't writable.
+- the store settings conflict (`IETF_LLM_STORE_BACKEND=cloud` with no `IETF_LLM_STORE_URL`, or
+  `local` with one), the URL isn't `s3://`, or the scratch directory isn't writable. `ietf-llm` and
+  the stdio server refuse these too, with the same message.
 
 SIGTERM (what `docker stop` and Kubernetes send) and SIGINT stop the server's in-session gathers
 first: each releases its lease and records `interrupted`. The release has a 5-second budget, inside

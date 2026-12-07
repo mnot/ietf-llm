@@ -52,7 +52,6 @@ default).
    `ietf-llm.env`, for the job and the replicas:
 
    ```
-   IETF_LLM_STORE_BACKEND=cloud
    IETF_LLM_STORE_URL=s3://your-bucket/ietf-llm
    IETF_LLM_EMBED_MODEL=openai-embed/bge-small-en-v1.5
    IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1
@@ -132,10 +131,10 @@ pipx install 'ietf-llm[local-embeddings,s3]'
 ```
 
 The index records its model, so the corpora must have been gathered with the on-device model; a bucket
-built with a remote one needs the remote settings here instead. Set the store settings in
-`~/.config/ietf-llm/config.json` as `store_backend` and `store_url`, which the CLI and the client's
-server both read. Credentials come from the standard AWS
-chain: a shared `~/.aws/credentials` profile works, and exported variables don't reach a GUI client.
+built with a remote one needs the remote settings here instead. Set `store_url` in
+`~/.config/ietf-llm/config.json`, which the CLI and the client's server both read;
+`IETF_LLM_STORE_BACKEND=local` in the environment points one command at the local cache instead.
+Credentials come from the standard AWS chain: a shared `~/.aws/credentials` profile works, and exported variables don't reach a GUI client.
 For R2 or MinIO, also set `IETF_LLM_STORE_ENDPOINT_URL`, which is environment only, so pass it through
 the client (`claude mcp add -e NAME=value`). Use read-only credentials unless this machine gathers.
 

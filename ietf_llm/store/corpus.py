@@ -774,7 +774,8 @@ _CLOUD_STORE_LOCK = threading.Lock()
 def get_corpus_store() -> CorpusStore:
     """The `CorpusStore` selected by service config.
 
-    `store_backend` (env `IETF_LLM_STORE_BACKEND` > global config > `local`)
+    `store_backend` (an explicit `IETF_LLM_STORE_BACKEND`, else `cloud` when a
+    store URL is set, else `local`)
     chooses the backend: `local` (the laptop / single-box default, today's
     behaviour) or `cloud` (a SQL control plane + object-store blob plane; see
     `corpus_store_cloud`). The local store is a stateless handle, built per

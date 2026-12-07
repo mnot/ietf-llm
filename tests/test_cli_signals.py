@@ -82,6 +82,9 @@ class _Run:
             IETF_LLM_STORE_BACKEND=backend,
             IETF_LLM_GATHER_MIN_INTERVAL="0",
         )
+        if backend != "local":
+            # A name only: the child swaps in its own store, so nothing reaches it.
+            env["IETF_LLM_STORE_URL"] = "s3://signal-test/prefix"
         if release_s:
             env["SIG_STUCK_RELEASE"] = str(release_s)
         self._stderr = self._stderr_path.open("w", encoding="utf-8")

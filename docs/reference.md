@@ -6,7 +6,7 @@ Every command, flag and environment variable. For tasks, start at the [docs inde
 |---|---|
 | `ietf-llm` | Gather and refresh corpora, and set a machine up |
 | `ietf-llm-search` | Semantic search over a gathered corpus, on stdout |
-| `ietf-llm-mcp` | The MCP server, over stdio or HTTP. It takes no flags; see [environment variables](#environment-variables) |
+| `ietf-llm-mcp` | The MCP server, over stdio or HTTP. It takes only `--help` and `--version`; see [environment variables](#environment-variables) |
 
 ## ietf-llm
 
@@ -134,8 +134,8 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_CONFIG_DIR` | `~/.config/ietf-llm` | Config root |
 | `IETF_LLM_INDEX_DIR` | the cache root | Where each corpus's `embeddings.db` lives |
 | `IETF_LLM_INDEX_IMMUTABLE` | off | Open indexes in SQLite immutable mode, for a read-only mount. Not with a gather writing them |
-| `IETF_LLM_STORE_BACKEND` | `local` | `local` or `cloud` |
-| `IETF_LLM_STORE_URL` | unset | `s3://bucket/prefix`; required for `cloud` |
+| `IETF_LLM_STORE_BACKEND` | `cloud` if a store URL is set, else `local` | `local` or `cloud`. Startup refuses `cloud` without a store URL, and `local` with one, except that `local` in the environment overrides a `store_url` in `config.json` |
+| `IETF_LLM_STORE_URL` | unset | `s3://bucket/prefix`; setting it selects `cloud` |
 | `IETF_LLM_STORE_ENDPOINT_URL` | AWS | Endpoint for a non-AWS S3-compatible service. Environment only |
 | `IETF_LLM_SCRATCH_DIR` | `<cache dir>/.scratch` | Where `cloud` materialises published versions. Must be writable, on a local filesystem that supports `flock` |
 | `IETF_LLM_RESOLVE_TTL` | `10` | Seconds a replica caches the current-version lookup and corpus list; `0` disables |

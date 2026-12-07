@@ -37,8 +37,8 @@ corpora stay on disk. Indexes are SQLite databases, so:
 ## The bucket
 
 One bucket holds every published version of every corpus, plus the coordination records that keep
-gathers from colliding. The settings are `IETF_LLM_STORE_BACKEND=cloud`, `IETF_LLM_STORE_URL` and,
-optionally, `IETF_LLM_SCRATCH_DIR`; what to provision is in [Cloud deployment](cloud.md). Per-corpus gather
+gathers from colliding. Setting `IETF_LLM_STORE_URL` selects it, and `IETF_LLM_SCRATCH_DIR` is
+optional; what to provision is in [Cloud deployment](cloud.md). Per-corpus gather
 settings live in the bucket, so gather hosts needn't share a config directory. The global
 `config.json` stays on each host.
 

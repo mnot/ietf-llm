@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import sqlite3
@@ -13,6 +14,7 @@ from typing import Any, Optional
 import anyio
 
 from .. import __version__
+from ..config import check as config_check
 from ..embeddings import _get_embed_model, is_remote_embed_model
 from ..embeddings.storage import _open_ro
 from ..freshness import set_deployment_mode, set_gather_default
@@ -375,8 +377,27 @@ def _register_tools(server: Any) -> None:
         drafts.register_live(server)
 
 
+def _parse_args() -> None:
+    """Handle `--help` and `--version`. The server is configured by environment
+    variables only, so any other argument is refused rather than ignored."""
+    parser = argparse.ArgumentParser(
+        prog="ietf-llm-mcp",
+        description=(
+            "Serve the ietf-llm MCP tools over stdio, or over HTTP with "
+            "IETF_LLM_MCP_TRANSPORT=http. Configured by IETF_LLM_* environment "
+            "variables; see docs/reference.md."
+        ),
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.parse_args()
+
+
 @graceful_keyboard_interrupt
 def main() -> None:
+    _parse_args()
+    if _resolve_transport() != "http":
+        # `_run_http` runs the same check with its serve-only additions.
+        config_check.enforce(config_check.check())
     try:
         from mcp.server.mcpserver import (  # noqa: PLC0415
             MCPServer,

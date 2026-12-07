@@ -109,7 +109,7 @@ def test_boot_validation_flags_cloud_misconfig(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
     errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
-    assert any("under-configured" in e for e in errors)
+    assert any("IETF_LLM_STORE_URL" in e for e in errors)
 
 
 def test_boot_validation_unknown_backend(
@@ -120,13 +120,13 @@ def test_boot_validation_unknown_backend(
     assert any("not recognised" in e for e in errors)
 
 
-def test_store_url_without_cloud_backend_warns(
+def test_store_url_with_local_backend_refuses(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "local")
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
-    errors, warnings = mcp.serve._serve_config_problems("127.0.0.1")
-    assert errors == []
-    assert any("IETF_LLM_STORE_BACKEND=cloud" in w for w in warnings)
+    errors, _warnings = mcp.serve._serve_config_problems("127.0.0.1")
+    assert any("IETF_LLM_STORE_BACKEND=local" in e for e in errors)
 
 
 def test_cloud_backend_with_store_url_does_not_warn(
@@ -201,15 +201,18 @@ def test_cli_cloud_without_s3_extra_names_the_install_command(
     assert len(err.strip().splitlines()) == 1
 
 
-def test_cli_warns_when_store_url_is_ignored(
+def test_cli_refuses_a_store_url_with_the_local_backend(
     isolated_home: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "local")
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
-    exc = _run_cli(monkeypatch, "--all")  # no corpora gathered: exits 1
+    exc = _run_cli(monkeypatch, "--all")
     assert exc.value.code == 1
-    assert "IETF_LLM_STORE_BACKEND=cloud" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "IETF_LLM_STORE_BACKEND=local" in err
+    assert len(err.strip().splitlines()) == 1
 
 
 def _read_only_cache(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
