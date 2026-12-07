@@ -111,7 +111,7 @@ Variables the serve path reads. Storage and embedding variables are in [Storage]
 | `IETF_LLM_SYSTEM_TRUST_STORE` | `off` verifies outbound TLS against certifi instead of the OS store, for an image without `ca-certificates` | unset (OS store) |
 | `IETF_LLM_LOG_FORMAT` | `text` or `json` | `text` |
 | `IETF_LLM_LOG_LEVEL` | `quiet`, `status` or `verbose` | `status` on HTTP, `quiet` on stdio |
-| `IETF_LLM_DEBUG_LOG` | per-request timing telemetry; registers `get_session_log` | off |
+| `IETF_LLM_DEBUG_LOG` | per-request timing telemetry to a file in `_debug/`; registers `get_session_log` on stdio only (on HTTP, read the file) | off |
 | `IETF_LLM_TOOL_TIMEOUT` | per-tool-call deadline, seconds; `0` disables | `120` |
 | `IETF_LLM_SCAN_CONCURRENCY` | worker slots for `grep_corpus` | `4` |
 | `IETF_LLM_ROUTING_MIN_SCORE` | `which_corpus` abstention floor; recalibrate with `scripts/calibrate_routing.py` after changing the embedding model | `0.30` |
