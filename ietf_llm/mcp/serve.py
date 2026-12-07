@@ -377,12 +377,16 @@ def _http_app(server: Any) -> Any:
     /health is the human-glance readiness view (R18); /metrics is the
     Prometheus scrape view (issue #40). Neither makes an upstream call.
     """
+    security = _transport_security_settings()
     app = server.streamable_http_app(
         stateless_http=_stateless_http_enabled(),
-        transport_security=_transport_security_settings(),
+        transport_security=security,
     )
     app.add_route("/health", _health_endpoint, methods=["GET"])
     app.add_route("/metrics", _metrics_endpoint, methods=["GET"])
+    app.add_middleware(_RefusalLog)
+    if security.enable_dns_rebinding_protection and _resolve_bind()[1] == 0:
+        app.add_middleware(_PinBoundPort, security=security)
     if _gather_enabled():
         # In-session gathers hold a lease and a slot a stopped server must give
         # back; without gather there is nothing to release and nothing changes.
@@ -424,35 +428,148 @@ def _stateless_http_enabled() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+#: The `IETF_LLM_MCP_ALLOWED_HOSTS` entry that stands for the loopback names.
+_LOOPBACK_KEYWORD = "loopback"
+
+#: The `Host` names `_LOOPBACK_KEYWORD` expands to.
+_LOOPBACK_NAMES = ("localhost", "127.0.0.1", "[::1]")
+
+
+def _host_origin_allow_lists(
+    host: str, port: int
+) -> "Optional[Tuple[List[str], List[str]]]":
+    """The (Host, Origin) allow-lists for a bind, or None for no checking.
+
+    None when `IETF_LLM_MCP_ALLOWED_HOSTS` is unset: a proxy in front owns
+    `Host` (#41). Otherwise its entries, with a `loopback` entry expanded to
+    the loopback names (and a loopback bind address) at the bound port, which
+    keeps a web page from reaching a workstation server by DNS rebinding
+    (#410). Origins are `IETF_LLM_MCP_ALLOWED_ORIGINS`, defaulting to the
+    `http://` loopback origins on any port when `loopback` is listed, so a
+    local browser client such as the MCP Inspector works. Each configured list
+    replaces its default rather than adding to it.
+    """
+    allowed_hosts = _csv_env("IETF_LLM_MCP_ALLOWED_HOSTS")
+    allowed_origins = _csv_env("IETF_LLM_MCP_ALLOWED_ORIGINS")
+    if not allowed_hosts:
+        return None
+    if _LOOPBACK_KEYWORD not in (h.lower() for h in allowed_hosts):
+        return allowed_hosts, allowed_origins
+    names = list(_LOOPBACK_NAMES)
+    bound = f"[{host}]" if ":" in host else host.lower()
+    if _is_loopback_host(host) and bound not in names:
+        names.append(bound)
+    # A client omits the default port from Host (RFC 9110, 7.2).
+    hosts = [h for h in allowed_hosts if h.lower() != _LOOPBACK_KEYWORD]
+    hosts += [f"{name}:{port}" for name in names] + (names if port == 80 else [])
+    origins = allowed_origins or [
+        f"http://{name}{port_glob}" for name in names for port_glob in (":*", "")
+    ]
+    return hosts, origins
+
+
 def _transport_security_settings() -> "Any":
     """DNS-rebinding (Host/Origin) protection settings for the HTTP transport.
 
-    Off by default: the server assumes a trust boundary (proxy / firewall) in
-    front and does no Host validation itself (#41). This is an **explicit**
-    disable, not an omission — the MCP library otherwise defaults to a
-    loopback-only allow-list (`127.0.0.1:*` / `localhost:*` / `[::1]:*`), which
-    silently answers a fronted public-hostname deployment with `421 Invalid Host
-    header`. Returning a settings object with protection off restores the
-    documented "bind wide behind a proxy" shape.
-
-    When `IETF_LLM_MCP_ALLOWED_HOSTS` is set, enable validation and accept only
-    those `Host` values — each an exact `host` / `host:port`, or a `host:*`
-    wildcard that matches any port. `IETF_LLM_MCP_ALLOWED_ORIGINS` likewise
-    restricts the `Origin` header (browser callers); unset means any origin.
-    This lets an operator front the server directly (no proxy enforcing Host)
-    without exposure to DNS-rebinding, which is otherwise the proxy's job.
+    See `_host_origin_allow_lists` for what is accepted. Where it returns None
+    this is an **explicit** disable, not an omission: the MCP library otherwise
+    applies its own loopback-only allow-list, which answers a fronted
+    public-hostname deployment with `421 Invalid Host header`. Allow-list
+    entries are an exact `host` / `host:port`, or `host:*` for any port.
     """
     from mcp.server.transport_security import (  # noqa: PLC0415
         TransportSecuritySettings,
     )
 
-    allowed_hosts = _csv_env("IETF_LLM_MCP_ALLOWED_HOSTS")
-    if not allowed_hosts:
+    lists = _host_origin_allow_lists(*_resolve_bind())
+    if lists is None:
         return TransportSecuritySettings(enable_dns_rebinding_protection=False)
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=allowed_hosts,
-        allowed_origins=_csv_env("IETF_LLM_MCP_ALLOWED_ORIGINS"),
+        allowed_hosts=lists[0],
+        allowed_origins=lists[1],
+    )
+
+
+class _RefusalLog:
+    """ASGI middleware logging the MCP library's Host / Origin refusals.
+
+    The library answers a disallowed `Host` with 421 and a disallowed `Origin`
+    with 403 (nothing else on this app returns either), and says why only on
+    an unconfigured stdlib logger. This puts the refusal, and the setting that
+    would allow it, on the structured stream.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_logged(message: Any) -> None:
+            if message["type"] == "http.response.start" and message["status"] in (
+                403,
+                421,
+            ):
+                _log_refusal(scope, message["status"])
+            await send(message)
+
+        await self.app(scope, receive, send_logged)
+
+
+class _PinBoundPort:
+    """ASGI middleware giving a port-0 bind's allow-lists the port it got.
+
+    The lists are built before uvicorn binds, so an ephemeral bind would
+    otherwise allow only `:0`. Every request's `scope["server"]` carries the
+    listening port, which uvicorn reads from the accepted socket's
+    `getsockname()`, not from any header; the first request rebuilds the lists
+    in place on the settings object the MCP library checks against.
+    """
+
+    def __init__(self, app: Any, security: Any) -> None:
+        self.app = app
+        self.security = security
+        self.pinned = False
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        server = scope.get("server")
+        if not self.pinned and scope["type"] == "http" and server:
+            lists = _host_origin_allow_lists(_resolve_bind()[0], int(server[1]))
+            if lists is not None:
+                self.security.allowed_hosts, self.security.allowed_origins = lists
+            self.pinned = True
+        await self.app(scope, receive, send)
+
+
+def _log_refusal(scope: Any, status: int) -> None:
+    header = "host" if status == 421 else "origin"
+    value = ""
+    for name, raw in scope.get("headers", []):
+        if name == header.encode():
+            value = raw.decode("latin-1")[:200]
+            break
+    setting = f"IETF_LLM_MCP_ALLOWED_{header.upper()}S"
+    keep = (
+        "keep `loopback` for local clients"
+        if header == "host"
+        else "keep the http:// loopback origins local clients use"
+    )
+    log(
+        f"refused {scope.get('path', '')} with {status}: {header.title()} "
+        f"{value!r} is not allowed. {setting} replaces the whole list, so to "
+        f"allow it list it with every other value clients use ({keep}).",
+        _log_verbosity(),
+        level=LogLevel.WARN,
+        fields={
+            "event": "request_refused",
+            "status": status,
+            "header": header,
+            "value": value,
+            "setting": setting,
+        },
     )
 
 
@@ -523,7 +640,7 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
     """The always-logged boot posture: what this process is actually doing."""
     model = _effective_embed_model()
     backend = "remote" if is_remote_embed_model(model) else "local"
-    allowed_hosts = _csv_env("IETF_LLM_MCP_ALLOWED_HOSTS")
+    lists = _host_origin_allow_lists(host, port)
     return {
         "transport": "http",
         "bind": f"{host}:{port}",
@@ -535,7 +652,7 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
         "index_dir": get_index_dir(),
         "index_immutable": "yes" if _index_immutable_enabled() else "no",
         "store_backend": service_config.store_backend(),
-        "host_allowlist": ",".join(allowed_hosts) if allowed_hosts else "off",
+        "host_allowlist": ",".join(lists[0]) if lists else "off",
         "log_level": _log_verbosity().name.lower(),
     }
 
@@ -604,6 +721,13 @@ def _serve_config_problems(host: str) -> "Tuple[List[str], List[str]]":
                 "trigger cache writes and network egress."
             )
         warnings.append(msg)
+    if _csv_env("IETF_LLM_MCP_ALLOWED_ORIGINS") and not _csv_env(
+        "IETF_LLM_MCP_ALLOWED_HOSTS"
+    ):
+        warnings.append(
+            "IETF_LLM_MCP_ALLOWED_ORIGINS is ignored: Host and Origin are "
+            "checked only when IETF_LLM_MCP_ALLOWED_HOSTS is set."
+        )
 
     # 2b. The telemetry file keeps raw exception text, argv and paths; it is
     # written here even though `get_session_log` is not offered on HTTP.
@@ -652,6 +776,13 @@ def _validate_serve_config(host: str, port: int) -> None:
         "serve posture: " + " ".join(f"{k}={v}" for k, v in posture.items()),
         level=LogLevel.STATUS,
     )
+    if _is_loopback_host(host) and posture["host_allowlist"] == "off":
+        log(
+            "any Host is accepted, so a web page can reach this server by DNS "
+            "rebinding; IETF_LLM_MCP_ALLOWED_HOSTS=loopback restricts it to "
+            "loopback names.",
+            level=LogLevel.STATUS,
+        )
     errors, warnings = _serve_config_problems(host)
     for warning in warnings:
         log(f"WARNING: {warning}", level=LogLevel.STATUS)
