@@ -26,7 +26,7 @@ import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -60,6 +60,7 @@ from .storage import (
     load_centroids,
     read_codec,
     seed_build_db,
+    stored_file_hashes,
     try_upgrade_schema,
 )
 
@@ -184,6 +185,22 @@ def _file_hash(path: str) -> Optional[str]:
         return digest.hexdigest()
     except OSError:
         return None
+
+
+def stale_files(wg: str, cache_dir: str, files: Iterable[str]) -> set[str]:
+    """The named files (relative to `cache_dir`) whose bytes no longer match
+    what was indexed, so stored line spans and chunk indexes no longer describe
+    them. A file the index has no stamp for cannot be vouched for and counts as
+    stale, so call this only for files the index holds chunks for."""
+    names = list(dict.fromkeys(files))
+    if not names:
+        return set()
+    stored = stored_file_hashes(wg, names)
+    return {
+        name
+        for name in names
+        if stored.get(name) != _file_hash(os.path.join(cache_dir, name))
+    }
 
 
 @dataclass
