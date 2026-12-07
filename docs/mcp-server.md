@@ -120,6 +120,7 @@ Variables the serve path reads. Storage and embedding variables are in [Storage]
 | `IETF_LLM_GATHER_MAX_INFLIGHT` | gathers at once, per host and (cloud) fleet-wide ([Storage](storage.md)) | `3` |
 | `IETF_LLM_GATHER_QUEUE_MAX` | queued plus running gathers per host before `start_gather` is refused | `16` |
 | `IETF_LLM_GATHER_MAX_WAIT` | seconds `start_gather` / `gather_status` block; `0` never blocks | `10` |
+| `IETF_LLM_GATHER_STALL_S` | seconds a running gather may emit no progress before it is stopped and marked failed; `0` disables | `3600` |
 | `IETF_LLM_GATHER_MIN_INTERVAL` | hours within which a corpus counts as fresh and is not re-gathered; `0` disables | `6` |
 | `IETF_LLM_HTTP_MAX_DATATRACKER` | gather requests in flight to datatracker, across all gathers in the process | `2` |
 | `IETF_LLM_HTTP_MAX_PER_HOST` | gather requests in flight to each other host, across all gathers in the process | `6` |

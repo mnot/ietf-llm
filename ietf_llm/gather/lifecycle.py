@@ -133,8 +133,10 @@ class LeaseWatch:
     the lease now), `LEASE_RENEW_MAX_FAILURES` renewals in a row error, or none
     has succeeded for `LEASE_STALE_FRACTION` of the TTL — in each case the gather
     must stop and must not publish, because it may no longer be the only writer.
-    Sticky: a later successful renewal does not un-lose it. `clock` is a
-    monotonic-seconds source (a test seam)."""
+    It is also set, while `watch_progress` is armed, when the gather has made no
+    progress for the stall deadline: the heartbeat then stops renewing, so a hung
+    gather's lease and slot lapse. Sticky: a later successful renewal does not
+    un-lose it. `clock` is a monotonic-seconds source (a test seam)."""
 
     def __init__(
         self, corpus: str, clock: Callable[[], float] = time.monotonic
@@ -146,6 +148,18 @@ class LeaseWatch:
         self._clock = clock
         # The lease was just acquired, which counts as the first renewal.
         self._last_success = clock()
+        self._stall_s: Optional[float] = None
+        self._last_progress = clock()
+
+    def watch_progress(self, stall_s: Optional[float]) -> None:
+        """Arm the stall check (`stall_s` seconds without `note_progress`), or
+        disarm it with None/0. Armed only around the pipeline, where progress
+        calls are expected; a wait for a slot or a publish makes none."""
+        self._stall_s = stall_s if stall_s else None
+        self._last_progress = self._clock()
+
+    def note_progress(self) -> None:
+        self._last_progress = self._clock()
 
     def _lose(self, reason: str) -> None:
         self.reason = reason
@@ -162,6 +176,11 @@ class LeaseWatch:
         thread, which would let the lease lapse unnoticed."""
         if self.lost.is_set():
             return
+        if self._stall_s is not None:
+            idle = self._clock() - self._last_progress
+            if idle >= self._stall_s:
+                self._lose(f"no progress for {idle:.0f}s")
+                return
         try:
             held = store.renew_lease(self.corpus, owner, LEASE_TTL)
         except Exception as err:  # noqa: BLE001
@@ -642,14 +661,23 @@ def gather_and_publish(
             # BaseException so no stage's `except Exception` can swallow it.
             if lease.lost.is_set():
                 raise _LeaseAborted()
+            lease.note_progress()
             recorder.progress(name, index, total, detail)
+
+        def _note(message: str) -> None:
+            lease.note_progress()
+            recorder.note(message)
 
         try:
             if fresh:
                 store.clear_gather_caches(corpus)
                 clear_local_state(corpus, workspace)
             prepare_workspace(store, corpus, workspace, recorder.note, seed=not fresh)
-            outcome = run(_progress, recorder.note)
+            lease.watch_progress(service_config.gather_stall_s())
+            try:
+                outcome = run(_progress, _note)
+            finally:
+                lease.watch_progress(None)
             if outcome is GatherOutcome.GATHERED:
                 version = publish_workspace(
                     store, corpus, workspace, recorder.note, owner=owner, lease=lease

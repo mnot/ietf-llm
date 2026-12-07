@@ -39,6 +39,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
+from ..config import service as service_config
 from ..log import Verbosity
 from .lifecycle import GatherOutcome
 
@@ -52,6 +53,11 @@ _CHILD_POLL_S = 4.0
 
 #: Grace a terminated gather subprocess gets to exit before it is killed.
 _CHILD_TERM_GRACE_S = 5.0
+
+#: How long a child that has closed its output gets to actually exit (a
+#: non-daemon thread still running at interpreter shutdown can hold it open)
+#: before it is terminated and the gather counts as crashed.
+_CHILD_EXIT_GRACE_S = 30.0
 
 #: Exit code the gather subprocess uses for "the corpus name was unusable"
 #: (`GatherOutcome.UNUSABLE`), as opposed to a crash — so a bad name still
@@ -189,7 +195,13 @@ def _run_pipeline_child(
         _children[corpus] = proc
     try:
         child_error = _pump_child(corpus, proc, progress, note, cancel_requested)
-        rc = proc.wait()
+        try:
+            rc = proc.wait(timeout=_CHILD_EXIT_GRACE_S)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(
+                f"gather subprocess for {corpus!r} closed its output but did not "
+                f"exit within {_CHILD_EXIT_GRACE_S:.0f}s"
+            ) from None
     finally:
         _terminate_child(proc)  # no-op if it already exited; kills on the cancel path
         with _children_lock:
@@ -230,7 +242,10 @@ def _pump_child(
     """Feed the child's progress records into `progress`/`note` until it closes
     the pipe, checking for a cancel between records and on an idle tick.
     Returns the child's last `error` record as `Type: message`, if it sent one
-    (see `child.main`).
+    (see `child.main`). Raises `RuntimeError` (after terminating the child) if no
+    record arrives for `IETF_LLM_GATHER_STALL_S` seconds: any record counts as
+    progress, so a stage that reports detail keeps the clock reset, and only a
+    stretch with no output at all can trip it.
 
     A daemon reader thread does the blocking line reads (GIL released) and hands
     records to this thread over a queue; this thread applies them and owns the
@@ -257,6 +272,8 @@ def _pump_child(
     reader = threading.Thread(target=_reader, name=f"gather-pipe-{corpus}", daemon=True)
     reader.start()
     child_error: Optional[str] = None
+    stall_s = service_config.gather_stall_s()
+    last_record = time.monotonic()
     while True:
         try:
             record = records.get(timeout=_CHILD_POLL_S)
@@ -264,6 +281,12 @@ def _pump_child(
             if cancel_requested():
                 _terminate_child(proc)
                 raise GatherCancelled(corpus) from None
+            if stall_s > 0 and time.monotonic() - last_record >= stall_s:
+                _terminate_child(proc)
+                raise RuntimeError(
+                    f"gather subprocess for {corpus!r} stalled: no progress for "
+                    f"{stall_s:.0f}s (IETF_LLM_GATHER_STALL_S)"
+                ) from None
             continue
         if record is None:
             return child_error  # reader hit EOF; the child is finishing
@@ -274,6 +297,8 @@ def _pump_child(
             child_error = f"{record.get('type')}: {record.get('msg')}"
         else:
             _apply_record(record, progress, note)
+        # After applying, so a slow status write is not counted as child silence.
+        last_record = time.monotonic()
 
 
 def _parse_record(line: str) -> Optional[Dict[str, Any]]:

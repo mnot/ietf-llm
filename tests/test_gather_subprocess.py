@@ -404,6 +404,90 @@ def test_parent_cancellation_terminates_child(
     assert "wg" not in gather_pipeline._children
 
 
+def _stall_child(tmp_path: Path, body: str) -> Path:
+    """A fake child that records its pid in `pid.txt`, then runs `body`."""
+    script = tmp_path / "stall_child.py"
+    pidfile = tmp_path / "pid.txt"
+    script.write_text(
+        "import json, os, sys, time\n"
+        f"open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+        "def rec(r): sys.stdout.write(json.dumps(r)+chr(10)); sys.stdout.flush()\n"
+        + body
+    )
+    return script
+
+
+def _gone(tmp_path: Path) -> bool:
+    pid = int((tmp_path / "pid.txt").read_text())
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+@posix_only("probes the child with signal 0")
+def test_silent_child_is_terminated_at_the_stall_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _stall_child(tmp_path, "time.sleep(60)\n")
+    monkeypatch.setattr(gather_pipeline, "_child_command", lambda spec: [sys.executable, str(script)])
+    monkeypatch.setattr(gather_pipeline, "_CHILD_POLL_S", 0.05)
+    monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", "1")
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="stalled"):
+        _collect(GatherSpec(corpus="wg"))
+    assert time.monotonic() - started < 20
+    assert _gone(tmp_path)
+    assert "wg" not in gather_pipeline._children
+
+
+@posix_only("probes the child with signal 0")
+def test_child_that_closes_its_pipe_but_does_not_exit_is_terminated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _stall_child(tmp_path, "os.close(1)\ntime.sleep(60)\n")
+    monkeypatch.setattr(gather_pipeline, "_child_command", lambda spec: [sys.executable, str(script)])
+    monkeypatch.setattr(gather_pipeline, "_CHILD_EXIT_GRACE_S", 0.5)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="did not exit"):
+        _collect(GatherSpec(corpus="wg"))
+    assert time.monotonic() - started < 20
+    assert _gone(tmp_path)
+    assert "wg" not in gather_pipeline._children
+
+
+def test_records_from_the_child_reset_the_stall_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Detail updates within one stage (a download or embedding percentage) are
+    # progress: 2.4s of output survives a 1s deadline because no gap exceeds it.
+    script = _stall_child(
+        tmp_path,
+        "for i in range(6):\n"
+        "    rec({'t':'progress','name':'embedding index','index':1,'total':1,"
+        "'detail':str(i)})\n"
+        "    time.sleep(0.4)\n",
+    )
+    monkeypatch.setattr(gather_pipeline, "_child_command", lambda spec: [sys.executable, str(script)])
+    monkeypatch.setattr(gather_pipeline, "_CHILD_POLL_S", 0.05)
+    monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", "1")
+    outcome, prog, _notes = _collect(GatherSpec(corpus="wg"))
+    assert outcome is GatherOutcome.GATHERED
+    assert len(prog) == 6
+
+
+def test_a_stall_deadline_of_zero_disables_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _stall_child(tmp_path, "time.sleep(1.5)\n")
+    monkeypatch.setattr(gather_pipeline, "_child_command", lambda spec: [sys.executable, str(script)])
+    monkeypatch.setattr(gather_pipeline, "_CHILD_POLL_S", 0.05)
+    monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", "0")
+    outcome, _prog, _notes = _collect(GatherSpec(corpus="wg"))
+    assert outcome is GatherOutcome.GATHERED
+
+
 def test_gather_status_error_names_what_the_child_hit(
     isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
