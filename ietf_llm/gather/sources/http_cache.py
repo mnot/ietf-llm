@@ -1,10 +1,11 @@
-"""The conditional-GET (ETag) store behind the Datatracker client.
+"""The conditional-GET (ETag) store behind the Datatracker client and the GitHub
+archive fetch.
 
-The Datatracker JSON API returns ETags and honours If-None-Match (304). We
-persist {url: etag, body} so re-gathers revalidate cheaply: an unchanged
-endpoint comes back as an empty 304 and we reuse the cached body. This is the
-bulk of the per-gather metadata chatter (document lists, material revisions,
-the meeting batch, roles).
+The Datatracker JSON API returns ETags and honours If-None-Match (304), as does
+GitHub Pages (a repo's `archive.json`). We persist {url: etag, body} so
+re-gathers revalidate cheaply: an unchanged endpoint comes back as an empty 304
+and we reuse the cached body. Most of it is the per-gather Datatracker metadata
+chatter (document lists, material revisions, the meeting batch, roles).
 
 On disk a store is a directory: one gzip file per cached body, named by a hash
 of the URL and ETag, plus a small `index.json` mapping each URL to its ETag, its
@@ -54,9 +55,9 @@ MAX_ENTRIES = 10000
 MAX_BYTES = 256 * 1024 * 1024
 #: What an archive of a store may hold beyond `MAX_BYTES` of bodies: its index.
 INDEX_ALLOWANCE = 32 * 1024 * 1024
-#: A legacy blob's entries are kept only for URLs the client can request: it
-#: fetches nothing but Datatracker. Earlier test runs left entries for made-up
-#: hosts in real caches.
+#: A legacy blob's entries are kept only for Datatracker URLs, the only ones the
+#: single-file store ever held. Earlier test runs left entries for made-up hosts
+#: in real caches.
 _MIGRATED_URL_PREFIX = "https://datatracker.ietf.org/"
 #: Unreferenced files younger than this are left alone: another process sharing
 #: the directory may have written them and not flushed its index yet.
@@ -193,7 +194,7 @@ class HttpCache:
                 data = _read_index_file(self._dest)
                 if _is_foreign(data):
                     log(
-                        f"Datatracker: ETag store {self._dest} has an index from "
+                        f"ETag store {self._dest} has an index from "
                         "another version; leaving it untouched",
                         level=LogLevel.WARN,
                     )
@@ -286,6 +287,11 @@ class HttpCache:
             entry["last_used"] = time.time()
             self._mark_dirty()
             return entry
+
+    def discard(self, url: str) -> None:
+        """Forget `url`'s entry, so the next request for it is unconditional."""
+        with self._lock:
+            self._drop(url)
 
     def body(self, url: str) -> Optional[str]:
         """The cached body for `url`, or None if absent or unreadable (an

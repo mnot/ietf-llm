@@ -98,7 +98,7 @@ def _default_http_cache() -> HttpCache:
         return _DEFAULT_CACHE
 
 
-def _active_http_cache() -> HttpCache:
+def active_http_cache() -> HttpCache:
     """This thread's ETag store: a bound per-corpus store if one is set (a
     concurrent gather), else the process-default store."""
     cache = getattr(_active, "cache", None)
@@ -143,7 +143,7 @@ def bind_gather_corpus(corpus: Optional[str]) -> None:
 def flush_http_cache() -> None:
     """Force this thread's active ETag store to disk now. A per-corpus store
     never flushes at exit, so `gather_http_cache` calls this when its gather ends."""
-    _active_http_cache().flush()
+    active_http_cache().flush()
 
 
 @contextmanager
@@ -186,7 +186,7 @@ def _get_json(path_or_url: str, timeout: float = 10.0) -> Optional[Dict[str, Any
 
 
 def _get_url(url: str, timeout: float, retry: bool) -> Optional[Dict[str, Any]]:
-    cache = _active_http_cache()
+    cache = active_http_cache()
     entry = cache.get(url)
 
     def cached() -> Optional[Dict[str, Any]]:
