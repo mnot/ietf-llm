@@ -191,3 +191,58 @@ def test_gather_failure_skips(isolated_home, tmp_path):
     report = publish.publish_store(store, add=["httpbis"], gather=_boom)
     assert any(n == "httpbis" for n, _ in report.skipped)
     assert not report.published
+
+
+def _write(store, version):
+    spec = publish.MemberSpec(window_months=6, source=publish.SOURCE_GATHER)
+    compat = fmt.CompatTuple(
+        _SCHEMA_VERSION, "sentence-transformers/BAAI/bge-small-en-v1.5", "2", 384)
+    return publish._write_member(store, "httpbis", spec, compat, version)
+
+
+def _bundles(store):
+    return sorted(f for f in os.listdir(os.path.join(store, "httpbis")) if f.endswith(".tar.gz"))
+
+
+def _manifest_bundle(store):
+    with open(os.path.join(store, "httpbis", "manifest.json")) as fh:
+        return os.path.basename(fmt.manifest_from_json(fh.read()).bundle)
+
+
+def test_failed_build_leaves_published_bundle_and_manifest(isolated_home, tmp_path, monkeypatch):
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    _write(store, "v1")
+
+    def _boom(members, dest):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fmt, "build_bundle", _boom)
+    with pytest.raises(OSError):
+        _write(store, "v2")
+    assert _bundles(store) == ["httpbis-v1.tar.gz"]
+    assert _manifest_bundle(store) == "httpbis-v1.tar.gz"
+
+
+def test_old_bundle_survives_manifest_swap_then_goes_a_publish_later(
+    isolated_home, tmp_path, monkeypatch
+):
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    _write(store, "v1")
+
+    seen = {}
+    real_replace = os.replace
+
+    def _spy(src, dst):
+        real_replace(src, dst)
+        if dst.endswith("manifest.json"):
+            seen["bundles"] = _bundles(store)
+
+    monkeypatch.setattr(os, "replace", _spy)
+    _write(store, "v2")
+    assert seen["bundles"] == ["httpbis-v1.tar.gz", "httpbis-v2.tar.gz"]
+    assert _bundles(store) == ["httpbis-v1.tar.gz", "httpbis-v2.tar.gz"]
+    _write(store, "v3")
+    assert _bundles(store) == ["httpbis-v2.tar.gz", "httpbis-v3.tar.gz"]
+    assert _manifest_bundle(store) == "httpbis-v3.tar.gz"

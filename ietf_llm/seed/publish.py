@@ -22,7 +22,7 @@ import shutil
 import subprocess  # nosec B404 — used only to invoke our own gather CLI
 import sys
 from dataclasses import dataclass, field
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .. import freshness
 from ..corpus import identity
@@ -206,9 +206,8 @@ def _write_member(
         members = fmt.iter_bundle_members(corpus_dir, index_dir)
     bundle_rel = fmt.bundle_relpath(corpus, version)
     bundle_abs = os.path.join(store_dir, bundle_rel)
-    # Drop any older bundle(s) for this corpus before writing the new one, so the
-    # corpus dir holds only the current version's payload.
-    _drop_old_bundles(os.path.dirname(bundle_abs), keep=os.path.basename(bundle_abs))
+    manifest_abs = os.path.join(store_dir, fmt.manifest_relpath(corpus))
+    previous = _published_bundle(manifest_abs)
     digest, size = fmt.build_bundle(members, bundle_abs)
     gathered = freshness.local_last_gathered(corpus)
     manifest = fmt.Manifest(
@@ -221,11 +220,16 @@ def _write_member(
         bundle_sha256=digest,
         bundle_bytes=size,
     )
-    manifest_abs = os.path.join(store_dir, fmt.manifest_relpath(corpus))
     manifest_tmp = manifest_abs + ".tmp"
     with open(manifest_tmp, "w", encoding="utf-8") as handle:
         handle.write(fmt.manifest_to_json(manifest))
     os.replace(manifest_tmp, manifest_abs)
+    # The old bundle stays until the next publish, so a client holding the old
+    # manifest can finish its download; anything older goes now.
+    _drop_old_bundles(
+        os.path.dirname(bundle_abs),
+        keep={os.path.basename(bundle_abs), os.path.basename(previous or "")},
+    )
     return fmt.IndexEntry(
         name=corpus,
         kind=identity.kind_status(corpus)[0],
@@ -238,11 +242,20 @@ def _write_member(
     )
 
 
-def _drop_old_bundles(corpus_store_dir: str, keep: str) -> None:
+def _published_bundle(manifest_abs: str) -> Optional[str]:
+    """The bundle path the manifest at `manifest_abs` names, if it is readable."""
+    try:
+        with open(manifest_abs, "r", encoding="utf-8") as handle:
+            return fmt.manifest_from_json(handle.read()).bundle
+    except (OSError, fmt.SeedFormatError):
+        return None
+
+
+def _drop_old_bundles(corpus_store_dir: str, keep: Set[str]) -> None:
     if not os.path.isdir(corpus_store_dir):
         return
     for name in os.listdir(corpus_store_dir):
-        if name.endswith(".tar.gz") and name != keep:
+        if name.endswith(".tar.gz") and name not in keep:
             _rm(os.path.join(corpus_store_dir, name))
 
 
