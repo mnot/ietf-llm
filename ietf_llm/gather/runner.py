@@ -33,6 +33,11 @@ The gather pipeline is safe to run concurrently per corpus (HTTP egress metrics
 are thread-local, and each corpus has its own cache dir). The per-corpus lease
 (cloud backend) is taken at *enqueue*, so it dedupes the same corpus across
 hosts and anchors the `queued`/`running` record's liveness.
+
+`shutdown` is what the server calls when it is stopped (`mcp.shutdown`): it
+refuses new gathers, cancels the ones in flight and waits for their workers to
+release the lease and slot and for the children to go, so a stopped server does
+not leave them held until their TTL.
 """
 
 from __future__ import annotations
@@ -94,6 +99,16 @@ _registry_cond = threading.Condition(_registry_lock)
 #: How long `start` waits for a finishing job's cleanup (a few store round-trips)
 #: before giving up with the ordinary "already running" refusal.
 _FINISH_WAIT_S = 10.0
+#: Set once by `shutdown`, never cleared: the server is stopping, so no gather is
+#: accepted, and a job that finds it set ends as `interrupted` instead of starting.
+_shutdown = threading.Event()
+#: How long `shutdown` waits for the gathers to unwind before it releases what is
+#: left itself. Under the 10 seconds `docker stop` allows by default.
+SHUTDOWN_WAIT_S = 8.0
+#: What a gather ended by `shutdown` records as its `error`.
+_SHUTDOWN_ERROR = (
+    "the server was stopped while this gather was running; nothing was published"
+)
 #: The worker pool, mutated in place so it needs no module-level `global` rebind.
 _workers: "List[threading.Thread]" = []
 _heartbeat_stop = threading.Event()
@@ -305,7 +320,8 @@ def start(  # noqa: PLR0911
     `{"started": False, "reason": ...}` otherwise: `"already running"` (one is
     in flight for this corpus, here or — cloud backend — on another host),
     `"similar exists"` / `"fresh"` (unforced-only debounce hints, with a
-    `"detail"`), or `"queue full"` (this host's backlog is at the bound).
+    `"detail"`), `"queue full"` (this host's backlog is at the bound), or
+    `"shutting down"` (the server is stopping; see `shutdown`).
     Returns immediately; progress is tracked via the status record.
 
     One gather runs at a time on this host (a single worker drains the queue),
@@ -333,6 +349,8 @@ def start(  # noqa: PLR0911
         _registry_cond.wait_for(
             lambda: _jobs.get(corpus) != "finishing", timeout=_FINISH_WAIT_S
         )
+        if _shutdown.is_set():
+            return {"started": False, "reason": "shutting down", "corpus": corpus}
         if corpus in _jobs:
             return {"started": False, "reason": "already running", "corpus": corpus}
         if len(_jobs) >= _queue_max():
@@ -454,6 +472,71 @@ def request_stop(corpus: str, token: str) -> Dict[str, Any]:
         latest["cancel_requested"] = True
         _write_status(store, latest)
     return {"stopped": True, "corpus": corpus, "state": status.get("state")}
+
+
+def shutdown(timeout: float = SHUTDOWN_WAIT_S) -> None:
+    """Stop the in-session gathers because the server is stopping.
+
+    Refuses new gathers from here on, cancels the ones queued or running and ends
+    their children, then waits up to `timeout` for each worker to write its
+    terminal record (`interrupted`) and release its slot and lease. A job still
+    registered after that (one blocked in a download or an upload, which has no
+    cancel checkpoint) has its slot and lease released here instead, so that
+    stopping the server never costs a lease's TTL; its publish, if it ever got
+    that far, is refused for want of the lease.
+
+    Blocks, so the caller runs it off the event loop. Safe to call again, from any
+    thread: a later call waits for whatever is left and returns."""
+    with _registry_lock:
+        _shutdown.set()
+        live = list(_jobs)
+        for corpus in live:
+            event = _cancel_events.get(corpus)
+            if event is not None:
+                event.set()
+    if not live:
+        return
+    log(
+        f"gather: server stopping; cancelling {', '.join(sorted(live))}",
+        Verbosity.STATUS,
+        level=LogLevel.WARN,
+    )
+    pipeline.reap_children()
+    with _registry_cond:
+        _registry_cond.wait_for(lambda: not _jobs, timeout=timeout)
+        left = sorted(_jobs)
+    if left:
+        _release_left(left)
+
+
+def _release_left(corpora: List[str]) -> None:
+    """Release the slot and lease of jobs whose workers did not finish in time,
+    and record them `interrupted`. Best effort per corpus: one store error must
+    not keep the rest held."""
+    store = _store()
+    owner = _owner()
+    log(
+        f"gather: releasing {', '.join(corpora)} without waiting for the worker",
+        Verbosity.STATUS,
+        level=LogLevel.WARN,
+    )
+    for corpus in corpora:
+        try:
+            # Read first: with the lease gone the cloud store relabels the record
+            # `interrupted` on read, and it would never be written back as one.
+            stored = _read_stored_status(corpus)
+            store.release_gather_slot(_slot_owner(owner, corpus))
+            store.release_lease(corpus, owner)
+            if stored is not None and stored.get("state") in ("queued", "running"):
+                _mark_stopped(stored)
+                stored["finished"] = _now_iso()
+                _write_status(store, stored)
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"gather: could not release {corpus}: {type(err).__name__}: {err}",
+                Verbosity.STATUS,
+                level=LogLevel.ERROR,
+            )
 
 
 def _new_status(spec: GatherSpec, state: str) -> Dict[str, Any]:
@@ -606,6 +689,11 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
     # record is distinguishable. On shutdown, bail without a terminal status —
     # the released lease lets liveness relabel the record `interrupted`.
     max_inflight = service_config.gather_max_inflight()
+    if _shutdown.is_set():
+        # Dequeued after the server began stopping: don't take a slot or seed a
+        # workspace for a gather that cannot finish.
+        _finish_unstarted(store, status, corpus)
+        return
     while not store.acquire_gather_slot(
         slot_owner, corpus, lifecycle.LEASE_TTL, max_inflight
     ):
@@ -618,14 +706,11 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
         if _cancel_requested(corpus):
             # Stopped before it ever got a slot — no slot/pipeline to unwind,
             # so finalise the terminal record directly.
-            status["state"] = "cancelled"
-            status["cancel_requested"] = True
-            status["finished"] = _now_iso()
-            _mark_finishing(corpus)
-            _write_status(store, status)
+            _finish_unstarted(store, status, corpus)
             return
         _write_status(store, status)
-        time.sleep(lifecycle.SLOT_POLL_S)
+        # Woken early by `shutdown`, so a queued job does not hold it up.
+        _shutdown.wait(lifecycle.SLOT_POLL_S)
     # The lease may have gone while this job sat in the queue and a slot was free
     # when the worker reached it, which skips the loop above. Stop before the
     # first `running` write (the fleet record is the new holder's) and before the
@@ -633,6 +718,13 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
     if watch.lost.is_set():
         try:
             _fail_lease_lost(store, status, watch, corpus)
+        finally:
+            store.release_gather_slot(slot_owner)
+        return
+    if _shutdown.is_set():
+        # A slot came free as the server began stopping.
+        try:
+            _finish_unstarted(store, status, corpus)
         finally:
             store.release_gather_slot(slot_owner)
         return
@@ -722,9 +814,7 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
                 # Stop requested: do not publish (the cache is partial); leave it
                 # for the next gather to overwrite. A cancelled record is
                 # terminal, so liveness never relabels it.
-                status["state"] = "cancelled"
-                status["cancel_requested"] = True
-                status["error"] = None
+                _mark_stopped(status)
         except LeaseLost as err:
             fenced = True
             status["state"] = "failed"
@@ -744,6 +834,28 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
             serve_metrics.record_gather_finished(
                 str(status["state"]), time.monotonic() - run_start
             )
+
+
+def _mark_stopped(status: Dict[str, Any]) -> None:
+    """Record a gather ended by a stop: `cancelled` when a client asked for it,
+    `interrupted` (with why) when the server shutting down did, so the record says
+    the gather did not finish rather than that anyone chose to end it."""
+    status["cancel_requested"] = True
+    if _shutdown.is_set():
+        status["state"] = "interrupted"
+        status["error"] = _SHUTDOWN_ERROR
+    else:
+        status["state"] = "cancelled"
+        status["error"] = None
+
+
+def _finish_unstarted(store: Any, status: Dict[str, Any], corpus: str) -> None:
+    """Finalise a queued job that is stopped before it holds a slot: no slot or
+    pipeline to unwind, only the terminal record."""
+    _mark_stopped(status)
+    status["finished"] = _now_iso()
+    _mark_finishing(corpus)
+    _write_status(store, status)
 
 
 def _fail_lease_lost(

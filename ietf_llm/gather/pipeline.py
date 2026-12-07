@@ -81,7 +81,7 @@ NoteCallback = Callable[[str], None]
 CancelCheck = Callable[[], bool]
 
 #: Live gather subprocesses, corpus -> Popen, with their own lock (this module
-#: owns them). The worker threads are daemons, so without `_reap_children`
+#: owns them). The worker threads are daemons, so without `reap_children`
 #: (registered with atexit) the parent's exit would orphan a running child.
 _children_lock = threading.Lock()
 _children: "Dict[str, subprocess.Popen[bytes]]" = {}
@@ -171,6 +171,10 @@ def _run_pipeline_child(
     child's pipe (GIL released), so the server stays responsive throughout. The
     child's exit code carries its `GatherOutcome`."""
     corpus = spec.corpus
+    if cancel_requested():
+        # A stop that landed while the workspace was being prepared (a server
+        # shutting down reaps the children it can see, and this one is not yet).
+        raise GatherCancelled(corpus)
     env = dict(os.environ)
     _limit_child_cpu(env)
     # Progress comes back on the child's stdout: `pass_fds` is POSIX-only.
@@ -193,6 +197,10 @@ def _run_pipeline_child(
     outcome = _EXIT_CODE_OUTCOMES.get(rc)
     if outcome is not None:
         return outcome
+    if cancel_requested():
+        # The child was ended from outside this thread (`reap_children`), which
+        # closes the pipe and ends the pump without it having seen the stop.
+        raise GatherCancelled(corpus)
     detail = f": {child_error}" if child_error else ""
     raise RuntimeError(f"gather subprocess for {corpus!r} {_describe_exit(rc)}{detail}")
 
@@ -312,13 +320,15 @@ def _terminate_child(proc: "subprocess.Popen[bytes]") -> None:
             pass
 
 
-def _reap_children() -> None:
-    """Terminate any live gather subprocess on interpreter exit — the worker
-    threads are daemons, so nothing else would."""
+def reap_children() -> None:
+    """Terminate any live gather subprocess: on interpreter exit (the worker
+    threads are daemons, so nothing else would), and when the server shuts down,
+    so a stage that is not reporting progress ends now rather than at the next
+    cancel poll."""
     with _children_lock:
         procs = list(_children.values())
     for proc in procs:
         _terminate_child(proc)
 
 
-atexit.register(_reap_children)
+atexit.register(reap_children)

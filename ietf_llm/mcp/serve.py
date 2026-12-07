@@ -23,6 +23,7 @@ from ..embeddings import (
 from ..freshness import last_gathered
 from ..log import LogLevel, log
 from ..paths import get_index_dir
+from . import shutdown
 from .common import _gather_enabled, _list_wgs, _log_verbosity
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
@@ -257,6 +258,10 @@ def _http_app(server: Any) -> Any:
     )
     app.add_route("/health", _health_endpoint, methods=["GET"])
     app.add_route("/metrics", _metrics_endpoint, methods=["GET"])
+    if _gather_enabled():
+        # In-session gathers hold a lease and a slot a stopped server must give
+        # back; without gather there is nothing to release and nothing changes.
+        shutdown.stop_gathers_on_shutdown(app)
     return app
 
 

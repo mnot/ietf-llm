@@ -138,7 +138,7 @@ _gather_inflight = [0]
 #: successes; this is what makes a flood of pathological patterns visible.
 _scan_stops: Dict[str, int] = {}
 _gather_started = [0]
-#: terminal state ("done" | "failed" | "cancelled") -> count
+#: terminal state ("done" | "failed" | "cancelled" | "interrupted") -> count
 _gather_outcomes: Dict[str, int] = {}
 _gather_duration = _Histogram(_GATHER_BUCKETS)
 #: tool calls currently executing in `_offload` (the saturation "U" the RED
@@ -214,8 +214,8 @@ def record_gather_started() -> None:
 
 def record_gather_finished(state: str, duration: float) -> None:
     """One in-session gather reached a terminal state (`done` / `failed` /
-    `cancelled`) after `duration` seconds running. Balances the in-flight
-    gauge bumped by `record_gather_started`."""
+    `cancelled` / `interrupted`) after `duration` seconds running. Balances the
+    in-flight gauge bumped by `record_gather_started`."""
     with _LOCK:
         if _gather_inflight[0] > 0:
             _gather_inflight[0] -= 1

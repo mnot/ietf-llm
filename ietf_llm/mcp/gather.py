@@ -196,7 +196,7 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     return out
 
 
-def _format_start_result(result: Dict[str, Any], corpus: str) -> str:
+def _format_start_result(result: Dict[str, Any], corpus: str) -> str:  # noqa: PLR0911
     """Render `gather_runner.start`'s result dict as the tool's reply."""
     if not result.get("started"):
         reason = result.get("reason")
@@ -213,6 +213,11 @@ def _format_start_result(result: Dict[str, Any], corpus: str) -> str:
                 f"{detail} This is success, not an error — query '{corpus}' "
                 "directly. To re-gather anyway, call "
                 f'`start_gather(corpus="{corpus}", force=True)`.'
+            )
+        if reason == "shutting down":
+            return (
+                f"This server is shutting down, so '{corpus}' was not started. "
+                "Try again once it is back."
             )
         if reason == "queue full":
             return (
@@ -387,6 +392,8 @@ def _format_gather_status(status: Dict[str, Any]) -> str:
             parts.append(elapsed)
     if state == "interrupted":
         parts.append("the gather process ended before completion; re-run it")
+        if status.get("error"):
+            parts.append(str(status["error"]))
     if state == "cancelled":
         parts.append(f"stopped on request; {_cancelled_effect()}, re-run to retry")
     if state == "failed" and status.get("error"):

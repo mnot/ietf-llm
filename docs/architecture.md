@@ -404,6 +404,17 @@ hints in tool output.
   search index is the previous one until the atomic swap on both.
 - **Publish only when the gather finished.** A gather skipped by the freshness debounce publishes
   nothing.
+- **Stopping the server stops its gathers** (`mcp/shutdown.py`, `runner.shutdown`). The worker
+  threads are daemons, so without this a stopped server leaves each lease and fleet slot held until
+  its TTL and can orphan the child. `shutdown` refuses new gathers, cancels the ones queued or
+  running, ends their children, and waits (8 seconds, under `docker stop`'s default grace) for each
+  worker to record `interrupted` and release its lease and slot; a worker still stuck then (in a
+  download or upload, which have no cancel checkpoint) is released from outside. On HTTP it runs in
+  the app's lifespan shutdown, which uvicorn reaches after closing its connections and before it
+  re-raises the signal, so there is no handler of ours to compete with uvicorn's. A stdio server has
+  no such handler to defer to: it registers one for SIGTERM and SIGINT, and also stops the gathers
+  when the client closes stdin. A second signal during the release ends the process at once.
+  Nothing is registered on Windows or when gather is off.
 
 ### The networked read exception: live Datatracker lookups and get_rfc_info
 
@@ -540,7 +551,7 @@ ietf_llm/
 ├── embeddings/     # chunking, sqlite index storage, model loading, search, topic map
 ├── mcp/            # ietf-llm-mcp: server.py (construction, registration), common.py (shared
 │                   # scaffolding), annotations.py (tool behaviour hints), serve.py (HTTP),
-│                   # stdio.py, one module per tool domain
+│                   # stdio.py, shutdown.py (stopping gathers on exit), one module per tool domain
 ├── store/          # CorpusStore + local/cloud backends, KvStore (compare-and-swap), blobs, S3
 ├── config/         # per-corpus config (fs and cloud ConfigStore) and service/deployment settings
 ├── corpus/         # corpus identity (kind/status), canonicalisation, which_corpus routing

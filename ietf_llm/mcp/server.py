@@ -33,6 +33,7 @@ from . import (
     rfc_text,
     rfcs,
     search,
+    shutdown,
     stdio,
     topic,
 )
@@ -438,4 +439,7 @@ def main() -> None:
     # queued response invisibly. Our transport hands serialized bytes
     # to a daemon thread via a bounded in-process queue, so the loop
     # never awaits a kernel write. See ietf_llm/mcp/stdio.py.
+    if _gather_enabled():
+        shutdown.serve_stdio(lambda: anyio.run(_run_with_threaded_writer, server))
+        return
     anyio.run(_run_with_threaded_writer, server)
