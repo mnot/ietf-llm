@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -21,7 +22,7 @@ from ietf_llm import mcp
 from ietf_llm.cli import main as cli_main
 from ietf_llm.gather import sequencer
 from ietf_llm.gather.lifecycle import GatherOutcome
-from ietf_llm.last_run import LOCAL_FILE, SweepTally
+from ietf_llm.last_run import LOCAL_FILE, OUTCOME_COUNT, SweepTally
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.store import cloud as store_cloud
 from ietf_llm.store import corpus as store_corpus
@@ -144,6 +145,7 @@ def test_a_sweep_is_recorded_and_served(
     assert record["busy_corpora"] == ["aa"] and record["busy"] == 1
     assert record["failed_corpora"] == ["dd"] and record["failed"] == 1
     assert (record["gathered"], record["fresh"], record["retired"]) == (1, 1, 0)
+    assert record["exit_status"] == 1
     assert record["started_at"] <= record["ended_at"]
     assert record["host"] and record["version"]
 
@@ -153,6 +155,7 @@ def test_a_sweep_is_recorded_and_served(
     assert age is not None and 0 <= age < 60
     assert _gauge(body, "ietf_llm_fleet_last_run_failed") == 1
     assert _gauge(body, "ietf_llm_fleet_last_run_busy") == 1
+    assert _gauge(body, "ietf_llm_fleet_last_run_exit_status") == 1
 
     health = client.get("/health").json()
     assert health["last_run"]["busy_corpora"] == ["aa"]
@@ -186,6 +189,69 @@ def test_an_idle_sweep_is_recorded(
     assert record is not None
     assert record["retired"] == retired
     assert record["gathered"] == record["busy"] == record["failed"] == 0
+    # An empty store exits 1 with nothing failed; the status tells it apart.
+    assert record["exit_status"] == code
+
+
+def test_every_gather_outcome_is_counted() -> None:
+    assert set(OUTCOME_COUNT) == {o.value for o in GatherOutcome}
+
+
+def _iso(delta: timedelta) -> str:
+    return (datetime.now(timezone.utc) + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _scrape() -> "tuple[str, Any]":
+    mcp.serve._reset_sweep_cache()
+    client = TestClient(mcp.serve._http_app(_FakeServer()))
+    return client.get("/metrics").text, client.get("/health").json()["last_run"]
+
+
+def test_a_future_dated_record_drops_the_age_gauge(backend: str) -> None:
+    # A fast clock must not read as "just ran": the age gauge goes, so the
+    # alert on its absence fires, and /health shows the negative age.
+    get_corpus_store().record_last_run(_run(_iso(timedelta(hours=1))))
+    body, health = _scrape()
+    assert _gauge(body, "ietf_llm_fleet_last_run_age_seconds") is None
+    assert _gauge(body, "ietf_llm_fleet_last_run_failed") == 0
+    assert health["age_seconds"] < -3000
+
+
+def test_a_record_within_the_skew_allowance_reads_as_just_ran(backend: str) -> None:
+    get_corpus_store().record_last_run(_run(_iso(timedelta(minutes=2))))
+    body, health = _scrape()
+    assert _gauge(body, "ietf_llm_fleet_last_run_age_seconds") == 0
+    assert health["age_seconds"] == 0
+
+
+def test_a_malformed_count_drops_only_its_gauge(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logged: List[str] = []
+    monkeypatch.setattr(mcp.serve, "log", lambda msg, **_kw: logged.append(msg))
+    get_corpus_store().record_last_run(
+        {**_run(_iso(timedelta())), "failed": "x", "busy": [1], "exit_status": True}
+    )
+    body, health = _scrape()
+    assert _gauge(body, "ietf_llm_fleet_last_run_age_seconds") is not None
+    for name in ("failed", "busy", "exit_status"):
+        assert f"ietf_llm_fleet_last_run_{name}" not in body
+        assert name not in health
+    assert [m for m in logged if "non-integer" in m] != []
+
+
+def test_a_declined_record_write_is_logged(
+    backend: str, isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _add_corpus(isolated_home, backend, "aa")
+    # Another host, its clock a little ahead, finished a moment later.
+    later = _iso(timedelta(minutes=2))
+    get_corpus_store().record_last_run(_run(later))
+    assert _sweep(monkeypatch, {"aa": GatherOutcome.SKIPPED}, []) == 0
+    assert "sweep not recorded: a sweep that ended later" in capsys.readouterr().err
+    record = get_corpus_store().last_run()
+    assert record is not None and record["ended_at"] == later
 
 
 def test_a_refused_record_write_keeps_the_exit_status(
@@ -220,16 +286,43 @@ def test_a_named_gather_writes_no_record(
 
 
 def _run(ended_at: str) -> Dict[str, Any]:
-    return {**SweepTally().finish(), "ended_at": ended_at}
+    return {**SweepTally().finish(0), "ended_at": ended_at}
 
 
 def test_an_earlier_sweep_never_replaces_a_later_one() -> None:
     cp = KvControlPlane(InMemoryKvStore())
-    assert cp.set_last_run(_run("2026-12-07T03:00:00Z"))
-    assert not cp.set_last_run(_run("2026-12-07T02:00:00Z"))
+    assert cp.set_last_run(_run("2026-12-07T03:00:00Z")) is None
+    why = cp.set_last_run(_run("2026-12-07T02:00:00Z"))
+    assert why is not None and "2026-12-07T03:00:00Z" in why
     record = cp.get_last_run()
     assert record is not None and record["ended_at"] == "2026-12-07T03:00:00Z"
-    assert cp.set_last_run(_run("2026-12-07T04:00:00Z"))
+    assert cp.set_last_run(_run("2026-12-07T04:00:00Z")) is None
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param("2099-01-01T00:00:00Z", id="future"),
+        pytest.param("9", id="sorts-high-but-not-a-time"),
+        pytest.param("", id="missing"),
+    ],
+)
+def test_a_record_that_cannot_be_trusted_is_replaced(held: str) -> None:
+    cp = KvControlPlane(InMemoryKvStore())
+    cp._kv.put("fleet/last-run", json.dumps({"ended_at": held}).encode())
+    assert cp.set_last_run(_run("2026-12-07T04:00:00Z")) is None
+    record = cp.get_last_run()
+    assert record is not None and record["ended_at"] == "2026-12-07T04:00:00Z"
+
+
+class _AlwaysConflicting(InMemoryKvStore):
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        return None if expect is not ANY else super().put(key, value)
+
+
+def test_spent_cas_retries_are_reported() -> None:
+    why = KvControlPlane(_AlwaysConflicting()).set_last_run(_run("2026-12-07T04:00:00Z"))
+    assert why is not None and "write conflicts" in why
 
 
 class _Interloper(InMemoryKvStore):
@@ -266,12 +359,14 @@ def test_an_unreadable_record_is_replaced() -> None:
     kv.put("fleet/last-run", b"not json")
     cp = KvControlPlane(kv)
     assert cp.get_last_run() is None
-    assert cp.set_last_run(_run("2026-12-07T04:00:00Z"))
+    assert cp.set_last_run(_run("2026-12-07T04:00:00Z")) is None
 
 
 def test_the_local_record_keeps_the_later_finisher(isolated_home: Path) -> None:
     store = LocalCorpusStore()
-    store.record_last_run(_run("2026-12-07T03:00:00Z"))
-    store.record_last_run(_run("2026-12-07T02:00:00Z"))
+    assert store.record_last_run(_run("2026-12-07T03:00:00Z")) is None
+    assert store.record_last_run(_run("2026-12-07T02:00:00Z")) is not None
     record = store.last_run()
     assert record is not None and record["ended_at"] == "2026-12-07T03:00:00Z"
+    assert store.record_last_run(_run("2099-01-01T00:00:00Z")) is None
+    assert store.record_last_run(_run("2026-12-07T05:00:00Z")) is None

@@ -23,7 +23,8 @@ from ..embeddings import (
     is_remote_embed_model,
     probe_index,
 )
-from ..freshness import last_gathered, parse_iso
+from ..freshness import last_gathered
+from ..last_run import CLOCK_SKEW, COUNTS, ended_at
 from ..log import LogLevel, log
 from ..paths import get_index_dir
 from . import debug_log, shutdown
@@ -253,15 +254,31 @@ def _last_run_record() -> "Optional[Dict[str, Any]]":
 def _last_run_summary() -> "Optional[Dict[str, Any]]":
     """The sweep record with its age, for /health and /metrics; None when no
     sweep has been recorded. The sweep's host is left out of this
-    unauthenticated view."""
+    unauthenticated view.
+
+    An `ended_at` up to `CLOCK_SKEW` ahead of this host reads as age 0. Further
+    ahead, the age is reported negative, and /metrics leaves the age gauge out,
+    so an alert on its absence fires instead of a fast clock reading "just
+    ran". A count that is not an integer is dropped, and logged."""
     record = _last_run_record()
-    ended = parse_iso(str(record.get("ended_at", ""))) if record else None
+    ended = ended_at(record)
     if record is None or ended is None:
         return None
-    now = datetime.datetime.now(datetime.timezone.utc)
-    summary = {key: value for key, value in record.items() if key != "host"}
-    summary["age_seconds"] = max(0, int((now - ended).total_seconds()))
+    age = int((datetime.datetime.now(datetime.timezone.utc) - ended).total_seconds())
+    if age < 0 and -age <= CLOCK_SKEW.total_seconds():
+        age = 0
+    bad = [k for k in COUNTS if k in record and not _is_count(record[k])]
+    if bad:
+        _note_failure("sweep record", ValueError(f"non-integer {', '.join(bad)}"))
+    else:
+        _note_ok("sweep record")
+    summary = {k: v for k, v in record.items() if k != "host" and k not in bad}
+    summary["age_seconds"] = age
     return summary
+
+
+def _is_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _scratch_status() -> "tuple[bool, Optional[int]]":

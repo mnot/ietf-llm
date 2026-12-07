@@ -34,7 +34,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..last_run import supersedes
+from ..last_run import declined
 from ..paths import checked_corpus
 from .kv import ABSENT, ANY, KvStore, Record
 from .singleton import is_singleton
@@ -42,8 +42,8 @@ from .singleton import is_singleton
 _CORPORA = "corpora/"
 _SLOTS_KEY = "fleet/slots"
 _LAST_RUN_KEY = "fleet/last-run"
-#: Bounded retries for a multi-writer compare-and-swap loop: `fleet/slots` and the
-#: lease record.
+#: Bounded retries for a multi-writer compare-and-swap loop: `fleet/slots`, the
+#: lease record and `fleet/last-run`.
 _CAS_RETRIES = 8
 #: `expires_at` of a released lease (see `release_lease`): the owner stays on the
 #: record, which is what makes a zombie's later renewal or publish refusable.
@@ -390,11 +390,11 @@ class KvControlPlane:
 
     # --- the last `--all` sweep (fleet-visible, later finisher wins) -------
 
-    def set_last_run(self, run: Dict[str, Any]) -> bool:
-        """Store `run` unless the stored record ended later; True if written.
+    def set_last_run(self, run: Dict[str, Any]) -> Optional[str]:
+        """Store `run`, or return why it was not stored (see `last_run.declined`).
         Compare-and-swap so that of two overlapping sweeps on different hosts,
         the one that finished last keeps the key whatever order the writes land
-        in. An unreadable stored value is replaced."""
+        in."""
         for _ in range(_CAS_RETRIES):
             record = self._kv.get(_LAST_RUN_KEY)
             expect: object = ABSENT
@@ -404,11 +404,12 @@ class KvControlPlane:
                     held = json.loads(record[0])
                 except ValueError:
                     held = None
-                if not supersedes(run, held):
-                    return False
+                why = declined(run, held)
+                if why is not None:
+                    return why
             if self._kv.put(_LAST_RUN_KEY, _dumps(run), expect=expect) is not None:
-                return True
-        return False
+                return None
+        return f"{_CAS_RETRIES} write conflicts in a row on {_LAST_RUN_KEY}"
 
     def get_last_run(self) -> Optional[Dict[str, Any]]:
         record = self._kv.get(_LAST_RUN_KEY)

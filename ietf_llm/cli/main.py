@@ -244,11 +244,11 @@ def _gather(args: argparse.Namespace, verbosity: Verbosity) -> Optional[GatherOu
         return None
 
 
-def _record_sweep(tally: SweepTally, verbosity: Verbosity) -> None:
+def _record_sweep(tally: SweepTally, verbosity: Verbosity, exit_status: int) -> None:
     """Log and store what an `--all` sweep did, for the dead-man's switch on
     the serve side. A store that refuses the write must not change the exit
     status the sweep has earned."""
-    run = tally.finish()
+    run = tally.finish(exit_status)
     busy = f" ({', '.join(tally.busy)})" if tally.busy else ""
     failed = f" ({', '.join(tally.failed)})" if tally.failed else ""
     log(
@@ -260,13 +260,16 @@ def _record_sweep(tally: SweepTally, verbosity: Verbosity) -> None:
         fields={"event": "sweep_finished", **run},
     )
     try:
-        get_corpus_store().record_last_run(run)
+        why = get_corpus_store().record_last_run(run)
     except Exception as exc:  # noqa: BLE001
         log(
             f"could not record the sweep: {type(exc).__name__}: {exc}",
             verbosity,
             level=LogLevel.ERROR,
         )
+        return
+    if why is not None:
+        log(f"sweep not recorded: {why}", verbosity, level=LogLevel.WARN)
 
 
 def _check_store_config() -> None:
@@ -377,7 +380,7 @@ def main() -> None:  # noqa: PLR0912
                 file=sys.stderr,
             )
             _idle_housekeeping(args, verbosity)
-            _record_sweep(tally, verbosity)
+            _record_sweep(tally, verbosity, 1)
             sys.exit(1)
         if args.used_within is not None:
             used = cli_list.filter_recently_used(targets, args.used_within)
@@ -398,7 +401,7 @@ def main() -> None:  # noqa: PLR0912
                         file=sys.stderr,
                     )
                 _idle_housekeeping(args, verbosity)
-                _record_sweep(tally, verbosity)
+                _record_sweep(tally, verbosity, 0)
                 sys.exit(0)
         if verbosity != Verbosity.QUIET:
             print(
@@ -444,7 +447,7 @@ def main() -> None:  # noqa: PLR0912
     model, embed = embed_settings(args)
     _housekeeping(verbosity, embed_model=model, embed=embed)
     if tally is not None:
-        _record_sweep(tally, verbosity)
+        _record_sweep(tally, verbosity, 1 if failed else 0)
     if failed:
         sys.exit(1)
 

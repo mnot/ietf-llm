@@ -524,10 +524,12 @@ class CorpusStore(ABC):
 
     # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
 
-    def record_last_run(self, run: Dict[str, Any]) -> None:
-        """Store `run`, the record of an `--all` sweep that just finished,
-        unless the stored one ended later. Written only by the sweep. Default
-        no-op; each backend overrides."""
+    def record_last_run(self, run: Dict[str, Any]) -> Optional[str]:
+        """Store `run`, the record of an `--all` sweep that just finished, or
+        return why it was not stored (`last_run.declined`, or a lost write
+        race). Written only by the sweep. Default no-op; each backend
+        overrides."""
+        return None
 
     def last_run(self) -> Optional[Dict[str, Any]]:
         """The latest `--all` sweep record, or None if none is stored."""
@@ -753,8 +755,8 @@ class LocalCorpusStore(CorpusStore):
         return freshness.local_last_gathered(corpus)
 
     @override
-    def record_last_run(self, run: Dict[str, Any]) -> None:
-        write_local_last_run(run)
+    def record_last_run(self, run: Dict[str, Any]) -> Optional[str]:
+        return write_local_last_run(run)
 
     @override
     def last_run(self) -> Optional[Dict[str, Any]]:

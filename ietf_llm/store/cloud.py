@@ -1159,8 +1159,8 @@ class CloudCorpusStore(CorpusStore):
         return freshness.parse_iso(raw) if raw else None
 
     @override
-    def record_last_run(self, run: Dict[str, Any]) -> None:
-        self._control.set_last_run(run)
+    def record_last_run(self, run: Dict[str, Any]) -> Optional[str]:
+        return self._control.set_last_run(run)
 
     @override
     def last_run(self) -> Optional[Dict[str, Any]]:

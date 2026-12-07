@@ -305,6 +305,11 @@ _LAST_RUN_GAUGES = (
         "busy",
         "Corpora the last sweep skipped because another gatherer held them.",
     ),
+    (
+        "ietf_llm_fleet_last_run_exit_status",
+        "exit_status",
+        "What the last sweep exited with (1 for an empty store or any failure).",
+    ),
 )
 
 
@@ -450,10 +455,17 @@ def _render_locked(
 
     # The latest `--all` sweep: a dead-man's switch for the scheduled gather,
     # which per-corpus age cannot be once `--used-within` retires corpora.
+    # A field that is missing or not a whole number leaves its gauge out rather
+    # than failing the scrape; a negative age is a record dated in the future.
     if last_run is not None:
         for name, key, text in _LAST_RUN_GAUGES:
+            value = last_run.get(key)
+            if not isinstance(value, int) or isinstance(value, bool):
+                continue
+            if key == "age_seconds" and value < 0:
+                continue
             lines.append(f"# HELP {name} {text}")
             lines.append(f"# TYPE {name} gauge")
-            lines.append(f"{name} {int(last_run.get(key) or 0)}")
+            lines.append(f"{name} {value}")
 
     return "\n".join(lines) + "\n"
