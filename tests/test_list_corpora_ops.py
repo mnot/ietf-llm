@@ -122,6 +122,28 @@ def test_pointer_removed_out_of_band_stops_listing_after_recheck(
     assert control.list_corpora() == []
 
 
+def test_published_versions_come_from_the_memo_without_more_reads() -> None:
+    kv = CountingKv()
+    _seed(kv, ["httpbis", "tls"])
+    control = _cold(kv)
+    assert control.published_versions() == {"httpbis": "v1", "tls": "v1"}
+    kv.reset()
+    assert control.published_versions() == {"httpbis": "v1", "tls": "v1"}
+    assert (kv.lists, kv.gets) == (1, 0)
+
+
+def test_memoised_version_follows_a_publish_and_a_pointer_read() -> None:
+    kv = CountingKv()
+    control = _seed(kv, ["tls"])
+    control.set_current("tls", "v2")
+    assert control.published_versions() == {"tls": "v2"}
+    # Another process flips the pointer; reading it here refreshes the memo.
+    kv.put("corpora/tls/pointer", b"v3")
+    assert control.published_versions() == {"tls": "v2"}
+    assert control.resolve_current("tls") == "v3"
+    assert control.published_versions() == {"tls": "v3"}
+
+
 def test_empty_bucket() -> None:
     kv = CountingKv()
     assert KvControlPlane(kv).list_corpora() == []

@@ -100,6 +100,30 @@ def _list_wgs() -> List[str]:
     )
 
 
+def _gathered_times() -> Optional[Dict[str, Optional[datetime.datetime]]]:
+    """Every corpus's gather time from one store listing, or None when the
+    backend has no such bulk answer (the caller then asks per corpus). Timed as
+    `list_corpora` only when it answered, so a backend that returns None adds
+    nothing to the store series."""
+    start = time.monotonic()
+    try:
+        times = get_corpus_store().gathered_times()
+    except Exception:
+        serve_metrics.record_store("list_corpora", time.monotonic() - start, error=True)
+        raise
+    if times is not None:
+        serve_metrics.record_store(
+            "list_corpora", time.monotonic() - start, error=False
+        )
+    return times
+
+
+def _resolve_current(wg: str) -> Optional[str]:
+    return serve_metrics.timed_store(
+        "resolve_current", lambda: get_corpus_store().resolve_current(wg)
+    )
+
+
 def _files_dir(wg: str) -> str:
     """The local `files/` directory for `wg`'s current version, via the corpus
     store — which materialises a cloud version onto local scratch, or returns

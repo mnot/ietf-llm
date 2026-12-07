@@ -521,6 +521,14 @@ class CorpusStore(ABC):
         timestamp embedded in the version token."""
         return None
 
+    def gathered_times(self) -> Optional[Dict[str, Optional[datetime]]]:
+        """When each corpus's current version was gathered, from one listing
+        and without staging anything; None when the backend has no such cheap
+        bulk answer, so a caller asks per corpus. A corpus whose time is unknown
+        maps to None. Default None; the cloud backend reads the version tokens
+        its listing already holds."""
+        return None
+
     # --- fleet singletons (`store.singleton`; default: the local cache) ----
 
     def holds_singletons(self) -> bool:
