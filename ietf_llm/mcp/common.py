@@ -311,6 +311,14 @@ def _invalid_date_message(value: Optional[str], field: str) -> Optional[str]:
     return None
 
 
+def _date_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
+    """The first invalid-date message for a tool's `since`/`until`, else None.
+    Every tool that takes the pair calls this before searching."""
+    return _invalid_date_message(since, "since") or _invalid_date_message(
+        until, "until"
+    )
+
+
 def _stage_phrase(status: Optional[Dict[str, Any]]) -> Optional[str]:
     """`stage N/M (name)` for a running gather status, or None before any stage
     is entered. Shared by the still-running / timeout / refusal messages so they
