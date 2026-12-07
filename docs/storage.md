@@ -253,7 +253,7 @@ corpus, and its local cache directory is never consulted for them.
   `embeddings.db` alone, published by `--init` once the seed install succeeds; its `checked`
   record carries the installed build.
 - **Read path.** A read pins one version of each singleton it uses for the whole call, so a publish
-  cannot mix two versions in one answer, and the scratch reaper keeps a pinned version. A replica
+  cannot mix two versions in one answer, and the scratch reaper keeps a pinned version, including one pinned by another process sharing the scratch dir (an `flock` on `<scratch>/<corpus>/.<version>.use`, so scratch must be a local filesystem that supports it; where flock is refused the reaper honours only its own process's pins, with one warning, and on Windows it never reaps scratch). A replica
   sees a publish within `IETF_LLM_RESOLVE_TTL` seconds. Nothing on the read path writes to the
   bucket (beyond the access marker); in particular `get_rfc_info` does not revalidate a stale miss
   on the cloud backend, and says how old the mirror is instead.

@@ -979,7 +979,10 @@ def test_get_rfc_info_does_not_download_the_text_index(cloud: Cloud) -> None:
     assert 'get_rfc_section("9111")' in out  # the note still points at the body
     scratch = cloud.store._scratch
     assert os.path.isdir(os.path.join(scratch, "_rfc"))
-    assert not os.path.exists(os.path.join(scratch, "rfcs")), "staged 650 MB for a note"
+    # A pin leaves an empty `.<version>.use` file here; staging would leave a dir.
+    rfcs = os.path.join(scratch, "rfcs")
+    staged = [n for n in os.listdir(rfcs) if os.path.isdir(os.path.join(rfcs, n))] if os.path.isdir(rfcs) else []
+    assert not staged, "staged 650 MB for a note"
 
 
 def test_get_rfc_info_says_the_body_is_unreachable_without_a_published_index(

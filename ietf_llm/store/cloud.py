@@ -30,13 +30,33 @@ import shutil
 import threading
 import time
 import uuid
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, TypeVar
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Generator,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    TypeVar,
+)
 
 from typing_extensions import override
 
 from .. import freshness
-from ..atomicio import TMP_SUFFIX, scratch_sibling_name, stage_split_dir, swap_dirs
+from ..atomicio import (
+    FLOCK_AVAILABLE,
+    TMP_SUFFIX,
+    exclusive_if_free,
+    scratch_sibling_name,
+    shared_lock,
+    stage_split_dir,
+    swap_dirs,
+)
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
@@ -75,6 +95,28 @@ _VANISH_TOLERANT_EXTRA_FILES = frozenset({"embeddings.db-wal", "embeddings.db-sh
 #: configured. See `service_config.resolve_ttl`.
 _RESOLVE_CACHE: Dict[Tuple[str, str], Tuple[Optional[str], float]] = {}
 _RESOLVE_LOCK = threading.Lock()
+
+
+_FLOCK_WARNED = False
+_FLOCK_WARNED_LOCK = threading.Lock()
+
+
+def _warn_flock_unavailable(err: Optional[OSError]) -> None:
+    """Say once per process that cross-process version pinning is off. It falls
+    back to in-process pins, which is all the reaper honoured before holds."""
+    global _FLOCK_WARNED  # noqa: PLW0603
+    with _FLOCK_WARNED_LOCK:
+        if _FLOCK_WARNED:
+            return
+        _FLOCK_WARNED = True
+    detail = f": {type(err).__name__}: {err}" if err is not None else ""
+    log(
+        "store: cross-process version pinning unavailable on this filesystem "
+        f"(flock refused){detail}; only this process's pins protect a version "
+        "from the scratch reaper",
+        Verbosity.STATUS,
+        level=LogLevel.WARN,
+    )
 
 
 def _clear_resolve_cache() -> None:
@@ -696,19 +738,43 @@ class CloudCorpusStore(CorpusStore):
         if entry is not None:
             routing.persist_corpus_entry(self._kv, corpus, entry)
 
+    def _use_lock_path(self, corpus: str, version: str) -> str:
+        """The file whose flock marks `version` of `corpus` as in use by some
+        process sharing this scratch dir. Dot-prefixed and not a directory, so
+        the reaper's own listing passes over it."""
+        return os.path.join(self._scratch, checked_corpus(corpus), f".{version}.use")
+
+    @override
+    def hold_version(self, corpus: str, version: str) -> "AbstractContextManager[None]":
+        return self._hold_version(corpus, version)
+
+    @contextmanager
+    def _hold_version(self, corpus: str, version: str) -> Generator[None, None, None]:
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(shared_lock(self._use_lock_path(corpus, version)))
+            except OSError as err:
+                # Only the in-process pin protects this read from now on.
+                _warn_flock_unavailable(err)
+            yield
+
     def _reap_scratch(self, corpus: str, current_version: str) -> None:
-        """Delete this replica's materialised version dirs for `corpus` that are
-        no longer in use, bounding scratch (otherwise every gather leaves one
-        full corpus copy on local disk forever — RAM, if scratch is tmpfs).
+        """Delete this host's materialised version dirs for `corpus` that are no
+        longer in use, bounding scratch (otherwise every gather leaves one full
+        corpus copy on local disk forever — RAM, if scratch is tmpfs).
 
         Keeps the version just materialised, the resolve-cache current one (about
-        to be served to imminent reads), and any pinned by an in-flight request —
-        so a live read is never reaped. Best-effort: a failure never breaks a
-        read, and reaping is non-destructive anyway — blobs are immutable and
-        retained, so a reaped version re-materialises on demand if read again.
-        (Scratch is per-replica, so each replica reaps its own local copies; the
-        durable *blobs* are reaped separately on the write path by
-        `_reap_versions` after each publish. See `docs/storage.md`.)"""
+        to be served to imminent reads), and any held by an in-flight request —
+        in this process (`pinned_versions_in_use`) or another one sharing the
+        scratch dir (`hold_version`'s flock, which the OS drops if its holder
+        dies). Without flock there is no way to tell, so nothing is reaped.
+        Best-effort: a failure never breaks a read, and reaping is
+        non-destructive anyway — blobs are immutable and retained, so a reaped
+        version re-materialises on demand if read again. (The durable *blobs* are
+        reaped separately on the write path by `_reap_versions` after each
+        publish. See `docs/storage.md`.)"""
+        if not FLOCK_AVAILABLE:
+            return
         keep = {current_version} | pinned_versions_in_use(corpus)
         with _RESOLVE_LOCK:
             cached = _RESOLVE_CACHE.get((self._cache_key, corpus))
@@ -725,8 +791,40 @@ class CloudCorpusStore(CorpusStore):
             if name in keep or ".tmp." in name:
                 continue
             full = os.path.join(corpus_root, name)
-            if os.path.isdir(full):
+            if not os.path.isdir(full):
+                self._reap_orphan_lock(corpus_root, name, keep)
+                continue
+            lock = self._use_lock_path(corpus, name)
+            with exclusive_if_free(lock) as free:
+                if free is False:
+                    continue
+                if free is None:
+                    _warn_flock_unavailable(None)
+                # Unlink first: a reader already waiting on this file sees the
+                # inode change and re-takes its hold on a fresh one.
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
                 shutil.rmtree(full, ignore_errors=True)
+
+    @staticmethod
+    def _reap_orphan_lock(corpus_root: str, name: str, keep: Set[str]) -> None:
+        """Remove the `.<version>.use` file `name` when nothing is staged for its
+        version and nobody holds it: a pin on a version that was never (or no
+        longer is) staged leaves one behind."""
+        if not (name.startswith(".") and name.endswith(".use")):
+            return
+        version = name[1:-4]
+        if version in keep or os.path.isdir(os.path.join(corpus_root, version)):
+            return
+        lock = os.path.join(corpus_root, name)
+        with exclusive_if_free(lock) as free:
+            if free is True:
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
 
     def _scan_versions(self, corpus: str) -> Tuple[List[str], Set[str]]:
         """Every version id that has content staged under `corpus`'s versions
