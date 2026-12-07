@@ -38,6 +38,7 @@ from typing import Any, Dict
 from urllib.parse import urlsplit
 
 from ..atomicio import atomic_open
+from .http_governor import host_of
 
 #: How many URL patterns to surface in the summary / persisted file.
 _TOP_N = 8
@@ -81,6 +82,11 @@ class HttpMetrics:
     host_requests: "Counter[str]" = field(default_factory=Counter)
     host_bytes: "Counter[str]" = field(default_factory=Counter)
     patterns: "Counter[str]" = field(default_factory=Counter)
+    #: Per host: requests refused without being sent because the host was
+    #: cooling down, and how many times a cool-down began. Not counted in
+    #: `total`: nothing went over the wire.
+    skipped: "Counter[str]" = field(default_factory=Counter)
+    cooldowns: "Counter[str]" = field(default_factory=Counter)
     #: Guards `record` so a parallel download fan-out (whose worker threads
     #: all bind to the parent gather's accumulator via `set_current`) can
     #: record concurrently without losing updates. Uncontended on the serial
@@ -123,9 +129,24 @@ class HttpMetrics:
                 pattern = _OTHER
             self.patterns[pattern] += 1
 
+    @property
+    def cooldown_events(self) -> int:
+        """Blocks begun plus requests refused during one; a stage that sees this
+        grow ran against a host that asked for a long wait."""
+        return sum(self.cooldowns.values()) + sum(self.skipped.values())
+
+    def record_cooldown(self, host: str) -> None:
+        with self._lock:
+            self.cooldowns[host] += 1
+
+    def record_skipped(self, url: str) -> None:
+        host = host_of(url)
+        with self._lock:
+            self.skipped[host] += 1
+
     def to_dict(self) -> Dict[str, Any]:
         """JSON-serialisable snapshot for `<wg>/gather-metrics.json`."""
-        return {
+        doc: Dict[str, Any] = {
             "requests": self.total,
             "ok": self.ok,
             "revalidated": self.revalidated,
@@ -143,11 +164,20 @@ class HttpMetrics:
                 for pat, count in self.patterns.most_common(_TOP_N)
             ],
         }
+        if self.cooldown_events:
+            doc["cooled_down"] = {
+                host: {
+                    "cooldowns": self.cooldowns.get(host, 0),
+                    "requests_skipped": self.skipped.get(host, 0),
+                }
+                for host in sorted(set(self.cooldowns) | set(self.skipped))
+            }
+        return doc
 
     def summary_line(self) -> str:
         """One-line human summary for the end of a gather run."""
         if self.total == 0:
-            return "Network: no upstream requests."
+            return "Network: no upstream requests." + self._cooldown_note()
         hosts = ", ".join(
             f"{host} {count}" for host, count in self.host_requests.most_common()
         )
@@ -155,8 +185,15 @@ class HttpMetrics:
             f"Network: {self.total} requests "
             f"({self.ok} transferred, {self.revalidated} revalidated, "
             f"{self.errors} errors), {_humanize_bytes(self.bytes_received)} "
-            f"received [{hosts}]."
+            f"received [{hosts}]." + self._cooldown_note()
         )
+
+    def _cooldown_note(self) -> str:
+        if not self.cooldown_events:
+            return ""
+        hosts = ", ".join(sorted(set(self.cooldowns) | set(self.skipped)))
+        skipped = sum(self.skipped.values())
+        return f" Cooled down [{hosts}]: {skipped} requests skipped."
 
 
 def _humanize_bytes(num_bytes: int) -> str:
@@ -219,6 +256,16 @@ def record(
 ) -> None:
     """Record one HTTP attempt into the current thread's accumulator."""
     current().record(url, status_code, n_bytes, error=error)
+
+
+def record_cooldown(host: str) -> None:
+    """Note that a cool-down on `host` began, in the current accumulator."""
+    current().record_cooldown(host)
+
+
+def record_skipped(url: str) -> None:
+    """Note a request refused because its host is cooling down."""
+    current().record_skipped(url)
 
 
 def persist(wg_cache_dir: str) -> None:

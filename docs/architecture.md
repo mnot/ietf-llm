@@ -292,8 +292,10 @@ Gather is built to be a light client of its upstreams:
   Slides and polls are fetched once; a slide link that is not a PDF (or is a 404 or 410) is
   recorded in `materials.json` and not requested again for 30 days.
 - **`Retry-After`.** The shared session retries 429 and 5xx, but a `Retry-After` over 60 s is not
-  waited out: the response is returned and the stage's own error handling runs. The remote
-  embedding client does the same (30 s for a query-time embed) and, on a rate limit, stops
+  waited out: the response is returned and the stage's own error handling runs. That host is then
+  sent nothing for the wait (at most 15 minutes): calls fail with `HostCoolingDown`, and a stage
+  that met this fails the gather. A host that answers 429 twice running is held for 30 s instead.
+  The remote embedding client does the same (30 s for a query-time embed) and, on a rate limit, stops
   submitting files and keeps those already embedded; the rest retry on the next gather.
 - **Per-host governor.** `net/http_governor.py` caps concurrent requests per host (datatracker
   tightest); see [mcp-server.md](mcp-server.md).
