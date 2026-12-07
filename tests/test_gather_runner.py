@@ -220,6 +220,65 @@ def test_cloud_backend_trips_both_without_flags(
     assert seen == {"pdf": True}
 
 
+# --- leftover raw/ dumps --------------------------------
+
+
+def _seed_raw(wg: str) -> str:
+    files = get_wg_file_cache_dir(wg)
+    os.makedirs(os.path.join(files, "raw"), exist_ok=True)
+    with open(os.path.join(files, "raw", "mail-archive-2025.txt"), "w") as fh:
+        fh.write("stale dump\n")
+    with open(os.path.join(files, "charter.txt"), "w") as fh:
+        fh.write("charter\n")
+    return files
+
+
+def test_gather_removes_a_leftover_raw_dir(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_pipeline(monkeypatch, (False, True))
+    files = _seed_raw("myorg")
+    args = main_mod.build_parser().parse_args(["myorg"])
+    main_mod._gather_one(args, Verbosity.QUIET)
+    assert not os.path.exists(os.path.join(files, "raw"))
+    assert os.path.exists(os.path.join(files, "charter.txt"))
+
+
+def test_first_cloud_publish_carries_no_raw_dir(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather.lifecycle import gather_and_publish
+    from ietf_llm.store.blobs import FileBlobStore
+    from ietf_llm.store.cloud import CloudCorpusStore
+    from ietf_llm.store.control import KvControlPlane
+    from ietf_llm.store.kv import InMemoryKvStore
+
+    _stub_pipeline(monkeypatch, (False, True))
+    _seed_raw("myorg")
+    bucket = isolated_home / "cloud" / "bucket"
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(bucket)),
+        str(isolated_home / "cloud" / "scratch"),
+    )
+    args = main_mod.build_parser().parse_args(["myorg"])
+    outcome = gather_and_publish(
+        store,
+        "myorg",
+        lambda _progress, _note: main_mod._gather_one(args, Verbosity.QUIET),
+        spec={"corpus": "myorg"},
+        verbosity=Verbosity.QUIET,
+    )
+    assert outcome is GatherOutcome.GATHERED
+    published = [
+        os.path.relpath(os.path.join(base, name), bucket)
+        for base, _dirs, names in os.walk(bucket)
+        for name in names
+    ]
+    assert any(rel.endswith("files/charter.txt") for rel in published)
+    assert not any("files/raw" in rel for rel in published)
+
+
 @pytest.mark.parametrize("outcome", list(GatherOutcome))
 def test_run_gather_returns_the_outcome_not_a_success_flag(
     monkeypatch: pytest.MonkeyPatch, outcome: GatherOutcome

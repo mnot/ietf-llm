@@ -89,8 +89,7 @@ MAX_LINES_HARD_CAP = 5000
 
 
 # Cap on how many chunks one get_chunk_text call can return when a range
-# is requested. Generous — chunks are bounded to MAX_CHUNK_CHARS (8 KB)
-# each, so 20 is ~160 KB worst case but typically far less.
+# is requested.
 MAX_CHUNK_RANGE = 20
 
 

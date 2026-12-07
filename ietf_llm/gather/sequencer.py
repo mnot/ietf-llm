@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import copy
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from datetime import timedelta
@@ -49,6 +50,7 @@ from ..freshness import (
 from ..log import LogLevel, Verbosity, log
 from ..months import DEFAULT_MONTHS, NEW_DRAFTS_UNBOUNDED, resolve_months
 from ..paths import (
+    DIR_RAW,
     INDEX_FILE_NAMES,
     get_cache_dir,
     get_index_dir,
@@ -739,6 +741,18 @@ def _maybe_seed(  # noqa: PLR0911
         )
 
 
+def _remove_raw_dumps(cache_dir: str, verbosity: Verbosity) -> None:
+    """Delete the `raw/` text dumps an older gather wrote. Nothing writes or
+    refreshes them now, so left in place they go stale while `list_files` and
+    `read_file_section` still serve them, and a first cloud publish would
+    upload them. Best-effort."""
+    raw = os.path.join(cache_dir, DIR_RAW)
+    if not os.path.isdir(raw):
+        return
+    shutil.rmtree(raw, ignore_errors=True)
+    log(f"Removed {raw}: gather no longer writes it.", verbosity, level=LogLevel.STATUS)
+
+
 def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
     """Reap `atomic_open` temps that a killed writer left behind (see
     `atomicio.sweep_stale_tmp`): across this corpus and its IMAP `.eml` cache,
@@ -990,6 +1004,7 @@ def _gather_stages(  # noqa: PLR0915
     # opt-out; a no-op unless IETF_LLM_SEED_URL is configured.
     _maybe_seed(args, on_cloud, verbosity, note_fn)
     _sweep_leaked_temps(args.wg, verbosity)
+    _remove_raw_dumps(cache_dir, verbosity)
 
     # `synth` (x-) and `group_backed` were resolved above. A corpus
     # that's neither is "custom" (list/draft/github sources only).

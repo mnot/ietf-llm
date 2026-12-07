@@ -48,7 +48,7 @@ The embedding and summary settings apply to every corpus, not only this one; see
 | `--summarize`, `--summarize-model MODEL` | Add one-line summaries to the digests, with this model |
 | `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on (remembered) |
 | `--refresh-base` | Re-pull the seed snapshot even when a local copy exists |
-| `--no-raw` | No effect; accepted for one release. Gathers no longer write the `raw/` text dumps, and nothing reads a corpus's old `files/raw/` directory, so you can delete it |
+| `--no-raw` | No effect; accepted for one release. Gathers no longer write the `raw/` text dumps, and the next gather of a corpus deletes its old `files/raw/` directory |
 | `--no-pdf` | Delete slide PDFs after extracting their text. On automatically for MCP gathers and the cloud backend |
 
 ### Sweeps, housekeeping and information

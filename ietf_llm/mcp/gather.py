@@ -599,7 +599,7 @@ def register(server: "MCPServer") -> None:
         marked as the CLI's.
 
         With `corpus`, returns that corpus's state: `running` (with the
-        current stage, e.g. `stage 7/16 (github archives)`, and elapsed
+        current stage, e.g. `stage 7/17 (github archives)`, and elapsed
         time), `done`, `failed` (with the error), or `interrupted` (the
         gathering process ended mid-gather — re-run `start_gather`). With no
         argument, lists every recorded gather, most-recently-active

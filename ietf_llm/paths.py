@@ -245,8 +245,9 @@ DIR_THREADS = "threads"
 DIR_ISSUES = "issues"
 DIR_PULLS = "pulls"
 DIR_GITHUB = "github"
-#: Text dumps older gathers wrote. Nothing writes here now; readers skip it so
-#: a leftover copy is never indexed, bundled into a seed or grepped twice.
+#: Text dumps older gathers wrote. A gather now deletes it; until every cache
+#: has been re-gathered, readers skip it so a leftover copy is never indexed,
+#: bundled into a seed or grepped twice.
 DIR_RAW = "raw"
 DIR_BALLOTS = "ballots"
 
