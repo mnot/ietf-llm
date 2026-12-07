@@ -128,6 +128,20 @@ def _drain_gather_worker() -> Iterable[None]:
         time.sleep(0.005)
 
 
+@pytest.fixture(autouse=True)
+def _clear_gather_runner_stop() -> Iterable[None]:
+    """`gather.runner.shutdown` is one-way for a process, and a test that runs the
+    HTTP app's lifespan with gather on calls it, which left every later gather in
+    the process refused. Clear it after each test. Autouse fixtures are set up in
+    name order, so this one is torn down after `_drain_gather_worker` has let the
+    worker finish."""
+    yield
+    from ietf_llm.gather import runner as gather_runner
+
+    gather_runner._shutdown.clear()
+    gather_runner._shutdown_ran.clear()
+
+
 @pytest.fixture
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Sandbox $HOME for the duration of one test.
