@@ -1,7 +1,7 @@
 """The gather source entry points, end to end.
 
-Each runs against canned upstream answers (`upstream_fake`) with nothing inside
-it stubbed, then the result is read back through the tool that serves it
+Each runs against canned upstream answers (`upstream_fake`), then the result is
+read back through the tool that serves it
 (`list_drafts`, `get_draft`, `list_meetings`, `read_file_section`,
 `grep_corpus`), so the writer and the reader are tested against each other.
 The outage side is in `test_gather_outage_invariants.py`.
@@ -288,6 +288,7 @@ def test_fetch_new_draft_names_pages_and_dedupes_newest_first(upstream: Upstream
     first = upstream.requested("/submit/submission/")[0]
     cutoff = (datetime.now() - timedelta(days=180)).strftime("%Y-%m-%d")
     assert "rev=00" in first and "state=posted" in first
+    assert "order_by=-id" in first and "limit=200" in first
     assert f"submission_date__gte={cutoff}" in first
 
 
@@ -334,6 +335,7 @@ def test_the_window_prunes_only_what_nothing_asks_to_keep(upstream: Upstream) ->
         "draft-mine-00", "draft-mentioned-00", "rfc9999",
     ):
         _write(os.path.join(base, f"{name}.txt"), "old\n")
+    _write(os.path.join(base, "draft-stale-notes.md"), "not a draft text file\n")
     upstream.route(
         "/submit/submission/", page([{"name": "draft-new-one"}, {"name": "draft-new-two"}])
     )
@@ -355,6 +357,7 @@ def test_the_window_prunes_only_what_nothing_asks_to_keep(upstream: Upstream) ->
         "draft-new-one-00.txt",
         "draft-new-two-00.txt",
         "draft-pinned-00.txt",
+        "draft-stale-notes.md",
         "rfc9999.txt",
     ]
     assert config.load(DWG, SCOPE).get("author_name") == "A. Author"
@@ -384,6 +387,22 @@ class _Repo:
 
     def close(self) -> None:
         pass
+
+
+def _clone_of(files: Dict[str, str], calls: Optional[Dict[str, Any]] = None) -> Any:
+    """A `porcelain.clone` that checks out `files` under `transcripts/`. Like
+    dulwich's, it refuses a target that already holds anything."""
+
+    def clone(url: str, target: str, **kw: Any) -> _Repo:
+        if os.path.isdir(target) and os.listdir(target):
+            raise FileExistsError(target)
+        if calls is not None:
+            calls.update(url=url, branch=kw.get("branch"), depth=kw.get("depth"))
+        for name, text in files.items():
+            _write(os.path.join(target, "transcripts", name), text)
+        return _Repo()
+
+    return clone
 
 
 def _plant(**files: str) -> None:
@@ -482,12 +501,7 @@ def test_transcripts_first_sync_clones_the_data_repo(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: Dict[str, Any] = {}
-
-    def clone(url: str, target: str, **kw: Any) -> "_Repo":
-        calls.update(url=url, branch=kw.get("branch"), depth=kw.get("depth"))
-        _write(os.path.join(target, "transcripts", "IETF125-TWG-20260316-0330.md"), "cloned\n")
-        return _Repo()
-
+    clone = _clone_of({"IETF125-TWG-20260316-0330.md": "cloned\n"}, calls)
     monkeypatch.setattr(porcelain, "clone", clone)
 
     written = transcripts.process_transcripts("twg", files_dir("twg"), Q)
@@ -508,17 +522,61 @@ def test_transcripts_diverged_branch_is_recloned(
     def pull(*_a: Any, **_kw: Any) -> None:
         raise porcelain.DivergedBranches(b"a", b"b")
 
-    def clone(_url: str, target: str, **_kw: Any) -> "_Repo":
-        _write(os.path.join(target, "transcripts", "IETF125-TWG-20260316-0330.md"), "rebuilt\n")
-        return _Repo()
-
     monkeypatch.setattr(porcelain, "pull", pull)
-    monkeypatch.setattr(porcelain, "clone", clone)
+    monkeypatch.setattr(
+        porcelain, "clone", _clone_of({"IETF125-TWG-20260316-0330.md": "rebuilt\n"})
+    )
 
     written = transcripts.process_transcripts("twg", files_dir("twg"), Q)
 
     with open(written[0], encoding="utf-8") as fh:
         assert fh.read() == "rebuilt\n"
+
+
+def test_transcript_window_includes_its_first_day_and_excludes_undatable_files(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_sync(monkeypatch)
+
+    class Midnight(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "Midnight":
+            return cls(2026, 6, 30)
+
+    monkeypatch.setattr(transcripts, "datetime", Midnight)
+    _plant(
+        **{
+            "IETF-TWG-20260531-1000.md": "on the cutoff day\n",
+            "IETF-TWG-20260530-1000.md": "a day before\n",
+            "IETF-TWG-20261399-1000.md": "no such date\n",
+        }
+    )
+
+    windowed = transcripts.process_transcripts("twg", files_dir("twg"), Q, months=1)
+    unbounded = transcripts.process_transcripts("twg", files_dir("twg"), Q)
+
+    assert [os.path.basename(p) for p in windowed] == ["202605311000.md"]
+    assert sorted(os.path.basename(p) for p in unbounded) == [
+        "202605301000.md",
+        "202613991000.md",
+    ]
+
+
+def test_an_orphaned_transcript_that_still_has_no_meeting_is_left_alone(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_sync(monkeypatch)
+    _plant(**{"IETF-TWG-20260101-1000.md": "from the repo\n"})
+    orphan = os.path.join(
+        files_dir("twg"), "meetings", "_orphans", "transcripts", "202601011000.md"
+    )
+    _write(orphan, "edited locally\n")
+
+    written = transcripts.process_transcripts("twg", files_dir("twg"), Q)
+
+    assert written == []
+    with open(orphan, encoding="utf-8") as fh:
+        assert fh.read() == "edited locally\n"
 
 
 # --- process_cache / _folder_freshness / the year dumps ----------------------
@@ -638,15 +696,13 @@ def test_mail_year_dump_round_trips_through_grep_corpus(
 def test_mail_year_dumps_are_left_alone_until_new_mail_arrives(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    messages = [(1, "first message")]
+    dated = "Mon, 02 Mar 2026 10:00:00 +0000"
+    messages = [(1, "first message", dated)]
 
     def attempt(list_name: str, _months: Any, _cache_dir: str, *_rest: Any) -> Any:
-        for uid, subject in messages:
-            write_eml(
-                isolated_home, "mwg", list_name, uid, subject,
-                "a@example.org", "Mon, 02 Mar 2026 10:00:00 +0000",
-            )
-        return [str(uid) for uid, _ in messages], 0, None
+        for uid, subject, date in messages:
+            write_eml(isolated_home, "mwg", list_name, uid, subject, "a@example.org", date)
+        return [str(uid) for uid, _s, _d in messages], 0, None
 
     monkeypatch.setattr(mbox, "_imap_sync_attempt", attempt)
 
@@ -664,8 +720,58 @@ def test_mail_year_dumps_are_left_alone_until_new_mail_arrives(
     with open(dump, encoding="utf-8") as fh:
         assert "kept as is" in fh.read()
 
-    messages.append((2, "second message"))
+    messages.append((2, "second message", dated))
     assert sync() == [dump]
     with open(dump, encoding="utf-8") as fh:
         rebuilt = fh.read()
     assert "second message" in rebuilt and "kept as is" not in rebuilt
+
+    # Mail that arrives but cannot be filed under a year rebuilds to the same
+    # bytes: a rebuild that changed nothing is not reported as a write.
+    messages.append((3, "undated message", "not a date"))
+    assert sync() == []
+    with open(dump, encoding="utf-8") as fh:
+        assert fh.read() == rebuilt
+
+
+def _two_list_attempt(isolated_home: Path) -> Any:
+    def attempt(list_name: str, _months: Any, _cache_dir: str, *_rest: Any) -> Any:
+        write_eml(
+            isolated_home, "mwg", list_name, 1, f"{list_name} subject", "a@example.org",
+            "Mon, 02 Mar 2026 10:00:00 +0000",
+        )
+        return ["1"], 1, None
+
+    return attempt
+
+
+def test_mail_year_dump_merges_lists_with_a_record_separator(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mbox, "_imap_sync_attempt", _two_list_attempt(isolated_home))
+
+    mbox.sync_mailing_list(
+        "mwg", files_dir("mwg"), extra_lists=["one", "two"], auto_discover=False, verbose=Q
+    )
+
+    with open(os.path.join(files_dir("mwg"), "raw", "mail-archive-2026.txt")) as fh:
+        dump = fh.read()
+    assert dump.index("one subject") < dump.index("\n=====\n\n") < dump.index("two subject")
+
+
+def test_suppressing_raw_dumps_removes_only_the_mail_year_dumps(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mbox, "_imap_sync_attempt", _two_list_attempt(isolated_home))
+    raw = os.path.join(files_dir("mwg"), "raw")
+    _write(os.path.join(raw, "mail-archive-2025.txt"), "stale dump\n")
+    _write(os.path.join(raw, "github-x-y.txt"), "kept\n")
+    _write(os.path.join(raw, "notes.md"), "kept\n")
+
+    written = mbox.sync_mailing_list(
+        "mwg", files_dir("mwg"), extra_lists=["one"], auto_discover=False, verbose=Q,
+        suppress_raw=True,
+    )
+
+    assert written == []
+    assert sorted(os.listdir(raw)) == ["github-x-y.txt", "notes.md"]

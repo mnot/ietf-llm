@@ -1,9 +1,10 @@
 """A fake upstream for the gather source entry points.
 
-Replaces the HTTP session beneath `net.governed_get`, so every real layer above
-it runs: `fetch_resource`, `_get_json`, the paging loops, the ETag-store
+Replaces the HTTP session beneath `net.governed_get`, so the real layers above
+it run: `fetch_resource`, `_get_json`, the paging loops, the ETag-store
 fallback. A test states what each upstream URL answers and what the entry point
-did with it; nothing about the code under test is stubbed.
+did with it. The mail and transcript sources do not go through HTTP; their
+tests stub the IMAP attempt and dulwich's `clone` / `pull` instead.
 
 A URL no route matches raises `requests.ConnectionError`: the upstream is down.
 """
