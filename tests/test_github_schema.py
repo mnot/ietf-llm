@@ -290,6 +290,12 @@ class _Resp:
     def json(self) -> Any:
         return self._data
 
+    def iter_content(self, chunk_size: int = 1) -> "list[bytes]":
+        return [json.dumps(self._data).encode()]
+
+    def close(self) -> None:
+        pass
+
 
 def _download(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repo: str, body: Any) -> Any:
     monkeypatch.setattr(github, "governed_get", lambda url, **_kw: _Resp(200, body))
@@ -348,8 +354,11 @@ def test_an_archive_that_cannot_be_parsed_falls_back_to_the_api(
     class _Bad:
         status_code = 200
 
-        def json(self) -> Any:
-            raise RecursionError
+        def iter_content(self, chunk_size: int = 1) -> "list[bytes]":
+            return [b"[" * 100_000]
+
+        def close(self) -> None:
+            pass
 
     monkeypatch.setattr(github, "governed_get", lambda url, **_kw: _Bad())
     monkeypatch.setattr(github, "_fetch_all_issues", lambda *a, **k: [make_issue(5, "api")])

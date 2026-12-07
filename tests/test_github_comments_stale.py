@@ -39,6 +39,9 @@ class _Resp:
         if self.status_code >= 400:
             raise requests.HTTPError(str(self.status_code))
 
+    def close(self) -> None:
+        pass
+
 
 def _api_issue(number: int, comments: int) -> Dict[str, Any]:
     return {

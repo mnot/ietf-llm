@@ -34,6 +34,12 @@ class _Resp:
     def raise_for_status(self) -> None:
         pass
 
+    def iter_content(self, chunk_size: int = 1) -> "list[bytes]":
+        return [json.dumps(self._data).encode()]
+
+    def close(self) -> None:
+        pass
+
 
 def _api_issue(number: int, state: str = "open", comments: int = 1) -> Dict[str, Any]:
     return {
