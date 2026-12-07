@@ -15,48 +15,70 @@ read layer.)
 from __future__ import annotations
 
 import re
-from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from .net import fetch_resource
 from .paths import is_synthetic_wg
 
+#: Per-process answers worth keeping: a group's record, or None for a group
+#: Datatracker does not have. A failed request is never stored, so a later call
+#: retries (a long-lived MCP server would otherwise answer "unavailable" until
+#: restart). Bounded by clearing when full.
+_group_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+_resources_cache: Dict[str, Tuple[Tuple[str, str, str], ...]] = {}
+_CACHE_MAX = 128
 
-@lru_cache(maxsize=128)
-def fetch_group_object(wg_name: str) -> Optional[Dict[str, Any]]:
-    """Fetch a group's Datatracker record by acronym, or None.
 
-    One JSON call to `/api/v1/group/group/?acronym=<wg>` backs all the
-    group-metadata helpers (type, title, mailing list) so we read
-    structured fields instead of scraping the group's About page.
-    Cached per process, so a single gather resolves each group once
-    across charter / drafts / mbox / index.
+def clear_group_caches() -> None:
+    """Forget every cached group answer (tests, and a long-lived server)."""
+    _group_cache.clear()
+    _resources_cache.clear()
 
-    Synthetic (`x-`) corpora have no Datatracker record, so the lookup
-    is skipped entirely (returns None; callers fall back to defaults).
-    """
+
+def _remember(cache: Dict[str, Any], key: str, value: Any) -> None:
+    if len(cache) >= _CACHE_MAX:
+        cache.clear()
+    cache[key] = value
+
+
+def _lookup_group(wg_name: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """`(record, failed)`: the group's Datatracker record, or None with
+    `failed` False for a group Datatracker does not have (and for synthetic
+    corpora), or None with `failed` True when the request itself failed."""
     if is_synthetic_wg(wg_name):
-        return None
+        return None, False
+    if wg_name in _group_cache:
+        return _group_cache[wg_name], False
     url = (
         "https://datatracker.ietf.org/api/v1/group/group/"
         f"?acronym={wg_name}&format=json"
     )
     res = fetch_resource(url)
     if not res:
-        return None
+        return None, True
     try:
         objects = res.json().get("objects") or []
     except ValueError:
-        return None
-    return objects[0] if objects else None
+        return None, True
+    group = objects[0] if objects else None
+    _remember(_group_cache, wg_name, group)
+    return group, False
 
 
-#: Definitive answers only: a failed lookup is not stored, so the next call retries.
-_resources_cache: Dict[str, Tuple[Tuple[str, str, str], ...]] = {}
+def fetch_group_object(wg_name: str) -> Optional[Dict[str, Any]]:
+    """Fetch a group's Datatracker record by acronym, or None.
 
+    One JSON call to `/api/v1/group/group/?acronym=<wg>` backs all the
+    group-metadata helpers (type, title, mailing list) so we read
+    structured fields instead of scraping the group's About page.
+    A record (or a definitive "no such group") is cached per process, so a
+    single gather resolves each group once across charter / drafts / mbox /
+    index; a failed request is not, and reads as None here.
 
-def clear_group_resources_cache() -> None:
-    _resources_cache.clear()
+    Synthetic (`x-`) corpora have no Datatracker record, so the lookup
+    is skipped entirely (returns None; callers fall back to defaults).
+    """
+    return _lookup_group(wg_name)[0]
 
 
 def get_group_resources(wg_name: str) -> Optional[Tuple[Tuple[str, str, str], ...]]:
@@ -66,18 +88,20 @@ def get_group_resources(wg_name: str) -> Optional[Tuple[Tuple[str, str, str], ..
     (`github_org`, `webpage`, `zulip`, `mailing_list_archive`, …);
     `label` is the human display name ("repositories", "alternate
     list archives", …), falling back to the slug; `value` is its
-    URL / string. `()` means the group records none; None means they
-    could not be read (the group or resource request failed), which is not
-    the same answer. Read from `/api/v1/group/groupextresource/`; a
-    definitive answer is cached per process, a failure is not. Returns a
-    tuple so the value is immutable.
+    URL / string. `()` means the group records none (or Datatracker has no
+    such group); None means they could not be read because a request
+    failed, which is not the same answer. Read from
+    `/api/v1/group/groupextresource/`; a definitive answer is cached per
+    process, a failure is not. Returns a tuple so the value is immutable.
     """
     cached = _resources_cache.get(wg_name)
     if cached is not None:
         return cached
-    group = fetch_group_object(wg_name)
-    if not group or group.get("id") is None:
+    group, failed = _lookup_group(wg_name)
+    if failed:
         return None
+    if not group or group.get("id") is None:
+        return ()
     url = (
         "https://datatracker.ietf.org/api/v1/group/groupextresource/"
         f"?group={group['id']}&format=json&limit=200"
@@ -99,7 +123,7 @@ def get_group_resources(wg_name: str) -> Optional[Tuple[Tuple[str, str, str], ..
     # non-deterministic API ordering would churn the file (and re-embed)
     # on every gather.
     result = tuple(sorted(out))
-    _resources_cache[wg_name] = result
+    _remember(_resources_cache, wg_name, result)
     return result
 
 

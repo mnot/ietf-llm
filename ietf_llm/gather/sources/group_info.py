@@ -10,6 +10,7 @@ its Working Group header.
 
 from __future__ import annotations
 
+import os
 from typing import List
 
 from ...atomicio import write_if_changed
@@ -31,8 +32,9 @@ def write_group_info(
     """Write `group.md` for `wg_name`. Returns [path] if written, else [].
 
     No-op (returns []) when the API yields no state, area, or
-    resources — e.g. synthetic corpora, which have no group record — or when
-    the resources cannot be read (the existing file is kept).
+    resources — e.g. synthetic corpora, which have no group record. When the
+    resources cannot be read an existing file is kept as it is; a first
+    file is written without its Resources section.
     """
     name = get_group_name(wg_name)
     state = get_group_state(wg_name)
@@ -40,8 +42,10 @@ def write_group_info(
     resources = get_group_resources(wg_name)
     if resources is None:
         # Unreadable, not empty: rewriting would drop the Resources section
-        # the last good gather recorded.
-        return []
+        # the last good gather recorded. With no file yet, write the rest.
+        if os.path.exists(group_path(cache_dir)):
+            return []
+        resources = ()
     if not (name or state or area or resources):
         return []
 

@@ -420,8 +420,7 @@ def test_autotrack_keeps_oneshot_when_datatracker_resources_fail(
     "the group lists no repos", and must not write the run-once marker."""
     from ietf_llm import datatracker_api
 
-    datatracker_api.fetch_group_object.cache_clear()
-    datatracker_api.clear_group_resources_cache()
+    datatracker_api.clear_group_caches()
     monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
     args = _args()
     notes: list = []
@@ -432,7 +431,7 @@ def test_autotrack_keeps_oneshot_when_datatracker_resources_fail(
     assert args.github is None
     assert "github_discovered" not in config.load("fakewg", "gather")
     assert any("Additional Resources" in n for n in notes)
-    datatracker_api.fetch_group_object.cache_clear()
+    datatracker_api.clear_group_caches()
 
 
 def test_autotrack_commits_when_incomplete_but_some_found(

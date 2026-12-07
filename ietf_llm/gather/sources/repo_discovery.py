@@ -581,8 +581,7 @@ def autotrack_github(
             # discovery rather than permanently skipping it.
             _emit(
                 "No GitHub repos were auto-tracked: "
-                f"{result.note or 'discovery was incomplete.'} "
-                "It will retry on the next gather."
+                f"{result.note or 'discovery was incomplete; it will retry.'}"
             )
             return
     marker_cfg = config.load(args.wg, scope)
