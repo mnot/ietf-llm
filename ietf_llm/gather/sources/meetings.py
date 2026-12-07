@@ -681,29 +681,43 @@ def _cleanup_absorbed_dirs(
             shutil.rmtree(full, ignore_errors=True)
 
 
+def _file_session_numbers(path: str) -> Optional[Tuple["set[str]", int]]:
+    """Session numbers named in one agenda / minutes file's headings, and the
+    `Sessions: N` count from its header. Only the headings `_block_heading`
+    emits count (each followed by a `URL:` line, which body text does not
+    imitate). Empty for a missing file; None for an unreadable one."""
+    if not os.path.isfile(path):
+        return set(), 0
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    numbers: "set[str]" = set()
+    expected = 0
+    for line, following in zip(lines, lines[1:] + [""], strict=True):
+        count = re.fullmatch(r"Sessions: (\d+)", line)
+        if count:
+            expected = int(count.group(1))
+        elif _SESSION_HEADING_RE.match(line) and following.startswith("URL: "):
+            for group in re.findall(r"\(([^()]*)\)", line):
+                numbers.update(n.strip() for n in group.split(","))
+    return numbers, expected
+
+
 def _dir_session_numbers(path: str) -> "set[str]":
-    """Session numbers a meeting dir's agenda / minutes were written for, read
-    from the headings `_block_heading` emits (each followed by a `URL:` line,
-    which body text does not imitate). Empty unless every session the files'
-    `Sessions: N` header counts is accounted for, so a partly readable dir is
-    never taken for a fully known one."""
+    """Session numbers a meeting dir's agenda / minutes were written for.
+    Empty unless every session the files' `Sessions: N` header counts is
+    accounted for, so a partly readable dir is never taken for a fully
+    known one."""
     numbers: "set[str]" = set()
     expected = 0
     for name in ("agenda.md", "minutes.md"):
-        if not os.path.isfile(os.path.join(path, name)):
-            continue
-        try:
-            with open(os.path.join(path, name), encoding="utf-8") as handle:
-                lines = handle.read().splitlines()
-        except (OSError, UnicodeDecodeError):
+        parsed = _file_session_numbers(os.path.join(path, name))
+        if parsed is None:
             return set()
-        for line, following in zip(lines, lines[1:] + [""], strict=True):
-            count = re.fullmatch(r"Sessions: (\d+)", line)
-            if count:
-                expected = max(expected, int(count.group(1)))
-            elif _SESSION_HEADING_RE.match(line) and following.startswith("URL: "):
-                for group in re.findall(r"\(([^()]*)\)", line):
-                    numbers.update(n.strip() for n in group.split(","))
+        numbers |= parsed[0]
+        expected = max(expected, parsed[1])
     return numbers if expected and len(numbers) >= expected else set()
 
 
@@ -777,23 +791,35 @@ def _absorb_rescheduled_dirs(
 def _remove_rescheduled_dirs(
     destination: str, rescheduled: List[Tuple[str, MeetingCluster]]
 ) -> None:
-    """Remove an old dir once its replacement holds every file it had that
-    the gather regenerates (agenda / minutes) and nothing was left unmoved."""
+    """Remove each old dir only when all of these hold: the new dir exists;
+    for each of agenda / minutes the old dir has, the new dir's file exists
+    and names every session the old one did; nothing is left in the old
+    dir's slides / polls / transcripts; and any attendance file both dirs
+    hold is identical (a differing roster keeps the old dir)."""
     for old, cluster in rescheduled:
         new = meeting_dir(destination, cluster.code)
-        replaced = os.path.isdir(new) and all(
-            os.path.isfile(os.path.join(new, name))
-            for name in ("agenda.md", "minutes.md")
-            if os.path.isfile(os.path.join(old, name))
-        )
+        if not os.path.isdir(new):
+            continue
+        # Per file: a first-write agenda or minutes missing a session's block
+        # must not stand in for the complete old one.
+        complete = True
+        for name in ("agenda.md", "minutes.md"):
+            if not os.path.isfile(os.path.join(old, name)):
+                continue
+            was = _file_session_numbers(os.path.join(old, name))
+            now = _file_session_numbers(os.path.join(new, name))
+            if (
+                was is None
+                or now is None
+                or not os.path.isfile(os.path.join(new, name))
+                or not was[0] <= now[0]
+            ):
+                complete = False
         unmoved = any(
             os.listdir(os.path.join(old, sub))
             for sub in _MEETING_SUBDIRS
             if os.path.isdir(os.path.join(old, sub))
         )
-        # A first-write agenda missing a session's block must not stand in for
-        # the complete old one; differing attendance files stay with it too.
-        complete = _dir_session_numbers(old) <= _dir_session_numbers(new)
         stale_roster = any(
             os.path.isfile(os.path.join(old, name))
             and os.path.isfile(os.path.join(new, name))
@@ -802,7 +828,7 @@ def _remove_rescheduled_dirs(
             )
             for name in ("attendance.md", "attendance.json")
         )
-        if replaced and complete and not unmoved and not stale_roster:
+        if complete and not unmoved and not stale_roster:
             shutil.rmtree(old, ignore_errors=True)
 
 

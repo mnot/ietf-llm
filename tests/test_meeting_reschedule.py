@@ -23,19 +23,20 @@ def _slide(number: str) -> str:
     return f"slides-{number}-deck"
 
 
-def _row(number: str, date: str) -> Dict[str, Any]:
-    return {
-        "number": number,
-        "date": date,
-        "links": [
-            {"type": "agenda", "url": f"https://x/agenda-{number}", "docname": "a"},
-            {
-                "type": "slides",
-                "url": f"https://x/{_slide(number)}",
-                "docname": _slide(number),
-            },
-        ],
-    }
+def _row(number: str, date: str, minutes: bool = False) -> Dict[str, Any]:
+    links = [
+        {"type": "agenda", "url": f"https://x/agenda-{number}", "docname": "a"},
+        {
+            "type": "slides",
+            "url": f"https://x/{_slide(number)}",
+            "docname": _slide(number),
+        },
+    ]
+    if minutes:
+        links.append(
+            {"type": "minutes", "url": f"https://x/minutes-{number}", "docname": "m"}
+        )
+    return {"number": number, "date": date, "links": links}
 
 
 def _gather(
@@ -143,6 +144,35 @@ def test_partial_new_agenda_keeps_the_complete_old_dir(
     new = tmp_path / "meetings" / "interim20260421"
     assert "aipref-06" not in (new / "agenda.md").read_text()
     assert "aipref-06" in (old / "agenda.md").read_text()
+
+
+def test_partial_new_minutes_keeps_the_old_dir(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    # The new agenda names both sessions, so pooling agenda and minutes
+    # headings would hide that the new minutes lack session 06.
+    _gather(
+        monkeypatch,
+        tmp_path,
+        [
+            _row(NUMBER, "2026-04-14", minutes=True),
+            _row(OTHER, "2026-04-15", minutes=True),
+        ],
+    )
+    old = tmp_path / "meetings" / "interim20260414"
+    _gather(
+        monkeypatch,
+        tmp_path,
+        [
+            _row(NUMBER, "2026-04-21", minutes=True),
+            _row(OTHER, "2026-04-22", minutes=True),
+        ],
+        failing="minutes-interim-2026-aipref-06",
+    )
+    new = tmp_path / "meetings" / "interim20260421"
+    assert "aipref-06" in (new / "agenda.md").read_text()
+    assert "aipref-06" not in (new / "minutes.md").read_text()
+    assert "aipref-06" in (old / "minutes.md").read_text()
 
 
 def test_differing_attendance_keeps_the_old_dir(
