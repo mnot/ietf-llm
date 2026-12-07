@@ -5,7 +5,8 @@ Each non-secret key resolves **env > global config.json > default** — so an
 operator can set it via the container environment, bake it into the shared
 config file, or mix the two. The cloud store is object-store only: one
 `IETF_LLM_STORE_URL` (an `s3://` locator) holds both the immutable version
-content and the compare-and-swap control keys. Its credentials are a secret,
+content and the compare-and-swap control keys, and setting it selects the cloud
+backend unless `IETF_LLM_STORE_BACKEND` is set. Its credentials are a secret,
 read from the standard AWS environment / instance-role chain only, never a file.
 This is the single place that reads these knobs; the table below is
 authoritative. See `docs/reference.md`.
@@ -106,19 +107,31 @@ _DEFAULT_GATHER_STALL_S = 21600.0
 
 
 def _resolve(key: Tuple[str, str], default: Optional[str]) -> Optional[str]:
+    return resolve_with_source(key)[0] or default
+
+
+def resolve_with_source(key: Tuple[str, str]) -> Tuple[Optional[str], Optional[str]]:
+    """`key`'s value and where it came from: `"env"`, `"config"`, or None when
+    unset in both."""
     env_var, cfg_key = key
     raw = os.environ.get(env_var)
     if raw is not None and raw.strip():
-        return raw.strip()
+        return raw.strip(), "env"
     value = fs.load_global().get(cfg_key)
     if isinstance(value, str) and value.strip():
-        return value.strip()
-    return default
+        return value.strip(), "config"
+    return None, None
 
 
 def store_backend() -> str:
-    """The selected CorpusStore backend: `local` (default) or `cloud`."""
-    return _resolve(STORE_BACKEND, "local") or "local"
+    """The selected CorpusStore backend. An explicit `IETF_LLM_STORE_BACKEND`
+    wins; otherwise a store URL selects `cloud`, and no URL `local`. Not
+    validated here: `config.check` refuses an unknown value or a conflicting
+    backend and URL at startup."""
+    explicit = _resolve(STORE_BACKEND, None)
+    if explicit is not None:
+        return explicit
+    return "cloud" if store_url() else "local"
 
 
 def store_url() -> Optional[str]:
@@ -152,18 +165,6 @@ def scratch_dir_problem() -> Optional[str]:
         return (
             f"the scratch directory {path} is not writable; set "
             "IETF_LLM_SCRATCH_DIR to a writable directory."
-        )
-    return None
-
-
-def store_url_ignored_warning() -> Optional[str]:
-    """A boot warning when a cloud store URL is set but the backend resolves to
-    local, which would otherwise start an empty local server that looks healthy."""
-    if store_backend() == "local" and store_url():
-        return (
-            "IETF_LLM_STORE_URL is set but IETF_LLM_STORE_BACKEND is not 'cloud', "
-            "so the local store is in use and the URL is ignored. Set "
-            "IETF_LLM_STORE_BACKEND=cloud to use it."
         )
     return None
 
