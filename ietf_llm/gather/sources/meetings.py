@@ -125,6 +125,10 @@ class MeetingCluster:
         return self.start.date() <= when.date() <= self.end.date()
 
 
+#: Directory name of a clustered interim (`cluster_meetings`).
+_DATED_INTERIM_RE = re.compile(r"^interim\d{8}$")
+
+
 def _safe_meeting_code(number: str) -> str:
     """Datatracker meeting number → filesystem-safe code.
     `IETF 125` → `ietf125`; `interim-2026-aipref-05` →
@@ -624,17 +628,43 @@ def _process_cluster(
                 manifest[fmt_key] = _AGGREGATE_FORMAT
 
 
+def _dir_session_numbers(path: str) -> "set[str]":
+    """Session numbers named in a meeting dir's agenda / minutes headings
+    (`## Session <date> (<number>)`); empty if neither file can be read.
+    Numbers from body text that merely looks like a heading only add
+    entries, which can stop a removal but never allow one."""
+    numbers: "set[str]" = set()
+    for name in ("agenda.md", "minutes.md"):
+        try:
+            with open(os.path.join(path, name), encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in text.splitlines():
+            if line.startswith("## Session"):
+                for group in re.findall(r"\(([^()]*)\)", line):
+                    numbers.update(n.strip() for n in group.split(","))
+    return numbers
+
+
 def _cleanup_absorbed_dirs(
     destination: str,
     clusters: List[MeetingCluster],
     canonical_codes: "set[str]",
 ) -> None:
     """Remove interim meeting dirs that were absorbed into a cluster
-    (any prior-gather interim dir whose code isn't a canonical code).
+    (any prior-gather interim dir whose code isn't a canonical code), and
+    date-keyed dirs left behind when a session was rescheduled.
+
+    A date-keyed dir is removed only when every session number its files
+    name appears in the current listing under another code, so a session
+    missing from a failed or short listing keeps its dir. Its slides, polls
+    and transcripts move to the new dir first.
     """
-    absorbed = {
-        _safe_meeting_code(s["number"]) for c in clusters for s in c.sessions
-    } - canonical_codes
+    by_number: Dict[str, MeetingCluster] = {
+        s["number"]: c for c in clusters for s in c.sessions
+    }
+    absorbed = {_safe_meeting_code(n) for n in by_number} - canonical_codes
     root = meetings_dir(destination)
     if not os.path.isdir(root):
         return
@@ -644,6 +674,11 @@ def _cleanup_absorbed_dirs(
             continue
         if name in absorbed:
             shutil.rmtree(full, ignore_errors=True)
+        elif _DATED_INTERIM_RE.match(name) and name not in canonical_codes:
+            numbers = sorted(_dir_session_numbers(full))
+            if numbers and all(n in by_number for n in numbers):
+                target = by_number[numbers[0]]
+                _absorb_meeting_dir(full, meeting_dir(destination, target.code))
 
 
 #: How long a deck the server said it does not have as a PDF (a PPTX upload, a
