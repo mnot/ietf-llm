@@ -52,10 +52,6 @@ def _xfail(reason: str) -> Any:
     return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
 
 
-def _outages_xfail(reason: str) -> List[Any]:
-    """One parameter per outage kind, each a known violation."""
-    return [pytest.param(how, marks=_xfail(reason)) for how in OUTAGES]
-
 
 def _tree(root: str) -> Dict[str, bytes]:
     """Every file under `root`, by relative path."""
@@ -137,21 +133,18 @@ def _assert_documents_intact() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "how", _outages_xfail("#435: a failed listing overwrites the manifest")
-)
+@pytest.mark.parametrize("how", OUTAGES)
 def test_documents_listing_down_keeps_manifest_and_files(
     upstream: Upstream, how: str
 ) -> None:
     _seed_documents()
     upstream.down("datatracker.ietf.org", how)
 
-    _attempt(upstream, "group__acronym", drafts.process_documents, WG, files_dir(WG), Q)
+    _attempt(upstream, "datatracker.ietf.org", drafts.process_documents, WG, files_dir(WG), Q)
 
     _assert_documents_intact()
 
 
-@_xfail("#435: a failed later page truncates the manifest")
 def test_documents_second_page_down_keeps_the_later_documents(
     upstream: Upstream,
 ) -> None:
@@ -174,7 +167,6 @@ def test_documents_second_page_down_keeps_the_later_documents(
     assert "draft-ietf-wg1-b" in load_documents_manifest(WG)
 
 
-@_xfail("#435: a failed state map rewrites every state to None")
 def test_documents_state_map_down_keeps_previous_states(upstream: Upstream) -> None:
     _seed_documents()
     _group_ok(upstream)
@@ -192,10 +184,7 @@ def test_documents_state_map_down_keeps_previous_states(upstream: Upstream) -> N
     [{"detail": "throttled"}, {"meta": {}}, {"objects": None}],
     ids=["detail", "meta", "null"],
 )
-@_xfail(
-    "unfiled: a 200 JSON body without `objects` reads as an empty listing "
-    "(still true with #483 applied)"
-)
+@_xfail("#514: a 200 listing without `objects` reads as an empty listing")
 def test_documents_listing_without_objects_keeps_manifest_and_files(
     upstream: Upstream, body: Dict[str, Any]
 ) -> None:
@@ -210,10 +199,6 @@ def test_documents_listing_without_objects_keeps_manifest_and_files(
     _assert_documents_intact()
 
 
-@_xfail(
-    "#483: a failed group lookup reads as an IETF group, so a research group's "
-    "draft-irtf-<rg>- drafts fail the prefix test and drop out"
-)
 def test_documents_group_lookup_down_keeps_research_group_drafts(
     upstream: Upstream,
 ) -> None:
@@ -224,7 +209,7 @@ def test_documents_group_lookup_down_keeps_research_group_drafts(
     upstream.route("type=draft", page([_draft_listing("draft-irtf-wg1-a")]))
     upstream.route("type=rfc", page([]))
 
-    _attempt(upstream, "group__acronym", drafts.process_documents, WG, files_dir(WG), Q)
+    _attempt(upstream, "/group/group/", drafts.process_documents, WG, files_dir(WG), Q)
 
     assert load_documents_manifest(WG) == manifest
 
@@ -261,9 +246,7 @@ def _submissions(*names: str, next_url: str | None = None) -> Dict[str, Any]:
     return page([{"name": n} for n in names], next_url=next_url)
 
 
-@pytest.mark.parametrize(
-    "how", _outages_xfail("#436: a failed discovery prunes the corpus")
-)
+@pytest.mark.parametrize("how", OUTAGES)
 def test_new_drafts_lookup_down_prunes_nothing(upstream: Upstream, how: str) -> None:
     before = _seed_new_drafts("draft-a-one", "draft-b-two", "draft-c-three")
     upstream.down("/submit/submission/", how)
@@ -273,7 +256,6 @@ def test_new_drafts_lookup_down_prunes_nothing(upstream: Upstream, how: str) -> 
     _assert_nothing_lost(before, _tree(os.path.join(files_dir(NEW_WG), "drafts")))
 
 
-@_xfail("#436: a failed later page shortens the keep list")
 def test_new_drafts_second_page_down_prunes_nothing(upstream: Upstream) -> None:
     before = _seed_new_drafts("draft-a-one", "draft-b-two", "draft-on-page-two")
     upstream.route("page2", 503)
@@ -288,7 +270,6 @@ def test_new_drafts_second_page_down_prunes_nothing(upstream: Upstream) -> None:
 
 
 @pytest.mark.parametrize("how", OUTAGES)
-@_xfail("#436: a failed author lookup drops the author's drafts from the keep list")
 def test_author_drafts_lookup_down_keeps_the_authors_drafts(
     upstream: Upstream, how: str
 ) -> None:
@@ -304,7 +285,6 @@ def test_author_drafts_lookup_down_keeps_the_authors_drafts(
     _assert_nothing_lost(before, after)
 
 
-@_xfail("#436: an unresolvable author drops the author's drafts from the keep list")
 def test_unresolvable_author_keeps_the_authors_drafts(upstream: Upstream) -> None:
     before = _seed_new_drafts("draft-mine-one")
     upstream.down("/person/person/42/", "http_503")
@@ -352,7 +332,7 @@ def test_extra_drafts_archive_down_keeps_files_and_writes_no_empty_ones(
     base = os.path.join(files_dir(WG), "drafts")
     _write(os.path.join(base, "draft-x-y-00.txt"), "00\n")
     before = _tree(base)
-    upstream.route("/doc/document/draft-x-y/", {"rev": "02"})
+    upstream.know_draft("draft-x-y", "02")
     upstream.route("draft-x-y-01.txt", "")  # a 200 with no body
     upstream.down("www.ietf.org/archive")
 
@@ -363,7 +343,6 @@ def test_extra_drafts_archive_down_keeps_files_and_writes_no_empty_ones(
     assert _tree(base) == before
 
 
-@_xfail("#445: a Datatracker outage drops a correctly named --draft")
 def test_validate_keeps_a_draft_name_when_datatracker_is_down(upstream: Upstream) -> None:
     upstream.down("datatracker.ietf.org", "http_503")
 
@@ -466,7 +445,6 @@ def test_transcripts_checkout_without_a_transcripts_dir_keeps_corpus(
     assert _tree(files_dir(TWG)) == before
 
 
-@_xfail("#406: a symlink in the data repo is followed and its target copied")
 def test_transcripts_symlink_in_repo_is_not_copied(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

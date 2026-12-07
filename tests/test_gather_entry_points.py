@@ -53,7 +53,7 @@ def _drafts_in(wg: str) -> List[str]:
 
 def _doc_route(up: Upstream, name: str, rev: str) -> None:
     """Datatracker knows `name` at `rev`, and the archive serves 00..rev."""
-    up.route(f"/doc/document/{name}/", {"name": name, "rev": rev})
+    up.know_draft(name, rev)
     up.route(f"{ARCHIVE}/{name}-", lambda url: f"text of {url.rsplit('/', 1)[-1]}\n")
 
 
@@ -196,28 +196,41 @@ def test_documents_round_trip_through_list_drafts(upstream: Upstream) -> None:
     assert "text of draft-ietf-wg1-a-02.txt" in mcp.drafts.tool_get_draft("draft-ietf-wg1-a")
 
 
-# --- fetch_current_rev / process_extra_drafts --------------------------------
+# --- process_extra_drafts: the revision lookup, then the download ------------
+
+
+def _revs(*objects: Dict[str, Any], next_url: Optional[str] = None) -> Dict[str, Any]:
+    return page(list(objects), next_url=next_url)
 
 
 @pytest.mark.parametrize(
     "answer, expected",
     [
-        ({"rev": "07"}, 7),
-        ({"rev": "00"}, 0),
-        ({"name": "x"}, None),
-        ({"rev": 7}, None),
-        ({"rev": "7a"}, None),
-        ({"rev": "-1"}, None),
-        (["rev"], None),
-        ("<html>not json</html>", None),
-        (404, None),
-        (503, None),
+        (_revs({"name": "draft-x-y", "rev": "02"}), ["00", "01", "02"]),
+        (_revs({"name": "draft-x-y", "rev": "00"}), ["00"]),
+        (_revs(), []),  # Datatracker does not know it
+        (_revs({"name": "draft-x-y", "rev": 2}), []),
+        (_revs({"name": "draft-x-y", "rev": "2a"}), []),
+        (_revs({"name": "draft-x-y", "rev": "-1"}), []),
+        # An incomplete answer is not a revision.
+        ({"objects": [{"name": "draft-x-y", "rev": "02"}]}, []),
+        (_revs({"name": "draft-x-y", "rev": "02"}, next_url=f"{DT}/next"), []),
+        (["draft-x-y"], []),
+        ("<html>not json</html>", []),
+        (404, []),
+        (503, []),
     ],
 )
-def test_fetch_current_rev(upstream: Upstream, answer: Any, expected: Optional[int]) -> None:
-    upstream.route("/doc/document/draft-x-y/", answer)
+def test_extra_drafts_download_only_what_datatracker_confirms(
+    upstream: Upstream, answer: Any, expected: List[str]
+) -> None:
+    upstream.route("name__in=", answer)
+    upstream.route(f"{ARCHIVE}/", lambda url: f"text of {url.rsplit('/', 1)[-1]}\n")
 
-    assert drafts.fetch_current_rev("draft-x-y", Q) == expected
+    drafts.process_extra_drafts(["draft-x-y"], files_dir("wg"), Q)
+
+    assert upstream.requested("name__in=")
+    assert _drafts_in("wg") == [f"draft-x-y-{rev}.txt" for rev in expected]
 
 
 def test_process_extra_drafts_fetches_every_revision_of_each_known_draft(
@@ -248,7 +261,7 @@ def test_process_extra_drafts_fetches_every_revision_of_each_known_draft(
     ]
     with open(os.path.join(files_dir("wg"), "drafts", "draft-foo-bar-01.txt")) as fh:
         assert fh.read() == "mine\n"
-    assert upstream.requested("draft-unknown-") == []
+    assert upstream.requested(f"{ARCHIVE}/draft-unknown") == []
     assert upstream.requested("/bar") == []
     assert upstream.requested("-07") == []  # asked about `draft-foo-bar`, not the file name
 
@@ -259,8 +272,7 @@ def test_process_extra_drafts_with_no_names_does_nothing(upstream: Upstream) -> 
 
 
 def test_validate_draft_names_keeps_known_names_as_typed(upstream: Upstream) -> None:
-    upstream.route("/doc/document/draft-known/", {"rev": "03"})
-    upstream.route("/doc/document/draft-typo/", 404)
+    upstream.know_draft("draft-known", "03")  # and nothing else
 
     assert drafts.validate_draft_names(["draft-known-03.txt", "draft-typo", "nonsense"], Q) == [
         "draft-known-03.txt"

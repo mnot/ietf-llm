@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import os
+from urllib.parse import parse_qs, urlsplit
 from typing import Any, Callable, Dict, List, Optional, Union
 
 import pytest
 import requests
 
 from ietf_llm import datatracker_api
-from ietf_llm.gather.sources import datatracker
+from ietf_llm.gather.sources import author, datatracker, drafts, recent_drafts
 from ietf_llm.gather.sources.datatracker import _get_json as real_get_json
 from ietf_llm.gather.sources.http_cache import HttpCache
 from ietf_llm.net import transport
@@ -47,6 +48,22 @@ class Upstream:
     def __init__(self) -> None:
         self._routes: List[tuple[str, Answer]] = []
         self.requests: List[str] = []
+        self._revs: Dict[str, str] = {}
+        self._revs_routed = False
+
+    def know_draft(self, name: str, rev: str) -> None:
+        """Datatracker's document index knows `name` at revision `rev`. Answers
+        however the client asks for a draft's revision, so a test says what
+        Datatracker knows rather than how it is queried."""
+        self._revs[name] = rev
+        if not self._revs_routed:
+            self._revs_routed = True
+            self.route("name__in=", self._answer_revs)
+
+    def _answer_revs(self, url: str) -> Dict[str, Any]:
+        query = parse_qs(urlsplit(url).query)
+        names = ",".join(query.get("name__in", [])).split(",")
+        return page([{"name": n, "rev": self._revs[n]} for n in names if n in self._revs])
 
     def route(self, needle: str, answer: Answer) -> None:
         self._routes.append((needle, answer))
@@ -89,7 +106,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Upstream:
     ETag store, so no state leaks between tests."""
     upstream = Upstream()
     monkeypatch.setattr(transport, "http_session", lambda retrying=True: upstream)
-    monkeypatch.setattr(datatracker, "_get_json", real_get_json)
+    # The autouse `_no_datatracker` fixture stubs each module's own binding.
+    for module in (datatracker, drafts, recent_drafts, author):
+        monkeypatch.setattr(module, "_get_json", real_get_json)
     monkeypatch.setattr(
         datatracker,
         "_DEFAULT_CACHE",
@@ -104,8 +123,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Upstream:
 def forget_groups() -> None:
     """Drop the per-process group lookups, which would carry one test's answers
     into the next."""
-    datatracker_api.fetch_group_object.cache_clear()
-    datatracker_api.get_group_resources.cache_clear()
+    datatracker_api.clear_group_caches()
 
 
 def files_dir(wg: str) -> str:
