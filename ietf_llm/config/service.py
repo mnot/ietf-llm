@@ -17,6 +17,7 @@ authoritative. See `docs/storage.md`.
 | scratch dir     | IETF_LLM_SCRATCH_DIR       | scratch_dir        | no     |
 | resolve TTL (s) | IETF_LLM_RESOLVE_TTL       | resolve_ttl        | no     |
 | gather max inflight | IETF_LLM_GATHER_MAX_INFLIGHT | gather_max_inflight | no |
+| gather stall (s) | IETF_LLM_GATHER_STALL_S   | gather_stall_s     | no     |
 | retain versions | IETF_LLM_RETAIN_VERSIONS   | retain_versions    | no     |
 | seed store URL  | IETF_LLM_SEED_URL          | seed_url           | no     |
 | seeding on/off  | IETF_LLM_SEED_ENABLED      | seed_enabled       | no     |
@@ -48,6 +49,7 @@ filesystem-bound for exactly that reason.
 
 from __future__ import annotations
 
+import math
 import os
 from typing import Optional, Tuple
 
@@ -62,6 +64,7 @@ GATHER_MAX_INFLIGHT: Tuple[str, str] = (
     "IETF_LLM_GATHER_MAX_INFLIGHT",
     "gather_max_inflight",
 )
+GATHER_STALL_S: Tuple[str, str] = ("IETF_LLM_GATHER_STALL_S", "gather_stall_s")
 RETAIN_VERSIONS: Tuple[str, str] = ("IETF_LLM_RETAIN_VERSIONS", "retain_versions")
 SEED_URL: Tuple[str, str] = ("IETF_LLM_SEED_URL", "seed_url")
 
@@ -91,6 +94,14 @@ _DEFAULT_RETAIN_VERSIONS = 2
 #: stay polite to shared upstreams, but >1 so a second client's gather does not
 #: wait behind the first. Raise for more throughput, set 1 for strict serial.
 _DEFAULT_GATHER_MAX_INFLIGHT = 3
+
+#: Default seconds a running gather may go without reporting progress before it
+#: is treated as stalled, on the cloud backend only. An upper bound on silence,
+#: not an estimate of it: stages with no detail updates (e.g. summarising
+#: threads one at a time under `--summarize`) can stay silent for hours on a big
+#: corpus. Local gathers have no shared lease to release, so the default there
+#: is off; set the variable to arm it.
+_DEFAULT_GATHER_STALL_S = 21600.0
 
 
 def _resolve(key: Tuple[str, str], default: Optional[str]) -> Optional[str]:
@@ -205,6 +216,23 @@ def gather_max_inflight() -> int:
     except ValueError:
         return _DEFAULT_GATHER_MAX_INFLIGHT
     return value if value >= 1 else _DEFAULT_GATHER_MAX_INFLIGHT
+
+
+def gather_stall_s() -> float:
+    """Seconds a running gather may go without progress before it is stopped; 0
+    disables. Unset (or invalid or negative), it is 6 hours on the cloud backend,
+    where a stuck gather holds a shared lease and fleet slot, and off locally.
+    Progress is any record the gather emits: a stage starting, a detail update
+    within a stage, or a note."""
+    default = _DEFAULT_GATHER_STALL_S if store_backend() == "cloud" else 0.0
+    raw = _resolve(GATHER_STALL_S, None)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value >= 0 else default
 
 
 def retain_versions() -> int:

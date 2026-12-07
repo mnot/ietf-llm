@@ -79,6 +79,31 @@ def test_gather_max_inflight_from_global_config(isolated_home: Path) -> None:
     assert service_config.gather_max_inflight() == 5
 
 
+def test_gather_stall_s_defaults_to_six_hours_on_cloud_and_off_locally(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert service_config.gather_stall_s() == 0.0
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+    assert service_config.gather_stall_s() == 21600.0
+    monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", "0")
+    assert service_config.gather_stall_s() == 0.0  # explicit off
+    for bad in ("-1", "nope", "nan"):
+        monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", bad)
+        assert service_config.gather_stall_s() == 21600.0
+
+
+def test_gather_stall_s_explicit_value_arms_it_locally(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", "90")
+    assert service_config.gather_stall_s() == 90.0
+
+
+def test_gather_stall_s_from_global_config(isolated_home: Path) -> None:
+    config.save_global({"gather_stall_s": "120"})
+    assert service_config.gather_stall_s() == 120.0
+
+
 def test_retain_versions_default(isolated_home: Path) -> None:
     assert service_config.retain_versions() == 2
 

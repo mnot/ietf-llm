@@ -23,7 +23,7 @@ from ietf_llm.gather import lifecycle, runner as gather_runner, sequencer
 from ietf_llm.gather.cli import build_parser
 from ietf_llm.gather.lifecycle import GatherBusy, GatherOutcome
 from ietf_llm.log import Verbosity
-from ietf_llm.store.corpus import GatherCacheRestoreError, LocalCorpusStore
+from ietf_llm.store.corpus import GatherCacheRestoreError, LeaseLost, LocalCorpusStore
 
 
 class _SpyStore(LocalCorpusStore):
@@ -392,6 +392,69 @@ def test_renew_slot_logs_and_swallows_a_store_error(capsys: pytest.CaptureFixtur
     assert store.calls == ["renew_slot"]
     err = capsys.readouterr().err
     assert "[WARN]" in err and "could not renew fleet slot me:tls" in err
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _RenewingStore:
+    def renew_lease(self, corpus: str, owner: str, ttl: float) -> bool:
+        return True
+
+
+def test_lease_watch_is_lost_when_progress_stops_past_the_deadline() -> None:
+    clock = _Clock()
+    watch = lifecycle.LeaseWatch("tls", clock=clock)
+    watch.watch_progress(100.0)
+    clock.now += 99
+    watch.renew(_RenewingStore(), "me")
+    assert not watch.lost.is_set()
+    watch.note_progress()
+    clock.now += 99
+    watch.renew(_RenewingStore(), "me")
+    assert not watch.lost.is_set()  # progress restarted the clock
+    clock.now += 2
+    watch.renew(_RenewingStore(), "me")
+    assert watch.lost.is_set() and "no progress" in watch.reason
+
+
+def test_lease_watch_ignores_progress_until_armed_and_after_disarm() -> None:
+    clock = _Clock()
+    watch = lifecycle.LeaseWatch("tls", clock=clock)
+    clock.now += 10_000  # e.g. a long wait for a fleet slot
+    watch.renew(_RenewingStore(), "me")
+    assert not watch.lost.is_set()
+    watch.watch_progress(100.0)
+    watch.watch_progress(None)  # the pipeline is over; publish is not watched
+    clock.now += 10_000
+    watch.renew(_RenewingStore(), "me")
+    assert not watch.lost.is_set()
+
+
+def test_stalled_in_process_gather_loses_its_lease_and_does_not_publish(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lifecycle, "LEASE_HEARTBEAT_S", 0.05)
+    monkeypatch.setenv("IETF_LLM_GATHER_STALL_S", "0.2")
+    store = _SpyStore()
+
+    def pipeline(progress: Any, note: Any) -> GatherOutcome:
+        progress("drafts", 1, 2, None)
+        threading.Event().wait(0.8)  # silent past the deadline
+        progress("drafts", 1, 2, "late")  # the next checkpoint stops it
+        return GatherOutcome.GATHERED
+
+    with pytest.raises(LeaseLost):
+        lifecycle.gather_and_publish(
+            store, "tls", pipeline, spec={"corpus": "tls"}, verbosity=Verbosity.QUIET
+        )
+    assert "publish" not in store.calls
+    assert "release_lease" in store.calls
 
 
 # --- read_status liveness for a foreign (CLI) record ----------------------
