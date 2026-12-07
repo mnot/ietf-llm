@@ -2,7 +2,7 @@
 pointers, gather leases, fleet-wide gather slots, and gather status — each a
 `get` plus a conditional `put`, no SQL and no transaction.
 
-Layout (keys in the shared object store; see `docs/storage.md`):
+Layout (keys in the shared object store):
 
     corpora/<name>/pointer          current version token   (compare-and-swap)
     corpora/<name>/lease            gather lease, TTL in-value (compare-and-swap)
@@ -17,7 +17,7 @@ The `access` key is the one control-plane key the *read* fleet writes (an
 ISO timestamp, stamped coarsely off the read path so a refresh cron can skip
 unused corpora). Last-writer-wins like `status`: the value is "the most recent
 access any reader saw", so a lost race only drops an older stamp for a newer
-one — no CAS needed. See `docs/storage.md`.
+one — no CAS needed. See `docs/cloud.md`.
 
 Per-corpus control lives under that corpus's own prefix; the only cross-corpora
 state — the gather-slot semaphore — lives outside any corpus, at `fleet/slots`.

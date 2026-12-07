@@ -190,4 +190,4 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   and the gather lease is cross-host. So on the cloud backend the reader-side vs
   write-side line above is mediated by *publish*: a re-gather is not visible to
   readers until it publishes a new version. See `docs/architecture.md` ("The
-  storage seam").
+  storage layer").

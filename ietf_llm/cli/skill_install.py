@@ -22,7 +22,7 @@ Inside WSL, also detects the same harnesses installed on the Windows side
 WSL-installed `ietf-llm` would otherwise have no way to reach a Windows-native
 Claude Code/Codex/Gemini/opencode install. Note that this only installs the
 *skills* there; registering the MCP server with a Windows-side harness needs a
-`wsl.exe` wrapper in that harness's own config (see docs/mcp-local.md).
+`wsl.exe` wrapper in that harness's own config (see docs/clients.md).
 
 On every CLI gather, `sync_if_pristine()` keeps already-installed skills
 current: it auto-updates an installed copy to the bundled version *only* when

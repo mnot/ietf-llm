@@ -8,7 +8,7 @@ credential set — with the control plane's `S3KvStore`. Addressed by an
 endpoint (R2, MinIO) set `IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the
 standard AWS environment / instance-role chain (a secret — the environment
 only). Only whole-object operations are used, so it needs no store-special
-features. See `docs/storage.md`.
+features. See `docs/architecture.md`.
 """
 
 from __future__ import annotations

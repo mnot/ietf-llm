@@ -12,7 +12,7 @@ token**. `delete` is unconditional (the control plane never needs a conditional
 delete; a lease is released by stamping it expired, not removing it).
 `list_children` is a delimiter listing, so enumerating corpora does not scan the
 version blobs beneath them. Shares one `S3Bucket` with the blob plane. See
-`docs/storage.md`.
+`docs/architecture.md`.
 """
 
 from __future__ import annotations

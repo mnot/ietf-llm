@@ -418,8 +418,8 @@ def iter_index_members(index_dir: str) -> List[Tuple[str, str]]:
 
     For a member assembled from an upstream artifact rather than gathered
     (issue #230): there is no corpus directory to walk, because the text lives
-    in the index itself. `docs/seed-store.md` lists embeddings-only
-    distribution as a non-goal, on the grounds that the per-file gather skip
+    in the index itself. Embeddings-only distribution of a gathered
+    corpus is a non-goal, on the grounds that the per-file gather skip
     makes the saving unreliable; that reasoning is about gathering, and this
     member is never gathered.
     """

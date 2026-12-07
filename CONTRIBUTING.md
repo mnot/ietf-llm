@@ -1,6 +1,6 @@
 # Contributing
 
-Contributions — code, bugs, or ideas — are very welcome.
+Contributions -- code, bugs, or ideas -- are very welcome.
 
 ## Intellectual Property
 
@@ -21,14 +21,14 @@ creates a virtual environment and installs dependencies the first time you run `
 
 Useful targets:
 
-* `make shell` — a shell in the virtual environment
-* `make python` — an interactive interpreter in the virtual environment
-* `make lint` — run ruff
-* `make typecheck` — run Pyrefly
-* `make tidy` — format the source
-* `make test` — run the tests
+* `make shell` -- a shell in the virtual environment
+* `make python` -- an interactive interpreter in the virtual environment
+* `make lint` -- run ruff
+* `make typecheck` -- run Pyrefly
+* `make tidy` -- format the source
+* `make test` -- run the tests, in parallel (`make test PYTEST_WORKERS=0` runs them serially)
 
-[docs/architecture.md](docs/architecture.md) has a map of the packages.
+[docs/architecture.md](docs/architecture.md) has the design and the rules a change has to keep.
 
 ## Before you Submit
 

@@ -7,7 +7,7 @@ plane (`S3KvStore`) for the compare-and-swap pointer / lease / slot / status
 keys. Sharing the connection is the point — one client, one endpoint, one
 credential set. Addressed by an `s3://<bucket>/<prefix>` locator; for a non-AWS
 endpoint (R2, MinIO) set `IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the
-standard AWS environment / instance-role chain. See `docs/storage.md`.
+standard AWS environment / instance-role chain. See `docs/cloud.md`.
 """
 
 from __future__ import annotations
