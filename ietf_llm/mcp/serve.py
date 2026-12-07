@@ -54,11 +54,9 @@ DRAIN_TIMEOUT_S = 3
 #: What `uvicorn.run` exits with when the server never started.
 _UVICORN_STARTUP_FAILURE = 3
 
-#: Free space the cloud backend's scratch dir needs for readiness: a version is
-#: staged there before it can be read, so a full disk fails every cold read.
-_MIN_SCRATCH_FREE_BYTES = 128 * 1024 * 1024
-
-_Sweep = Tuple[int, List[Tuple[str, datetime.datetime]]]
+#: `(corpus count, [(corpus, last-gathered)] for those with a known time, one
+#: corpus name to probe the store with or None)`.
+_Sweep = Tuple[int, List[Tuple[str, datetime.datetime]], Optional[str]]
 
 _state_lock = threading.Lock()
 _refresh_lock = threading.Lock()
@@ -67,6 +65,9 @@ _refresh_lock = threading.Lock()
 _SWEEP_CACHE: "List[Tuple[float, _Sweep]]" = []
 #: At most one `(monotonic time, error)` from the latest failed refresh.
 _SWEEP_FAILURE: "List[Tuple[float, Exception]]" = []
+#: Failure kinds currently being reported, so a store outage logs once when it
+#: starts rather than on every refresh.
+_FAILING: "set[str]" = set()
 
 #: Worker slots for the probes, one limiter per event loop. A stalled store
 #: must not be able to drain the default pool the MCP tool calls draw from.
@@ -87,6 +88,21 @@ def _reset_sweep_cache() -> None:
     with _state_lock:
         _SWEEP_CACHE.clear()
         _SWEEP_FAILURE.clear()
+        _FAILING.clear()
+
+
+def _note_failure(kind: str, err: Exception) -> None:
+    """Log `err` when `kind` starts failing, not again until `_note_ok(kind)`."""
+    with _state_lock:
+        first = kind not in _FAILING
+        _FAILING.add(kind)
+    if first:
+        log(f"{kind} failed: {err!r}", level=LogLevel.WARN)
+
+
+def _note_ok(kind: str) -> None:
+    with _state_lock:
+        _FAILING.discard(kind)
 
 
 def _peek_sweep() -> "Tuple[Optional[_Sweep], Optional[_Sweep]]":
@@ -119,19 +135,21 @@ def _refresh_sweep(stale: "Optional[_Sweep]") -> _Sweep:
                     (wg, when) for wg in wgs if (when := last_gathered(wg)) is not None
                 ],
             )
-            sweep = (len(wgs), tracked)
+            sweep: _Sweep = (len(wgs), tracked, wgs[0] if wgs else None)
         else:
             sweep = (
                 len(times),
                 [(wg, when) for wg, when in times.items() if when is not None],
+                next(iter(times), None),
             )
     except Exception as err:
-        log(f"freshness sweep failed: {err!r}", level=LogLevel.WARN)
+        _note_failure("freshness sweep", err)
         with _state_lock:
             _SWEEP_FAILURE[:] = [(time.monotonic(), err)]
         if stale is None:
             raise
         return stale
+    _note_ok("freshness sweep")
     with _state_lock:
         _SWEEP_CACHE[:] = [(time.monotonic(), sweep)]
         _SWEEP_FAILURE.clear()
@@ -139,7 +157,7 @@ def _refresh_sweep(stale: "Optional[_Sweep]") -> _Sweep:
 
 
 def _freshness_sweep() -> _Sweep:
-    """`(corpus count, [(corpus, last-gathered)])` for the corpora carrying a
+    """The `_Sweep` for the corpora carrying a
     sentinel, reused for `_SWEEP_TTL` seconds. Callers run it on a worker thread.
 
     One probe refreshes at a time. A probe that finds a refresh in flight serves
@@ -176,8 +194,12 @@ def _corpora_freshness() -> "dict[str, Any]":
     serving many corpora -- the per-corpus breakdown is the /metrics
     scrape's job. Both are null when nothing is tracked.
     """
+    return _summarise(_freshness_sweep())
+
+
+def _summarise(sweep: _Sweep) -> "dict[str, Any]":
     now = datetime.datetime.now(datetime.timezone.utc)
-    count, tracked = _freshness_sweep()
+    count, tracked, _ = sweep
 
     def _entry(item: "tuple[str, datetime.datetime]") -> "dict[str, Any]":
         wg, when = item
@@ -199,70 +221,92 @@ def _corpora_freshness() -> "dict[str, Any]":
     return summary
 
 
-def _scratch_usable() -> bool:
-    """Whether the cloud backend's scratch dir can take a staged version:
-    creatable, writable, and with room to spare. Created here if absent (the
-    first read would), since a replica that cannot create it can serve nothing."""
+def _scratch_status() -> "tuple[bool, Optional[int]]":
+    """`(usable, free bytes)` for the cloud backend's scratch dir. Usable means
+    creatable and writable, since a version is staged there before it can be
+    read; created here if absent, as the first read would. Free space is
+    reported, not judged: any floor would be a guess at corpus size."""
     path = service_config.scratch_dir()
     if not path:
-        return False
+        return False, None
     try:
         os.makedirs(path, exist_ok=True)
-        return (
-            os.access(path, os.W_OK | os.X_OK)
-            and shutil.disk_usage(path).free >= _MIN_SCRATCH_FREE_BYTES
-        )
+        usable = os.access(path, os.W_OK | os.X_OK)
+        return usable, shutil.disk_usage(path).free
     except OSError:
-        return False
+        return False, None
 
 
-def _cloud_probe(sample: "Optional[str]") -> "tuple[bool, str]":
-    """`(scratch usable, index_probe)` for the cloud backend, where an index
-    travels inside the version staged in scratch, so the local index dir says
-    nothing. One pointer read of `sample` proves the store answers with the
-    current credentials, which the sweep alone cannot: it serves the previous
-    sweep when a refresh fails."""
-    scratch_ok = _scratch_usable()
+def _cloud_probe(sample: "Optional[str]") -> str:
+    """`index_probe` for the cloud backend, where an index travels inside the
+    version staged in scratch, so the local index dir says nothing. One pointer
+    read of `sample` proves the store answers with the current credentials,
+    which the sweep alone cannot: it serves the previous sweep when a refresh
+    fails."""
     if sample is None:
-        return scratch_ok, "no-corpora"
+        return "no-corpora"
     try:
         _resolve_current(sample)
     except Exception as err:  # noqa: BLE001
-        log(f"readiness pointer read failed: {err!r}", level=LogLevel.WARN)
-        return scratch_ok, "failed"
-    return scratch_ok, "ok"
+        _note_failure("readiness pointer read", err)
+        return "failed"
+    _note_ok("readiness pointer read")
+    return "ok"
 
 
 def _readiness() -> "tuple[bool, dict[str, Any]]":
-    """Readiness for the container, computed WITHOUT any upstream call (R18).
+    """Readiness for the container.
 
-    Ready when the index dir is mounted AND a real corpus index actually
-    opens. Probing one index (not just stat-ing the dir) catches an index
-    that is present but unservable -- e.g. a WAL-mode DB on a read-only
-    mount without IETF_LLM_INDEX_IMMUTABLE, or a truncated file -- which a
-    bare directory check would false-green. An empty server (no corpora
-    gathered yet) is still ready: the dir is fine and there is nothing to
-    open. The embedding endpoint is reported as configured-or-not but its
-    reachability is deliberately NOT probed: a slow / unreachable upstream
-    must not flap readiness, and R18 forbids gating liveness on an embed.
+    Local backend, computed WITHOUT any upstream call (R18): ready when the
+    index dir is mounted AND a real corpus index actually opens. Probing one
+    index (not just stat-ing the dir) catches an index that is present but
+    unservable -- e.g. a WAL-mode DB on a read-only mount without
+    IETF_LLM_INDEX_IMMUTABLE, or a truncated file -- which a bare directory
+    check would false-green. An empty server (no corpora gathered yet) is still
+    ready: the dir is fine and there is nothing to open. The embedding endpoint
+    is reported as configured-or-not but its reachability is deliberately NOT
+    probed: a slow / unreachable upstream must not flap readiness, and R18
+    forbids gating liveness on an embed.
 
-    On the cloud backend the index dir is empty by design, so the equivalent
-    checks are that the scratch dir is usable and a pointer read succeeds
-    (`_cloud_probe`). A store that cannot be listed at all is not ready,
-    reported as `store: unreachable` without the error text.
+    Cloud backend: the index dir is empty by design, so ready means the
+    scratch dir is writable and one pointer read of the store succeeds. That
+    read is the one store call readiness makes. A listing that fails reports
+    `store: unreachable` but leaves readiness alone: /health is also the
+    container health check, and a bucket outage must not recycle replicas that
+    can still serve what they have staged. Free scratch space is reported only.
     """
+    cloud = service_config.store_backend() == "cloud"
     base: "dict[str, Any]" = {"version": __version__}
+    tail: "dict[str, Any]" = {
+        "embed_endpoint_configured": bool(
+            os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip()
+        ),
+        # In-session gathers running now. A stable JSON field so a fronting
+        # proxy can decide whether to keep an idle-timing-out container alive
+        # past its window (a background gather publishes nothing until it
+        # finishes) without scraping/parsing the `/metrics` text format.
+        "gathers_inflight": serve_metrics.gathers_inflight(),
+    }
     try:
-        corpora = _corpora_freshness()
+        sweep = _freshness_sweep()
     except Exception:  # noqa: BLE001 -- the sweep logged it
-        return False, {
+        if not cloud:
+            raise
+        writable, free = _scratch_status()
+        return writable, {
             **base,
             "store": "unreachable",
-            "gathers_inflight": serve_metrics.gathers_inflight(),
+            "index_dir_usable": writable,
+            "index_probe": "skipped",
+            "scratch_free_bytes": free,
+            **tail,
         }
-    if service_config.store_backend() == "cloud":
-        newest = corpora["newest"]
-        index_ok, probe = _cloud_probe(newest["corpus"] if newest else None)
+    corpora = _summarise(sweep)
+    extra: "dict[str, Any]" = {}
+    if cloud:
+        index_ok, free = _scratch_status()
+        probe = _cloud_probe(sweep[2])
+        extra["scratch_free_bytes"] = free
     else:
         index_dir = get_index_dir()
         index_ok = os.path.isdir(index_dir) and os.access(index_dir, os.R_OK)
@@ -278,14 +322,8 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
         **base,
         "index_dir_usable": index_ok,
         "index_probe": probe,
-        "embed_endpoint_configured": bool(
-            os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip()
-        ),
-        # In-session gathers running now. A stable JSON field so a fronting
-        # proxy can decide whether to keep an idle-timing-out container alive
-        # past its window (a background gather publishes nothing until it
-        # finishes) without scraping/parsing the `/metrics` text format.
-        "gathers_inflight": serve_metrics.gathers_inflight(),
+        **extra,
+        **tail,
         "corpora": corpora,
     }
 
@@ -311,7 +349,7 @@ def _corpus_ages() -> "List[Tuple[str, int]]":
     breakdown /health deliberately summarises rather than enumerates.
     """
     now = datetime.datetime.now(datetime.timezone.utc)
-    _, tracked = _freshness_sweep()
+    _, tracked, _ = _freshness_sweep()
     return [(wg, max(0, int((now - when).total_seconds()))) for wg, when in tracked]
 
 

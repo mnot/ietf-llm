@@ -407,17 +407,35 @@ def test_cloud_sweep_costs_no_gets_once_the_pointers_are_known(
     assert kv.gets == []
 
 
-def test_health_is_503_when_the_store_is_unreachable(
+def test_health_reports_an_unreachable_store_without_failing_readiness(
     isolated_home, tmp_path, monkeypatch
 ):
+    """/health is also the container health check: a bucket outage must not
+    recycle replicas that can still serve what they have staged."""
     kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
     kv.down = True
     resp = TestClient(mcp.serve._http_app(_FakeServer())).get("/health")
-    assert resp.status_code == 503
+    assert resp.status_code == 200
     body = resp.json()
-    assert body["status"] == "unavailable"
     assert body["store"] == "unreachable"
-    assert "endpoint" not in resp.text  # the error text stays in the log
+    assert body["index_probe"] == "skipped"
+    assert "RuntimeError" not in resp.text  # the error text stays in the log
+
+
+def test_a_store_outage_is_logged_once(isolated_home, tmp_path, monkeypatch):
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
+    kv.down = True
+    logged: list[str] = []
+    monkeypatch.setattr(mcp.serve, "log", lambda msg, **_kw: logged.append(msg))
+    monkeypatch.setattr(mcp.serve, "_SWEEP_FAILURE_TTL", 0.0)
+    for _ in range(3):
+        mcp.serve._readiness()
+    assert len(logged) == 1
+    kv.down = False
+    mcp.serve._readiness()
+    kv.down = True
+    mcp.serve._readiness()
+    assert len(logged) == 2
 
 
 def test_metrics_survives_an_unreachable_store(isolated_home, tmp_path, monkeypatch):
@@ -460,7 +478,7 @@ def test_cloud_readiness_goes_red_when_the_pointer_read_fails(
     assert detail["index_probe"] == "failed"
 
 
-def test_cloud_readiness_goes_red_when_scratch_is_full(
+def test_cloud_readiness_reports_free_scratch_space_without_judging_it(
     isolated_home, tmp_path, monkeypatch
 ):
     _cloud_replica(tmp_path, monkeypatch, {"tls": _V_NEW})
@@ -470,8 +488,23 @@ def test_cloud_readiness_goes_red_when_scratch_is_full(
         lambda _path: SimpleNamespace(total=10, used=9, free=1),
     )
     ready, detail = mcp.serve._readiness()
+    assert ready is True
+    assert detail["scratch_free_bytes"] == 1
+
+
+def test_cloud_readiness_probes_the_store_when_no_version_token_parses(
+    isolated_home, tmp_path, monkeypatch
+):
+    kv = _cloud_replica(tmp_path, monkeypatch, {"tls": "v1"})
+    ready, detail = mcp.serve._readiness()
+    assert ready is True
+    assert detail["corpora"]["tracked"] == 0
+    assert detail["index_probe"] == "ok"
+    monkeypatch.setattr(mcp.serve, "_SWEEP_TTL", 0.0)
+    kv.down = True
+    ready, detail = mcp.serve._readiness()
     assert ready is False
-    assert detail["index_dir_usable"] is False
+    assert detail["index_probe"] == "failed"
 
 
 def test_cloud_readiness_goes_red_when_scratch_is_not_writable(
