@@ -453,6 +453,12 @@ class KvControlPlane:
             del slots[owner]
             if self._kv.put(_SLOTS_KEY, _dumps(slots), expect=token) is not None:
                 return
+        log(
+            f"store: could not release fleet slot {owner}: {_CAS_RETRIES} write "
+            f"conflicts in a row on {_SLOTS_KEY}; it is held until it lapses",
+            level=LogLevel.WARN,
+            fields={"slot": owner},
+        )
 
     # --- gather status (fleet-visible) -------------------------------------
 

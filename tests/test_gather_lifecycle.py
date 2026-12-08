@@ -307,36 +307,82 @@ class _ReleaseFails(_SpyStore):
         self.slot_raises = slot
         self.lease_raises = lease
 
+    release_error: Exception = OSError("bucket unreachable")
+
     def release_gather_slot(self, owner: str) -> None:
         super().release_gather_slot(owner)
         if self.slot_raises:
-            raise OSError("bucket unreachable")
+            raise self.release_error
 
     def release_lease(self, corpus: str, owner: str) -> None:
         super().release_lease(corpus, owner)
         if self.lease_raises:
-            raise OSError("bucket unreachable")
+            raise self.release_error
 
 
-def test_held_gather_releases_the_lease_when_the_slot_release_raises(isolated_home: Path) -> None:
+def test_held_gather_releases_the_lease_when_the_slot_release_raises(isolated_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store = _ReleaseFails(slot=True)
     with lifecycle.held_gather(store, "tls", "me"):
         pass  # the exit's slot release raises; it must not escape
     assert store.calls[-2:] == ["release_slot", "release_lease"]
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release fleet slot me:tls" in err
+    assert "OSError: bucket unreachable" in err
+    assert "lease on tls" not in err
 
 
-def test_held_gather_swallows_a_lease_release_failure(isolated_home: Path) -> None:
+def test_held_gather_swallows_a_lease_release_failure(isolated_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store = _ReleaseFails(lease=True)
     with lifecycle.held_gather(store, "tls", "me"):
         pass
     assert store.calls[-2:] == ["release_slot", "release_lease"]
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release the lease on tls" in err
+    assert "OSError: bucket unreachable" in err
+    assert "fleet slot" not in err
 
 
-def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises(isolated_home: Path) -> None:
+def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises(isolated_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     store = _ReleaseFails(slot=True, lease=True)
     with pytest.raises(RuntimeError, match="gather failed"):
         with lifecycle.held_gather(store, "tls", "me"):
             raise RuntimeError("gather failed")  # not masked by the release errors
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
+    err = capsys.readouterr().err
+    assert "could not release fleet slot me:tls" in err and "could not release the lease on tls" in err
+
+
+def test_release_warnings_are_structured_log_records(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_LOG_FORMAT", "json")
+    store = _ReleaseFails(slot=True, lease=True)
+    store.release_error = OSError("https://user:secret@bucket.example/ unreachable")
+    with lifecycle.held_gather(store, "tls", "me"):
+        pass
+    err = capsys.readouterr().err
+    records = [json.loads(line) for line in err.splitlines()]
+    assert [(r["level"], r.get("slot"), r.get("corpus"), r.get("owner")) for r in records] == [
+        ("warn", "me:tls", None, None), ("warn", None, "tls", "me")]
+    assert "held by me" in records[1]["msg"]
+    assert "secret" not in err
+
+
+def test_held_gather_keeps_the_block_error_when_stderr_is_dead(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Dead:
+        def write(self, text: str) -> int:
+            raise OSError("stderr gone")
+
+        def flush(self) -> None:
+            raise OSError("stderr gone")
+
+    monkeypatch.setattr("sys.stderr", _Dead())
+    store = _ReleaseFails(slot=True, lease=True)
+    with pytest.raises(RuntimeError, match="gather failed"):
+        with lifecycle.held_gather(store, "tls", "me"):
+            raise RuntimeError("gather failed")
     assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 

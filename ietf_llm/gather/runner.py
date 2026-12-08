@@ -57,7 +57,7 @@ from .. import freshness, serve_metrics
 from ..config.registry import env_get
 from ..corpus import canonical
 from ..config import service as service_config
-from ..log import LogLevel, Verbosity, _say, log
+from ..log import LogLevel, Verbosity, log, log_quietly
 from ..paths import get_cache_dir, valid_corpus_name
 from ..store.corpus import LeaseLost
 from . import debounce, lifecycle, pipeline
@@ -397,10 +397,7 @@ def start(  # noqa: PLR0911
             _cancel_tokens.pop(corpus, None)
             _cancel_events.pop(corpus, None)
             _lease_watches.pop(corpus, None)
-        try:
-            store.release_lease(corpus, owner)
-        except Exception:  # noqa: BLE001
-            pass
+        lifecycle.release_lease(store, corpus, owner)
         return {"started": False, "reason": "could not start gather", "corpus": corpus}
     # How many gathers this one actually waits behind: with N running
     # concurrently, a free slot exists until `ahead` reaches N, so anything under
@@ -541,15 +538,6 @@ def _shutdown_once(timeout: float) -> None:
         f"gather: server stopped its gathers in {elapsed:.1f}s ({outcome})",
         level=LogLevel.ERROR if unreleased else LogLevel.WARN,
     )
-
-
-def log_quietly(message: str, *, level: LogLevel) -> None:
-    """`log`, for the stop path: a stderr that is closed or whose reader has gone
-    must not keep the gathers from being released or change the exit status. A
-    failed write points `sys.stderr` at the null device for the rest of the
-    process (see `log._say`), which is not undone: the stream that failed would
-    fail again, and the process is on its way out."""
-    _say(lambda: log(message, Verbosity.STATUS, level=level))
 
 
 def _release_left(corpora: List[str], deadline: float) -> List[str]:
@@ -712,10 +700,7 @@ def _worker_loop(owner: str) -> None:
                 level=LogLevel.ERROR,
             )
         finally:
-            try:
-                store.release_lease(corpus, owner)
-            except Exception:  # noqa: BLE001
-                pass
+            lifecycle.release_lease(store, corpus, owner)
             with _registry_lock:
                 _jobs.pop(corpus, None)
                 _cancel_tokens.pop(corpus, None)
@@ -784,14 +769,14 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
         try:
             _fail_lease_lost(store, status, watch, corpus)
         finally:
-            store.release_gather_slot(slot_owner)
+            lifecycle.release_slot(store, slot_owner)
         return
     if _shutdown.is_set():
         # A slot came free as the server began stopping.
         try:
             _finish_unstarted(store, status, corpus)
         finally:
-            store.release_gather_slot(slot_owner)
+            lifecycle.release_slot(store, slot_owner)
         return
     # Gather lifecycle for /metrics: started once we go `running`, finished in
     # the outer `finally` below. `run_start` stays None until then so the
@@ -900,7 +885,7 @@ def _run_one(store: Any, owner: str, spec: GatherSpec) -> None:
             # of whoever holds the corpus now.
             _write_status(store, status, publish=not fenced)
     finally:
-        store.release_gather_slot(slot_owner)
+        lifecycle.release_slot(store, slot_owner)
         if run_start is not None:
             serve_metrics.record_gather_finished(
                 str(status["state"]), time.monotonic() - run_start

@@ -35,7 +35,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional
 
 from ..atomicio import atomic_open
 from ..config import service as service_config
-from ..log import LogLevel, Verbosity, log
+from ..log import LogLevel, Verbosity, log, log_quietly
 from ..paths import GATHER_STATUS_NAME, INDEX_FILE_NAMES, get_cache_dir, get_index_dir
 from ..redact import redact_record, redact_userinfo
 from ..store.capabilities import GatherCoordination
@@ -226,6 +226,38 @@ def renew_slot(store: GatherCoordination, slot: str) -> None:
         )
 
 
+def release_lease(store: GatherCoordination, corpus: str, owner: str) -> None:
+    """Release `corpus`'s gather lease, logging rather than raising: release is
+    best-effort, and a failure must not mask the gather's own outcome. A lease
+    left behind can refuse the next gather of `corpus` until it lapses."""
+    try:
+        store.release_lease(corpus, owner)
+    except Exception as err:  # noqa: BLE001
+        log_quietly(
+            f"gather: could not release the lease on {corpus} held by {owner}; a "
+            f"later gather may find it busy until it lapses: {_err_text(err)}",
+            level=LogLevel.WARN,
+            fields={"corpus": corpus, "owner": owner},
+        )
+
+
+def release_slot(store: GatherCoordination, slot: str) -> None:
+    """Release a fleet slot, logging rather than raising, as `release_lease`."""
+    try:
+        store.release_gather_slot(slot)
+    except Exception as err:  # noqa: BLE001
+        log_quietly(
+            f"gather: could not release fleet slot {slot}; it counts against the "
+            f"fleet cap until it lapses: {_err_text(err)}",
+            level=LogLevel.WARN,
+            fields={"slot": slot},
+        )
+
+
+def _err_text(err: Exception) -> str:
+    return redact_userinfo(f"{type(err).__name__}: {err}")
+
+
 def heartbeat(
     store: GatherCoordination,
     corpus: str,
@@ -286,10 +318,7 @@ def held_lease(
         yield acquired
     finally:
         if not unheld:
-            try:
-                store.release_lease(name, owner)
-            except Exception:  # noqa: BLE001
-                pass
+            release_lease(store, name, owner)
 
 
 @contextmanager
@@ -345,10 +374,7 @@ def held_gather(
             # A stop that lands during the slot release leaves the lease release
             # to `held_lease`, which still runs.
             if slot_tried:
-                try:
-                    store.release_gather_slot(slot)
-                except Exception:  # noqa: BLE001
-                    pass
+                release_slot(store, slot)
 
 
 # --- workspace: seed / hydrate before, publish / persist after -------------

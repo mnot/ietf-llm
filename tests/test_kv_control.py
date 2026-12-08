@@ -495,12 +495,14 @@ def test_release_slot_retries_a_lost_cas() -> None:
     assert list(slots) == ["B"]
 
 
-def test_release_slot_that_cannot_win_a_write_leaves_it_to_expire() -> None:
+def test_release_slot_that_cannot_win_a_write_leaves_it_to_expire(capsys: pytest.CaptureFixture[str]) -> None:
     kv = _SlotsLosing()
     cp = KvControlPlane(kv)
     cp.acquire_gather_slot("A", "tls", 10.0, 1, now=0.0)
     kv.losing = True
     cp.release_gather_slot("A")  # does not raise
+    err = capsys.readouterr().err
+    assert "[WARN]" in err and "could not release fleet slot A" in err and "write conflicts" in err
     kv.losing = False
     assert cp.acquire_gather_slot("B", "quic", 10.0, 1, now=5.0) is False
     assert cp.acquire_gather_slot("B", "quic", 10.0, 1, now=11.0) is True
