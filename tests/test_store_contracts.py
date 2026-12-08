@@ -296,6 +296,29 @@ def test_blob_list_prefix_past_one_page(blobs: BlobStore) -> None:
     assert blobs.list_prefix("tls/v1/") == [f"tls/v1/f{i:04d}.md" for i in range(1001)]
 
 
+def test_blob_list_children_one_level(blobs: BlobStore) -> None:
+    blobs.put("corpora/tls/versions/v1/files/a.md", b"x")
+    blobs.put("corpora/tls/versions/v1/manifest.json", b"{}")
+    blobs.put("corpora/tls/versions/v2/files/b/c.md", b"x")
+    blobs.put("corpora/tls/versions/stray", b"y")
+    blobs.put("corpora/tlsx/versions/v9/a.md", b"x")
+    assert blobs.list_children("corpora/tls/versions/") == ["stray", "v1", "v2"]
+    assert blobs.list_children("corpora/tls/versions/v1/") == ["files", "manifest.json"]
+    assert blobs.list_children("nope/") == []
+    blobs.delete_prefix("corpora/tls/versions/v2/")
+    assert blobs.list_children("corpora/tls/versions/") == ["stray", "v1"]
+    with pytest.raises(ValueError):
+        blobs.list_children("corpora/tls")
+    with pytest.raises(ValueError):
+        blobs.list_children("")
+
+
+def test_blob_list_children_past_one_page(blobs: BlobStore) -> None:
+    for i in range(1001):
+        blobs.put(f"tls/v{i:04d}/m.json", b"x")
+    assert blobs.list_children("tls/") == [f"v{i:04d}" for i in range(1001)]
+
+
 @pytest.mark.parametrize("prefix", ["tls/v1", "tls", "/", "../", "/abs/", "a//b/"])
 def test_blob_prefix_must_be_a_safe_directory(blobs: BlobStore, prefix: str) -> None:
     # Without the trailing slash S3 matches a raw string prefix (`tls/v1` also

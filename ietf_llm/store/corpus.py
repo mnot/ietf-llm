@@ -31,7 +31,7 @@ import os
 import posixpath
 import threading
 from contextlib import ExitStack, contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import (
     Any,
@@ -49,12 +49,13 @@ from typing import (
 from typing_extensions import override
 
 from .. import freshness
-from ..atomicio import LockHeld, file_lock
+from ..atomicio import LockHeld, file_lock, lock_is_held
 from ..config import service as service_config
 from ..last_run import read_local as read_local_last_run
 from ..last_run import write_local as write_local_last_run
 from ..log import LogLevel, log
 from ..paths import cached_wg_names, checked_corpus, get_cache_dir, get_index_dir
+from . import singleton
 from .capabilities import (
     CLOUD,
     LOCAL,
@@ -400,10 +401,45 @@ class LocalCorpusStore(CorpusStore):
         return read_local_last_run()
 
     @override
-    def list_versions(self, corpus: str) -> List[VersionInfo]:
+    def stored_corpora(self) -> List[str]:
+        return self.list_corpora()
+
+    @override
+    def list_versions(
+        self, corpus: str, *, manifests: bool = True
+    ) -> List[VersionInfo]:
         if self.resolve_current(corpus) is None:
             return []
-        return [VersionInfo(LOCAL_VERSION, complete=True, current=True)]
+        return [
+            VersionInfo(
+                LOCAL_VERSION,
+                complete=True,
+                current=True,
+                published=freshness.local_last_gathered(corpus),
+            )
+        ]
+
+    @override
+    def gather_lock_held(self, corpus: str) -> Optional[bool]:
+        return lock_is_held(_local_gather_lock_path(corpus))
+
+    @override
+    def singleton_confirmed(self, name: str) -> Optional[datetime]:
+        # The writers' own TTL checks go by the marker's mtime, so this does too.
+        root = (
+            self.local_index_dir(name)
+            if name == singleton.RFC_TEXT
+            else self.local_corpus_dir(name)
+        )
+        if root is None:
+            return None
+        try:
+            mtime = os.path.getmtime(
+                os.path.join(root, *singleton.marker(name).split("/"))
+            )
+        except OSError:
+            return None
+        return datetime.fromtimestamp(mtime, timezone.utc)
 
 
 #: The one memoized cloud store: `{store_config_key(): store}`, holding at most

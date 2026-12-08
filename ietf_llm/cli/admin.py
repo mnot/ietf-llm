@@ -1,0 +1,297 @@
+"""The operator's view of the store: `ietf-llm status` and `ietf-llm versions`.
+
+Everything goes through the configured `CorpusStore` (its `Inspection` group
+and the read accessors), never the bucket directly, so the same code reports on
+the local cache and on a cloud bucket.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from ..config import service as service_config
+from ..gather import runner
+from ..paths import get_cache_dir
+from ..store.capabilities import LeaseInfo
+from ..store.corpus import CorpusStore, get_corpus_store
+from ..store.singleton import CATALOG, GROUPS, RFC_META, RFC_TEXT
+
+#: The fleet singletons, in the order `status` lists them.
+_SINGLETONS = (RFC_META, RFC_TEXT, CATALOG, GROUPS)
+
+
+def run(args: argparse.Namespace) -> int:
+    """Run the admin subcommand `args` names; returns the exit status."""
+    try:
+        store = get_corpus_store()
+        if args.action == "status":
+            return _print(store_status(store), render_status, args.json)
+        return _versions(store, args.corpus, args.json)
+    except Exception as exc:  # noqa: BLE001
+        print(f"ietf-llm {args.action}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _print(
+    report: Dict[str, Any], render: Callable[[Dict[str, Any]], str], as_json: bool
+) -> int:
+    if as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(render(report))
+    return 0
+
+
+# --- status -----------------------------------------------------------------
+
+
+def store_status(store: CorpusStore, now: Optional[float] = None) -> Dict[str, Any]:
+    """What `status` reports, as a JSON-ready dict."""
+    clock = time.time() if now is None else now
+    report: Dict[str, Any] = {"backend": store.capabilities.name}
+    if store.capabilities.publishes_remotely:
+        report["store"] = service_config.store_url()
+    else:
+        report["cache"] = get_cache_dir()
+    report["corpora"] = [
+        corpus_status(store, name, clock) for name in store.stored_corpora()
+    ]
+    report["slots"] = [
+        {
+            "owner": owner,
+            "corpus": slot.corpus,
+            "expires_at": _iso_epoch(slot.expires_at),
+            "live": slot.expires_at > clock,
+        }
+        for owner, slot in sorted(store.gather_slots().items())
+    ]
+    report["last_run"] = _last_run(store.last_run())
+    report["singletons"] = {
+        name: _iso(store.singleton_confirmed(name)) for name in _SINGLETONS
+    }
+    return report
+
+
+def corpus_status(store: CorpusStore, name: str, now: float) -> Dict[str, Any]:
+    """One corpus's line of `status`."""
+    versions = store.list_versions(name, manifests=False)
+    current = next((v for v in versions if v.current), None)
+    lease = _lease(store.lease(name), now)
+    lock: Optional[str] = None
+    if store.capabilities.publishes_remotely:
+        # A queued or running record with no live lease is a gatherer that
+        # died, as `gather_status` reports it.
+        gather = store.gather_status_record(name) or {}
+        if gather.get("state") in ("queued", "running") and not (
+            lease and lease["state"] == "live"
+        ):
+            gather["state"] = "interrupted"
+    else:
+        # A file the runner reads, relabelling a dead writer's record likewise.
+        gather = runner.read_status(name) or {}
+        held = store.gather_lock_held(name)
+        lock = "unknown" if held is None else ("held" if held else "free")
+    return {
+        "corpus": name,
+        "version": current.version if current else None,
+        "gathered_at": _iso(current.published) if current else None,
+        "versions": len(versions),
+        # A failed first gather (issue #547): content stored, nothing current.
+        "pointerless": current is None and bool(versions),
+        "lease": lease,
+        "lock": lock,
+        "gather_state": gather.get("state"),
+        "gather_updated": gather.get("updated"),
+        "last_access": _iso(store.last_accessed(name)),
+    }
+
+
+#: The fields of a sweep record (`last_run`) that `status` reports.
+_LAST_RUN_FIELDS = (
+    "started_at",
+    "ended_at",
+    "host",
+    "version",
+    "gathered",
+    "fresh",
+    "busy",
+    "retired",
+    "failed",
+    "busy_corpora",
+    "failed_corpora",
+    "exit_status",
+)
+
+
+def _last_run(run: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return None if run is None else {k: run.get(k) for k in _LAST_RUN_FIELDS}
+
+
+def _lease(lease: Optional[LeaseInfo], now: float) -> Optional[Dict[str, Any]]:
+    if lease is None:
+        return None
+    if lease.expires_at == 0.0:
+        state = "released"
+    elif lease.expires_at > now:
+        state = "live"
+    else:
+        state = "lapsed"
+    return {
+        "owner": lease.owner,
+        "acquired_at": _iso_epoch(lease.acquired_at),
+        "expires_at": _iso_epoch(lease.expires_at) if state != "released" else None,
+        "state": state,
+    }
+
+
+def render_status(report: Dict[str, Any]) -> str:
+    where = report.get("store") or report.get("cache")
+    lines = [f"store: {report['backend']}, {where}"]
+    rows = [_corpus_row(c) for c in report["corpora"]]
+    if rows:
+        lines.append(
+            _table(
+                ["corpus", "version", "gathered", "lease", "last gather", "last read"],
+                rows,
+            )
+        )
+    else:
+        lines.append("no corpora stored")
+    live = [s for s in report["slots"] if s["live"]]
+    lines.append(
+        "gather slots: "
+        + (
+            ", ".join(
+                f"{s['owner']} ({s['corpus']}, until {_short(s['expires_at'])})"
+                for s in live
+            )
+            if live
+            else "none in use"
+        )
+    )
+    lines.append("last sweep: " + _sweep(report["last_run"]))
+    lines.append(
+        "mirrors confirmed: "
+        + ", ".join(
+            f"{name} {_short(at) if at else 'never'}"
+            for name, at in report["singletons"].items()
+        )
+    )
+    return "\n".join(lines)
+
+
+def _corpus_row(c: Dict[str, Any]) -> List[str]:
+    version = c["version"] or "-"
+    if c["pointerless"]:
+        version = f"none ({c['versions']} stored, no pointer)"
+    lease = c["lease"]
+    if c["lock"] is not None:
+        held = c["lock"]
+    elif lease is None or lease["state"] == "released":
+        held = "free"
+    elif lease["state"] == "live":
+        held = f"{lease['owner']} until {_short(lease['expires_at'])}"
+    else:
+        held = f"lapsed ({lease['owner']})"
+    return [
+        c["corpus"],
+        version,
+        _short(c["gathered_at"]),
+        held,
+        c["gather_state"] or "-",
+        _short(c["last_access"]),
+    ]
+
+
+def _sweep(run: Optional[Dict[str, Any]]) -> str:
+    if not run:
+        return "none recorded"
+    counts = ", ".join(
+        f"{run.get(key) or 0} {label}"
+        for key, label in (
+            ("gathered", "gathered"),
+            ("fresh", "not due"),
+            ("busy", "busy"),
+            ("retired", "retired"),
+            ("failed", "failed"),
+        )
+    )
+    return (
+        f"ended {_short(run.get('ended_at'))}, exit {run.get('exit_status')}: {counts}"
+    )
+
+
+# --- versions ---------------------------------------------------------------
+
+
+def versions_report(store: CorpusStore, corpus: str) -> Dict[str, Any]:
+    """What `versions` reports, as a JSON-ready dict."""
+    return {
+        "corpus": corpus,
+        "versions": [
+            {
+                "version": v.version,
+                "gathered_at": _iso(v.published),
+                "complete": v.complete,
+                "current": v.current,
+            }
+            for v in store.list_versions(corpus)
+        ],
+    }
+
+
+def render_versions(report: Dict[str, Any]) -> str:
+    rows = [
+        [
+            v["version"],
+            _short(v["gathered_at"]),
+            "yes" if v["complete"] else "no",
+            "current" if v["current"] else "",
+        ]
+        for v in report["versions"]
+    ]
+    return _table(["version", "gathered", "manifest", ""], rows)
+
+
+def _versions(store: CorpusStore, corpus: str, as_json: bool) -> int:
+    report = versions_report(store, corpus)
+    if not report["versions"]:
+        print(f"no versions of {corpus!r} are stored", file=sys.stderr)
+        return 1
+    return _print(report, render_versions, as_json)
+
+
+# --- formatting -------------------------------------------------------------
+
+
+def _iso(when: Optional[datetime]) -> Optional[str]:
+    if when is None:
+        return None
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _iso_epoch(epoch: float) -> Optional[str]:
+    return _iso(datetime.fromtimestamp(epoch, timezone.utc))
+
+
+def _short(iso: Optional[str]) -> str:
+    """An ISO time from the report as `YYYY-MM-DD HH:MMZ`, or `-`."""
+    if not iso:
+        return "-"
+    return f"{iso[:10]} {iso[11:16]}Z" if len(iso) >= 16 else iso
+
+
+def _table(header: Sequence[str], rows: List[List[str]]) -> str:
+    widths = [max(len(r[i]) for r in [list(header), *rows]) for i in range(len(header))]
+
+    def line(cells: Sequence[str]) -> str:
+        return "  ".join(
+            c.ljust(w) for c, w in zip(cells, widths, strict=True)
+        ).rstrip()
+
+    return "\n".join([line(header), *(line(r) for r in rows)])

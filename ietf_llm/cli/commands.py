@@ -31,8 +31,8 @@ from .completion import set_wg_completer, wg_completer
 from .search import add_search_arguments
 
 #: Each name here hides the corpus of the same name from `ietf-llm NAME`;
-#: `ietf-llm gather NAME` still reaches it. The admin verbs (`status`,
-#: `versions`, `rollback`, `unlock`, `rm`) and `config` join this tuple and
+#: `ietf-llm gather NAME` still reaches it. The admin verbs (`rollback`,
+#: `unlock`, `rm`) and `config` join this tuple and
 #: `build_command_parser` when they land.
 SUBCOMMANDS = (
     "gather",
@@ -43,7 +43,12 @@ SUBCOMMANDS = (
     "skills",
     "completion",
     "doctor",
+    "status",
+    "versions",
 )
+
+#: The operator subcommands whose parsed arguments travel as `Command.admin`.
+ADMIN_COMMANDS = ("doctor", "status", "versions")
 
 SHELLS = ("bash", "zsh", "fish")
 
@@ -62,7 +67,7 @@ class Command:
     used_within: Optional[int] = None
     shell: Optional[str] = None
     search: Optional[argparse.Namespace] = None
-    doctor: Optional[argparse.Namespace] = None
+    admin: Optional[argparse.Namespace] = None
     verbosity: Verbosity = Verbosity.STATUS
 
     def gathers(self) -> List[GatherOptions]:
@@ -217,8 +222,34 @@ def build_command_parser() -> argparse.ArgumentParser:
         help="Also embed one string with the configured model: a request to "
         "a remote endpoint, or loading an on-device one.",
     )
-    doctor.add_argument("--json", action="store_true", help="Print JSON.")
+    _add_json(doctor)
+
+    status = _add(
+        commands,
+        "status",
+        "Show what the store holds for each corpus, and the fleet state.",
+        "One line per corpus: its current version and when it was gathered, "
+        "the gather lease, the last gather's state and the last read. Then the "
+        "fleet's gather slots, the last `refresh` sweep and when each shared "
+        "mirror was last confirmed current. Reads only.",
+    )
+    _add_json(status)
+
+    versions = _add(
+        commands,
+        "versions",
+        "List the stored versions of one corpus.",
+        "List the versions stored for NAME, oldest first: which is current, "
+        "which are complete (have a manifest), and when each was gathered. "
+        "Reads only.",
+    )
+    set_wg_completer(versions.add_argument("corpus", metavar="NAME"))
+    _add_json(versions)
     return parser
+
+
+def _add_json(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="Print JSON.")
 
 
 def _add(
@@ -266,7 +297,7 @@ def _from_subcommand(args: argparse.Namespace) -> Command:
         used_within=used_within,
         shell=getattr(args, "shell", None),
         search=args if action == "search" else None,
-        doctor=args if action == "doctor" else None,
+        admin=args if action in ADMIN_COMMANDS else None,
         verbosity=_verbosity(args),
     )
 

@@ -53,6 +53,7 @@ _BINDERS = (
     "ietf_llm.formats.documents_manifest",
     "ietf_llm.access_stamp",
     "ietf_llm.corpus.identity",
+    "ietf_llm.cli.admin",
     "ietf_llm.cli.list",
     "ietf_llm.cli.main",
     "ietf_llm.cli.doctor",

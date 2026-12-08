@@ -41,6 +41,8 @@ _GATHER_SIDE = {
 _ALLOWED = {
     # The `ietf-llm` entry point, which runs gathers.
     ("ietf_llm.__main__", "ietf_llm.cli.main"),
+    # `ietf-llm status` reading a local gather-status record.
+    ("ietf_llm.cli.admin", "ietf_llm.gather.runner"),
     # hydrate / persist / clear of the gather caches, called only around a gather.
     ("ietf_llm.store.cloud", "ietf_llm.store.cache_sync"),
     # start_gather / gather_status / stop_gather and suggest_github_repos: the

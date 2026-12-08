@@ -158,6 +158,11 @@ class KvControlPlane:
     def list_corpora(self) -> List[str]:
         return list(self.published_versions())
 
+    def stored_corpora(self) -> List[str]:
+        """Every name with any key under `corpora/`, pointer or not: one
+        delimiter LIST, no GETs."""
+        return sorted(self._kv.list_children(_CORPORA))
+
     def published_versions(self) -> Dict[str, str]:
         """Corpora that have a pointer, sorted, each with the version it names.
         One delimiter LIST names the children; the pointer GET is paid only for
