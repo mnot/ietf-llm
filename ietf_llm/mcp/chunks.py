@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 from ..config.service import gather_enabled
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
 from ..embeddings.chunking import _SESSION_BLOCK_RE
-from ..embeddings.storage import _citation_url_variants
+from ..embeddings.storage import _citation_url_variants, archive_urls
+from ..formats.archive_urls import ArchiveUrlBridge, is_archive_url
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
 from ..formats.transcripts import (
     load_page,
@@ -328,8 +329,8 @@ def tool_get_by_url(wg: str, url: str) -> str:  # noqa: PLR0911
       returns that chunk, the same shape as `get_chunk_text`. The stored
       form varies by list: most IETF lists use
       `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.
-      httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;
-      paste whichever form you have.
+      httpbis) use `https://www.w3.org/mid/<message-id>`. Either form
+      finds the message, whichever one the list stamped.
     - **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)
       returns the whole per-issue / per-PR file, not just its header.
       Pull-request files are not embedded, so they are read from disk.
@@ -354,20 +355,16 @@ def tool_get_by_url(wg: str, url: str) -> str:  # noqa: PLR0911
       one, or for the `<wg>.html` summary page, it lists the sessions
       on that page, which holds all of the WG's sessions at the meeting
       or interim date.
-
-    One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
-    resolve against a message stored under its `www.w3.org/mid` form
-    (or the reverse); the opaque token and the Message-ID cannot be
-    converted into each other. Same list, different identifier scheme.
     """
-    # Matches the `url` column the chunker stamped at index time. A
-    # `mailarchive.ietf.org/arch/msg/<token>` link cannot resolve against a
-    # message stored under its `www.w3.org/mid` form (or the reverse): the
-    # token and the Message-ID are not convertible.
+    # Matches the `url` column the chunker stamped at index time.
     from_transcript = _transcript_from_url(wg, url)
     if from_transcript is not None:
         return from_transcript
     matches = find_chunks_by_url(wg, url)
+    if not matches and is_archive_url(url):
+        stored = ArchiveUrlBridge(archive_urls(wg)).counterpart(url)
+        if stored is not None:
+            matches = find_chunks_by_url(wg, stored)
     if not matches and _MATERIALS_URL_RE.search(url):
         stamped = _session_block_url(wg, url)
         if stamped is None:
@@ -403,11 +400,10 @@ def tool_get_by_url(wg: str, url: str) -> str:  # noqa: PLR0911
             "charter `Source:` URLs, and minutes / agenda "
             "`datatracker.ietf.org/meeting/<n>/materials/<doc>` URLs. "
             "Matching tolerates trailing-slash, "
-            "scheme, and `www.` differences. Two reasons a well-formed "
-            "permalink still misses: the message lives in a different corpus "
-            "(gather that list and retry), or the link uses the opposite "
-            "identifier scheme from the one stored here (a `mailarchive` "
-            "token cannot be mapped to a stored `w3.org/mid` Message-ID). If "
+            "scheme, and `www.` differences, and either archive form finds "
+            "a message stored under the other. A well-formed permalink still "
+            "misses when the message lives in a different corpus (gather "
+            "that list and retry). If "
             f"you expected a match, the index may predate the `url` column "
             f"({reindex})."
         )
