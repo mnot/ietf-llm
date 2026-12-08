@@ -165,10 +165,11 @@ def test_person_names_from_a_malformed_page_are_skipped(monkeypatch: pytest.Monk
     assert datatracker.fetch_person_names(["/api/v1/person/person/1/"]) == {}
 
 
-def test_history_is_unread_after_a_malformed_page(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_history_is_incomplete_after_a_malformed_page(monkeypatch: pytest.MonkeyPatch) -> None:
     event = {"time": "2020-01-01T00:00:00", "type": "changed_state", "desc": "Concluded"}
     _serve(datatracker_history, monkeypatch, lambda path: {"objects": [event]})
-    assert datatracker_history.fetch_group_events("x", 0, Verbosity.QUIET) is None
+    with pytest.raises(datatracker_history.IncompleteWalk):
+        datatracker_history.fetch_group_events("x", 0, Verbosity.QUIET)
 
 
 def test_document_authors_from_a_malformed_page_fall_back_to_the_text(monkeypatch: pytest.MonkeyPatch) -> None:

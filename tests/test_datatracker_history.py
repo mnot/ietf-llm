@@ -110,12 +110,11 @@ def test_group_events_filters_state_change_to_months_window(
 def test_group_events_handles_missing_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Datatracker unreachable / 404 → None (not read), never raises.
+    # Datatracker unreachable / 404 → an incomplete walk with nothing read.
     _stub_get_json(monkeypatch, {"/group/groupevent/": None})
-    events = datatracker_history.fetch_group_events(
-        "wg", months=12, verbose=Verbosity.QUIET,
-    )
-    assert events is None
+    with pytest.raises(datatracker_history.IncompleteWalk) as walk:
+        datatracker_history.fetch_group_events("wg", months=12, verbose=Verbosity.QUIET)
+    assert walk.value.events == [] and walk.value.read_back_to is None
 
 
 def test_group_events_ignores_uninteresting_types(
@@ -554,23 +553,23 @@ def test_doc_events_handles_missing_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_get_json(monkeypatch, {"/doc/docevent/": None})
-    events = datatracker_history.fetch_doc_events(
-        "wg", months=12, verbose=Verbosity.QUIET,
-    )
-    assert events is None
+    with pytest.raises(datatracker_history.IncompleteWalk) as walk:
+        datatracker_history.fetch_doc_events("wg", months=12, verbose=Verbosity.QUIET)
+    assert walk.value.events == [] and walk.value.read_back_to is None
 
 
 @pytest.mark.parametrize("failed_page", [None, {"detail": "Internal error"}])
 @pytest.mark.parametrize("fetcher", ["fetch_group_events", "fetch_doc_events"])
-def test_a_failed_later_page_fails_the_whole_walk(
+def test_a_failed_later_page_reports_the_rows_it_read(
     monkeypatch: pytest.MonkeyPatch, failed_page: Optional[Dict[str, Any]], fetcher: str,
 ) -> None:
-    # The rows before the failure are the newest; returning them would pass a
-    # short history off as the whole one.
+    # The rows before the failure are the newest; returning them as a result
+    # would pass a short history off as the whole one.
     page1 = {
         "meta": {"next": "/api/v1/x/?offset=500"},
         "objects": [{"time": _now_minus(5), "type": "published_rfc",
-                     "doc": "/api/v1/doc/document/draft-a/", "desc": ""}],
+                     "doc": "/api/v1/doc/document/draft-a/", "desc": ""},
+                    {"time": _now_minus(9), "type": "changed_state", "desc": "Active"}],
     }
 
     def fake(path_or_url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
@@ -579,7 +578,13 @@ def test_a_failed_later_page_fails_the_whole_walk(
 
     monkeypatch.setattr(datatracker_history, "_get_json", fake)
     fetch = getattr(datatracker_history, fetcher)
-    assert fetch("wg", months=12, verbose=Verbosity.QUIET) is None
+    with pytest.raises(datatracker_history.IncompleteWalk) as walk:
+        fetch("wg", months=12, verbose=Verbosity.QUIET)
+    expected = "doc-rfc" if fetcher == "fetch_doc_events" else "group-state"
+    assert [e.kind for e in walk.value.events] == [expected]
+    # The older of the two rows read, whether or not it became an event.
+    oldest = walk.value.read_back_to
+    assert oldest is not None and oldest < datetime.now(timezone.utc) - timedelta(days=8)
 
 
 def test_doc_events_cutoff_is_stable_within_a_day(

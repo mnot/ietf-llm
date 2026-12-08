@@ -38,7 +38,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, FrozenSet, List, Optional
 
 from ...atomicio import atomic_open
 from ..sources.ballots import _cutoff as _ballot_cutoff
@@ -47,9 +47,12 @@ from ..sources.ballots import (
     fetch_ballots,
     write_ballot_files,
 )
+from ..sources.datatracker_history import _cutoff as _history_cutoff
 from ..sources.datatracker_history import (
     DOC_EVENT_KINDS,
     GROUP_EVENT_KINDS,
+    WINDOWED_KINDS,
+    IncompleteWalk,
     fetch_doc_events,
     fetch_group_events,
 )
@@ -430,19 +433,36 @@ def _canonical_names(registry: Registry) -> Callable[[str], str]:
 _ROW_RE = re.compile(r"^\*\*(?P<date>\d{4}-\d{2}-\d{2})\*\* — (?P<title>.+)$")
 
 
-def _previous_events(cache_dir: str, kinds: Set[str]) -> List[Event]:
-    """The rows of `kinds` in the timeline digest already on disk, as events.
+def _previous_events(
+    cache_dir: str,
+    kinds: FrozenSet[str],
+    walk: IncompleteWalk,
+    cutoff: Optional[datetime],
+) -> List[Event]:
+    """The rows of `kinds` in the timeline digest already on disk that the
+    pages `walk` read do not cover, as events.
 
-    Only kinds rendered without a detail or link can be read back whole; the
-    Datatracker group and document events are. Nothing is returned when the
-    digest has no kinds sidecar that matches it.
+    A row is kept if it is no newer than the oldest row read (by date: the
+    digest has no time of day), is not one of `walk.events`, and, for a kind
+    `months` bounds, is not before `cutoff`. Only kinds rendered without a
+    detail or link can be read back whole; the Datatracker group and document
+    events are. Nothing is returned when the digest has no kinds sidecar that
+    matches it.
     """
+    read = {(e.when.date(), e.kind, e.title) for e in walk.events}
+    edge = walk.read_back_to.date() if walk.read_back_to else None
     out: List[Event] = []
     for row, kind in timeline_rows(digest_path(cache_dir, "timeline"), sys.maxsize):
         match = _ROW_RE.match(row)
         if kind not in kinds or not match:
             continue
         when = datetime.strptime(match["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        if (
+            (edge is not None and when.date() > edge)
+            or (when.date(), kind, match["title"]) in read
+            or (cutoff is not None and kind in WINDOWED_KINDS and when < cutoff)
+        ):
+            continue
         out.append(Event(when=when, kind=kind, title=match["title"]))
     return out
 
@@ -508,21 +528,23 @@ def build_events(
             # IESG ballot positions -> per-draft ballot file, which
             # read_digest(event_kind="ballot") addresses directly.
             f_ballots = pool.submit(_bound, fetch_ballots, wg, months, verbose=verbose)
-        unread: Set[str] = set()
+        kept: Optional[int] = None
         for future, kinds in ((f_group, GROUP_EVENT_KINDS), (f_docs, DOC_EVENT_KINDS)):
-            walked = future.result()
-            if walked is None:
-                unread |= kinds
-            else:
-                dt_events.extend(walked)
-        if unread:
-            # A part-read walk would drop the oldest rows (listings are newest
-            # first), so the rows from the last complete walk stay instead.
-            kept = _previous_events(cache_dir, unread)
-            dt_events.extend(kept)
+            try:
+                dt_events.extend(future.result())
+            except IncompleteWalk as walk:
+                # The pages read hold the newest rows (listings are newest
+                # first); the digest's own rows stand in for the rest.
+                previous = _previous_events(
+                    cache_dir, kinds, walk, _history_cutoff(months)
+                )
+                dt_events.extend(walk.events + previous)
+                kept = (kept or 0) + len(previous)
+        if kept is not None:
             log(
                 "Datatracker event history could not be read in full; the "
-                f"timeline kept its previous Datatracker events ({len(kept)}).",
+                f"timeline kept its previous Datatracker events ({kept}) older "
+                "than the rows it read.",
                 level=LogLevel.WARN,
             )
         ballots = f_ballots.result()

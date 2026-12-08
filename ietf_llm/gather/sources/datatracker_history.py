@@ -16,9 +16,9 @@ The output type is the shared `Event` dataclass from
 `digest.events`, so the events feed straight into the timeline
 digest's existing render path.
 
-A source that cannot be read in full returns None rather than the rows
-read before the failure, so the timeline can keep its previous events
-instead of dropping the oldest ones (the listings are newest first).
+A source that cannot be read in full raises `IncompleteWalk` with the rows
+it did read (the newest, as the listings are newest first), so the timeline
+can add its previous events from before them rather than drop them.
 """
 
 from __future__ import annotations
@@ -45,6 +45,22 @@ GROUP_EVENT_KINDS = frozenset(
 DOC_EVENT_KINDS = frozenset(
     {"doc-rfc", "doc-iesg", "doc-adopted", "doc-lc", "doc-wglc"}
 )
+#: The kinds `months` bounds; charter and chair events are shown whatever it is.
+WINDOWED_KINDS = DOC_EVENT_KINDS | {"group-state"}
+
+
+class IncompleteWalk(Exception):
+    """An event listing could not be read to its end.
+
+    `events` come from the pages that were read, which hold the newest rows;
+    `read_back_to` is the time of the oldest row on them, or None when no page
+    was read.
+    """
+
+    def __init__(self, events: List[Event], read_back_to: Optional[datetime]) -> None:
+        super().__init__(f"{len(events)} events read before the listing failed")
+        self.events = events
+        self.read_back_to = read_back_to
 
 
 def fetch_group_events(
@@ -52,9 +68,9 @@ def fetch_group_events(
     months: int,
     verbose: Verbosity = Verbosity.STATUS,
     canonical_name: Optional[Callable[[str], str]] = None,
-) -> Optional[List[Event]]:
-    """Group-level events: charter approvals, state changes, chair changes,
-    or None if the event log could not be read in full.
+) -> List[Event]:
+    """Group-level events: charter approvals, state changes, chair changes.
+    Raises `IncompleteWalk` if the event log could not be read in full.
 
     Charter and chair events are returned regardless of `months`
     (foundational); other event kinds are filtered to the last `months`
@@ -63,13 +79,11 @@ def fetch_group_events(
     """
     # Only these two types are classified below; the rest of a busy group's
     # log (milestone changes, meeting notifications) is most of its rows.
-    objects = _paged_objects(
+    objects, complete = _paged_objects(
         f"{API_BASE}/group/groupevent/?group__acronym={wg}"
         "&type__in=info_changed,changed_state&limit=500"
     )
-    if objects is None:
-        return None
-    if not objects:
+    if not objects and complete:
         log(
             f"No groupevent data for {wg} from Datatracker.",
             verbose,
@@ -113,14 +127,16 @@ def fetch_group_events(
                 link=None,
             )
         )
+    if not complete:
+        raise IncompleteWalk(out, _oldest_time(objects))
     return out
 
 
 def fetch_doc_events(
     wg: str, months: int, verbose: Verbosity = Verbosity.STATUS
-) -> Optional[List[Event]]:
-    """Document lifecycle events for every doc in the WG, or None if they
-    could not be read in full.
+) -> List[Event]:
+    """Document lifecycle events for every doc in the WG. Raises
+    `IncompleteWalk` if they could not be read in full.
 
     Respects the `months` cutoff — long-running WGs accumulate hundreds
     of document events and we'd flood the digest without it.
@@ -129,7 +145,7 @@ def fetch_doc_events(
     # `time__gte` filters server-side so we don't drag down a full
     # group's history just to discard most of it. All history has no bound.
     since = f"&time__gte={cutoff.strftime('%Y-%m-%dT%H:%M:%S')}" if cutoff else ""
-    objects = _paged_objects(
+    objects, complete = _paged_objects(
         f"{API_BASE}/doc/docevent/"
         f"?doc__group__acronym={wg}"
         # The group's charter document is in the group too; its events would
@@ -138,9 +154,7 @@ def fetch_doc_events(
         f"{since}"
         "&limit=500"
     )
-    if objects is None:
-        return None
-    if not objects:
+    if not objects and complete:
         log(
             f"No docevent data for {wg} from Datatracker.",
             verbose,
@@ -165,6 +179,8 @@ def fetch_doc_events(
                 link=None,
             )
         )
+    if not complete:
+        raise IncompleteWalk(out, _oldest_time(objects))
     return out
 
 
@@ -241,18 +257,26 @@ def _classify_doc_event(obj: Dict[str, Any]) -> tuple[Optional[str], str]:
 # --- Helpers --------------------------------------------------------------
 
 
-def _paged_objects(path: str) -> Optional[List[Dict[str, Any]]]:
-    """Every `objects` row of a Datatracker list endpoint, following `meta.next`,
-    or None if any page could not be read.
+def _paged_objects(path: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """The `objects` rows of a Datatracker list endpoint, following `meta.next`,
+    and whether every page was read.
 
     A long-running WG's history can exceed one 500-row page; a single capped
     request would silently drop the overflow (the oldest events, given the
     default newest-first ordering).
     """
+    objects: List[Dict[str, Any]] = []
     try:
-        return list(iter_objects(path, _get_json))
+        for obj in iter_objects(path, _get_json):
+            objects.append(obj)
     except DatatrackerUnavailable:
-        return None
+        return objects, False
+    return objects, True
+
+
+def _oldest_time(objects: List[Dict[str, Any]]) -> Optional[datetime]:
+    times = [t for t in (_parse_dt_time(o.get("time")) for o in objects) if t]
+    return min(times, default=None)
 
 
 #: A chair change is recorded as an `info_changed` group event, e.g.

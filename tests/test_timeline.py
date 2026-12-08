@@ -569,10 +569,10 @@ _FRESH = {
 
 def _serve_datatracker(
     monkeypatch: pytest.MonkeyPatch, failing: str = "", failure: Any = None,
-    failed_page: int = 0,
+    failed_page: int = 0, fresh: tuple = (),
 ) -> None:
     """Serve `_PAGES`. Page `failed_page` of the `failing` listing answers
-    `failure`; the other listing leads with its `_FRESH` row."""
+    `failure`; each listing in `fresh` leads with its `_FRESH` row."""
     from ietf_llm.gather.sources import datatracker_history
 
     def fake(url: str, timeout: float = 10.0) -> Any:
@@ -582,13 +582,21 @@ def _serve_datatracker(
         if listing == failing and page == failed_page:
             return failure
         objects = list(_PAGES[listing][page - 1])
-        if failing and listing != failing and page == 1:
+        if listing in fresh and page == 1:
             objects.insert(0, _FRESH[listing][0])
         nxt = f"{url.split('?')[0]}?offset=500" if page == 1 else None
         return {"meta": {"next": nxt}, "objects": objects}
 
     monkeypatch.setattr(datatracker_history, "_get_json", fake)
     monkeypatch.setattr(timeline, "fetch_ballots", lambda *a, **k: None)
+
+
+def _gather(months: int = 12) -> str:
+    from ietf_llm.mcp.digest import tool_read_digest
+
+    write_timeline_digest("wg", get_wg_file_cache_dir("wg"), Registry(),
+                          months=months, verbose=Verbosity.QUIET)
+    return tool_read_digest("wg", "timeline")
 
 
 @pytest.mark.parametrize("failed_page", [1, 2])
@@ -604,17 +612,61 @@ def test_a_failed_datatracker_page_keeps_the_previous_events(
     from ietf_llm.mcp.digest import tool_read_digest
 
     del isolated_home
-    cache = get_wg_file_cache_dir("wg")
     _serve_datatracker(monkeypatch)
-    write_timeline_digest("wg", cache, Registry(), verbose=Verbosity.QUIET)
+    _gather()
 
     messages: list = []
     monkeypatch.setattr(timeline, "log", lambda msg, *a, **k: messages.append(msg))
-    _serve_datatracker(monkeypatch, failing, failure, failed_page)
-    write_timeline_digest("wg", cache, Registry(), verbose=Verbosity.QUIET)
+    other = _DOCS if failing == _GROUP else _GROUP
+    _serve_datatracker(monkeypatch, failing, failure, failed_page, fresh=(other,))
+    rows = _gather()
 
     for title, kind in _ROWS[failing]:
         assert title in tool_read_digest("wg", "timeline", event_kind=kind), title
-    other = _DOCS if failing == _GROUP else _GROUP
-    assert _FRESH[other][1] in tool_read_digest("wg", "timeline")
+        assert rows.count(title) == 1, title
+    assert _FRESH[other][1] in rows
     assert sum("kept its previous Datatracker events" in m for m in messages) == 1
+
+
+def test_a_failed_page_on_a_first_gather_keeps_the_pages_read(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No digest on disk to fall back on: the newest rows, from page 1, stay.
+    del isolated_home
+    _serve_datatracker(monkeypatch, _DOCS, None, 2)
+    rows = _gather()
+    assert "`draft-ietf-wg-new` published as RFC" in rows
+    assert "`draft-ietf-wg-old` submitted to IESG" not in rows
+
+
+def test_repeated_failures_add_new_events_and_keep_older_ones(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A listing whose page 2 keeps failing must not freeze its newest rows.
+    del isolated_home
+    _serve_datatracker(monkeypatch)
+    _gather()
+    _serve_datatracker(monkeypatch, _DOCS, None, 2, fresh=(_DOCS,))
+    _gather()
+    rows = _gather()
+    for title in [_FRESH[_DOCS][1]] + [title for title, _ in _ROWS[_DOCS]]:
+        assert rows.count(title) == 1, title
+
+
+@pytest.mark.parametrize("failing, months, kept, dropped", [
+    (_DOCS, 3, ["`draft-ietf-wg-new` published as RFC"],
+     ["`draft-ietf-wg-old` submitted to IESG"]),
+    # Chair events are shown whatever the window.
+    (_GROUP, 1, ["Chair appointed: Ann Old"], []),
+])
+def test_kept_events_respect_the_current_window(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, failing: str,
+    months: int, kept: list, dropped: list,
+) -> None:
+    del isolated_home
+    _serve_datatracker(monkeypatch)
+    _gather(months=0)
+    _serve_datatracker(monkeypatch, failing, None, 1)
+    rows = _gather(months=months)
+    assert all(title in rows for title in kept)
+    assert not any(title in rows for title in dropped)
