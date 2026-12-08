@@ -116,7 +116,7 @@ def revalidate_index() -> None:
     answer from a mirror too old to trust. Never raises.
 
     This is the sanctioned networked-read exception (`gather_enabled` —
-    as with the seed catalog and the live Datatracker lookups), so a
+    as with the live Datatracker lookups), so a
     read-only HTTP replica never fetches and keeps its offline boundary.
     It does nothing at all on the cloud backend, even with the gate open: the
     mirror readers use is the published version, which a read must not write,

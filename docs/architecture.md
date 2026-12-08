@@ -154,7 +154,8 @@ of two modes:
 `IETF_LLM_ENABLE_GATHER` overrides the default either way. Live results are cached briefly and carry
 their fetch time, and an outage is never reported as absence: a 404 means "no such document", and
 any other failure falls back to a stale entry or says the source couldn't be reached. The seed
-catalogue lookup in `list_corpora` is also behind the gate today, though the seed store is our own.
+catalogue lookup in `list_corpora` reaches the seed store, which is ours, and runs only with gather
+on because it suggests corpora to gather.
 Adding another upstream read is a design decision; argue it here.
 
 ### The serve path is torch-free
