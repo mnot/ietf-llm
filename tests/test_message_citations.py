@@ -112,6 +112,40 @@ def test_digest_and_tool_roundtrip(isolated_home: Path) -> None:
     assert "threads/2026-02-01-fork.md` [chunk 1]" in inb
 
 
+def test_context_stays_inside_citing_message(isolated_home: Path) -> None:
+    # Writer to reader on gathered mail: a citation at the end of one message
+    # and at the start of the next must each get an excerpt from its own
+    # message only, never the neighbour's text or its `### [N]` header.
+    from ietf_llm.gather.sources.mail_threads import write_thread_files
+    from ietf_llm.gather.sources.message_citations import build_message_citations
+    from ietf_llm.log import Verbosity
+    from ietf_llm.paths import get_wg_file_cache_dir
+    from test_mail_threads import _write_eml
+
+    _write_eml(
+        isolated_home, "wg", 1, subject="Topic", sender="Alice <a@x>",
+        date="Mon, 02 Mar 2026 10:00:00 +0000", message_id="<m1@x>",
+        body=f"firsttail see {_MSG}ENDCITE\n", archived_at=f"{_MSG}T1",
+    )
+    _write_eml(
+        isolated_home, "wg", 2, subject="Re: Topic", sender="Bob <b@x>",
+        date="Tue, 03 Mar 2026 10:00:00 +0000", message_id="<m2@x>",
+        in_reply_to="<m1@x>", references="<m1@x>",
+        body=f"{_MSG}STARTCITE secondbody continues for a while here\n",
+        archived_at=f"{_MSG}T2",
+    )
+    cache = get_wg_file_cache_dir("wg")
+    write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    build_message_citations(cache, verbose=Verbosity.QUIET)
+
+    first = _cites("2026-03-02-topic.md", 1)
+    assert "ENDCITE" in first and "firsttail" in first
+    assert "### [2]" not in first and "Bob" not in first and "secondbody" not in first
+    second = _cites("2026-03-02-topic.md", 2)
+    assert "STARTCITE" in second and "secondbody" in second
+    assert "### [2]" not in second and "firsttail" not in second
+
+
 def test_tool_missing_digest_message(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "charter.txt", "x")
     out = mcp.citations.tool_find_message_citations("wg", "threads/x.md")
