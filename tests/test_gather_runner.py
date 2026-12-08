@@ -925,6 +925,56 @@ def test_lease_denied_at_enqueue_refuses_without_clobbering(
     assert gather_runner.read_status("quic") is None
 
 
+class _LeaseReleaseFails:
+    """Mixin: a store whose lease release raises."""
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        raise OSError("bucket unreachable")
+
+
+def test_worker_logs_a_failed_lease_release(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    class _Store(_LeaseReleaseFails, LocalCorpusStore):
+        pass
+
+    _patch_store(monkeypatch, _Store())
+    monkeypatch.setattr(main_mod, "run_gather", lambda *a, **k: GatherOutcome.GATHERED)
+    assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
+    assert _wait_terminal("tls")["state"] == "done"
+    deadline = time.time() + 5.0
+    while gather_runner.local_inflight("tls") is not None or "tls" in gather_runner._jobs:
+        assert time.time() < deadline
+        time.sleep(0.01)
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release the lease on tls" in err
+    assert "OSError: bucket unreachable" in err
+
+
+def test_enqueue_rollback_logs_a_failed_lease_release(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    class _Store(_LeaseReleaseFails, LocalCorpusStore):
+        pass
+
+    class _RefusingQueue:
+        # Refuse at the put, so nothing is left queued for a live worker to run
+        # after this test has torn down its stubs.
+        def put(self, spec: Any) -> None:
+            raise RuntimeError("queue unavailable")
+
+    _patch_store(monkeypatch, _Store())
+    monkeypatch.setattr(gather_runner, "_queue", _RefusingQueue())
+    result = gather_runner.start(gather_runner.GatherSpec(corpus="tls"))
+    assert result == {"started": False, "reason": "could not start gather", "corpus": "tls"}
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release the lease on tls" in err
+
+
 def test_all_statuses_and_read_status(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

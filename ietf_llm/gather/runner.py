@@ -397,10 +397,7 @@ def start(  # noqa: PLR0911
             _cancel_tokens.pop(corpus, None)
             _cancel_events.pop(corpus, None)
             _lease_watches.pop(corpus, None)
-        try:
-            store.release_lease(corpus, owner)
-        except Exception:  # noqa: BLE001
-            pass
+        lifecycle.release_lease(store, corpus, owner)
         return {"started": False, "reason": "could not start gather", "corpus": corpus}
     # How many gathers this one actually waits behind: with N running
     # concurrently, a free slot exists until `ahead` reaches N, so anything under
@@ -712,10 +709,7 @@ def _worker_loop(owner: str) -> None:
                 level=LogLevel.ERROR,
             )
         finally:
-            try:
-                store.release_lease(corpus, owner)
-            except Exception:  # noqa: BLE001
-                pass
+            lifecycle.release_lease(store, corpus, owner)
             with _registry_lock:
                 _jobs.pop(corpus, None)
                 _cancel_tokens.pop(corpus, None)
