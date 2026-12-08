@@ -76,22 +76,37 @@ def load_global() -> Dict[str, Any]:
     (env-overridable via `config.service`) — never store-routed, since it is
     what selects the store backend.
     """
+    try:
+        return read_global()
+    except (ValueError, OSError):
+        return {}
+
+
+def read_global() -> Dict[str, Any]:
+    """The global config file's settings, or {} when there is no file. Unlike
+    `load_global`, raises OSError when the file can't be read and ValueError
+    when it doesn't hold a JSON object, for a caller about to rewrite it."""
     path = _global_config_path()
     if not os.path.exists(path):
         return {}
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            return dict(json.load(fh))
-    except (json.JSONDecodeError, OSError):
-        return {}
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("it does not hold a JSON object")
+    return data
 
 
 def save_global(data: Mapping[str, Any]) -> None:
-    """Persist the global service config."""
-    os.makedirs(get_config_dir(), exist_ok=True)
-    path = _global_config_path()
+    """Persist the global service config, logging a failure."""
     try:
-        with atomic_open(path) as fh:
-            json.dump(dict(data), fh, indent=2, sort_keys=True)
+        write_global(data)
     except OSError as err:
+        path = _global_config_path()
         log(f"Error saving global config ({path}): {err}", level=LogLevel.ERROR)
+
+
+def write_global(data: Mapping[str, Any]) -> None:
+    """Write the global config file; raises OSError on failure."""
+    os.makedirs(get_config_dir(), exist_ok=True)
+    with atomic_open(_global_config_path()) as fh:
+        json.dump(dict(data), fh, indent=2, sort_keys=True)

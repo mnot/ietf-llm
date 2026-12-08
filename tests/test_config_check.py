@@ -82,8 +82,8 @@ def test_explicit_local_with_url_is_an_error(monkeypatch: pytest.MonkeyPatch) ->
 def test_local_and_url_both_in_global_config_is_an_error() -> None:
     config.save_global({"store_backend": "local", "store_url": "s3://b/p"})
     (error,) = config_check.check().errors
-    assert "remove store_url from config.json" in error
-    assert "remove store_backend from config.json" in error
+    assert "run `ietf-llm config unset store_url`" in error
+    assert "run `ietf-llm config unset store_backend`" in error
     assert "IETF_LLM_" not in error
 
 
@@ -95,7 +95,7 @@ def test_the_conflict_message_follows_each_source(
     (error,) = config_check.check().errors
     assert "store_backend in config.json is 'local'" in error
     assert "unset IETF_LLM_STORE_URL" in error
-    assert "remove store_backend from config.json" in error
+    assert "run `ietf-llm config unset store_backend`" in error
 
 
 def test_explicit_cloud_without_url_is_an_error(

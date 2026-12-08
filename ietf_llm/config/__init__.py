@@ -117,6 +117,7 @@ def merge_global(
     spec: Iterable["tuple[str, str, Any]"],
     *,
     save: bool = False,
+    quiet: bool = False,
 ) -> "tuple[Dict[str, Any], Dict[str, str]]":
     """Resolve global service scalars from the CLI `values`.
 
@@ -129,8 +130,8 @@ def merge_global(
     A CLI value applies to this run only, with a note when it differs from
     the saved value. With `save` (`--init`) it is written to the global
     config instead, even when the environment overrides it this run, so it is
-    remembered once the env var is gone. Secrets come from the environment
-    only and are never persisted here.
+    remembered once the env var is gone. `quiet` (`-q`) hides the notes.
+    Secrets come from the environment only and are never persisted here.
 
     "Supplied on the CLI" means the value is not ``None``: callers use
     ``None`` as the unset sentinel (so a flag like ``--embed`` can carry an
@@ -138,8 +139,9 @@ def merge_global(
     resolved values and where each came from (``env`` / ``cli`` / ``config``
     / ``default``), for callers that want to explain a value.
     """
-    from ..log import LogLevel, log  # noqa: PLC0415
+    from ..log import LogLevel, Verbosity, log  # noqa: PLC0415
 
+    verbosity = Verbosity.QUIET if quiet else Verbosity.STATUS
     persisted = load_global()
     resolved: Dict[str, Any] = {}
     sources: Dict[str, str] = {}
@@ -158,6 +160,7 @@ def merge_global(
                 log(
                     f"Ignoring --{name.replace('_', '-')}={cli_val}; "
                     f"{env_var} is set in the environment and takes precedence.",
+                    verbosity,
                     level=LogLevel.STATUS,
                 )
             resolved[name] = env_val
@@ -168,6 +171,7 @@ def merge_global(
             if not save and cli_val != saved:
                 log(
                     run_only_note(flag_for(name, cli_val), name, cli_val),
+                    verbosity,
                     level=LogLevel.STATUS,
                 )
         elif name in persisted:

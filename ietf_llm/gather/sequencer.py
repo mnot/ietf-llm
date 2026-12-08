@@ -129,29 +129,35 @@ def resolve_global_settings(
     a gather won't repeat it."""
     if args.global_sources is not None:
         return args
-    resolved, sources = config.merge_global(asdict(args), GLOBAL_SCALARS, save=save)
-    _seed_toggle(args.seed, save)
+    resolved, sources = config.merge_global(
+        asdict(args), GLOBAL_SCALARS, save=save, quiet=args.quiet
+    )
+    _seed_toggle(args.seed, save, args.quiet)
     return replace(args, **resolved, global_sources=sources)
 
 
-def _seed_toggle(seed: Optional[bool], save: bool) -> None:
+def _seed_toggle(seed: Optional[bool], save: bool, quiet: bool = False) -> None:
     """Save a `--seed` / `--no-seed` under `save`; otherwise say how it
-    relates to the saved setting, since it applies to this run only."""
+    relates to the saved setting, since it applies to this run only. `quiet`
+    (`-q`) hides that."""
     if seed is None:
         return
     if save:
         service_config.set_seeding_enabled(seed)
         return
     flag = config.flag_for("seed", seed)
+    verbosity = Verbosity.QUIET if quiet else Verbosity.STATUS
     if service_config.seeding_enabled(seed) != seed:
         log(
             f"Ignoring {flag}; IETF_LLM_SEED_ENABLED is set in the environment "
             "and takes precedence.",
+            verbosity,
             level=LogLevel.STATUS,
         )
     elif service_config.seeding_enabled() != seed:
         log(
             config.run_only_note(flag, service_config.SEED_ENABLED[1], seed),
+            verbosity,
             level=LogLevel.STATUS,
         )
 
