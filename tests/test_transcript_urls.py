@@ -238,6 +238,16 @@ def test_an_upstream_correction_is_refreshed(isolated_home: Path) -> None:
     assert transcripts.process_transcripts(WG, dest) == []
 
 
+def test_an_undecodable_upstream_file_keeps_the_cached_copy(isolated_home: Path) -> None:
+    name = "IETF127-CFRG-20261118-1930.md"
+    dest = _gather({name: _said("00:01:00", "Alice", "Welcome.")})
+    path = os.path.join(dest, "meetings/ietf127/transcripts/202611181930.md")
+    before = Path(path).read_bytes()
+    (Path(get_cache_dir()) / "transcripts-repo" / "transcripts" / name).write_bytes(b"Caf\xe9 \xff\n")
+    assert transcripts.process_transcripts(WG, dest) == []
+    assert Path(path).read_bytes() == before
+
+
 def test_a_correction_reanchors_the_session_and_its_siblings(isolated_home: Path) -> None:
     import sqlite3
 

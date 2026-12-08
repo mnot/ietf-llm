@@ -201,7 +201,7 @@ def process_transcripts(
             fd = os.open(src_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
             with os.fdopen(fd, "r", encoding="utf-8") as f_in:
                 content = f_in.read()
-        except OSError as err:
+        except (OSError, UnicodeDecodeError) as err:
             log(f"Error copying transcript {file}: {err}", level=LogLevel.ERROR)
             continue
         # Upstream corrects transcripts after publishing them, so a cached
