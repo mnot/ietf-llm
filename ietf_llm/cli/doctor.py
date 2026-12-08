@@ -153,13 +153,20 @@ def _check_conditional_writes(store: CorpusStore) -> Tuple[Check, bool]:
     except Exception as err:  # noqa: BLE001
         if _auth_refused(err):
             return Check(name, FAIL, _describe(err), _PUT_FIX), True
+        if _rejects_request(err):
+            detail = (
+                "the bucket rejected a conditional write, so it does not support "
+                f"them ({_describe(err)})"
+            )
+            return Check(name, FAIL, detail, fix), False
         return (
             Check(
                 name,
                 FAIL,
-                f"the bucket refused a conditional write, so it does not support "
-                f"them ({_describe(err)})",
-                fix,
+                f"the probe could not complete ({_describe(err)})",
+                "check the network path to the bucket and "
+                "IETF_LLM_STORE_ENDPOINT_URL, then run doctor again; a timeout, "
+                "throttling or a 5xx says nothing about conditional writes",
             ),
             False,
         )
@@ -293,6 +300,27 @@ def _embed_one(model: str) -> int:
     if not vector:
         raise RuntimeError(f"{model} returned an empty vector")
     return len(vector)
+
+
+#: Error codes for a request the service will not carry out as sent, which for
+#: a conditional put means it does not take the If-None-Match / If-Match
+#: header. A lost compare-and-swap (412, 409) is not an error here:
+#: `S3KvStore.put` returns None for it.
+_REJECTED_CODES = frozenset(
+    {"NotImplemented", "InvalidArgument", "InvalidRequest", "501"}
+)
+
+
+def _rejects_request(err: BaseException) -> bool:
+    """Whether `err` is the service rejecting the request itself (HTTP 501 or
+    a rejected-argument code), rather than failing to answer it. Read off the
+    botocore `ClientError` shape, so botocore need not be imported."""
+    response = getattr(err, "response", None)
+    if not isinstance(response, dict):
+        return False
+    code = str(response.get("Error", {}).get("Code", ""))
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return status == 501 or code in _REJECTED_CODES
 
 
 def _auth_refused(err: BaseException) -> bool:

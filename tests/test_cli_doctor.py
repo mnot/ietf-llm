@@ -290,8 +290,44 @@ def test_a_bucket_that_rejects_the_headers_does_not_support_conditional_writes(
     check = next(c for c in report["checks"] if c["name"] == "conditional writes")
     assert check["status"] == "fail"
     assert "does not support them" in check["detail"] and "NotImplemented" in check["detail"]
+    assert "could not complete" not in check["detail"]
     assert "If-None-Match and If-Match" in check["fix"] and "s3:PutObject" not in check["fix"]
     assert _statuses(report)["delete permissions"] == "pass"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionError("connection reset"),
+        ClientError(
+            {"Error": {"Code": "ServiceUnavailable", "Message": "busy"},
+             "ResponseMetadata": {"HTTPStatusCode": 503}},
+            "PutObject",
+        ),
+    ],
+)
+def test_a_probe_that_cannot_complete_is_not_called_unsupported(
+    cloud_replica: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    client = _client()
+    put = client.put_object
+
+    def put_object(**kw: Any) -> Any:
+        if "IfNoneMatch" in kw or "IfMatch" in kw:
+            raise error
+        return put(**kw)
+
+    monkeypatch.setattr(client, "put_object", put_object)
+    status, report = _run(capsys)
+    assert status == 1
+    check = next(c for c in report["checks"] if c["name"] == "conditional writes")
+    assert check["status"] == "fail"
+    assert check["detail"].startswith("the probe could not complete")
+    assert "does not support" not in check["detail"]
+    assert "run doctor again" in check["fix"] and "If-None-Match" not in check["fix"]
 
 
 def test_an_inconclusive_race_says_so(
