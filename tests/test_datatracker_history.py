@@ -110,12 +110,12 @@ def test_group_events_filters_state_change_to_months_window(
 def test_group_events_handles_missing_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Datatracker unreachable / 404 → empty list, never raises.
+    # Datatracker unreachable / 404 → None (not read), never raises.
     _stub_get_json(monkeypatch, {"/group/groupevent/": None})
     events = datatracker_history.fetch_group_events(
         "wg", months=12, verbose=Verbosity.QUIET,
     )
-    assert events == []
+    assert events is None
 
 
 def test_group_events_ignores_uninteresting_types(
@@ -557,7 +557,39 @@ def test_doc_events_handles_missing_body(
     events = datatracker_history.fetch_doc_events(
         "wg", months=12, verbose=Verbosity.QUIET,
     )
-    assert events == []
+    assert events is None
+
+
+@pytest.mark.parametrize("failed_page", [None, {"detail": "Internal error"}])
+@pytest.mark.parametrize("fetcher", ["fetch_group_events", "fetch_doc_events"])
+def test_a_failed_later_page_fails_the_whole_walk(
+    monkeypatch: pytest.MonkeyPatch, failed_page: Optional[Dict[str, Any]], fetcher: str,
+) -> None:
+    # The rows before the failure are the newest; returning them would pass a
+    # short history off as the whole one.
+    page1 = {
+        "meta": {"next": "/api/v1/x/?offset=500"},
+        "objects": [{"time": _now_minus(5), "type": "published_rfc",
+                     "doc": "/api/v1/doc/document/draft-a/", "desc": ""}],
+    }
+
+    def fake(path_or_url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+        del timeout
+        return failed_page if "offset=500" in path_or_url else page1
+
+    monkeypatch.setattr(datatracker_history, "_get_json", fake)
+    fetch = getattr(datatracker_history, fetcher)
+    assert fetch("wg", months=12, verbose=Verbosity.QUIET) is None
+
+
+def test_doc_events_cutoff_is_stable_within_a_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A cutoff to the second gives every gather a URL the ETag store has never
+    # seen, so a failed page could never fall back to its stored body.
+    called = _stub_get_json(monkeypatch, {"/doc/docevent/": {"meta": {"next": None}, "objects": []}})
+    datatracker_history.fetch_doc_events("wg", months=12, verbose=Verbosity.QUIET)
+    assert "T00:00:00" in called[0].split("time__gte=")[1]
 
 
 def test_doc_events_exclude_the_charter_document(
@@ -630,26 +662,3 @@ def test_group_state_title_has_markup_stripped(
         "Group state: State changed to Concluded from Active"
     ]
 
-
-def test_a_failed_later_page_logs_a_warning(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    page1 = {
-        "meta": {"next": "/api/v1/group/groupevent/?offset=500"},
-        "objects": [_chair_event(5, "x", "sent_notification")],
-    }
-
-    def fake(path_or_url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
-        return None if "offset=500" in path_or_url else page1
-
-    messages: List[str] = []
-    monkeypatch.setattr(
-        datatracker_history, "log",
-        lambda msg, *a, **kw: messages.append(msg),
-    )
-    monkeypatch.setattr(datatracker_history, "_get_json", fake)
-    datatracker_history.fetch_group_events(
-        "wg", months=12, verbose=Verbosity.QUIET,
-    )
-    assert any("stopped paging" in m for m in messages)
-    del capsys

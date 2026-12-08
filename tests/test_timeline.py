@@ -525,3 +525,96 @@ def test_hostile_titles_keep_rows_and_kinds_aligned_across_years(
     assert "Issue #3" in since and "meeting" not in since.split("## 2026")[1]
     # The limit applies after the kind filter, so the oldest row can still be it.
     assert "Issue #1 closed" in query_digest(path, "timeline", limit=1, event_kind="issue-closed")
+
+
+# --- A failed Datatracker walk keeps the previous events -------------------
+
+
+def _dt_row(days: int, type_slug: str, desc: str, doc: str = "") -> dict:
+    from datetime import datetime, timedelta, timezone
+    when = datetime.now(timezone.utc) - timedelta(days=days)
+    return {"time": when.strftime("%Y-%m-%dT%H:%M:%S"), "type": type_slug,
+            "desc": desc, "doc": doc}
+
+
+_GROUP = "/group/groupevent/"
+_DOCS = "/doc/docevent/"
+# Two pages per listing, newest first, and each row's title and kind.
+_PAGES = {
+    _GROUP: [
+        [_dt_row(10, "changed_state", "State changed to <b>Active</b> from Proposed"),
+         _dt_row(20, "changed_state", "State changed to <b>Proposed</b> from BOF")],
+        [_dt_row(365 * 9, "info_changed", "Chairs changed to <b>Ann Old</b> from ")],
+    ],
+    _DOCS: [
+        [_dt_row(10, "published_rfc", "", "/api/v1/doc/document/draft-ietf-wg-new/")],
+        [_dt_row(200, "started_iesg_process", "", "/api/v1/doc/document/draft-ietf-wg-old/")],
+    ],
+}
+_ROWS = {
+    _GROUP: [("Group state: State changed to Active from Proposed", "group-state"),
+             ("Group state: State changed to Proposed from BOF", "group-state"),
+             ("Chair appointed: Ann Old", "chair-appointed")],
+    _DOCS: [("`draft-ietf-wg-new` published as RFC", "doc-rfc"),
+            ("`draft-ietf-wg-old` submitted to IESG", "doc-iesg")],
+}
+# A row that only the second gather's successful walk returns.
+_FRESH = {
+    _GROUP: (_dt_row(1, "changed_state", "State changed to <b>Concluded</b> from Active"),
+             "Group state: State changed to Concluded from Active"),
+    _DOCS: (_dt_row(1, "published_rfc", "", "/api/v1/doc/document/draft-ietf-wg-fresh/"),
+            "`draft-ietf-wg-fresh` published as RFC"),
+}
+
+
+def _serve_datatracker(
+    monkeypatch: pytest.MonkeyPatch, failing: str = "", failure: Any = None,
+    failed_page: int = 0,
+) -> None:
+    """Serve `_PAGES`. Page `failed_page` of the `failing` listing answers
+    `failure`; the other listing leads with its `_FRESH` row."""
+    from ietf_llm.gather.sources import datatracker_history
+
+    def fake(url: str, timeout: float = 10.0) -> Any:
+        del timeout
+        listing = _GROUP if _GROUP in url else _DOCS
+        page = 2 if "offset=500" in url else 1
+        if listing == failing and page == failed_page:
+            return failure
+        objects = list(_PAGES[listing][page - 1])
+        if failing and listing != failing and page == 1:
+            objects.insert(0, _FRESH[listing][0])
+        nxt = f"{url.split('?')[0]}?offset=500" if page == 1 else None
+        return {"meta": {"next": nxt}, "objects": objects}
+
+    monkeypatch.setattr(datatracker_history, "_get_json", fake)
+    monkeypatch.setattr(timeline, "fetch_ballots", lambda *a, **k: None)
+
+
+@pytest.mark.parametrize("failed_page", [1, 2])
+@pytest.mark.parametrize("failure", [None, {"detail": "Internal error"}])
+@pytest.mark.parametrize("failing", [_GROUP, _DOCS])
+def test_a_failed_datatracker_page_keeps_the_previous_events(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, failed_page: int,
+    failure: Any, failing: str,
+) -> None:
+    # A complete gather, then one where a page of one listing fails (no answer,
+    # or a 200 error body): the digest keeps that listing's rows from the
+    # complete gather, read back through the tool, and refreshes the other's.
+    from ietf_llm.mcp.digest import tool_read_digest
+
+    del isolated_home
+    cache = get_wg_file_cache_dir("wg")
+    _serve_datatracker(monkeypatch)
+    write_timeline_digest("wg", cache, Registry(), verbose=Verbosity.QUIET)
+
+    messages: list = []
+    monkeypatch.setattr(timeline, "log", lambda msg, *a, **k: messages.append(msg))
+    _serve_datatracker(monkeypatch, failing, failure, failed_page)
+    write_timeline_digest("wg", cache, Registry(), verbose=Verbosity.QUIET)
+
+    for title, kind in _ROWS[failing]:
+        assert title in tool_read_digest("wg", "timeline", event_kind=kind), title
+    other = _DOCS if failing == _GROUP else _GROUP
+    assert _FRESH[other][1] in tool_read_digest("wg", "timeline")
+    assert sum("kept its previous Datatracker events" in m for m in messages) == 1

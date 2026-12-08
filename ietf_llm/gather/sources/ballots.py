@@ -160,7 +160,7 @@ class Ballot:
 def _cutoff(months: int) -> Optional[datetime]:
     """tz-aware UTC cutoff `months` months before now, at midnight, or None
     for all history (`months=0`). Mirrors `datatracker_history._cutoff` (same
-    30-day approximation) but rounded to the day: the cutoff is part of the
+    30-day approximation, rounded to the day): the cutoff is part of the
     scoping URL, and one that changed every second could never revalidate
     against the ETag cache."""
     now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)

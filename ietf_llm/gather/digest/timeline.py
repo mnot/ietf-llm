@@ -34,10 +34,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from ...atomicio import atomic_open
 from ..sources.ballots import _cutoff as _ballot_cutoff
@@ -47,9 +48,12 @@ from ..sources.ballots import (
     write_ballot_files,
 )
 from ..sources.datatracker_history import (
+    DOC_EVENT_KINDS,
+    GROUP_EVENT_KINDS,
     fetch_doc_events,
     fetch_group_events,
 )
+from ...digest.query import timeline_rows
 from ...formats.github import iter_issue_archives
 from ..sources.mail_threads import Thread, build_threads, thread_slug
 from ..sources.session_polls import discover_local_polls
@@ -423,6 +427,26 @@ def _canonical_names(registry: Registry) -> Callable[[str], str]:
     return canonical
 
 
+_ROW_RE = re.compile(r"^\*\*(?P<date>\d{4}-\d{2}-\d{2})\*\* — (?P<title>.+)$")
+
+
+def _previous_events(cache_dir: str, kinds: Set[str]) -> List[Event]:
+    """The rows of `kinds` in the timeline digest already on disk, as events.
+
+    Only kinds rendered without a detail or link can be read back whole; the
+    Datatracker group and document events are. Nothing is returned when the
+    digest has no kinds sidecar that matches it.
+    """
+    out: List[Event] = []
+    for row, kind in timeline_rows(digest_path(cache_dir, "timeline"), sys.maxsize):
+        match = _ROW_RE.match(row)
+        if kind not in kinds or not match:
+            continue
+        when = datetime.strptime(match["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        out.append(Event(when=when, kind=kind, title=match["title"]))
+    return out
+
+
 # --- Public entry point ----------------------------------------------------
 
 
@@ -484,8 +508,23 @@ def build_events(
             # IESG ballot positions -> per-draft ballot file, which
             # read_digest(event_kind="ballot") addresses directly.
             f_ballots = pool.submit(_bound, fetch_ballots, wg, months, verbose=verbose)
-        dt_events.extend(f_group.result())
-        dt_events.extend(f_docs.result())
+        unread: Set[str] = set()
+        for future, kinds in ((f_group, GROUP_EVENT_KINDS), (f_docs, DOC_EVENT_KINDS)):
+            walked = future.result()
+            if walked is None:
+                unread |= kinds
+            else:
+                dt_events.extend(walked)
+        if unread:
+            # A part-read walk would drop the oldest rows (listings are newest
+            # first), so the rows from the last complete walk stay instead.
+            kept = _previous_events(cache_dir, unread)
+            dt_events.extend(kept)
+            log(
+                "Datatracker event history could not be read in full; the "
+                f"timeline kept its previous Datatracker events ({len(kept)}).",
+                level=LogLevel.WARN,
+            )
         ballots = f_ballots.result()
         # None: Datatracker was unreachable. Leave the last good ballot files
         # in place rather than sweeping them as though nothing were balloted.
