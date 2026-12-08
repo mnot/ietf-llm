@@ -135,6 +135,8 @@ _heartbeat_thread: "Optional[threading.Thread]" = None
 #: which the worker polls — best-effort cross-host (see `request_stop`).
 _cancel_tokens: Dict[str, str] = {}
 _cancel_events: Dict[str, threading.Event] = {}
+#: Compare-and-swap attempts for a cross-host stop's write of the flag.
+_STOP_RETRIES = 8
 #: Each in-flight gather's view of its lease, keyed by corpus, guarded by
 #: `_registry_lock`. The shared heartbeat feeds it; the job's worker reads
 #: `lost` to stop (and not publish) once another host has taken the corpus.
@@ -421,13 +423,17 @@ def request_stop(corpus: str, token: str) -> Dict[str, Any]:
     `_progress`), so this reports "stopping", not "stopped". The same-host case
     is race-free (an in-process event, shown by `read_status` on this host as
     `cancel_requested` without being written); cross-host (cloud backend) rides the
-    published `cancel_requested` flag, which the worker polls — a stop set in the
-    brief window before the worker republishes its status can be missed and need
-    re-issuing.
+    published `cancel_requested` flag, which the worker polls and its own status
+    writes carry forward until it does (see `CloudCorpusStore.put_gather_status`).
+    Another process on one host with the local backend (a second server on the
+    same cache) writes the status file plainly, so the owner's next write can
+    erase the flag and the stop need re-issuing.
 
     Returns `{"stopped": True, "corpus": ...}` when accepted, else
     `{"stopped": False, "reason": ...}`: `"invalid name"`, `"not running"` (no
-    active gather), or `"bad token"` (missing or incorrect token)."""
+    active gather), `"bad token"` (missing or incorrect token), or `"contended"`
+    (cross-host only: the owner kept rewriting its status record, so the flag
+    was not set in `_STOP_RETRIES` tries)."""
     if not valid_corpus_name(corpus):
         return {"stopped": False, "reason": "invalid name", "corpus": corpus}
     status = read_status(corpus)
@@ -455,20 +461,59 @@ def request_stop(corpus: str, token: str) -> Dict[str, Any]:
     if event is not None:
         event.set()
         return {"stopped": True, "corpus": corpus, "state": status.get("state")}
-    # Another host (cloud backend) owns the job, so the published flag is the only
-    # channel. Re-read just before writing and leave a record that has gone
-    # terminal alone. This narrows, but does not close, the window in which the
-    # owner's terminal write lands between our read and our put (the put is
-    # unconditional); closing it needs a compare-and-swap on the status key.
+    return _flag_stop(corpus, str(expected))
+
+
+def _flag_stop(corpus: str, token_hash: str) -> Dict[str, Any]:
+    """`request_stop` for a job this host does not run: set `cancel_requested`
+    on the stored record of the gather whose token hashes to `token_hash`.
+
+    On the cloud backend another host owns the job, so the published flag is the
+    only channel. The write is a compare-and-swap, so an owner write landing
+    between our read and our put (its terminal record above all) is never
+    replaced by our older copy."""
     from ..store import corpus as corpus_store  # noqa: PLC0415
 
     store = corpus_store.get_corpus_store()
-    # The stored record, not `read_status`: its overlay must never be written back.
-    latest = _read_stored_status(corpus)
-    if latest is not None and latest.get("state") in ("queued", "running"):
+    if not store.capabilities.shares_gather_status:
+        # The status file is shared by every process on this host and written
+        # plainly, so this read-modify-write can still race the owner's write.
+        # Rare: only the client that started the gather holds its token.
+        latest = _read_stored_status(corpus)
+        if latest is None or not _live_for(latest, token_hash):
+            return _not_running(corpus, latest)
         latest["cancel_requested"] = True
         _write_status(store, latest)
-    return {"stopped": True, "corpus": corpus, "state": status.get("state")}
+        return {"stopped": True, "corpus": corpus, "state": latest.get("state")}
+    for _ in range(_STOP_RETRIES):
+        # The stored record, not `read_status`: its overlay must never be
+        # written back.
+        versioned = store.versioned_gather_status(corpus)
+        if versioned is None or not _live_for(versioned[0], token_hash):
+            return _not_running(corpus, versioned and versioned[0])
+        record, version = versioned
+        record["cancel_requested"] = True
+        record["updated"] = _now_iso()
+        if store.swap_gather_status(corpus, record, version):
+            return {"stopped": True, "corpus": corpus, "state": record.get("state")}
+    return {"stopped": False, "reason": "contended", "corpus": corpus}
+
+
+def _live_for(status: Dict[str, Any], token_hash: str) -> bool:
+    """Whether `status` records a queued or running gather minted `token_hash`."""
+    return (
+        status.get("state") in ("queued", "running")
+        and status.get("cancel_token_sha256") == token_hash
+    )
+
+
+def _not_running(corpus: str, status: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    return {
+        "stopped": False,
+        "reason": "not running",
+        "corpus": corpus,
+        "state": status.get("state") if status else None,
+    }
 
 
 def shutdown(timeout: Optional[float] = None) -> None:

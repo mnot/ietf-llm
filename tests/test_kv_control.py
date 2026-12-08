@@ -518,6 +518,21 @@ def test_acquire_slot_refused_when_every_write_loses() -> None:
     assert cp.acquire_gather_slot("B", "quic", 100.0, 1, now=0.0) is True
 
 
+def test_status_write_is_conditional_on_the_token_read() -> None:
+    cp = _cp()
+    assert cp.status_record("tls") is None
+    cp.set_gather_status("tls", "running")
+    record = cp.status_record("tls")
+    assert record is not None and record[0] == "running"
+    assert cp.set_gather_status("tls", "done") is True  # the owner's plain put
+    assert cp.set_gather_status("tls", "stale-copy", expect=record[1]) is False
+    assert cp.get_gather_status("tls") == "done"
+    fresh = cp.status_record("tls")
+    assert fresh is not None
+    assert cp.set_gather_status("tls", "flagged", expect=fresh[1]) is True
+    assert cp.get_gather_status("tls") == "flagged"
+
+
 def test_release_lease_with_no_record_is_a_noop() -> None:
     cp = _cp()
     cp.release_lease("tls", "a")

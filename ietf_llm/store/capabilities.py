@@ -23,7 +23,7 @@ from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 #: Where `ietf-llm doctor` writes its throwaway probes: outside `corpora/` and
 #: `fleet/`, so no listing ever sees them.
@@ -53,6 +53,9 @@ class StoreCapabilities:
     #: The gather accelerator caches live in the store between gathers and are
     #: restored before each one, per corpus.
     syncs_gather_caches: bool
+    #: Gather status lives in the store, where every host reads and writes it,
+    #: rather than in a per-host file.
+    shares_gather_status: bool
 
 
 LOCAL = StoreCapabilities(
@@ -61,6 +64,7 @@ LOCAL = StoreCapabilities(
     stages_versions=False,
     serves_singletons=False,
     syncs_gather_caches=False,
+    shares_gather_status=False,
 )
 
 CLOUD = StoreCapabilities(
@@ -69,6 +73,7 @@ CLOUD = StoreCapabilities(
     stages_versions=True,
     serves_singletons=True,
     syncs_gather_caches=True,
+    shares_gather_status=True,
 )
 
 # --- records ----------------------------------------------------------------
@@ -409,6 +414,23 @@ class GatherCoordination:
         keeps status in per-corpus files, which `gather_runner.all_statuses`
         enumerates by walking the cache."""
         return []
+
+    def versioned_gather_status(
+        self, corpus: str
+    ) -> Optional[Tuple[Dict[str, Any], str]]:
+        """The status as stored (no liveness relabel) and a token for
+        `swap_gather_status`; None when no record is stored. Only for a backend
+        whose `capabilities.shares_gather_status`."""
+        raise NotImplementedError("gather status is not kept in the store")
+
+    def swap_gather_status(
+        self, corpus: str, status: Dict[str, Any], token: str
+    ) -> bool:
+        """Record `status` only if the stored record still carries `token`;
+        False when another write has landed since it was read, or the record
+        has been deleted. Only for a backend whose
+        `capabilities.shares_gather_status`."""
+        raise NotImplementedError("gather status is not kept in the store")
 
     # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
 

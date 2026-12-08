@@ -108,6 +108,9 @@ _MANIFEST = "manifest.json"
 #: vanishing, per `_materialise_version`'s "a lost blob fails loudly" guarantee.
 _VANISH_TOLERANT_EXTRA_FILES = frozenset({"embeddings.db-wal", "embeddings.db-shm"})
 
+#: Compare-and-swap attempts for the owning gather's status write.
+_STATUS_RETRIES = 8
+
 #: Process-global current-version cache: (cache_key, corpus) -> (version,
 #: monotonic expiry). Keyed by the control-plane identity (its locator) so two
 #: stores over different control planes in one process never share entries.
@@ -254,6 +257,23 @@ def build_cloud_stores() -> ProcessStores:
     )
     config = CloudConfigStore(control, resolve_ttl=resolve_ttl, cache_key=store_url)
     return ProcessStores(corpus, config)
+
+
+def _carries_stop(stored: str, status: Dict[str, Any]) -> bool:
+    """Whether the stored status record holds a stop for the live gather that
+    `status` records, which the owner has not yet seen."""
+    token_hash = status.get("cancel_token_sha256")
+    if not token_hash or status.get("state") not in ("queued", "running"):
+        return False
+    try:
+        held = json.loads(stored)
+    except ValueError:
+        return False
+    return (
+        isinstance(held, dict)
+        and held.get("cancel_requested") is True
+        and held.get("cancel_token_sha256") == token_hash
+    )
 
 
 class CloudCorpusStore(CorpusStore):
@@ -1376,7 +1396,40 @@ class CloudCorpusStore(CorpusStore):
 
     @override
     def put_gather_status(self, corpus: str, status: Dict[str, Any]) -> None:
-        self._control.set_gather_status(corpus, json.dumps(status, sort_keys=True))
+        """The owning gather's write. A stop from another host sets
+        `cancel_requested` on the stored record (`swap_gather_status`); it is
+        carried into this write, or the owner's next progress write would erase
+        it before the owner polls for it. One read and one conditional write;
+        after `_STATUS_RETRIES` lost swaps the last one is written regardless."""
+        payload = status
+        for _ in range(_STATUS_RETRIES):
+            record = self._control.status_record(corpus)
+            payload, expect = status, ABSENT
+            if record is not None:
+                expect = record[1]
+                if _carries_stop(record[0], status):
+                    payload = {**status, "cancel_requested": True}
+            body = json.dumps(payload, sort_keys=True)
+            if self._control.set_gather_status(corpus, body, expect=expect):
+                return
+        self._control.set_gather_status(corpus, json.dumps(payload, sort_keys=True))
+
+    @override
+    def versioned_gather_status(
+        self, corpus: str
+    ) -> Optional[Tuple[Dict[str, Any], str]]:
+        record = self._control.status_record(corpus)
+        if record is None:
+            return None
+        data: Dict[str, Any] = json.loads(record[0])
+        return data, record[1]
+
+    @override
+    def swap_gather_status(
+        self, corpus: str, status: Dict[str, Any], token: str
+    ) -> bool:
+        payload = json.dumps(status, sort_keys=True)
+        return self._control.set_gather_status(corpus, payload, expect=token)
 
     @override
     def list_gather_statuses(self) -> List[Dict[str, Any]]:

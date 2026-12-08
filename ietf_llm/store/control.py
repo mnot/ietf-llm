@@ -6,7 +6,7 @@ Layout (keys in the shared object store):
 
     corpora/<name>/pointer          current version token   (compare-and-swap)
     corpora/<name>/lease            gather lease, TTL in-value (compare-and-swap)
-    corpora/<name>/status           latest gather status JSON (last-writer-wins)
+    corpora/<name>/status           latest gather status JSON (compare-and-swap)
     corpora/<name>/access           last read-path access time (last-writer-wins)
     corpora/<name>/config/<scope>   per-WG config JSON      (last-writer-wins)
     fleet/slots                     cross-corpora gather semaphore (compare-and-swap)
@@ -462,8 +462,26 @@ class KvControlPlane:
 
     # --- gather status (fleet-visible) -------------------------------------
 
-    def set_gather_status(self, corpus: str, payload: str) -> None:
-        self._kv.put(_status_key(corpus), payload.encode("utf-8"))
+    def set_gather_status(
+        self, corpus: str, payload: str, *, expect: object = ANY
+    ) -> bool:
+        """Write the status record; False if `expect` (a `status_record` token,
+        or `ABSENT`) no longer holds, the record having been deleted included."""
+        key = _status_key(corpus)
+        try:
+            put = self._kv.put(key, payload.encode("utf-8"), expect=expect)
+        except Exception:
+            # S3 answers If-Match on a deleted key with 404 rather than 412.
+            if expect is ANY or expect is ABSENT or self._kv.get(key) is not None:
+                raise
+            return False
+        return put is not None
+
+    def status_record(self, corpus: str) -> Optional[Tuple[str, str]]:
+        """The stored status and its token, for a conditional `set_gather_status`
+        from a host that does not own the gather (a cross-host stop)."""
+        record = self._kv.get(_status_key(corpus))
+        return None if record is None else (record[0].decode("utf-8"), record[1])
 
     def get_gather_status(self, corpus: str) -> Optional[str]:
         record = self._kv.get(_status_key(corpus))
