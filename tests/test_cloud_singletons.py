@@ -41,7 +41,7 @@ from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane, key_prefix
 from ietf_llm.store.corpus import LocalCorpusStore, get_corpus_store
-from ietf_llm.store.kv import InMemoryKvStore
+from ietf_llm.store.kv import ANY, InMemoryKvStore
 
 #: Modules that bind `get_corpus_store` by name at import time.
 _BINDERS = (
@@ -878,6 +878,56 @@ def test_a_refresh_that_lost_its_lease_leaves_the_check_alone(cloud: Cloud) -> N
 
     check = cloud.store.singleton_checked(singleton.RFC_META)
     assert check is not None and check.at == theirs
+
+
+def test_a_takeover_between_the_lease_proof_and_the_write_leaves_the_check_alone(
+    cloud: Cloud,
+) -> None:
+    """`ietf-llm unlock` can free the lease right after the stale host proves it;
+    the new holder's check then stands."""
+    from ietf_llm.store.corpus import LeaseLost
+
+    _gather_rfc_index(cloud.monkeypatch)
+    control = cloud.store._control
+    assert cloud.store.acquire_lease(singleton.RFC_META, "stale-host", 600.0)
+    theirs = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+    real_confirm = control.confirm_lease
+
+    def confirm_then_unlocked(name: str, owner: str) -> bool:
+        held = real_confirm(name, owner)
+        seen = cloud.store.lease(name)
+        assert seen is not None and cloud.store.break_lease(name, seen)
+        assert cloud.store.acquire_lease(name, "another-host", 600.0)
+        cloud.store.record_singleton_check(name, theirs)
+        return held
+
+    cloud.monkeypatch.setattr(control, "confirm_lease", confirm_then_unlocked)
+    with pytest.raises(LeaseLost):
+        cloud.store.record_singleton_check(
+            singleton.RFC_META, datetime.now(timezone.utc), lease_owner="stale-host"
+        )
+    check = cloud.store.singleton_checked(singleton.RFC_META)
+    assert check is not None and check.at == theirs
+
+
+def test_a_check_whose_reply_was_lost_counts_as_recorded(cloud: Cloud) -> None:
+    _gather_rfc_index(cloud.monkeypatch)
+    assert cloud.store.acquire_lease(singleton.RFC_META, "me", 600.0)
+    real_put = cloud.kv.put
+    lost: List[str] = []
+
+    def landed_but_refused(key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        token = real_put(key, value, expect=expect)
+        if key.endswith("/checked") and token is not None and not lost:
+            lost.append(key)
+            return None
+        return token
+
+    cloud.monkeypatch.setattr(cloud.kv, "put", landed_but_refused)
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    cloud.store.record_singleton_check(singleton.RFC_META, at, lease_owner="me")
+    check = cloud.store.singleton_checked(singleton.RFC_META)
+    assert lost and check is not None and check.at == at
 
 
 def test_an_index_publish_that_lost_its_lease_leaves_the_build_alone(cloud: Cloud) -> None:
