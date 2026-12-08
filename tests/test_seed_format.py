@@ -106,6 +106,8 @@ def _seed_corpus(root):
         fh.write("{}")
     with open(os.path.join(corpus, "seed-source"), "w") as fh:
         fh.write("{}")  # a producer that itself seeds
+    with open(os.path.join(corpus, "gather-status.json"), "w") as fh:
+        fh.write("{}")
     _make_db(os.path.join(corpus, "embeddings.db"))
     with open(os.path.join(corpus, "topics.json"), "w") as fh:
         fh.write("{}")
@@ -126,6 +128,7 @@ def test_iter_bundle_members_selection(tmp_path):
     assert not any(a.startswith("files/raw/") for a in arcs)
     assert "gather-metrics.json" not in arcs
     assert "seed-source" not in arcs
+    assert "gather-status.json" not in arcs
 
 
 def test_iter_bundle_members_split_index(tmp_path):

@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, Generator, List, Optional
 from ..atomicio import atomic_open
 from ..config import service as service_config
 from ..log import LogLevel, Verbosity, _say, log
-from ..paths import INDEX_FILE_NAMES, get_cache_dir, get_index_dir
+from ..paths import GATHER_STATUS_NAME, INDEX_FILE_NAMES, get_cache_dir, get_index_dir
 from ..redact import redact_record, redact_userinfo
 from ..store.capabilities import GatherCoordination
 from ..store.corpus import (
@@ -76,8 +76,6 @@ DETAIL_MIN_INTERVAL_S = 3.0
 
 #: Longest `error` the status record carries.
 STATUS_ERROR_MAX = 500
-
-STATUS_NAME = "gather-status.json"
 
 #: A random per-process nonce so the lease owner id is unique even if two
 #: replicas collide on hostname *and* pid (some orchestrators reuse pod
@@ -129,7 +127,7 @@ def now_iso() -> str:
 
 
 def status_path(corpus: str) -> str:
-    return os.path.join(get_cache_dir(), corpus, STATUS_NAME)
+    return os.path.join(get_cache_dir(), corpus, GATHER_STATUS_NAME)
 
 
 # --- lease + slot ----------------------------------------------------------

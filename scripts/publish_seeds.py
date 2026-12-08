@@ -13,10 +13,12 @@ your populated `~/.cache/ietf-llm`:
 
     # the whole monthly job (gather each member, publish, prune), then sync
     .venv/bin/python scripts/publish_seeds.py ~/seed-store --prune
-    rsync -a ~/seed-store/ host:/var/www/seed/
+    make sync-seeds SEED_STORE=~/seed-store SEED_DEST=host:/var/www/seed/
 
 The script only manages a local directory; pushing it to the static host
-(rsync / aws s3 sync / wrangler r2) is out of scope. See docs/seed-store.md.
+(rsync / aws s3 sync / wrangler r2) is out of scope. Whatever does the push
+must copy the bundles, then every `manifest.json`, then `index.json`, which
+`make sync-seeds` does in three rsync passes. See docs/seed-store.md.
 
 Not a console entry point — producer-only, kept out of the installed CLI surface.
 The publish logic lives in `ietf_llm.seed.publish`; this is the CLI shell.

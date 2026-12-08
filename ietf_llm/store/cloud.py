@@ -53,6 +53,7 @@ from ..atomicio import (
     FLOCK_AVAILABLE,
     STALE_STAGING_SECONDS,
     TMP_SUFFIX,
+    carry_over_file,
     exclusive_if_free,
     hold_dir,
     remove_if_abandoned,
@@ -62,7 +63,12 @@ from ..atomicio import (
     swap_dirs,
 )
 from ..log import LogLevel, Verbosity, log
-from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
+from ..paths import (
+    GATHER_STATUS_NAME,
+    INDEX_FILE_NAMES,
+    checked_corpus,
+    get_index_dir,
+)
 from .blobs import BlobStore, parallel_each
 from .capabilities import (
     CLOUD,
@@ -675,6 +681,10 @@ class CloudCorpusStore(CorpusStore):
             if index_tmp is not None:
                 swaps.append((index_dir, index_tmp))
             swaps.append((dest_root, tmp))
+            # An older version can carry the publishing gather's record,
+            # `running` included; keep this gather's own record instead. Last
+            # before the swap, so a status write is rarely lost in between.
+            carry_over_file(GATHER_STATUS_NAME, dest_root, tmp)
             swap_dirs(swaps)
         finally:
             for path in (tmp, index_tmp):
@@ -1114,6 +1124,8 @@ class CloudCorpusStore(CorpusStore):
                     continue  # an in-flight or leaked atomic-write temp
                 abs_path = os.path.join(dirpath, name)
                 rel = os.path.relpath(abs_path, workspace).replace(os.sep, "/")
+                if rel == GATHER_STATUS_NAME:
+                    continue  # this host's gather record, not corpus content
                 staged[rel] = abs_path
         if is_singleton(corpus):
             staged = {

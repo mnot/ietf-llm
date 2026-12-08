@@ -261,6 +261,23 @@ def stage_split_dir(live_dir: str, tag: str, source: str, new_names: "Set[str]")
     return staged
 
 
+def carry_over_file(name: str, live_dir: str, staged: str) -> None:
+    """Replace `staged`'s top-level `name` with `live_dir`'s copy, or with
+    none, before `staged` is swapped in over `live_dir`. The copy is
+    best-effort: a caller uses this only for a file its writer rewrites."""
+    dest = os.path.join(staged, name)
+    if os.path.lexists(dest):
+        os.remove(dest)
+    try:
+        shutil.copy2(os.path.join(live_dir, name), dest)
+    except OSError:
+        # A truncated copy would be swapped in as the record.
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+
+
 def swap_dir(dest: str, new_tree: str) -> Optional[str]:
     """Rename `new_tree` into place at `dest`, moving any existing `dest`
     aside first so a failed rename restores it rather than leaving `dest`

@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
 from ..atomicio import TMP_SUFFIX
-from ..paths import INDEX_FILE_NAMES
+from ..paths import GATHER_STATUS_NAME, INDEX_FILE_NAMES
 
 #: Bumped only on an incompatible change to the JSON schema below. A consumer
 #: refuses an index whose `format` it does not understand.
@@ -394,10 +394,11 @@ def iter_bundle_members(corpus_dir: str, index_dir: str) -> List[Tuple[str, str]
     into `<cache>/<corpus>/`.
 
     Excludes the `files/raw/` subtree (text dumps an older gather left) and
-    producer-local sidecars (`gather-metrics.json`, the `last-accessed` /
-    `.live-cache.json` read-path state, any `.building` scratch DB). The index
-    files (`INDEX_FILES`) are added from `index_dir` at the top level, so a
-    split `IETF_LLM_INDEX_DIR` still lands them in the bundle."""
+    producer-local sidecars (`gather-metrics.json`, `gather-status.json`, the
+    `last-accessed` / `.live-cache.json` read-path state, any `.building`
+    scratch DB). The index files (`INDEX_FILES`) are added from `index_dir` at
+    the top level, so a split `IETF_LLM_INDEX_DIR` still lands them in the
+    bundle."""
     members: Dict[str, str] = {}
     for root, _dirs, names in os.walk(corpus_dir):
         for name in names:
@@ -439,6 +440,7 @@ def _excluded_from_bundle(arc: str) -> bool:
         "last-accessed",
         ".live-cache.json",
         "seed-source",  # a producer that itself seeds must not ship its provenance
+        GATHER_STATUS_NAME,
     ):
         return True
     # Index files come from index_dir explicitly (below); a scratch build DB is
