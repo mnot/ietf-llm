@@ -26,11 +26,11 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
   which the next gather would produce anyway, none edits a corpus or anything
   the caller supplied, and each is best-effort. `readOnlyHint` stays true for
   the tools that do them.
-- **Open-world follows the gather gate.** `list_corpora` (seed catalogue
-  refresh), `overview` (`live=True`) and `get_rfc_info` (a stale miss
-  revalidates the RFC mirror) are always registered but reach the network
-  only behind `config.service.gather_enabled`, and only sometimes. The gate is
-  fixed for the server's lifetime and `_register_tools` runs after it is
+- **Open-world follows the gather gate.** `overview` (`live=True`) and
+  `get_rfc_info` (a stale miss revalidates the RFC mirror) are always
+  registered but reach the network only behind
+  `config.service.gather_enabled`, and only sometimes. The gate is fixed for
+  the server's lifetime and `_register_tools` runs after it is
   resolved, so `gated_read` picks the hint at registration: open-world where
   gather is enabled (the superset, since a given call may stay offline),
   closed-world on a read-only replica, where those paths can't run. The
@@ -44,6 +44,8 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
   from Hugging Face on first use, so these tools are not strictly offline.
   Both are model plumbing rather than an open set of external entities, so
   the search tools stay `openWorldHint=False`.
+- **The seed store doesn't make `list_corpora` open-world.** Its catalogue
+  lookup reaches only our own seed store, not an upstream source.
 - **`start_gather` and `stop_gather` are not destructive.** A gather rewrites
   cache content derived from public sources and never touches anything the
   user authored. It is not purely additive: under `new_drafts` it prunes

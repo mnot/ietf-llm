@@ -89,11 +89,12 @@ def _available_to_seed(local: List[str]) -> str:
     yet gathered locally, or '' when none / no cache.
 
     Only shown where in-session gather is available (`gather_enabled`) and seeding
-    is on — a read-only HTTP replica neither lists nor fetches. Uses the sanctioned
-    networked-read exception, stale-while-revalidate: `refresh_mirror` serves the
-    cached catalog and revalidates in the background, blocking only on a cold miss
-    (nothing cached yet) so a fresh client still sees it. Empty when seeding is
-    disabled or the store is unreachable."""
+    is on. The gate is functional, not a network boundary (the seed store is our
+    own): the hint offers corpora to gather, and on a replica with gather off nobody
+    can gather them, so it neither lists nor fetches. Stale-while-revalidate:
+    `refresh_mirror` serves the cached catalog and revalidates in the background,
+    blocking only on a cold miss (nothing cached yet) so a fresh client still sees
+    it. Empty when seeding is disabled or the store is unreachable."""
     from ..config import service  # noqa: PLC0415
 
     if not gather_enabled() or not service.seeding_enabled():
@@ -754,8 +755,10 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    # Open-world only where gather is enabled: the seed catalogue refresh.
-    register_tool(server, "list_corpora", tool_list_corpora, gated_read("List corpora"))
+    # Closed-world: the seed catalogue lookup reaches only our own seed store.
+    register_tool(
+        server, "list_corpora", tool_list_corpora, offline_read("List corpora")
+    )
     register_tool(
         server, "find_efforts", tool_find_efforts, offline_read("Find efforts by topic")
     )

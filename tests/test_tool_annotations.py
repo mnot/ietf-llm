@@ -41,9 +41,10 @@ ALWAYS_ON: dict[str, tuple[str, Any]] = {
     "search_rfc_index": ("Search RFC index", _OFFLINE_READ),
     # Reaches the network only behind the gather gate, and only on a stale miss.
     "get_rfc_info": ("RFC metadata", _GATED_READ),
+    # Live from the Datatracker, behind the gather gate, when not gathered.
     "person_attendance": ("Person attendance", _GATED_READ),
-    # Seed catalogue refresh, behind the gather gate.
-    "list_corpora": ("List corpora", _GATED_READ),
+    # The seed catalogue lookup reaches only our own seed store.
+    "list_corpora": ("List corpora", _OFFLINE_READ),
     "find_efforts": ("Find efforts by topic", _OFFLINE_READ),
     "which_corpus": ("Which corpus", _OFFLINE_READ),
     # `live=True` reads Datatracker.
@@ -159,7 +160,7 @@ def test_a_replica_with_gather_off_reports_nothing_open_world(
 
 def test_gated_tools_follow_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     gated = {n for n, (_, spec) in ALWAYS_ON.items() if spec == _GATED_READ}
-    assert gated == {"get_rfc_info", "list_corpora", "overview", "person_attendance"}
+    assert gated == {"get_rfc_info", "overview", "person_attendance"}
     for gather in (False, True):
         server = _build(monkeypatch, gather=gather, debug=False)
         by_name = {t.name: t for t in asyncio.run(server.list_tools())}
