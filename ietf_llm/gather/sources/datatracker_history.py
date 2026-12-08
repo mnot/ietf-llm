@@ -16,9 +16,9 @@ The output type is the shared `Event` dataclass from
 `digest.events`, so the events feed straight into the timeline
 digest's existing render path.
 
-Failure modes are deliberate: any HTTP or parsing failure returns an
-empty list for that source rather than raising. The gather pipeline
-already tolerates Datatracker being unreachable (see `people.py`).
+A source that cannot be read in full raises `IncompleteWalk` with the rows
+it did read (the newest, as the listings are newest first), so the timeline
+can add its previous events from before them rather than drop them.
 """
 
 from __future__ import annotations
@@ -38,6 +38,30 @@ from .datatracker import _get_json
 #: tz suffix; the database stores UTC, so we attach it on parse.
 _DT_TIMESTAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
+#: The event kinds `fetch_group_events` and `fetch_doc_events` produce.
+GROUP_EVENT_KINDS = frozenset(
+    {"charter-approved", "group-state", "chair-appointed", "chair-departed"}
+)
+DOC_EVENT_KINDS = frozenset(
+    {"doc-rfc", "doc-iesg", "doc-adopted", "doc-lc", "doc-wglc"}
+)
+#: The kinds `months` bounds; charter and chair events are shown whatever it is.
+WINDOWED_KINDS = DOC_EVENT_KINDS | {"group-state"}
+
+
+class IncompleteWalk(Exception):
+    """An event listing could not be read to its end.
+
+    `events` come from the pages that were read, which hold the newest rows;
+    `read_back_to` is the time of the oldest row on them, or None when no page
+    was read.
+    """
+
+    def __init__(self, events: List[Event], read_back_to: Optional[datetime]) -> None:
+        super().__init__(f"{len(events)} events read before the listing failed")
+        self.events = events
+        self.read_back_to = read_back_to
+
 
 def fetch_group_events(
     wg: str,
@@ -46,6 +70,7 @@ def fetch_group_events(
     canonical_name: Optional[Callable[[str], str]] = None,
 ) -> List[Event]:
     """Group-level events: charter approvals, state changes, chair changes.
+    Raises `IncompleteWalk` if the event log could not be read in full.
 
     Charter and chair events are returned regardless of `months`
     (foundational); other event kinds are filtered to the last `months`
@@ -54,11 +79,11 @@ def fetch_group_events(
     """
     # Only these two types are classified below; the rest of a busy group's
     # log (milestone changes, meeting notifications) is most of its rows.
-    objects = _paged_objects(
+    objects, complete = _paged_objects(
         f"{API_BASE}/group/groupevent/?group__acronym={wg}"
         "&type__in=info_changed,changed_state&limit=500"
     )
-    if not objects:
+    if not objects and complete:
         log(
             f"No groupevent data for {wg} from Datatracker.",
             verbose,
@@ -102,13 +127,16 @@ def fetch_group_events(
                 link=None,
             )
         )
+    if not complete:
+        raise IncompleteWalk(out, _oldest_time(objects))
     return out
 
 
 def fetch_doc_events(
     wg: str, months: int, verbose: Verbosity = Verbosity.STATUS
 ) -> List[Event]:
-    """Document lifecycle events for every doc in the WG.
+    """Document lifecycle events for every doc in the WG. Raises
+    `IncompleteWalk` if they could not be read in full.
 
     Respects the `months` cutoff — long-running WGs accumulate hundreds
     of document events and we'd flood the digest without it.
@@ -117,7 +145,7 @@ def fetch_doc_events(
     # `time__gte` filters server-side so we don't drag down a full
     # group's history just to discard most of it. All history has no bound.
     since = f"&time__gte={cutoff.strftime('%Y-%m-%dT%H:%M:%S')}" if cutoff else ""
-    objects = _paged_objects(
+    objects, complete = _paged_objects(
         f"{API_BASE}/doc/docevent/"
         f"?doc__group__acronym={wg}"
         # The group's charter document is in the group too; its events would
@@ -126,7 +154,7 @@ def fetch_doc_events(
         f"{since}"
         "&limit=500"
     )
-    if not objects:
+    if not objects and complete:
         log(
             f"No docevent data for {wg} from Datatracker.",
             verbose,
@@ -151,6 +179,8 @@ def fetch_doc_events(
                 link=None,
             )
         )
+    if not complete:
+        raise IncompleteWalk(out, _oldest_time(objects))
     return out
 
 
@@ -227,8 +257,9 @@ def _classify_doc_event(obj: Dict[str, Any]) -> tuple[Optional[str], str]:
 # --- Helpers --------------------------------------------------------------
 
 
-def _paged_objects(path: str) -> List[Dict[str, Any]]:
-    """Every `objects` row of a Datatracker list endpoint, following `meta.next`.
+def _paged_objects(path: str) -> Tuple[List[Dict[str, Any]], bool]:
+    """The `objects` rows of a Datatracker list endpoint, following `meta.next`,
+    and whether every page was read.
 
     A long-running WG's history can exceed one 500-row page; a single capped
     request would silently drop the overflow (the oldest events, given the
@@ -238,13 +269,14 @@ def _paged_objects(path: str) -> List[Dict[str, Any]]:
     try:
         for obj in iter_objects(path, _get_json):
             objects.append(obj)
-    except DatatrackerUnavailable as err:
-        if objects:
-            log(
-                f"Datatracker: stopped paging ({err}); older rows are missing.",
-                level=LogLevel.WARN,
-            )
-    return objects
+    except DatatrackerUnavailable:
+        return objects, False
+    return objects, True
+
+
+def _oldest_time(objects: List[Dict[str, Any]]) -> Optional[datetime]:
+    times = [t for t in (_parse_dt_time(o.get("time")) for o in objects) if t]
+    return min(times, default=None)
 
 
 #: A chair change is recorded as an `info_changed` group event, e.g.
@@ -298,11 +330,14 @@ def _plain(value: Any) -> str:
 
 
 def _cutoff(months: int) -> Optional[datetime]:
-    """tz-aware cutoff `months` months before now, or None for all history
-    (`months=0`). 30-day approximation is fine for digest purposes (events
-    near the boundary are not semantically different from events just
-    inside)."""
-    return window_start(months, datetime.now(timezone.utc))
+    """tz-aware cutoff `months` months before now, at midnight UTC, or None for
+    all history (`months=0`). 30-day approximation is fine for digest purposes
+    (events near the boundary are not semantically different from events just
+    inside). Rounded to the day because the document-event URL carries it: one
+    that changed every second could never revalidate against the ETag store, or
+    fall back to its stored body when a page fails."""
+    now = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return window_start(months, now)
 
 
 def _parse_dt_time(value: Any) -> Optional[datetime]:
