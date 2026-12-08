@@ -57,6 +57,7 @@ _BINDERS = (
     "ietf_llm.cli.list",
     "ietf_llm.cli.main",
     "ietf_llm.cli.doctor",
+    "ietf_llm.cli.search",
 )
 
 #: Captured at collection, before any fixture has patched anything.
