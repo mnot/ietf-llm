@@ -31,7 +31,7 @@ dependencies = [
     # is the oldest release that neither writes (clone, pull) nor deletes
     # (pull) a checked-out file through a symlinked leading directory, so a
     # hostile tree cannot reach outside the clone.
-    "dulwich>=1.2.19",
+    "dulwich>=1.2.22",
     # Digests, semantic search index, MCP server — all first-class features.
     # On-device embeddings (sentence-transformers / torch) are the optional
     # `local-embeddings` extra so a plain install stays torch-free and can
