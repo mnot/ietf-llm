@@ -202,7 +202,9 @@ class _Handler(BaseHTTPRequestHandler):
 @pytest.fixture
 def server() -> Iterator[str]:
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread = threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    )
     thread.start()
     _Handler.hits = []
     _Handler.ports = []
@@ -257,7 +259,9 @@ def test_a_second_redirect_body_is_not_read(monkeypatch: pytest.MonkeyPatch) -> 
     """requests reads a redirect's whole body even when not following it; the
     custom domain's redirect is refused unread."""
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _HugeRedirect)
-    threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+    threading.Thread(
+        target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     custom = f"http://127.0.0.1:{httpd.server_address[1]}/r/archive.json"
     _HugeRedirect.sent = 0
     real = github.governed_get
