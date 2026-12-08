@@ -828,10 +828,9 @@ def test_a_stray_file_beside_the_lists_does_not_abort_hydrate(monkeypatch, tmp_p
     assert mbox.verified_uidvalidity(str(list_dir)) is None
 
     # and hydrate gets past it to the rest of its work
-    datatracker_key = "corpora/moq/gather-cache/http-cache.json"
-    kv.put(datatracker_key, b'{"u": {"etag": "e", "body": "{}", "last_used": 1}}')
+    kv.put("fleet/gather-cache/github-users.json", b"{}")
     assert cache_sync.hydrate(kv, "moq") == []
-    assert os.path.exists(cache_sync.datatracker.legacy_http_cache_path("moq"))
+    assert os.path.exists(cache_sync.github_users.CACHE.path())
 
 
 def test_an_unwritable_confirmation_is_logged(monkeypatch, tmp_path, capsys):

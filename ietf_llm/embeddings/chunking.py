@@ -119,7 +119,7 @@ def _normalize_to_utc_iso(date_text: str) -> Optional[str]:
     comparison gives correct chronological order regardless of the
     source timezone. Tolerates the three real formats we see:
       - RFC 5322 from .eml headers ("Mon, 01 Jan 2025 10:00:00 +0000")
-      - github.py's `format_date` output ("2025-01-01 10:00:00 UTC")
+      - "2025-01-01 10:00:00 UTC" (seconds and a zone suffix)
       - Per-thread file section headers ("2025-01-01 10:00", no seconds)
     """
     date_text = date_text.strip()

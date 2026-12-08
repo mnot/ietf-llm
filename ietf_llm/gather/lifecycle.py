@@ -406,8 +406,9 @@ def clear_local_state(corpus: str, workspace: str) -> None:
         datatracker.http_cache_path(corpus),
     ):
         shutil.rmtree(tree, ignore_errors=True)
+    # The single-file ETag store releases before v0.20 kept; nothing reads it.
     try:
-        os.remove(datatracker.legacy_http_cache_path(corpus))
+        os.remove(os.path.join(get_cache_dir(), ".http-cache", f"{corpus}.json"))
     except FileNotFoundError:
         pass
 

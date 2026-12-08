@@ -5,9 +5,9 @@ corpus was used, so a refresh cron (`ietf-llm --all --used-within N`) can
 re-gather only corpora that are actually being read and let unused ones go
 stale — keeping a deployment fresh without perpetuating zombie corpora.
 
-The durable write goes through the corpus store (`record_access`): a
-`last-accessed` sentinel on the local backend, the `access` control-plane key on
-the cloud backend. This module sits in front of it with two jobs:
+The durable write goes through the corpus store (`record_access`): the
+corpus's `access` config scope on the local backend, the `access` control-plane
+key on the cloud backend. This module sits in front of it with two jobs:
 
   - **Coarsening.** Downstream granularity is days, so we stamp a corpus at
     most once per `STAMP_MIN_INTERVAL_SECONDS` *per process*, tracked in memory.

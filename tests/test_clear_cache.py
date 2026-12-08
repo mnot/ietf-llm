@@ -40,8 +40,11 @@ def _populate(corpus: str) -> None:
     etag = Path(datatracker.http_cache_path(corpus))
     etag.mkdir(parents=True, exist_ok=True)
     (etag / "index.json").write_text("{}")
-    old = Path(datatracker.legacy_http_cache_path(corpus))  # from before the store was a dir
-    old.write_text("{}")
+    _old_etag_blob(corpus).write_text("{}")  # what a release before v0.20 left
+
+
+def _old_etag_blob(corpus: str) -> Path:
+    return Path(get_cache_dir()) / ".http-cache" / f"{corpus}.json"
 
 
 def _left(corpus: str) -> List[str]:
@@ -68,7 +71,7 @@ def test_clear_local_state_wipes_the_corpus_and_only_the_corpus(isolated_home: P
 
     assert _left("tls") == []
     assert not Path(datatracker.http_cache_path("tls")).exists()
-    assert not Path(datatracker.legacy_http_cache_path("tls")).exists()
+    assert not _old_etag_blob("tls").exists()
     assert _left("httpbis") == [  # all of it still there
         "httpbis/embeddings.db",
         "httpbis/files/group.md",
@@ -77,7 +80,7 @@ def test_clear_local_state_wipes_the_corpus_and_only_the_corpus(isolated_home: P
         "imap-cache/httpbis/httpbis/epoch-7/9.eml",
     ]
     assert Path(datatracker.http_cache_path("httpbis")).exists()
-    assert Path(datatracker.legacy_http_cache_path("httpbis")).exists()
+    assert _old_etag_blob("httpbis").exists()
     assert shared.exists()
 
 
@@ -164,7 +167,7 @@ def test_clear_deletes_a_corporas_stored_state_and_nothing_else(
     assert {k for k in kv._data if not k.startswith("corpora/moq/")} == others
 
 
-def test_clear_also_deletes_a_blob_stored_before_the_directory_layout() -> None:
+def test_clear_also_deletes_the_key_releases_before_v0_20_used() -> None:
     kv = InMemoryKvStore()
     kv.put("corpora/moq/gather-cache/http-cache.json", b"{}")
     kv.put("corpora/tls/gather-cache/http-cache.json", b"{}")

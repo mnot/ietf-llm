@@ -116,7 +116,6 @@ GLOBAL_SCALARS = (
     ("summarize", "IETF_LLM_SUMMARIZE", False),
     ("summarize_model", "IETF_LLM_SUMMARIZE_MODEL", None),
 )
-_GLOBAL_KEYS = tuple(name for name, _env, _default in GLOBAL_SCALARS)
 
 
 def resolve_global_settings(
@@ -455,33 +454,6 @@ def _gather_mentioned_drafts(
         cfg = config.load(args.wg, SCOPE)
         cfg["mentioned_drafts"] = updated
         config.save(args.wg, SCOPE, cfg)
-
-
-def _migrate_global_keys(
-    wg: str, persisted: Dict[str, Any], verbosity: Verbosity
-) -> None:
-    """One-time migration for the 0.8.0 global-settings move.
-
-    The embed / summarise settings moved from per-WG gather.json to the
-    global config. Warn about any legacy per-WG values and strip them, so
-    the notice does not repeat and the stale values stop shadowing the
-    global ones. We do NOT auto-migrate the value (different corpora may
-    disagree); the user sets it once globally instead.
-    """
-    moved = sorted(k for k in _GLOBAL_KEYS if k in persisted)
-    if not moved:
-        return
-    log(
-        f"Note: {', '.join(moved)} are now global settings (0.8.0); the "
-        f"per-corpus values in {wg}'s gather.json are ignored and being removed. "
-        f"Set them once with `ietf-llm config set embed_model ...` etc. "
-        f"or the matching IETF_LLM_* environment variables.",
-        verbosity,
-        level=LogLevel.STATUS,
-    )
-    for key in moved:
-        persisted.pop(key, None)
-    config.save(wg, SCOPE, persisted)
 
 
 def _validate_new_sources(
@@ -922,7 +894,6 @@ def preflight(
             print(f"Cleared configuration for {args.wg}.", file=sys.stderr)
 
     persisted = config.load(args.wg, SCOPE)
-    _migrate_global_keys(args.wg, persisted, verbosity)
 
     try:
         shape = _resolve_corpus_shape(args, persisted, verbosity)

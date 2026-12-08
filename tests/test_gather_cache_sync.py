@@ -66,7 +66,6 @@ def _cache_dir(monkeypatch, path: Path) -> Path:
 # --- http cache: per-corpus round-trip ------------------------------------
 
 _HTTP_KEY = "corpora/{}/gather-cache/http-cache.tar"
-_LEGACY_HTTP_KEY = "corpora/{}/gather-cache/http-cache.json"
 
 
 def _stored_http_cache(kv: KvStore, corpus: str) -> dict:
@@ -188,36 +187,6 @@ def test_persist_with_no_local_store_leaves_the_stored_one(monkeypatch, tmp_path
     assert kv.get(_HTTP_KEY.format("tls"))[0] == stored[0]
 
 
-def test_a_blob_stored_before_the_directory_layout_is_migrated(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    url = "https://datatracker.ietf.org/api/v1/group/?format=json"
-    legacy = {url: {"etag": "old", "body": '{"was": "blob"}', "last_used": 1.0e9}}
-    kv.put(_LEGACY_HTTP_KEY.format("tls"), json.dumps(legacy).encode())
-    _cache_dir(monkeypatch, tmp_path / "cold")
-
-    cache_sync.hydrate(kv, "tls")
-    with datatracker.gather_http_cache("tls"):
-        cache = datatracker.active_http_cache()
-        assert cache.get(url)["etag"] == "old"
-        assert cache.body(url) == '{"was": "blob"}'
-    cache_sync.persist(kv, "tls")
-
-    assert _stored_urls(kv, "tls") == {url}
-    assert kv.get(_LEGACY_HTTP_KEY.format("tls")) is None  # superseded
-
-
-@pytest.mark.parametrize("blob", [b"", b"{truncated", b"[1, 2]", b'{"u": 5}'])
-def test_a_corrupt_stored_blob_does_not_fail_the_gather(monkeypatch, tmp_path, blob):
-    kv = InMemoryKvStore()
-    kv.put(_LEGACY_HTTP_KEY.format("tls"), blob)
-    _cache_dir(monkeypatch, tmp_path / "cold")
-
-    assert cache_sync.hydrate(kv, "tls") == []
-    _gather_stores("tls", "u", "e")  # the gather starts from nothing
-    cache_sync.persist(kv, "tls")
-    assert _stored_urls(kv, "tls") == {"u"}
-
-
 def test_a_corrupt_stored_archive_does_not_fail_the_gather(monkeypatch, tmp_path):
     kv = InMemoryKvStore()
     kv.put(_HTTP_KEY.format("tls"), b"this is not a tar")
@@ -320,20 +289,6 @@ def test_a_truncated_archive_leaves_the_local_index_alone(monkeypatch, tmp_path)
 
     index = http_cache.read_index(datatracker.http_cache_path("tls"))
     assert index is not None and set(index) == {"other-url"}
-
-
-def test_hydrate_keeps_a_local_store_over_a_stored_blob(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    kv.put(
-        _LEGACY_HTTP_KEY.format("tls"),
-        json.dumps({"stored": {"etag": "e", "body": "{}"}}).encode(),
-    )
-    _cache_dir(monkeypatch, tmp_path / "warm")
-    _gather_stores("tls", "local", "e")  # this host already has a store
-    cache_sync.hydrate(kv, "tls")
-    index = http_cache.read_index(datatracker.http_cache_path("tls"))
-    assert index is not None and set(index) == {"local"}
-    assert not os.path.exists(datatracker.legacy_http_cache_path("tls"))
 
 
 class _PutLog(InMemoryKvStore):
@@ -460,9 +415,9 @@ def test_identity_map_merge_is_lossless_under_concurrent_writes(monkeypatch, tmp
     _cache_dir(monkeypatch, tmp_path / "host")
     cache_sync.hydrate(kv, "tls")  # local now has alice
     # This gather resolves bob (append to the local file via the real saver).
-    local = github_users._load_cache()
+    local = github_users.CACHE.load()
     local["bob"] = {"name": "Bob", "fetched_at": "2026-02-02"}
-    github_users._save_cache(local)
+    github_users.CACHE.save(local)
     # Meanwhile a concurrent host adds carol to the shared key.
     kv.put(
         key,
@@ -482,26 +437,26 @@ def test_identity_map_merge_is_lossless_under_concurrent_writes(monkeypatch, tmp
 
 def test_local_merge_save_reloads_before_writing(monkeypatch, tmp_path):
     # #3: a concurrent same-process gather's local additions must not be clobbered
-    # by another gather's load-modify-save. _merge_save reloads the current file
+    # by another gather's load-modify-save. merge_save reloads the current file
     # and merges, rather than overwriting with a stale in-memory snapshot.
     _cache_dir(monkeypatch, tmp_path / "host")
     # Gather A landed alice on disk after gather B took its empty start-snapshot.
-    github_users._save_cache({"alice": {"name": "A", "fetched_at": "2026-01-01"}})
+    github_users.CACHE.save({"alice": {"name": "A", "fetched_at": "2026-01-01"}})
     # Gather B persists only its own learned bob.
-    github_users._merge_save({"bob": {"name": "B", "fetched_at": "2026-02-02"}})
-    assert set(github_users._load_cache()) == {"alice", "bob"}
+    github_users.CACHE.merge_save({"bob": {"name": "B", "fetched_at": "2026-02-02"}})
+    assert set(github_users.CACHE.load()) == {"alice", "bob"}
 
 
 def test_datatracker_github_merge_save_preserves_concurrent_index(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "host")
-    datatracker_github._save_cache(
+    datatracker_github.CACHE.save(
         {"_index": {"a": "/p/1"}, "_index_fetched_at": "2026-05-05", "a": None}
     )
     # An older in-memory snapshot must not overwrite the newer on-disk index.
-    datatracker_github._merge_save(
+    datatracker_github.CACHE.merge_save(
         {"_index": {}, "_index_fetched_at": "2026-01-01", "b": None}
     )
-    on_disk = datatracker_github._load_cache()
+    on_disk = datatracker_github.CACHE.load()
     assert on_disk["_index"] == {"a": "/p/1"}  # newer index kept
     assert "a" in on_disk and "b" in on_disk  # both per-login misses retained
 
@@ -526,13 +481,13 @@ def test_datatracker_people_merge_prefers_hit_over_none_miss():
 def test_datatracker_people_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
     kv = InMemoryKvStore()
     _cache_dir(monkeypatch, tmp_path / "warm")
-    datatracker_people._save_cache({"mnot@mnot.net": {"person": "/p/1", "fetched_at": "x"}})
+    datatracker_people.CACHE.save({"mnot@mnot.net": {"person": "/p/1", "fetched_at": "x"}})
     cache_sync.persist(kv, "tls")
     # Cold host: fresh cache dir, then hydrate restores the shared map.
     _cache_dir(monkeypatch, tmp_path / "cold")
-    assert datatracker_people._load_cache() == {}
+    assert datatracker_people.CACHE.load() == {}
     cache_sync.hydrate(kv, "tls")
-    assert datatracker_people._load_cache()["mnot@mnot.net"]["person"] == "/p/1"
+    assert datatracker_people.CACHE.load()["mnot@mnot.net"]["person"] == "/p/1"
 
 
 def test_datatracker_github_merge_keeps_index_and_none_misses():

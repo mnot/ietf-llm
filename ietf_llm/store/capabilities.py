@@ -432,10 +432,10 @@ class AccessLog:
         """Record that a reader resolved `corpus` just now, so a refresh cron
         (`--all --used-within N`) can tell active corpora from zombies.
 
-        Best-effort — the caller (`access.note_access`) swallows failures, so a
+        Best-effort — the caller (`access_stamp.note_access`) swallows failures, so a
         read never fails on a stamp write. Default no-op; each backend overrides:
-        the local backend writes a `last-accessed` sentinel, the cloud backend
-        the `access` control-plane key. This is the one write the read path
+        the local backend writes the corpus's `access` config scope, the cloud
+        backend the `access` control-plane key. This is the one write the read path
         makes; it touches no version, blob, or pointer."""
 
     def last_accessed(self, corpus: str) -> Optional[datetime]:

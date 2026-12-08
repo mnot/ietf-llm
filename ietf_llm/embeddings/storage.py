@@ -1311,7 +1311,7 @@ def probe_index(wg: str) -> bool:
 _DOC_TEXT_CAP = 4000
 
 #: Title the chunker gives a thread/issue's leading metadata section (see
-#: `chunking._emit_section`). Its body is the subject `# H1` plus span /
+#: `chunking._section_chunks`). Its body is the subject `# H1` plus span /
 #: participants / outline — useful for the document title, but pure noise
 #: (and a systematic injector of participant names) for topical term
 #: labelling, so `load_documents` mines its subject and drops the rest.

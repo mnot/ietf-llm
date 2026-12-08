@@ -30,11 +30,6 @@ into `<cache>/<wg>/`. Hence the two loaders below: reader-side
 (`load_documents_manifest`, resolved through the `CorpusStore` seam) and
 gather-side (`load_workspace_manifest`, the local workspace).
 They are the same path on the local backend.
-
-The loader tolerates the legacy flat shape (`<name> → <expires-iso>`)
-written before state was recorded: a bare string value reads as
-`{"expires": <str>, "state": None}`, so a cache gathered under the old
-format keeps working until its next gather rewrites the manifest.
 """
 
 from __future__ import annotations
@@ -87,8 +82,7 @@ def _read_path(wg: str) -> Optional[str]:
 
 
 def _load(path: Optional[str]) -> Dict[str, DocumentRecord]:
-    """Read and normalise a manifest file. Shared by the reader-side and
-    workspace loaders — see `load_documents_manifest` for the shapes."""
+    """Read a manifest file. Shared by the reader-side and workspace loaders."""
     if path is None:
         return {}
     try:
@@ -100,9 +94,7 @@ def _load(path: Optional[str]) -> Dict[str, DocumentRecord]:
         return {}
     out: Dict[str, DocumentRecord] = {}
     for name, value in data.items():
-        if isinstance(value, str):  # legacy flat shape: name → expires-iso
-            out[name] = {"expires": value, "state": None}
-        elif isinstance(value, dict):
+        if isinstance(value, dict):
             out[name] = {
                 "expires": value.get("expires") or "",
                 "state": value.get("state"),
@@ -115,10 +107,7 @@ def load_documents_manifest(wg: str) -> Dict[str, DocumentRecord]:
 
     The reader-side loader: resolves the corpus's current version through the
     store seam, so it works on the cloud backend as well as the local one.
-
-    Normalises the legacy flat shape (string value = bare expiry) into the
-    record shape so a stale on-disk manifest keeps working before its next
-    gather. Unreadable / non-dict files yield {}.
+    Unreadable / non-dict files yield {}.
 
     Not total, unlike the pre-seam version: resolving the version can raise
     `VersionVanished` on the cloud backend (a concurrent publish reaped the

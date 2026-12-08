@@ -23,10 +23,7 @@ already guarantees a single writer:
     the fleet, and the gather binds a per-corpus ETag store to its thread so the
     runner's up-to-N concurrent in-process gathers each write their own corpus
     store (not one shared root one). Together that makes hydrate -> gather ->
-    persist a plain read-modify-write — no CAS, no lost delta. A blob stored
-    before the directory layout (`http-cache.json`, one JSON object holding
-    every body) is restored to where the store looks for it to migrate, and
-    deleted once the tar is stored.
+    persist a plain read-modify-write — no CAS, no lost delta.
   - `_github-users.json` / `_datatracker-github.json` / `_datatracker-people.json`
     — corpus-independent identity maps, **shared** at a fleet prefix. Two
     different-corpus gathers can run at once, so persist does a bounded
@@ -50,7 +47,7 @@ already guarantees a single writer:
 
 Best-effort throughout, with one exception: a sync failure doesn't fail a gather
 (it just means a cold rebuild next time), matching how
-`_save_cache`/`HttpCache.flush` already swallow their own write errors, and each
+`IdentityCache.save`/`HttpCache.flush` already swallow their own write errors, and each
 cache syncs independently, so one cache's failure never skips the others. The
 exception is a stored IMAP chunk that can't be fetched. A rebuild from what's
 left would publish a version without the threads whose mail didn't come back
@@ -69,14 +66,16 @@ import os
 import re
 import tarfile
 import zlib
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
+from ..atomicio import atomic_open_binary
 from ..gather.sources import (
     datatracker,
     datatracker_github,
     datatracker_people,
     github_users,
     http_cache,
+    identity_cache,
     mbox,
 )
 from ..paths import get_cache_dir
@@ -91,8 +90,9 @@ _SYNCED_NAME = ".synced.json"
 #: How far an entry's `last_used` may move past the stored one before that alone
 #: earns an upload.
 _TOUCH_GRACE = 86400.0
-#: What earlier versions stored there: one JSON blob of every cached body.
-_LEGACY_HTTP_CACHE_KEY = "corpora/{corpus}/gather-cache/http-cache.json"
+#: Where releases before v0.20 kept the ETag store. Nothing reads it; `clear`
+#: deletes it so `rm` can empty a corpus last gathered by one of them.
+_OLD_HTTP_CACHE_KEY = "corpora/{corpus}/gather-cache/http-cache.json"
 #: Per-corpus prefix for the IMAP mail cache: `<list>/index.json` plus
 #: `<list>/chunk-<n>.tar.gz`. Same single-writer (lease) reasoning as above.
 _IMAP_PREFIX = "corpora/{corpus}/gather-cache/imap/"
@@ -104,14 +104,14 @@ _IMAP_CHUNK_UIDS = 512
 _EML_NAME = re.compile(r"^(\d+)\.eml$")
 _EPOCH_DIR = re.compile(rf"^{re.escape(mbox.EPOCH_DIR_PREFIX)}(\d+)$")
 #: Shared fleet keys — concurrent writers, so persist uses a CAS-merge.
-_GITHUB_USERS_KEY = "fleet/gather-cache/github-users.json"
-_DATATRACKER_GITHUB_KEY = "fleet/gather-cache/datatracker-github.json"
-_DATATRACKER_PEOPLE_KEY = "fleet/gather-cache/datatracker-people.json"
+_IDENTITY_CACHES = (
+    ("fleet/gather-cache/github-users.json", github_users.CACHE),
+    ("fleet/gather-cache/datatracker-github.json", datatracker_github.CACHE),
+    ("fleet/gather-cache/datatracker-people.json", datatracker_people.CACHE),
+)
 
 #: Bounded retries for the shared-map compare-and-swap (mirrors `store.control`).
 _CAS_RETRIES = 8
-
-MergeFn = Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]
 
 
 def hydrate(kv: KvStore, corpus: str) -> List[str]:
@@ -125,9 +125,8 @@ def hydrate(kv: KvStore, corpus: str) -> List[str]:
     # mail on the strength of a check this gather never made.
     mbox.forget_verified(corpus)
     _restore_http_cache(kv, corpus)
-    _restore(kv, _GITHUB_USERS_KEY, github_users.cache_path())
-    _restore(kv, _DATATRACKER_GITHUB_KEY, datatracker_github.cache_path())
-    _restore(kv, _DATATRACKER_PEOPLE_KEY, datatracker_people.cache_path())
+    for key, cache in _IDENTITY_CACHES:
+        _restore(kv, key, cache.path())
     problems: List[str] = []
     fatal = _restore_imap(kv, corpus, problems)
     if fatal:
@@ -139,21 +138,8 @@ def persist(kv: KvStore, corpus: str) -> List[str]:
     """Push the caches back to durable storage after a gather. Never raises;
     returns notes for failures worth surfacing (see `_persist_imap`)."""
     _persist_http_cache(kv, corpus)
-    _cas_merge(
-        kv, _GITHUB_USERS_KEY, github_users.cache_path(), github_users.merge_cache
-    )
-    _cas_merge(
-        kv,
-        _DATATRACKER_GITHUB_KEY,
-        datatracker_github.cache_path(),
-        datatracker_github.merge_cache,
-    )
-    _cas_merge(
-        kv,
-        _DATATRACKER_PEOPLE_KEY,
-        datatracker_people.cache_path(),
-        datatracker_people.merge_cache,
-    )
+    for key, cache in _IDENTITY_CACHES:
+        _cas_merge(kv, key, cache.path(), cache.merge)
     problems: List[str] = []
     _persist_imap(kv, corpus, problems)
     return problems
@@ -166,7 +152,7 @@ def clear(kv: KvStore, corpus: str) -> None:
     a half-done clear would let the next hydrate bring it back. Per-corpus keys
     only: the shared identity maps are other corpora's too."""
     kv.delete(_HTTP_CACHE_KEY.format(corpus=corpus))
-    kv.delete(_LEGACY_HTTP_CACHE_KEY.format(corpus=corpus))
+    kv.delete(_OLD_HTTP_CACHE_KEY.format(corpus=corpus))
     prefix = _IMAP_PREFIX.format(corpus=corpus)
     for name in kv.list_children(prefix):
         _clear_imap_unit(kv, f"{prefix}{name}/")
@@ -306,10 +292,8 @@ def _differs_from_synced(
 
 
 def _restore_http_cache(kv: KvStore, corpus: str) -> None:
-    """Restore the corpus's ETag store to disk. A store with nothing in the tar
-    form yet gets the older single-file blob, if any, placed where the store
-    migrates it from -- unless this host already holds a store of its own. Best
-    effort: any error leaves local state as it was (and persist uploading)."""
+    """Restore the corpus's ETag store to disk. Best effort: any error leaves
+    local state as it was (and persist uploading)."""
     directory = datatracker.http_cache_path(corpus)
     try:
         # Whatever this host last matched no longer describes what it is about
@@ -324,12 +308,6 @@ def _restore_http_cache(kv: KvStore, corpus: str) -> None:
             restored = http_cache.read_index(directory)
             if restored is not None:
                 _write_synced(directory, restored)
-        elif http_cache.read_index(directory) is None:
-            _restore(
-                kv,
-                _LEGACY_HTTP_CACHE_KEY.format(corpus=corpus),
-                datatracker.legacy_http_cache_path(corpus),
-            )
     except Exception:  # noqa: BLE001
         pass
 
@@ -337,7 +315,7 @@ def _restore_http_cache(kv: KvStore, corpus: str) -> None:
 def _persist_http_cache(kv: KvStore, corpus: str) -> None:
     """Upload the corpus's ETag store if it holds anything the stored tar does
     not (see `_differs_from_synced`; CAS-free: the caller holds the per-corpus
-    gather lease), then drop the older blob it supersedes. Never raises."""
+    gather lease). Never raises."""
     directory = datatracker.http_cache_path(corpus)
     try:
         current = http_cache.read_index(directory)
@@ -350,12 +328,11 @@ def _persist_http_cache(kv: KvStore, corpus: str) -> None:
             return
         kv.put(_HTTP_CACHE_KEY.format(corpus=corpus), blob)
         _write_synced(directory, current)
-        kv.delete(_LEGACY_HTTP_CACHE_KEY.format(corpus=corpus))
     except Exception:  # noqa: BLE001
         pass
 
 
-def _cas_merge(kv: KvStore, key: str, path: str, merge: MergeFn) -> None:
+def _cas_merge(kv: KvStore, key: str, path: str, merge: identity_cache.MergeFn) -> None:
     """Merge local `path` into the stored blob under compare-and-swap, retrying a
     bounded number of times. Lossless: a writer that loses the race re-reads,
     re-merges, and retries rather than clobbering a concurrent gather's delta."""
@@ -727,7 +704,5 @@ def _read_json(path: str) -> Optional[Dict[str, Any]]:
 
 def _atomic_write(path: str, data: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "wb") as fh:
+    with atomic_open_binary(path) as fh:
         fh.write(data)
-    os.replace(tmp, path)

@@ -2,7 +2,7 @@
 
 `S3BlobStore` implements the `BlobStore` interface against any S3-compatible
 service (AWS S3, Cloudflare R2, MinIO) using `boto3` (the `[s3]` extra). It
-shares one `S3Bucket` (`s3_backend`) — and so one boto3 client, endpoint, and
+shares one `S3Bucket` (`store.s3`) — and so one boto3 client, endpoint, and
 credential set — with the control plane's `S3KvStore`. Addressed by an
 `IETF_LLM_STORE_URL` locator of the form `s3://<bucket>/<prefix>`; for a non-AWS
 endpoint (R2, MinIO) set `IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the

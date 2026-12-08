@@ -217,9 +217,8 @@ def store_config_key() -> Tuple[Any, ...]:
 def build_cloud_store() -> "CloudCorpusStore":
     """Construct the cloud backend from service config, or raise ValueError if it
     is selected but under-configured. The control plane and the blob plane share
-    one S3-compatible bucket (object-store only — no SQL control plane). The
-    serve path surfaces config problems earlier via boot-time validation; this
-    guards the CLI / gather path too."""
+    one S3-compatible bucket. The serve path surfaces config problems earlier
+    via boot-time validation; this guards the CLI / gather path too."""
     from ..config import service as service_config  # noqa: PLC0415
 
     store_url = service_config.store_url()
@@ -1289,7 +1288,7 @@ class CloudCorpusStore(CorpusStore):
     def record_access(self, corpus: str) -> None:
         # The one control-plane write the read fleet makes: an LWW timestamp
         # under corpora/<corpus>/access. Not best-effort-wrapped here — the
-        # caller (access.note_access) swallows failures, so a read-only IAM
+        # caller (access_stamp.note_access) swallows failures, so a read-only IAM
         # deployment that rejects the PUT degrades to "never recorded".
         # A corpus with no pointer was removed (`ietf-llm rm`) while this
         # replica still had it cached: a stamp would leave a stray key behind.
