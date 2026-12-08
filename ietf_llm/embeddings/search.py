@@ -1057,19 +1057,6 @@ def index_model(wg: str) -> Optional[str]:
     return row[0] if row else None
 
 
-def index_model_unavailable(wg: str) -> Optional[str]:
-    """The model id `wg`'s index was built with, when this process cannot load
-    it to embed a query; None when there is no index or the model loads.
-
-    `search` embeds with the *index's* model and answers `[]` when that model
-    cannot be loaded, which a caller cannot tell from "nothing matched". This is
-    how a tool that gets `[]` finds out which of the two it was."""
-    model_id = index_model(wg)
-    if model_id is None:
-        return None
-    return model_id if _get_embed_model(model_id, Verbosity.QUIET) is None else None
-
-
 #: Relevance/diversity tradeoff for MMR result selection. 1.0 is pure
 #: relevance (the old top-k behaviour); 0.0 is pure novelty. 0.7 keeps
 #: relevance dominant while breaking up near-duplicate clusters — the

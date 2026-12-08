@@ -596,6 +596,20 @@ def test_semantic_ranking_scopes_by_area(indexed: _Datatracker) -> None:  # noqa
     assert set(tools.semantic_ranking("anything", state="concluded")) == {"l3vpn"}
 
 
+class _FailingModel(_AreaModel):
+    def embed(self, _text: str) -> Iterable[float]:
+        raise RuntimeError("embedding endpoint down")
+
+
+def test_a_failed_query_embed_says_the_keyword_match_stood_in(indexed: _Datatracker) -> None:  # noqa: ARG001
+    embeddings._MODEL_CACHE["stub"] = _FailingModel()
+    out = tools.tool_search_groups("congestion control")
+    assert "iccrg" in out
+    assert "Keyword match only" in out and "`stub`" in out
+    assert "close semantic match" not in out
+    assert "Keyword match only" in tools.tool_find_efforts("congestion control")
+
+
 def test_search_groups_filters_and_labels(indexed: _Datatracker) -> None:  # noqa: ARG001
     out = tools.tool_search_groups("anything", state="closed")
     assert "l3vpn" in out and "httpbis" not in out

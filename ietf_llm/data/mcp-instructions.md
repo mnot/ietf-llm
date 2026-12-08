@@ -174,8 +174,8 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   Authority: a local `get_rfc_info` refreshes its index before reporting one
   missing, so never conclude an RFC is unpublished from a `search_rfc_index`
   miss alone; on a cloud deployment treat a stale-mirror miss as unconfirmed.
-  If `search_rfc_text` answers that it is **unavailable** (the index was built
-  with an embedding model this server cannot load), that is an outage of the
+  If `search_rfc_text` answers that it is **unavailable** (the query could not
+  be embedded with the index's model), that is an outage of the
   semantic search, not "no hits": use `grep_corpus(corpus="rfcs")` for exact
   wording and `get_rfc_section` once you have a citation.
   **Obsoleted RFCs are in the text corpus and are marked** — check the
