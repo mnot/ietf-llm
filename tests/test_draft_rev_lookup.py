@@ -76,7 +76,7 @@ class _Net:
             return _Resp(200, json.dumps(_answer(url, self.unknown, self.rev)))
 
         monkeypatch.setattr(drafts, "_get_json", fake_json, raising=False)
-        monkeypatch.setattr(drafts, "governed_get", fake_get, raising=False)
+        monkeypatch.setattr(dt_client, "governed_get", fake_get)
 
         def boom(*_a: object, **_k: object) -> object:
             raise AssertionError("per-draft request")

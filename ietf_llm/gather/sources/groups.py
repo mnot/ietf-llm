@@ -34,7 +34,13 @@ from ...config import service as service_config
 from ...freshness import record_gather
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
-from ...net.datatracker import API_BASE, SITE, DatatrackerUnavailable, iter_objects
+from ...net.datatracker import (
+    API_BASE,
+    SITE,
+    DatatrackerUnavailable,
+    get_json,
+    iter_objects,
+)
 from ...paths import get_index_dir
 from ...store.singleton import holds_singletons
 from ...singletons import groups as reader
@@ -108,19 +114,14 @@ def _fetch_all(url: str, verbosity: Verbosity) -> Optional[List[Dict[str, Any]]]
         if page_url.startswith("/"):
             page_url = f"{SITE}{page_url}"
         try:
-            response = governed_get(
-                page_url, headers=dict(DEFAULT_HEADERS), timeout=_TIMEOUT
-            )
-            response.raise_for_status()
-            body = response.json()
-        except (requests.RequestException, ValueError) as err:
+            return get_json(page_url, timeout=_TIMEOUT, quiet=True)
+        except DatatrackerUnavailable as err:
             log(
-                f"Groups: fetch {page_url} failed: {http_error_detail(err)}",
+                f"Groups: fetch {page_url} failed: {err}",
                 verbosity,
                 LogLevel.PROGRESS,
             )
             return None
-        return body if isinstance(body, dict) else None
 
     try:
         rows = list(iter_objects(f"{url}&limit={_PAGE}&format=json", fetch))

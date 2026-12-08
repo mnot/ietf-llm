@@ -1,7 +1,7 @@
-"""Tests for Datatracker group-metadata helpers in `datatracker_api`.
+"""Tests for the Datatracker group-metadata helpers in `net.datatracker`.
 
 `get_mailing_list_name` / `get_group_resources` read the group record
-and its Additional Resources from the API. We stub `fetch_resource`
+and its Additional Resources from the API. We stub `_fetch_object`
 (and clear the lru_caches) so no HTTP is hit. The load-bearing case is
 the httpbis-style off-IETF list: the primary `list_email` is at w3.org,
 so the IMAP archive name must come from the `mailing_list_archive`
@@ -15,16 +15,8 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from ietf_llm import datatracker_api, log
-
-
-class _FakeResp:
-    def __init__(self, payload: Dict[str, Any]) -> None:
-        self._payload = payload
-        self.headers: Dict[str, str] = {"Content-Type": "application/json"}
-
-    def json(self) -> Dict[str, Any]:
-        return self._payload
+from ietf_llm import log
+from ietf_llm.net import datatracker as datatracker_api
 
 
 def _stub_api(
@@ -32,20 +24,20 @@ def _stub_api(
     group: Optional[Dict[str, Any]],
     resources: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """Stub datatracker_api.fetch_resource: group record by acronym, extresources
+    """Stub datatracker_api._fetch_object: group record by acronym, extresources
     by group id. Clears the per-process caches first."""
     datatracker_api.clear_group_caches()
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
-    ) -> Optional[_FakeResp]:
+    ) -> Optional[Dict[str, Any]]:
         if "/group/group/" in url:
-            return _FakeResp({"objects": [group] if group else [], "meta": {}})
+            return {"objects": [group] if group else [], "meta": {}}
         if "/group/groupextresource/" in url:
-            return _FakeResp({"objects": resources or [], "meta": {}})
+            return {"objects": resources or [], "meta": {}}
         return None
 
-    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", fake_fetch)
 
 
 def test_mailing_list_name_primary_for_ietf_list(
@@ -128,13 +120,13 @@ def _stub_failing_resources(
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
-    ) -> Optional[_FakeResp]:
+    ) -> Optional[Dict[str, Any]]:
         asked.append(url)
         if "/group/group/" in url:
-            return _FakeResp({"objects": [group], "meta": {}})
+            return {"objects": [group], "meta": {}}
         return None
 
-    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", fake_fetch)
     return asked
 
 
@@ -159,12 +151,12 @@ def test_failed_resources_request_is_not_cached(
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
-    ) -> Optional[_FakeResp]:
+    ) -> Optional[Dict[str, Any]]:
         if "/group/groupextresource/" in url:
-            return _FakeResp({"objects": resources, "meta": {}})
+            return {"objects": resources, "meta": {}}
         return None
 
-    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", fake_fetch)
     assert datatracker_api.get_group_resources("httpbis") == (
         ("webpage", "webpage", "https://httpwg.org/"),
     )
@@ -177,12 +169,12 @@ def _stub_bodies(
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
-    ) -> Optional[_FakeResp]:
+    ) -> Optional[Dict[str, Any]]:
         if "/group/group/" in url:
-            return _FakeResp(group_body)
-        return _FakeResp(resources_body)
+            return group_body
+        return resources_body
 
-    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", fake_fetch)
 
 
 @pytest.mark.parametrize(
@@ -219,7 +211,7 @@ def test_failed_group_lookup_is_not_remembered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     datatracker_api.clear_group_caches()
-    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", lambda *a, **k: None)
     assert datatracker_api.fetch_group_object("httpbis") is None
     assert datatracker_api.get_group_resources("httpbis") is None
     # Datatracker comes back: a later call must not keep answering from the failure.
@@ -267,18 +259,18 @@ def test_group_state_and_area(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
-    ) -> Optional[_FakeResp]:
+    ) -> Optional[Dict[str, Any]]:
         if "/group/group/?acronym=" in url:
-            return _FakeResp({"objects": [{
+            return {"objects": [{
                 "id": 1718,
                 "state": "/api/v1/name/groupstatename/active/",
                 "parent": "/api/v1/group/group/2412/",
-            }], "meta": {}})
+            }], "meta": {}}
         if "/group/group/2412/" in url:
-            return _FakeResp({"acronym": "wit", "name": "Web and Internet Transport"})
+            return {"acronym": "wit", "name": "Web and Internet Transport"}
         return None
 
-    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", fake_fetch)
     assert datatracker_api.get_group_state("httpbis") == "active"
     assert datatracker_api.get_group_area("httpbis") == ("wit", "Web and Internet Transport")
 
@@ -288,15 +280,15 @@ def test_group_name(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def fake_fetch(
         url: str, headers: Optional[Dict[str, str]] = None,  # noqa: ARG001
-    ) -> Optional[_FakeResp]:
+    ) -> Optional[Dict[str, Any]]:
         if "/group/group/?acronym=" in url:
-            return _FakeResp({"objects": [{"id": 1718, "name": "HTTP"}], "meta": {}})
+            return {"objects": [{"id": 1718, "name": "HTTP"}], "meta": {}}
         return None
 
-    monkeypatch.setattr(datatracker_api, "fetch_resource", fake_fetch)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", fake_fetch)
     assert datatracker_api.get_group_name("httpbis") == "HTTP"
     datatracker_api.clear_group_caches()
-    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", lambda *a, **k: None)
     assert datatracker_api.get_group_name("nope") is None
 
 
@@ -403,7 +395,7 @@ def test_lookup_group_tells_absent_from_unavailable(
     _stub_api(monkeypatch, None)  # 200 with no objects: Datatracker says no such group
     absent = datatracker_api.lookup_group("ghostwg")
     assert absent.group is None and not absent.unavailable
-    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", lambda *a, **k: None)
     datatracker_api.clear_group_caches()
     down = datatracker_api.lookup_group("tls")
     assert down.group is None and down.unavailable

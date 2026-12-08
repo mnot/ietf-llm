@@ -14,7 +14,7 @@ import os
 from typing import List
 
 from ...atomicio import write_if_changed
-from ...datatracker_api import (
+from ...net.datatracker import (
     get_group_area,
     get_group_name,
     get_group_resources,

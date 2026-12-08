@@ -24,6 +24,7 @@ from ietf_llm.gather.sources.charter import approved_rev
 from ietf_llm.gather.sources.groups import _fetch_all as real_fetch_all
 from ietf_llm.gather.sources.groups import _fetch_charter as real_fetch_charter
 from ietf_llm.log import Verbosity
+from ietf_llm.net import datatracker as dt_client
 from ietf_llm.mcp import groups as tools
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.singletons import catalog
@@ -336,7 +337,7 @@ def test_malformed_later_group_page_keeps_every_charter_file(
             return _JsonResponse({"objects": _GROUPS[:1], "meta": {"next": nxt}})
         return _JsonResponse({"objects": mirror(url, Verbosity.QUIET), "meta": {"next": None}})
 
-    monkeypatch.setattr(writer, "governed_get", fake_get)
+    monkeypatch.setattr(dt_client, "governed_get", fake_get)
     writer.ensure_groups_index(
         Verbosity.QUIET, fetch=real_fetch_all, charter_fetch=_charter_fetch,
         force=True, embed=False,

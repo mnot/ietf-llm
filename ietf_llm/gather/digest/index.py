@@ -11,7 +11,7 @@ import os
 from typing import Dict, List, Tuple
 
 from ...atomicio import atomic_open
-from ...datatracker_api import get_wg_title
+from ...net.datatracker import get_wg_title
 from ...log import LogLevel, Verbosity, log
 from ...paths import (
     DIR_DIGESTS,

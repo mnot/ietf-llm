@@ -22,7 +22,6 @@ from ..config.registry import env_get
 from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
-from ..datatracker_api import lookup_group
 from .digest import generate_digests
 from .digest.timeline import write_timeline_digest
 from ..embeddings import (
@@ -77,7 +76,7 @@ from .sources.citations import (
     scan_citations,
     write_citations_digest,
 )
-from ..net.datatracker import DatatrackerUnavailable
+from ..net.datatracker import DatatrackerUnavailable, lookup_group
 from ..formats.drafts import normalize_draft_name
 from .sources.drafts import (
     confirm_draft_names,

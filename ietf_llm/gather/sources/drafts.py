@@ -4,14 +4,18 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from urllib.parse import quote
 
-import requests
-
 from ...atomicio import atomic_open
 from ...net import http_metrics
-from ...datatracker_api import fetch_group_object, get_group_type
 from ...log import LogLevel, Verbosity, log
-from ...net import DEFAULT_HEADERS, fetch_resource, governed_get, http_error_detail
-from ...net.datatracker import API_BASE, DatatrackerUnavailable, listing_page
+from ...net import fetch_resource
+from ...net.datatracker import (
+    API_BASE,
+    DatatrackerUnavailable,
+    fetch_group_object,
+    get_group_type,
+    get_json,
+    listing_page,
+)
 from ...paths import drafts_dir
 from .datatracker import (
     _get_json,
@@ -237,21 +241,16 @@ def _fetch_rev_chunk_plain(chunk: List[str]) -> Optional[Dict[str, int]]:
     chunk in two; any other failure is None (could not tell)."""
     url = _rev_url(chunk) + "&format=json"
     try:
-        res = governed_get(url, headers=dict(DEFAULT_HEADERS), timeout=_REV_TIMEOUT)
-        if res.status_code == 414 and len(chunk) > 1:
+        body = get_json(url, timeout=_REV_TIMEOUT, quiet=True)
+    except DatatrackerUnavailable as err:
+        if err.status == 414 and len(chunk) > 1:
             half = len(chunk) // 2
             left = _fetch_rev_chunk_plain(chunk[:half])
             right = _fetch_rev_chunk_plain(chunk[half:])
             if left is None or right is None:
                 return None
             return {**left, **right}
-        res.raise_for_status()
-        body = res.json()
-    except (requests.RequestException, ValueError) as err:
-        log(
-            f"Error fetching {url}: {http_error_detail(err)}",
-            level=LogLevel.ERROR,
-        )
+        log(f"Error fetching {url}: {err}", level=LogLevel.ERROR)
         return None
     return _parse_revs(body)
 

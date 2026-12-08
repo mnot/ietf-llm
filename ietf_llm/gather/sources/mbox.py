@@ -11,7 +11,7 @@ import certifi
 import requests
 
 from ...atomicio import write_if_changed
-from ...datatracker_api import get_mailing_list_name
+from ...net.datatracker import get_mailing_list_name
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
 from ...paths import get_cache_dir
