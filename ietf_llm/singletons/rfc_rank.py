@@ -12,7 +12,7 @@ were swept with `eval/rerank.py` over an 87-query labelled set:
 
     score = sum(top 3 hit scores) / 3
           + 0.10 * title_overlap
-          + 0.02 * log1p(inbound citations)
+          + 0.02 * log1p(min(inbound citations, 100))
 
 **The divisor is fixed at three, not the number of hits found.** That is the
 whole point: an RFC with one strong passage scores a third of one with three
@@ -34,6 +34,18 @@ literal title of the RFC that should come first.
 gaining and 0.05 losing 0.11, by promoting well-cited RFCs on citation count
 alone. The title weight has a similar cliff: 0.20 (the first guess) scored
 *worse* than using no title signal at all.
+
+**The citation count is capped, because `log1p` has no ceiling.** Uncapped,
+the term's range is set by the corpus rather than the weight: +0.03 at the
+median RFC (3 cites) but +0.17 at the most cited (over 5,000), a wider spread
+than the title term's whole range. That let a hugely-cited adjacent document
+outrank the on-topic one -- "how does QUIC do key update" put RFC 9846 (TLS
+1.3, ~1,900 cites) above RFC 9001, whose section 6 is "Key Update" and which
+won on both passages and title (issue #233). The cap sits between the 90th
+(24) and 99th (~190) percentiles, so it bounds the outliers and leaves the
+ordinary range -- where the 0.02 weight was swept -- untouched. Swept over caps of 25 to 500 on the
+same 87 queries: recall@10 held, and 100 gave the best MRR (0.641 against
+0.595 uncapped). Below about 50, MRR falls under the uncapped figure.
 
 The trade is stated rather than hidden: aggregating over sections favours
 broad documents. "when must a cache not store a response" ranks RFC 9110
@@ -57,6 +69,7 @@ DEFAULT_TOP_SECTIONS = 3
 #: values cost.
 DEFAULT_TITLE_WEIGHT = 0.10
 DEFAULT_CITATION_WEIGHT = 0.02
+DEFAULT_CITATION_CAP = 100
 
 #: Query words shorter than this are ignored for title overlap -- "of", "a",
 #: "in" appear in a great many titles and carry no topical signal. Mirrors
@@ -107,6 +120,7 @@ def rank_documents(
     top_sections: int = DEFAULT_TOP_SECTIONS,
     title_weight: float = DEFAULT_TITLE_WEIGHT,
     citation_weight: float = DEFAULT_CITATION_WEIGHT,
+    citation_cap: int = DEFAULT_CITATION_CAP,
 ) -> List[RankedDocument[T]]:
     """Group `hits` by document and order the documents by the scheme above.
 
@@ -129,7 +143,7 @@ def rank_documents(
         score = (
             passages
             + title_weight * title_overlap(query, title_of(doc))
-            + citation_weight * math.log1p(max(0, citations_of(doc)))
+            + citation_weight * math.log1p(min(citation_cap, max(0, citations_of(doc))))
         )
         ranked.append(RankedDocument(doc=doc, score=score, hits=ordered))
 
