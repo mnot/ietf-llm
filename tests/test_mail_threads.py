@@ -665,6 +665,40 @@ def test_elide_quotes_keeps_replies_among_unprefixed_quote_after_attribution() -
     assert "quoted reply trail elided" not in result
 
 
+def test_elide_quotes_matches_parent_lines_outlook_turned_into_bullets() -> None:
+    text = (
+        'On 6/1/26, 2:07 PM, "Alice" <alice@example.org> wrote:\n\n'
+        "  *   Should we do X? It would simplify the handshake considerably.\n\n"
+        "No, because:\n\n"
+        "  *   it breaks existing deployments\n"
+        "  *   - nobody asked for it\n"
+    )
+    result = elide_quotes(text, parent=_PARENT_343)
+    assert ">   *   Should we do X?" in result
+    assert "\nNo, because:" in result
+    # The author's own bullets are not in the parent, so stay theirs.
+    assert "\n  *   it breaks existing deployments" in result
+    assert "\n  *   - nobody asked for it" in result
+
+
+def test_subject_merged_parent_is_not_used_to_keep_a_trail() -> None:
+    # The subject fallback parents a message to the thread root, which need
+    # not be the message it quotes; only a header-linked parent is compared.
+    from ietf_llm.gather.sources.mail_threads import Message, Thread, _render_thread
+
+    trail = (
+        'On 4/3/26, 2:57 PM, "Alice" <alice@example.org> wrote:\n\n'
+        "Should we do X? It would simplify the handshake considerably.\n\n"
+        "No.\n"
+    )
+    root = Message("<r@x>", "X", "Alice", None, _PARENT_343)
+    for linked, kept in ((dict(in_reply_to="<r@x>"), True), (dict(references=["<r@x>"]), True), ({}, False)):
+        reply = Message("<c@x>", "Re: X", "Bob", None, trail, parent_id="<r@x>", **linked)
+        out = _render_thread(Thread(root=root, members=[root, reply]))
+        assert ("\nNo.\n" in out) is kept, linked
+        assert ("quoted reply trail elided" in out) is not kept, linked
+
+
 def test_elide_quotes_still_cuts_trail_with_nothing_of_the_authors() -> None:
     # Only the parent below the marker, or the author's text above it: the
     # trail is cut as before.

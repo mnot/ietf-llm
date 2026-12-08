@@ -505,9 +505,11 @@ def _quoted_trail_start(lines: List[str]) -> Optional[int]:
     return None
 
 
-#: Leading `>` markers and whitespace, stripped before comparing a trail line
-#: with the parent message, whose own quoting the pasted copy may have lost.
-_QUOTE_PREFIX_RE = re.compile(r"^[\s>]+")
+#: Leading `>` markers, whitespace and bullets, stripped before comparing a
+#: trail line with the parent message, whose own quoting the pasted copy may
+#: have lost or (Outlook) turned into `* ` bullets. Only text the parent
+#: carries is marked, so an author's own bullets are unaffected.
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[\s>]|[*\-•](?=\s))+")
 
 #: Below this length a trail line matches the parent only as a whole line or
 #: as the rewrapped tail of the line before, so a short reply such as `+1.`
@@ -1071,6 +1073,18 @@ def _build_outline(thread: Thread, registry: Optional["Registry"] = None) -> str
     return "\n".join(lines)
 
 
+def _quoted_parent_body(msg: Message, body_of: Dict[str, str]) -> Optional[str]:
+    """The body of the message `msg` replies to, which elide_quotes uses to
+    tell a reply from an unmarked quote. None for a parent found by the
+    subject fallback: that is the thread root, not the message quoted."""
+    parent_id = msg.parent_id
+    if parent_id is None or (
+        parent_id != msg.in_reply_to and parent_id not in msg.references
+    ):
+        return None
+    return body_of.get(parent_id)
+
+
 def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str:
     """Build the per-thread markdown document."""
     first, last = thread.span
@@ -1128,11 +1142,10 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
     )
     # Elide once: the gloss below is gated on what the rendered bodies
     # actually contain, and the message sections reuse the same text.
-    # Each body's parent lets elide_quotes tell a reply from an unmarked quote.
     body_of = {msg.message_id: msg.body for msg in thread.members}
     bodies = [
         neutralise_section_headers(
-            elide_quotes(msg.body or "", parent=body_of.get(msg.parent_id or ""))
+            elide_quotes(msg.body or "", parent=_quoted_parent_body(msg, body_of))
         )
         for msg in thread.members
     ]
