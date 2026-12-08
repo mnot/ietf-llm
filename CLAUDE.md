@@ -153,7 +153,8 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
     `review_record` (Datatracker) and `suggest_github_repos` (GitHub); and
     the sometimes-live `overview(live=True)` and `get_rfc_info`, which
     revalidates the `_rfc/` mirror on a stale miss. The seed catalogue lookup
-    in `list_corpora` is behind the gate too, though the seed store is ours
+    in `list_corpora` reaches the seed store, which is ours, and runs only
+    with gather on because it suggests corpora to gather
     (`docs/architecture.md`, "Upstream reads follow the gather gate"). Adding
     a *new* upstream read is a real design decision — argue it against that
     section — but it is a sanctioned pattern, not a boundary breach.
