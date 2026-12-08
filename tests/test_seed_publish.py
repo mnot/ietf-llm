@@ -357,3 +357,43 @@ def test_concurrent_publishers_are_serialised(isolated_home, tmp_path, monkeypat
     b.join(10)
     manifest = _manifest(store)
     fmt.verify_sha256(os.path.join(store, manifest.bundle), manifest.bundle_sha256)
+
+
+def _attendance_gathered():
+    """The `_attendance` singleton as its refresh leaves it: JSON, no index."""
+    files = os.path.join(get_cache_dir(), "_attendance", "files")
+    os.makedirs(files, exist_ok=True)
+    for name in ("plenary.json", "registration.json"):
+        with open(os.path.join(files, name), "w") as fh:
+            fh.write('{"version": 1}\n')
+    freshness.record_gather("_attendance")
+
+
+def test_an_index_less_member_takes_the_store_tuple(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    _gathered("httpbis")
+    _attendance_gathered()
+    # `_attendance` sorts first; it must still publish after `httpbis` sets the tuple.
+    report = publish.publish_store(
+        store, add=["_attendance", "httpbis"], no_gather=True, gather=_no_gather
+    )
+    assert {name for name, _v, _b in report.published} == {"_attendance", "httpbis"}
+    index = fmt.Index.from_json(open(os.path.join(store, "index.json")).read())
+    entry = index.entry("_attendance")
+    assert entry is not None
+    manifest = fmt.manifest_from_json(
+        open(os.path.join(store, fmt.manifest_relpath("_attendance"))).read()
+    )
+    assert manifest.compat == index.compat
+    again = publish.publish_store(store, no_gather=True, gather=_no_gather)
+    assert "_attendance" in again.uptodate
+
+
+def test_an_index_less_member_alone_is_skipped_not_published(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    _attendance_gathered()
+    report = publish.publish_store(
+        store, add=["_attendance"], no_gather=True, gather=_no_gather
+    )
+    assert report.published == []
+    assert report.skipped and report.skipped[0][0] == "_attendance"

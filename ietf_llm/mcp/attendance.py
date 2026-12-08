@@ -65,13 +65,14 @@ def _age_line() -> str:
     age = mirror.age_seconds()
     if age is None:
         return ""
-    days = int(age // 86400)
-    ago = (
-        f"{days} day{'s' if days != 1 else ''}"
-        if days
-        else f"{max(1, int(age // 3600))} hour(s)"
-    )
-    return f"_Attendance records last refreshed {ago} ago._"
+    days, hours = int(age // 86400), int(age // 3600)
+    if days:
+        ago = f"{days} day{'s' if days != 1 else ''} ago"
+    elif hours:
+        ago = f"{hours} hour{'s' if hours != 1 else ''} ago"
+    else:
+        ago = "less than an hour ago"
+    return f"_Attendance records last refreshed {ago}._"
 
 
 def _session_line(sess: PlenarySession) -> str:
@@ -132,9 +133,16 @@ def _render_candidates(
 ) -> str:
     count = f"At least {total}" if truncated else str(total)
     lines = [
-        f"{count} people match {query!r}. Call `person_attendance` again with the "
-        "Datatracker person id of the one you mean:\n"
+        f"{count} {'person matches' if total == 1 and not truncated else 'people match'} "
+        f"{query!r}. Call `person_attendance` again with the Datatracker person id "
+        "of the one you mean:\n"
     ]
+    if truncated:
+        lines.insert(
+            1,
+            "_The Datatracker had more matches than were read, so the person you "
+            "mean may not be listed; if not, pass more of the name._\n",
+        )
     for pid, name, records in rows[:_MAX_CANDIDATES]:
         extra = "" if records is None else f" — {records} record(s)"
         lines.append(f"- {name or '(no name)'} · person {pid}{extra}")
@@ -148,7 +156,13 @@ def _answer_from_records(
     registration: Optional[RegistrationRecord],
     query: str,
 ) -> str:
+    # Every id the records hold, named or not, so a bare person id is found
+    # even when its name could not be resolved.
     people: Dict[str, str] = {}
+    if registration is not None:
+        people.update({r.person: "" for m in registration.meetings for r in m.rows})
+    if plenary is not None:
+        people.update({a: "" for s in plenary.sessions for a in s.attendees})
     if registration is not None:
         people.update(registration.people)
     if plenary is not None:
@@ -177,43 +191,78 @@ def _answer_from_records(
     span = ""
     meetings = sorted({int(s.meeting) for s in recorded if s.meeting.isdigit()})
     if meetings:
-        span = f" in the record (IETF {meetings[0]}–{meetings[-1]})"
+        span = f" between IETF {meetings[0]} and IETF {meetings[-1]}"
     body = _render_history(
         people.get(pid, ""), pid, attended, registered, reg_from, span
     )
-    if plenary is not None and recorded:
-        first = min(recorded, key=lambda s: s.date).date
-        missing = sorted(
-            (s for s in plenary.sessions if not s.attendees and s.date >= first),
-            key=lambda s: s.date,
-        )
-        if missing:
-            labels = ", ".join(f"IETF {s.meeting}" for s in missing)
-            body += f"\n\n_No plenary records yet for: {labels}._"
+    if plenary is not None:
+        body += _missing_note(plenary, bool(recorded))
     stamp = _age_line()
     return f"{stamp}\n\n{body}" if stamp else body
+
+
+def _missing_note(plenary: PlenaryAttendance, any_recorded: bool) -> str:
+    """Name the plenaries from IETF 108 on that hold no attendees: not yet
+    fetched, or not yet recorded by the Datatracker. Either way the record says
+    nothing about them, which the answer must not hide."""
+    first = int(FIRST_RECORDED_MEETING)
+    missing = sorted(
+        (
+            s
+            for s in plenary.sessions
+            if not s.attendees and s.meeting.isdigit() and int(s.meeting) >= first
+        ),
+        key=lambda s: s.date,
+    )
+    if not missing:
+        return ""
+    if not any_recorded:
+        return (
+            "\n\n_No plenary attendance has been fetched for any meeting yet, so "
+            "this record says nothing about plenaries; retry later._"
+        )
+    labels = ", ".join(f"IETF {s.meeting}" for s in missing)
+    return f"\n\n_No plenary records yet for: {labels}._"
+
+
+def _live_person(query: str) -> "Tuple[Optional[Tuple[str, str]], str]":
+    """`((person id, name), "")` for the one person `query` names on the
+    Datatracker, or `(None, reply)` when it names nobody, several people, or the
+    lookup failed."""
+    from ..live_lookup import attendance as live  # noqa: PLC0415
+
+    candidates, _fetched, error, truncated = live.find_people(query)
+    if error:
+        return None, error
+    if not candidates:
+        if truncated:
+            return None, (
+                f"Too many people on the Datatracker share a name with {query!r} "
+                "to search them all here. Pass more of the name, or a Datatracker "
+                "person id."
+            )
+        return None, (
+            f"The Datatracker has no one matching {query!r}. Check the spelling, "
+            "or pass a Datatracker person id."
+        )
+    # A truncated search may have missed the right person, so even a single
+    # match is offered as a candidate rather than answered.
+    if len(candidates) > 1 or truncated:
+        rows: List[Tuple[str, str, Optional[int]]] = [
+            (pid, name, None) for pid, name in candidates
+        ]
+        return None, _render_candidates(query, rows, len(candidates), truncated)
+    return candidates[0], ""
 
 
 def _answer_live(query: str) -> str:
     from .. import live_lookup  # noqa: PLC0415
     from ..live_lookup import attendance as live  # noqa: PLC0415
 
-    candidates, fetched, error = live.find_people(query)
-    if error:
-        return error
-    if not candidates:
-        return (
-            f"The Datatracker has no one matching {query!r}. Check the spelling, "
-            "or pass a Datatracker person id."
-        )
-    if len(candidates) > 1:
-        unknown: List[Tuple[str, str, Optional[int]]] = [
-            (pid, name, None) for pid, name in candidates
-        ]
-        return _render_candidates(
-            query, unknown, len(candidates), truncated=len(candidates) >= live.PAGE
-        )
-    pid, name = candidates[0]
+    person, reply = _live_person(query)
+    if person is None:
+        return reply
+    pid, name = person
     sessions, fetched, error = live.fetch_person_plenaries(pid)
     if error:
         return error

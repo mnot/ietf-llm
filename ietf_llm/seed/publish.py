@@ -406,6 +406,9 @@ def _publish_store(
         targets = list(process)
     else:
         targets = sorted(members)
+    # Index-less members take the store's tuple, so they go after the members
+    # that establish it.
+    targets.sort(key=_indexless)
 
     prev_index = _load_index(store_dir)
     prev_entries = {e.name: e for e in prev_index.corpora} if prev_index else {}
@@ -491,6 +494,22 @@ def _publish_one(  # noqa: PLR0911
             return None
         version = fmt.version_stamp(gathered)
 
+    if _indexless(corpus):
+        if store_compat is None:
+            report.skipped.append(
+                (corpus, "no indexed member has set this store's compat tuple yet")
+            )
+            return None
+        if prev is not None and prev.version == version and not force:
+            report.uptodate.append(corpus)
+            return prev, store_compat
+        if dry_run:
+            report.published.append((corpus, version, 0))
+            return None
+        entry = _write_member(store_dir, corpus, spec, store_compat, version)
+        report.published.append((corpus, version, entry.bytes))
+        return entry, store_compat
+
     if prev is not None and prev.version == version and not force:
         # Unchanged since its published version — skip re-bundling. Establish the
         # store tuple from this corpus only if it is not known yet (avoids a DB
@@ -529,6 +548,15 @@ def _publish_one(  # noqa: PLR0911
     entry = _write_member(store_dir, corpus, spec, compat, version)
     report.published.append((corpus, version, entry.bytes))
     return entry, compat
+
+
+def _indexless(corpus: str) -> bool:
+    """Members with no embedding index: data a reader loads whole, not searches.
+    Nothing in them depends on an embedding generation, so they take the
+    store's compatibility tuple rather than reading one."""
+    from ..store.singleton import ATTENDANCE  # noqa: PLC0415
+
+    return corpus == ATTENDANCE
 
 
 def _source_for(corpus: str) -> str:

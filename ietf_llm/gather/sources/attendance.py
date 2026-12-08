@@ -4,9 +4,9 @@ registration (`singletons.attendance` reads it).
 Housekeeping, like the other singleton mirrors: it runs after every gather and
 for `--init`, whatever corpus was gathered, and does nothing while the record is
 younger than `ATTENDANCE_TTL_SECONDS`. A machine with no record yet first
-installs the seed store's snapshot, so the refresh is the incremental delta
-(the meetings and plenaries not yet final) rather than every meeting's
-registrants. On the cloud backend the refresh publishes through
+installs the seed store's snapshot, then refreshes on top of it, which fetches
+only the meetings and plenaries the snapshot had not settled rather than every
+meeting's registrants. On the cloud backend the refresh publishes through
 `singleton_sync`, so the fleet shares one record.
 
 Best-effort: a failure logs and leaves the stored record alone.
@@ -50,17 +50,32 @@ def _refresh(
 ) -> None:
     try:
         files = reader.attendance_files_dir()
-        stamp = os.path.join(reader.attendance_dir(), *marker(ATTENDANCE).split("/"))
-        if seed and not os.path.exists(stamp):
-            _mirror.install_seed(ATTENDANCE, "Attendance", verbosity, seeding)
-        if not force and _mirror.is_fresh(stamp, reader.ATTENDANCE_TTL_SECONDS):
+        # Touched only by a complete refresh, so its mtime is when the whole
+        # record was last confirmed current (the singleton's marker).
+        stamp = os.path.join(reader.attendance_dir(), marker(ATTENDANCE))
+        seeded = False
+        if seed and not os.path.exists(reader.attendance_files_dir()):
+            seeded = _mirror.install_seed(ATTENDANCE, "Attendance", verbosity, seeding)
+            if seeded:
+                # A snapshot of unknown age: never let it pass for a refresh.
+                _mirror.unlink(stamp)
+        if not (force or seeded) and _mirror.is_fresh(
+            stamp, reader.ATTENDANCE_TTL_SECONDS
+        ):
             return
         os.makedirs(files, exist_ok=True)
         plenary = refresh_plenary_attendance(files, verbosity)
         registration = refresh_meeting_registration(files, verbosity)
         if plenary and registration:
-            # Confirmed current, changed or not: restart the TTL.
-            _mirror.touch(stamp)
+            with open(stamp, "a", encoding="utf-8"):
+                os.utime(stamp, None)
             record_gather(ATTENDANCE)
+        else:
+            log(
+                "Attendance: refresh incomplete; the record is kept and the rest "
+                "is retried next run",
+                verbosity,
+                LogLevel.STATUS,
+            )
     except Exception as err:  # noqa: BLE001
         log(f"Attendance: refresh failed: {err}", verbosity, LogLevel.PROGRESS)

@@ -67,7 +67,7 @@ _MARKERS = {
     CATALOG: "catalog.json",
     GROUPS: "files/groups.json",
     RFC_TEXT: "embeddings.db",
-    ATTENDANCE: "files/plenary.json",
+    ATTENDANCE: "confirmed",
 }
 
 

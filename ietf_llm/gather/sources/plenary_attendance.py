@@ -6,20 +6,23 @@ the sessions kept apart, to `plenary.json` (format:
 `ietf_llm.formats.plenary_attendance`). It covers all history: the whole record
 is a few thousand rows. `gather.sources.attendance` runs it.
 
-Incremental and best-effort. A session that ended long ago and has attendees
-is final and never refetched; every other session is refetched each refresh.
+Incremental and best-effort. A session is final once a complete fetch made
+more than a month after it was held found attendees (two years, if it found
+none; `formats.plenary_attendance.settled`), and is never refetched; every
+other session is refetched each refresh.
 
 Nothing a failed request leaves out can erase or truncate the record: stored
 sessions are carried forward when a listing or lookup comes back short, and a
-chunk of attendees is accepted only if every one of its pages arrived, because
-a truncated list would otherwise look final and stay that way.
+chunk of attendees is accepted only if every one of its pages arrived. The
+refresh reports whether it got everything it asked for, so the caller does not
+take a partial one as current.
 """
 
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
-from typing import Dict, List, Optional, Set
+from datetime import date
+from typing import Dict, List, Optional, Set, Tuple
 
 from ...atomicio import write_if_changed
 from ...log import LogLevel, Verbosity, log
@@ -30,6 +33,7 @@ from ...formats.plenary_attendance import (
     PlenarySession,
     dump,
     load,
+    settled,
 )
 from ...net.datatracker import DatatrackerUnavailable, _uri_id, iter_objects
 from .datatracker import _get_json
@@ -40,12 +44,10 @@ _SESSION_API = (
     f"?group__acronym={PLENARY_GROUP}&type=plenary&limit=100"
 )
 
-#: A session this long past its meeting date, with attendees, is final.
-_FINAL_AFTER = timedelta(days=30)
 
-
-def _list_plenary_sessions() -> Dict[str, Dict[str, str]]:
-    """`{session_id: {"meeting_id", "name"}}` for every plenary session."""
+def _list_plenary_sessions() -> Tuple[Dict[str, Dict[str, str]], bool]:
+    """`({session_id: {"meeting_id", "name"}}, complete)` for every plenary
+    session; `complete` is False when the listing stopped short."""
     out: Dict[str, Dict[str, str]] = {}
     try:
         for sess in iter_objects(_SESSION_API, _get_json):
@@ -57,15 +59,16 @@ def _list_plenary_sessions() -> Dict[str, Dict[str, str]]:
                     "name": str(sess.get("name") or "Plenary"),
                 }
     except DatatrackerUnavailable:
-        pass  # a short listing: stored sessions are carried forward
-    return out
+        return out, False  # stored sessions are carried forward
+    return out, True
 
 
 def _fetch_attended(session_ids: List[str]) -> Dict[str, Set[str]]:
     """`{session_id: {person_uri, ...}}` for the sessions whose rows arrived
-    in full. Sessions are asked for in chunks; a chunk with any failed page is
-    dropped whole (its sessions keep what they had and are retried next
-    gather), since a partial page set would store a truncated list."""
+    in full, including those with none. Sessions are asked for in chunks; a
+    chunk with any failed page is dropped whole (its sessions keep what they
+    had and are retried), since a partial page set would store a truncated
+    list."""
     out: Dict[str, Set[str]] = {}
     ordered = sorted(session_ids)
     for start in range(0, len(ordered), _ATTENDED_CHUNK):
@@ -90,14 +93,8 @@ def _fetch_attended(session_ids: List[str]) -> Dict[str, Set[str]]:
     return out
 
 
-def _is_final(session: PlenarySession, today: date) -> bool:
-    if not session.attendees:
-        return False
-    try:
-        held = datetime.strptime(session.date, "%Y-%m-%d").date()
-    except ValueError:
-        return False
-    return today - held > _FINAL_AFTER
+def _is_final(session: PlenarySession) -> bool:
+    return settled(session.date, session.fetched, bool(session.attendees))
 
 
 def refresh_plenary_attendance(
@@ -105,17 +102,22 @@ def refresh_plenary_attendance(
     verbose: Verbosity = Verbosity.STATUS,
     today: Optional[date] = None,
 ) -> bool:
-    """Write `plenary.json` in `files_dir`. Returns whether the Datatracker
-    answered the session listing; False leaves the stored record alone."""
+    """Write `plenary.json` in `files_dir`. Returns whether the refresh was
+    complete: the listing, every meeting lookup, every unsettled session's
+    attendees and every name arrived. A partial refresh still writes what it
+    got."""
     path = plenary_attendance_path(files_dir)
     previous = load(path) or PlenaryAttendance(sessions=[], people={})
     prior = {s.id: s for s in previous.sessions}
-    today = today or date.today()
+    stamp = (today or date.today()).isoformat()
 
-    listed = _list_plenary_sessions()
+    listed, complete = _list_plenary_sessions()
     if not listed:
         return False  # outage or empty answer: leave what we have
-    meta = _batch_fetch_meetings({v["meeting_id"] for v in listed.values()}) or {}
+    fetched_meta = _batch_fetch_meetings({v["meeting_id"] for v in listed.values()})
+    meta: Dict[str, Tuple[str, str, str]] = fetched_meta or {}
+    if fetched_meta is None:
+        complete = False
 
     # Start from what we hold, so a short listing or a failed meeting lookup
     # leaves the rest of the record alone; refresh only what resolved.
@@ -132,22 +134,31 @@ def refresh_plenary_attendance(
             date=when,
             name=info["name"],
             attendees=list(old.attendees) if old else [],
+            fetched=old.fetched if old and old.date == when else "",
         )
     sessions = list(by_id.values())
 
-    stale = [s for s in sessions if not _is_final(s, today)]
+    stale = [s for s in sessions if not _is_final(s)]
     fetched = _fetch_attended([s.id for s in stale])
     for sess in stale:
-        uris = fetched.get(sess.id) or set()
+        if sess.id not in fetched:
+            complete = False
+            continue
         sess.attendees = sorted(
-            set(sess.attendees) | {_uri_id(uri) for uri in uris}, key=int
+            set(sess.attendees) | {_uri_id(uri) for uri in fetched[sess.id]}, key=int
         )
+        # Record the fetch only when it settles the session, so an unsettled
+        # one does not rewrite the file every day.
+        if settled(sess.date, stamp, bool(sess.attendees)):
+            sess.fetched = stamp
 
     people = dict(previous.people)
     wanted: Set[str] = {a for s in sessions for a in s.attendees}
     missing = {f"/api/v1/person/person/{pid}" for pid in wanted - set(people)}
-    # A failed lookup leaves those names missing; they are asked for again next time.
-    for uri, name in (_resolve_person_names(missing) or {}).items():
+    names = _resolve_person_names(missing) if missing else {}
+    if names is None:
+        complete = False  # those names are asked for again next time
+    for uri, name in (names or {}).items():
         people[_uri_id(uri)] = name
 
     record = PlenaryAttendance(
@@ -159,8 +170,9 @@ def refresh_plenary_attendance(
     log(
         f"Plenary attendance: {recorded}/{len(sessions)} plenary sessions have "
         f"records, {len(wanted)} distinct attendees"
-        f"{'' if changed else ' (unchanged)'}.",
+        f"{'' if changed else ' (unchanged)'}"
+        f"{'' if complete else '; incomplete, will retry'}.",
         verbose,
         level=LogLevel.STATUS,
     )
-    return True
+    return complete

@@ -85,6 +85,8 @@ class _Datatracker:
         self.meeting_lookup_down = False
         self.listed_sessions: Optional[Set[str]] = None
         self.attended_page2_fails = False
+        self.attended_down = False
+        self.registration_down = False
 
     def __call__(self, url: str, *_args: Any, **_kw: Any) -> Optional[Dict[str, Any]]:
         if self.down:
@@ -105,6 +107,8 @@ class _Datatracker:
         if "/meeting/registration/" in url:
             number = url.rsplit("meeting__number=", 1)[1].split("&")[0]
             self.registration_requests.append(number)
+            if self.registration_down:
+                return None
             return {"objects": _REGS.get(number, []), "meta": {"next": None}}
         if "/meeting/meeting/" in url:
             if self.meeting_lookup_down and "id__in" in url:
@@ -123,7 +127,9 @@ class _Datatracker:
             }
         if "/meeting/attended/" in url:
             asked = set(re.search(r"session__in=([\d,]+)", url).group(1).split(","))  # type: ignore[union-attr]
-            if self.attended_page2_fails and "offset=500" in url:
+            if self.attended_down or (
+                self.attended_page2_fails and "offset=500" in url
+            ):
                 return None
             self.attended_requests.append(asked)
             more = self.attended_page2_fails
@@ -334,23 +340,6 @@ def test_tool_live_fallback_answers_without_a_gather(
                 now,
                 True,
             )
-        if "/meeting/registration/" in url:
-            return (
-                {
-                    "objects": [
-                        {
-                            "meeting": "/api/v1/meeting/meeting/11/",
-                            "checkedin": True,
-                            "tickets": [
-                                {"attendance_type": "/api/v1/name/attendancetypename/onsite/"}
-                            ],
-                        }
-                    ],
-                    "meta": {"next": None},
-                },
-                now,
-                True,
-            )
         if "/meeting/meeting/" in url:
             return (
                 {"objects": [{"id": 11, "number": "108", "date": "2020-07-27"}]},
@@ -359,12 +348,34 @@ def test_tool_live_fallback_answers_without_a_gather(
             )
         return None, now, True
 
+    def ticket(kind: str) -> Dict[str, str]:
+        return {"attendance_type": f"/api/v1/name/attendancetypename/{kind}/"}
+
+    def registrations(url: str) -> Dict[str, Any]:
+        assert "/meeting/registration/" in url
+        # Two rows for one meeting, as the Datatracker returns for a person with
+        # an onsite and a hackathon ticket: one line, both types.
+        row = {
+            "meeting": "/api/v1/meeting/meeting/11/",
+            "person": "/api/v1/person/person/1/",
+            "email": "m@example.com",
+        }
+        return {
+            "objects": [
+                {**row, "checkedin": True, "tickets": [ticket("onsite")]},
+                {**row, "checkedin": False, "tickets": [ticket("hackathon_onsite")]},
+            ],
+            "meta": {"next": None},
+        }
+
     monkeypatch.setattr("ietf_llm.live_lookup.attendance._cached_json", fake)
     monkeypatch.setattr("ietf_llm.live_lookup.cache._cached_json", fake)
+    monkeypatch.setattr("ietf_llm.live_lookup.attendance._uncached", registrations)
     out = tool_person_attendance("Nottingham")
     assert "answered live" in out
     assert "IETF 108 · 2020-07-27 · IETF Plenary" in out
-    assert "IETF 108 · 2020-07-27 · onsite · checked in" in out
+    assert "IETF 108 · 2020-07-27 · hackathon onsite + onsite · checked in" in out
+    assert "Registered for 1 meeting(s)" in out
     assert live_lookup.age_stamp(now).split("(")[0] in out
 
 
@@ -501,7 +512,7 @@ def test_a_short_meeting_listing_keeps_the_other_registrations(
     cache = _write_registration()
     monkeypatch.setattr(
         "ietf_llm.gather.sources.meeting_registration._list_meetings",
-        lambda: {"108": "2020-07-27"},
+        lambda: ({"108": "2020-07-27"}, False),
     )
     _write_registration()
     numbers = {m["number"] for m in _stored_registration(cache)["meetings"]}
@@ -550,10 +561,10 @@ def test_live_name_search_folds_order_and_accents(
 
     monkeypatch.setattr("ietf_llm.live_lookup.attendance._cached_json", fake)
     monkeypatch.setattr("ietf_llm.live_lookup.cache._cached_json", fake)
-    found, _fetched, error = live.find_people("Nottingham, Mark")
-    assert error == "" and found == [("1", "Mark Nottingham")]
+    found, _fetched, error, truncated = live.find_people("Nottingham, Mark")
+    assert error == "" and found == [("1", "Mark Nottingham")] and not truncated
     assert any("name__icontains=nottingham" in u for u in urls)  # longest word only
-    found, _fetched, _error = live.find_people("Zoe Muller")
+    found, _fetched, _error, _truncated = live.find_people("Zoe Muller")
     assert found == [("4", "Zoë Müller")]
 
 
@@ -572,7 +583,9 @@ def test_housekeeping_writes_both_records_then_waits_for_the_ttl(
     ensure_attendance_index(Verbosity.QUIET, seed=False)
     assert dt.attended_requests == [] and dt.registration_requests == []
     ensure_attendance_index(Verbosity.QUIET, force=True, seed=False)
-    assert dt.attended_requests == [{"100"}]  # the one session never final
+    # Everything settled on the first fetch (the fake meetings are years old),
+    # so even a forced refresh has nothing to ask for.
+    assert dt.attended_requests == [] and dt.registration_requests == []
 
 
 def test_housekeeping_does_not_restart_the_ttl_after_an_outage(
@@ -606,3 +619,127 @@ def test_tool_says_when_one_of_the_records_is_missing(
     out = tool_person_attendance("Mark Nottingham")
     assert "IETF 108 · 2020-07-27 · IETF Plenary" in out
     assert "## Registration\nThe attendance record has not been gathered" in out
+
+
+# --- regressions from review ------------------------------------------------
+
+
+def test_rows_fetched_during_a_meeting_are_refetched_after_it(
+    isolated_home: Path, dt: _Datatracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Finality is judged from when the rows were fetched, not from today: a
+    # fetch during the meeting must not freeze its partial list.
+    monkeypatch.setitem(_ATTENDED, "101", ["1"])
+    monkeypatch.setitem(_REGS, "108", _REGS["108"][:1])
+    cache = _write(_RECENT)
+    _write_registration(_RECENT)
+    assert {s["id"]: s for s in _stored(cache)["sessions"]}["101"]["fetched"] == ""
+    monkeypatch.setitem(_ATTENDED, "101", ["1", "2", "3"])
+    monkeypatch.setitem(_REGS, "108", _REGS["108"] + [_reg("6", "Late", "Comer", "remote", False)])
+    _write(_LATER)
+    _write_registration(_LATER)
+    sess = {s["id"]: s for s in _stored(cache)["sessions"]}["101"]
+    assert sess["attendees"] == ["1", "2", "3"] and sess["fetched"] == "2021-01-01"
+    rows = {m["number"]: m for m in _stored_registration(cache)["meetings"]}["108"]["rows"]
+    assert [r[0] for r in rows] == ["1", "6"]
+    # Settled now: a later change is not asked for.
+    dt.attended_requests.clear()
+    dt.registration_requests.clear()
+    monkeypatch.setitem(_ATTENDED, "101", ["9"])
+    _write(date(2021, 6, 1))
+    _write_registration(date(2021, 6, 1))
+    assert all("101" not in asked for asked in dt.attended_requests)
+    assert "108" not in dt.registration_requests
+
+
+def test_a_registration_failure_is_retried_on_the_next_run(
+    isolated_home: Path, dt: _Datatracker
+) -> None:
+    confirmed = os.path.join(os.path.dirname(attendance_files_dir()), "confirmed")
+    dt.registration_down = True
+    ensure_attendance_index(Verbosity.QUIET, seed=False)
+    assert os.path.exists(plenary_attendance_path(attendance_files_dir()))
+    assert not os.path.exists(confirmed)  # half a refresh does not start the TTL
+    dt.registration_down = False
+    dt.registration_requests.clear()
+    ensure_attendance_index(Verbosity.QUIET, seed=False)
+    assert dt.registration_requests
+    assert os.path.exists(confirmed)
+
+
+def test_tool_finds_a_person_id_with_no_stored_name(
+    isolated_home: Path, dt: _Datatracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(_ATTENDED, "101", ["1", "777"])
+    _write()
+    assert "777" not in _stored(attendance_files_dir())["people"]
+    out = tool_person_attendance("777")
+    assert "IETF 108 · 2020-07-27 · IETF Plenary" in out
+
+
+def test_tool_offers_a_truncated_live_search_as_candidates(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    def fake(url: str) -> Any:
+        if "name__icontains" in url:
+            body = {
+                "objects": [{"id": 1, "name": "Mark Nottingham"}],
+                "meta": {"total_count": 5000},
+            }
+            return body, now, True
+        return {"objects": [], "meta": {"total_count": 0}}, now, True
+
+    monkeypatch.setattr("ietf_llm.live_lookup.attendance._cached_json", fake)
+    monkeypatch.setattr("ietf_llm.live_lookup.cache._cached_json", fake)
+    out = tool_person_attendance("Mark Nottingham")
+    assert "At least 1 people match" in out and "more matches than were read" in out
+    assert "IETF 108" not in out  # never answers for a possibly wrong person
+
+
+def test_live_registration_bypasses_the_etag_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ietf_llm.live_lookup import attendance as live
+
+    seen: List[Any] = []
+
+    def get_json(url: str, store: Any = "unset", **_kw: Any) -> Dict[str, Any]:
+        seen.append(store)
+        return {"objects": [], "meta": {"next": None}}
+
+    monkeypatch.setattr(live, "get_json", get_json)
+    live._uncached(f"{live.API_BASE}/meeting/registration/?person=1")
+    assert seen == [None]
+
+
+def test_tool_says_when_no_plenary_attendance_was_fetched(
+    isolated_home: Path, dt: _Datatracker
+) -> None:
+    dt.attended_down = True
+    _write()
+    _write_registration()
+    out = tool_person_attendance("Mark Nottingham")
+    assert "No plenary attendance has been fetched for any meeting yet" in out
+
+
+def test_a_seed_install_is_refreshed_and_not_confirmed_by_itself(
+    isolated_home: Path, dt: _Datatracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    confirmed = os.path.join(os.path.dirname(attendance_files_dir()), "confirmed")
+
+    def install(*_a: Any) -> bool:
+        _files()
+        with open(confirmed, "w", encoding="utf-8"):
+            pass  # the snapshot carried a stamp of unknown age
+        return True
+
+    monkeypatch.setattr(_mirror, "install_seed", install)
+    dt.down = True
+    ensure_attendance_index(Verbosity.QUIET)
+    assert not os.path.exists(confirmed)
+    dt.down = False
+    ensure_attendance_index(Verbosity.QUIET)
+    assert dt.registration_requests and os.path.exists(confirmed)

@@ -6,12 +6,13 @@ meeting and how (onsite, remote, hackathon). This writes the per-person rows to
 only person id, attendance type and checked-in flag, plus a display name for
 lookup. `gather.sources.attendance` runs it.
 
-Incremental and best-effort. A past meeting is final once it is a month old and
-has rows (or is old enough that no registration data will ever appear), and is
-never refetched. Every other meeting is fetched in full and replaces its stored
-rows only if every page arrived. Stored meetings are carried forward when the
-meeting listing comes back short, so neither a failed page nor a failed fetch
-can shrink the record.
+Incremental and best-effort. A meeting is final once a complete fetch made more
+than a month after it was held found rows (two years, if it found none;
+`formats.plenary_attendance.settled`), and is never refetched. Every other
+meeting is fetched in full and replaces its stored rows only if every page
+arrived. Stored meetings are carried forward when the meeting listing comes
+back short, so neither a failed page nor a failed fetch can shrink the record,
+and the refresh reports whether it got everything it asked for.
 
 The registration pages carry registrants' email, which this record doesn't
 keep, so they are fetched without the ETag store: that store is persisted to
@@ -21,25 +22,21 @@ the cloud bucket, and the pages should not be.
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import date
+from typing import Any, Dict, List, Optional, Tuple
 
 from ...atomicio import write_if_changed
 from ...log import LogLevel, Verbosity, log
-from ...net.datatracker import (
-    DatatrackerUnavailable,
-    _uri_id,
-    get_json,
-    iter_objects,
-    json_url,
-)
+from ...net.datatracker import DatatrackerUnavailable, get_json, iter_objects, json_url
 from ...formats.meeting_registration import (
     MeetingRegistration,
     Registrant,
     RegistrationRecord,
     dump,
     load,
+    registrants_from_api,
 )
+from ...formats.plenary_attendance import settled
 from ...paths import registration_path
 from .datatracker import _get_json
 
@@ -47,22 +44,18 @@ _DT = "https://datatracker.ietf.org"
 _MEETING_API = f"{_DT}/api/v1/meeting/meeting/?type=ietf&limit=100"
 _REG_API = f"{_DT}/api/v1/meeting/registration/?limit=1000&meeting__number="
 
-#: A meeting this long past with rows is final.
-_FINAL_AFTER = timedelta(days=30)
-#: A meeting this long past with no rows never will have any.
-_GIVE_UP_AFTER = timedelta(days=730)
 
-
-def _list_meetings() -> Dict[str, str]:
-    """`{number: date}` for every numbered IETF meeting."""
+def _list_meetings() -> Tuple[Dict[str, str], bool]:
+    """`({number: date}, complete)` for every numbered IETF meeting; `complete`
+    is False when the listing stopped short."""
     out: Dict[str, str] = {}
     try:
         for mtg in iter_objects(_MEETING_API, _get_json):
             if mtg.get("number") is not None and mtg.get("date"):
                 out[str(mtg["number"])] = str(mtg["date"])
     except DatatrackerUnavailable:
-        pass  # a short listing: stored meetings are carried forward
-    return out
+        return out, False  # stored meetings are carried forward
+    return out, True
 
 
 def _get_page(url: str) -> Optional[Dict[str, Any]]:
@@ -74,55 +67,14 @@ def _get_page(url: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _fetch_meeting(
-    number: str,
-) -> Optional["tuple[List[Registrant], Dict[str, str]]"]:
+def _fetch_meeting(number: str) -> Optional[Tuple[List[Registrant], Dict[str, str]]]:
     """All of a meeting's registrants and their names, or None if any page
     failed (a partial list must not replace a stored one)."""
-    rows: Dict[str, Registrant] = {}
-    names: Dict[str, str] = {}
     try:
         regs = list(iter_objects(f"{_REG_API}{number}", _get_page))
     except DatatrackerUnavailable:
         return None
-    for reg in regs:
-        person = reg.get("person")
-        if not person:
-            continue
-        pid = _uri_id(str(person))
-        types = sorted(
-            {
-                _uri_id(str(t["attendance_type"]))
-                for t in reg.get("tickets") or []
-                if isinstance(t, dict) and t.get("attendance_type")
-            }
-        )
-        prior = rows.get(pid)
-        if prior:  # one person, several registration rows: merge them
-            types = sorted(set(types) | set(prior.types))
-        rows[pid] = Registrant(
-            pid,
-            types,
-            bool(reg.get("checkedin")) or (prior is not None and prior.checked_in),
-        )
-        name = f"{reg.get('first_name') or ''} {reg.get('last_name') or ''}".strip()
-        if name:
-            names[pid] = name
-    return list(rows.values()), names
-
-
-def _is_final(mtg: MeetingRegistration, today: date, seen: bool) -> bool:
-    """True when `mtg` will not change. A meeting with rows is final a month
-    after it is held; one with none only once we have already looked and it is
-    old enough that registration data will never appear."""
-    try:
-        held = datetime.strptime(mtg.date, "%Y-%m-%d").date()
-    except ValueError:
-        return False
-    age = today - held
-    if mtg.rows:
-        return age > _FINAL_AFTER
-    return seen and age > _GIVE_UP_AFTER
+    return registrants_from_api(regs)
 
 
 def refresh_meeting_registration(
@@ -130,15 +82,15 @@ def refresh_meeting_registration(
     verbose: Verbosity = Verbosity.STATUS,
     today: Optional[date] = None,
 ) -> bool:
-    """Write `registration.json` in `files_dir`. Returns whether the
-    Datatracker answered the meeting listing; False leaves the stored record
-    alone."""
+    """Write `registration.json` in `files_dir`. Returns whether the refresh was
+    complete: the listing and every unsettled meeting arrived. A partial
+    refresh still writes what it got."""
     path = registration_path(files_dir)
     previous = load(path) or RegistrationRecord(meetings=[], people={})
     prior = {m.number: m for m in previous.meetings}
-    today = today or date.today()
+    stamp = (today or date.today()).isoformat()
 
-    listed = _list_meetings()
+    listed, complete = _list_meetings()
     if not listed:
         return False  # outage or empty answer: leave what we have
 
@@ -147,12 +99,23 @@ def refresh_meeting_registration(
     people = dict(previous.people)
     for number, when in listed.items():
         old = prior.get(number)
-        mtg = MeetingRegistration(number, when, list(old.rows) if old else [])
-        if not _is_final(mtg, today, old is not None):
+        mtg = MeetingRegistration(
+            number,
+            when,
+            list(old.rows) if old else [],
+            old.fetched if old and old.date == when else "",
+        )
+        if not settled(mtg.date, mtg.fetched, bool(mtg.rows)):
             fetched = _fetch_meeting(number)
-            if fetched is not None:
+            if fetched is None:
+                complete = False
+            else:
                 mtg.rows, names = fetched
                 people.update(names)
+                # Record the fetch only when it settles the meeting, so an
+                # unsettled one does not rewrite the file every day.
+                if settled(mtg.date, stamp, bool(mtg.rows)):
+                    mtg.fetched = stamp
         by_number[number] = mtg
     meetings = list(by_number.values())
 
@@ -165,8 +128,9 @@ def refresh_meeting_registration(
     with_rows = sum(1 for m in meetings if m.rows)
     log(
         f"Meeting registration: {with_rows}/{len(meetings)} meetings have records, "
-        f"{len(wanted)} distinct registrants{'' if changed else ' (unchanged)'}.",
+        f"{len(wanted)} distinct registrants{'' if changed else ' (unchanged)'}"
+        f"{'' if complete else '; incomplete, will retry'}.",
         verbose,
         level=LogLevel.STATUS,
     )
-    return True
+    return complete
