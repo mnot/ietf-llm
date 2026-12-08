@@ -1615,18 +1615,19 @@ def embed_query(
 
     Given the `corpus` whose index that is, the query is embedded with
     `IETF_LLM_QUERY_MODEL` instead once that model has been checked against
-    the index (`query_model.query_model_for`)."""
+    the index (`query_model.query_model_for`). The instruction prefix still
+    follows the index's model: the check established they are the same model,
+    and an endpoint may serve it under a name the prefix match misses."""
+    # bge retrieval models want their instruction on the query side only.
+    # Empty string for models that take no instruction.
+    prefix = query_prefix(model_id)
     if corpus is not None:
         model_id = query_model_for(corpus, model_id, verbose)
     model = _get_embed_model(model_id, verbose)
     if model is None:
         return None
     try:
-        # bge retrieval models want their instruction on the query side only.
-        # Empty string for models that take no instruction.
-        q_vec = np.asarray(
-            list(model.embed(query_prefix(model_id) + query)), dtype=np.float32
-        )
+        q_vec = np.asarray(list(model.embed(prefix + query)), dtype=np.float32)
     except Exception as err:  # noqa: BLE001
         # Same provider-variability story as build_index().
         log(

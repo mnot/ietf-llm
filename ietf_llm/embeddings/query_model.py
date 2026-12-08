@@ -21,6 +21,7 @@ from __future__ import annotations
 import sqlite3
 import statistics
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -31,8 +32,8 @@ from .chunking import EMBED_CHAR_BUDGET
 from .models import _get_embed_model
 from .storage import _try_connect_ro, _unpack_matrix, read_codec
 
-#: How many stored chunks the probe re-embeds.
-_PROBE_CHUNKS = 8
+#: How many stored chunks the probe re-embeds, spread evenly across the index.
+_PROBE_CHUNKS = 12
 
 #: Probe chunks are at least this long, so a heading-sized fragment, which
 #: embeds noisily, isn't one of them. The upper bound is the embedding budget:
@@ -42,16 +43,27 @@ _PROBE_MIN_CHARS = 200
 
 #: The lowest median cosine between a probe chunk's stored vector and its
 #: re-embedding that counts as the same vector space. Calibrated against the
-#: real seeded indexes with bge-small-en-v1.5: the model itself scored a
-#: median of 1.0 on `_groups` and 0.97 on `rfcs` (whose vectors come from
+#: real indexes with bge-small-en-v1.5: the model itself scored a median of
+#: 1.0 on `_groups` and `httpbis` and 0.97 on `rfcs` (whose vectors come from
 #: rfc.fyi's ONNX build, from text that differs slightly from the stored text).
-#: The same weights with mean pooling scored 0.90 and 0.88, and another 384-wide
-#: model (all-MiniLM-L6-v2) about 0.2.
+#: The same weights with mean pooling scored 0.885 to 0.91, and another
+#: 384-wide model (all-MiniLM-L6-v2) about 0.2.
 _MIN_MEDIAN_COSINE = 0.94
 
-#: (index model, query model) -> whether the query model matches the index.
-_VERDICTS: Dict[Tuple[str, str], bool] = {}
-_VERDICT_LOCK = threading.Lock()
+#: Seconds an undecided probe (endpoint failure, nothing to sample) is
+#: remembered, so a down endpoint costs one probe per interval rather than
+#: one per query.
+_UNDECIDED_TTL_S = 60.0
+
+_clock = time.monotonic
+
+#: (index model, query model) -> (verdict, expiry). A True or False verdict
+#: never expires; None (undecided) does, at `_UNDECIDED_TTL_S`.
+_VERDICTS: Dict[Tuple[str, str], Tuple[Optional[bool], float]] = {}
+#: One lock per model pair, so a probe holds up only the searches that need
+#: its answer, and they take that answer rather than probing again.
+_PAIR_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
+_PAIR_LOCKS_LOCK = threading.Lock()
 
 
 def configured_query_model() -> Optional[str]:
@@ -71,22 +83,40 @@ def query_model_for(
     mismatch is logged once and leaves the index's own model in use, which on
     a torch-free server means the search reports itself unavailable rather
     than returning results from the wrong space. When the probe can't decide
-    (the endpoint failed, or the index has no suitable chunks), the next
-    query tries again.
+    (the endpoint failed, or the index has no suitable chunks), the index's
+    model is used and the probe is tried again after `_UNDECIDED_TTL_S`.
+    Searches arriving while a probe runs wait for its answer.
     """
     override = configured_query_model()
     if override is None or override == index_model:
         return index_model
     key = (index_model, override)
-    verdict = _VERDICTS.get(key)
-    if verdict is None:
-        with _VERDICT_LOCK:
-            verdict = _VERDICTS.get(key)
-            if verdict is None:
+    found = _cached(key)
+    if found is None:
+        with _pair_lock(key):
+            found = _cached(key)
+            if found is None:
                 verdict = _probe(corpus, index_model, override, verbose)
-                if verdict is not None:
-                    _VERDICTS[key] = verdict
-    return override if verdict else index_model
+                expiry = (
+                    float("inf") if verdict is not None else _clock() + _UNDECIDED_TTL_S
+                )
+                _VERDICTS[key] = (verdict, expiry)
+                found = (verdict,)
+    return override if found[0] else index_model
+
+
+def _cached(key: Tuple[str, str]) -> Optional[Tuple[Optional[bool]]]:
+    """The verdict cached for `key` as a 1-tuple, or None when there is
+    none or it has expired."""
+    entry = _VERDICTS.get(key)
+    if entry is None or entry[1] <= _clock():
+        return None
+    return (entry[0],)
+
+
+def _pair_lock(key: Tuple[str, str]) -> threading.Lock:
+    with _PAIR_LOCKS_LOCK:
+        return _PAIR_LOCKS.setdefault(key, threading.Lock())
 
 
 def _probe(
@@ -150,8 +180,13 @@ def _probe_samples(
     corpus: str,
 ) -> List[Tuple[str, "np.ndarray[Any, np.dtype[np.float32]]"]]:
     """Up to `_PROBE_CHUNKS` (text, stored vector) pairs from `corpus`, each a
-    chunk embedded from exactly its stored text. Taken in id order, so every
-    host checks the same chunks of a given index."""
+    chunk embedded from exactly its stored text.
+
+    The first eligible chunk at or after each of `_PROBE_CHUNKS` evenly spaced
+    points in the id range, so the sample spans the index (the first few
+    hundred ids of `rfcs` are all RFC 1) and every host checks the same chunks
+    of a given index. Each lookup is a rowid range scan, so this stays cheap
+    on a large index."""
     try:
         conn = _try_connect_ro(corpus)
     except sqlite3.Error:
@@ -159,11 +194,23 @@ def _probe_samples(
     if conn is None:
         return []
     try:
-        rows = conn.execute(
-            "SELECT text, embedding FROM chunks WHERE sub_idx = 0 "
-            "AND length(text) BETWEEN ? AND ? ORDER BY id LIMIT ?",
-            (_PROBE_MIN_CHARS, EMBED_CHAR_BUDGET, _PROBE_CHUNKS),
-        ).fetchall()
+        lo, hi = conn.execute("SELECT min(id), max(id) FROM chunks").fetchone()
+        if lo is None:
+            return []
+        step = max(1, (hi - lo + 1) // _PROBE_CHUNKS)
+        seen: Dict[int, Tuple[str, bytes]] = {}
+        for start in range(lo, hi + 1, step):
+            row = conn.execute(
+                "SELECT id, text, embedding FROM chunks WHERE id >= ? "
+                "AND sub_idx = 0 AND length(text) BETWEEN ? AND ? "
+                "ORDER BY id LIMIT 1",
+                (start, _PROBE_MIN_CHARS, EMBED_CHAR_BUDGET),
+            ).fetchone()
+            if row is not None:
+                seen.setdefault(int(row[0]), (str(row[1]), row[2]))
+            if len(seen) >= _PROBE_CHUNKS:
+                break
+        rows = [seen[i] for i in sorted(seen)]
         if not rows:
             return []
         vectors = _unpack_matrix([row[1] for row in rows], read_codec(conn))
@@ -171,10 +218,11 @@ def _probe_samples(
         return []
     finally:
         conn.close()
-    return [(str(row[0]), vectors[i]) for i, row in enumerate(rows)]
+    return [(row[0], vectors[i]) for i, row in enumerate(rows)]
 
 
 def reset_verdicts() -> None:
     """Forget every verdict. For tests."""
-    with _VERDICT_LOCK:
+    with _PAIR_LOCKS_LOCK:
         _VERDICTS.clear()
+        _PAIR_LOCKS.clear()

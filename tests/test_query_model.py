@@ -9,6 +9,8 @@ vectors.
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -143,21 +145,90 @@ def test_the_verdict_is_cached_per_model_pair(
     assert model.calls == probed
 
 
-def test_a_failed_probe_is_retried_next_time(
+def test_a_failed_probe_is_retried_after_a_while(
     rfcs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(query_model, "_clock", lambda: now[0])
     monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
     down = _DownModel()
     embeddings._MODEL_CACHE[OVERRIDE] = down
     assert query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL) == INDEX_MODEL
     assert down.calls == 1
+    # Within the interval the failure is remembered: no second probe.
+    assert query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL) == INDEX_MODEL
+    assert down.calls == 1
     embeddings._MODEL_CACHE[OVERRIDE] = _SameModel()
+    now[0] += query_model._UNDECIDED_TTL_S
     assert query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL) == OVERRIDE
+
+
+def test_concurrent_searches_share_one_failing_probe(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _SlowDown:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def embed(self, _text: str) -> List[float]:
+            self.calls += 1
+            time.sleep(0.2)
+            raise RuntimeError("endpoint down")
+
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    slow = _SlowDown()
+    embeddings._MODEL_CACHE[OVERRIDE] = slow
+    got: List[str] = []
+    threads = [
+        threading.Thread(
+            target=lambda: got.append(
+                query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL)
+            )
+        )
+        for _ in range(5)
+    ]
+    start = time.monotonic()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert got == [INDEX_MODEL] * 5
+    assert slow.calls == 1
+    assert time.monotonic() - start < 1.0
+
+
+def test_the_query_instruction_follows_the_index_model(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An endpoint serving bge under an alias still gets bge's instruction."""
+    bge = "sentence-transformers/BAAI/bge-small-en-v1.5"
+    _seed(rfc_text.RFC_CORPUS, TEXTS)
+    sent: List[str] = []
+
+    class _Alias(_SameModel):
+        def embed(self, text: str) -> List[float]:
+            sent.append(text)
+            return super().embed(text)
+
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", "openai-embed/my-alias")
+    embeddings._MODEL_CACHE["openai-embed/my-alias"] = _Alias()
+    vec = embeddings.embed_query(bge, "caching", corpus=rfc_text.RFC_CORPUS)
+    assert vec is not None
+    assert sent[-1] == embeddings.models.query_prefix(bge) + "caching"
+    assert sent[-1] != "caching"
 
 
 def test_the_probe_uses_only_chunks_embedded_whole(rfcs: Path) -> None:
     texts = [text for text, _vec in query_model._probe_samples(rfc_text.RFC_CORPUS)]
     assert sorted(texts) == sorted(TEXTS)
+
+
+def test_the_probe_samples_across_the_index(isolated_home: Path) -> None:
+    texts = {f"{n:04d}" + "x" * 300: [1.0, 0.0, 0.0, 0.0] for n in range(240)}
+    _seed(rfc_text.RFC_CORPUS, texts)
+    picked = [int(t[:4]) for t, _vec in query_model._probe_samples(rfc_text.RFC_CORPUS)]
+    assert len(picked) == query_model._PROBE_CHUNKS
+    assert picked[0] < 20 and picked[-1] > 200
 
 
 def test_an_index_with_nothing_to_probe_keeps_its_model(

@@ -68,17 +68,19 @@ export IETF_LLM_QUERY_MODEL=openai-embed/bge-small-en-v1.5
 ```
 
 A matching name isn't enough: the endpoint has to produce the same vectors. So before using it for an
-index built with another model, the server re-embeds eight of that index's chunks and compares them
-with the stored vectors. It uses the model only if the median cosine similarity is at least 0.94. The
-check runs once per process, on the first search that needs it. A mismatch is logged as a warning
-with the measured similarity, and those searches stay unavailable. A failed check (the endpoint
-down, say) is retried on the next search.
+index built with another model, the server re-embeds twelve chunks spread across that index and
+compares them with the stored vectors. It uses the model only if the median cosine similarity is at
+least 0.94. The check runs once per process, on the first search that needs it, and searches that
+arrive meanwhile wait for its answer. A mismatch is logged as a warning with the measured
+similarity, and leaves the default behaviour in place: `search_rfc_text` stays unavailable, and
+`search_groups` and `find_efforts` keep ranking by keyword. A check that couldn't finish (the
+endpoint down, say) is tried again a minute later.
 
 Pooling is the usual cause of a mismatch. The on-device model pools by CLS, and Cloudflare Workers AI's
 `@cf/baai/bge-small-en-v1.5` [pools by mean unless asked
 otherwise](https://developers.cloudflare.com/workers-ai/models/bge-small-en-v1.5/); mean pooling
-measured 0.88 to 0.90 against the seeded indexes. Whether a request through Workers AI's
-OpenAI-compatible endpoint can ask for CLS pooling is untested here.
+measured 0.885 to 0.91 against real indexes, where the model itself scored 0.97 to 1.0. Whether a
+request through Workers AI's OpenAI-compatible endpoint can ask for CLS pooling is untested here.
 
 ### Where the setting lives
 
