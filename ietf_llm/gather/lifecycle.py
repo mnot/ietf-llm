@@ -453,9 +453,13 @@ def prepare_workspace(
     it (the thread writer deletes any thread file it doesn't regenerate), and a
     retry can succeed. Callers record the gather as failed before any stage runs.
 
+    A workspace that already holds that version is left as it is, and noted.
     `seed=False` skips seeding the workspace (a gather that is about to wipe it)."""
     try:
-        seeded = store.seed_workspace(corpus, workspace) if seed else None
+        held = store.held_version(corpus, workspace) if seed else None
+        if held:
+            note(f"workspace already holds published version {held}; seed skipped")
+        seeded = store.seed_workspace(corpus, workspace) if seed and not held else None
         if seeded:
             note(f"seeded workspace from published version {seeded}")
     except Exception as err:  # noqa: BLE001

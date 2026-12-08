@@ -586,13 +586,23 @@ def test_a_regather_on_the_same_host_downloads_nothing(
             store, "tls", run, spec={"corpus": "tls"}, verbosity=Verbosity.QUIET
         )
 
+    def notes() -> list[str]:
+        status = store.get_gather_status("tls")
+        assert status is not None
+        return [n for n in status.get("notes", []) if "workspace" in n]
+
     gather()
+    published = store.resolve_current("tls")
     gather()
     assert fetched == []
+    assert notes() == [
+        f"workspace already holds published version {published}; seed skipped"
+    ]
 
     elsewhere = _publish_tree("tls", isolated_home / "elsewhere")
     gather()
     assert fetched and all(f"/versions/{elsewhere}/" in key for key in fetched)
+    assert notes() == [f"seeded workspace from published version {elsewhere}"]
 
 
 # --- first gather seeds from the public seed store (issue #374) ------------

@@ -67,6 +67,7 @@ from ..atomicio import (
 from ..log import LogLevel, Verbosity, log
 from ..paths import (
     GATHER_STATUS_NAME,
+    HELD_VERSION_NAME,
     INDEX_FILE_NAMES,
     checked_corpus,
     get_index_dir,
@@ -203,13 +204,6 @@ def _versions_prefix(corpus: str) -> str:
     return f"{key_prefix(corpus)}/versions/"
 
 
-#: At the root of a gather workspace: the published version the workspace held
-#: when last seeded or published, with a digest of its files then, so a host
-#: that kept its disk need not download that version again (issue #543). Never
-#: published.
-_HELD_NAME = ".held-version.json"
-
-
 def _held_paths(corpus: str, workspace: str) -> Dict[str, str]:
     """Version-relative path -> local path for what a publish of `workspace`
     uploads: its tree, plus the index files a split `IETF_LLM_INDEX_DIR` keeps
@@ -228,7 +222,7 @@ def _held_paths(corpus: str, workspace: str) -> Dict[str, str]:
             rel = os.path.relpath(path, workspace).replace(os.sep, "/")
             if not name.endswith(TMP_SUFFIX) and rel not in (
                 GATHER_STATUS_NAME,
-                _HELD_NAME,
+                HELD_VERSION_NAME,
             ):
                 paths[rel] = path
     return paths
@@ -236,7 +230,10 @@ def _held_paths(corpus: str, workspace: str) -> Dict[str, str]:
 
 def _held_digest(paths: Dict[str, str]) -> str:
     """A digest of each file's path, size and mtime: any write, removal or
-    addition changes it. Raises OSError if a file has gone."""
+    addition changes it. Raises OSError if a file has gone.
+
+    A same-size rewrite within one mtime tick of the stat (coarse clocks tick
+    every few ms) would still match; nothing writes a workspace in that window."""
     held = []
     for rel, path in sorted(paths.items()):
         stat = os.stat(path)
@@ -247,7 +244,7 @@ def _held_digest(paths: Dict[str, str]) -> str:
 def _record_held(workspace: str, version: str, digest: str) -> None:
     # Best effort: without the record, the next gather downloads the version.
     try:
-        with atomic_open(os.path.join(workspace, _HELD_NAME)) as handle:
+        with atomic_open(os.path.join(workspace, HELD_VERSION_NAME)) as handle:
             json.dump({"version": version, "digest": digest}, handle)
     except OSError:
         pass
@@ -255,7 +252,7 @@ def _record_held(workspace: str, version: str, digest: str) -> None:
 
 def _forget_held(workspace: str) -> None:
     try:
-        os.remove(os.path.join(workspace, _HELD_NAME))
+        os.remove(os.path.join(workspace, HELD_VERSION_NAME))
     except OSError:
         pass
 
@@ -264,7 +261,9 @@ def _holds(corpus: str, workspace: str, version: str) -> bool:
     """Whether `workspace` is still exactly `version` as last seeded or
     published here."""
     try:
-        with open(os.path.join(workspace, _HELD_NAME), encoding="utf-8") as handle:
+        with open(
+            os.path.join(workspace, HELD_VERSION_NAME), encoding="utf-8"
+        ) as handle:
             record = json.load(handle)
         return (
             isinstance(record, dict)
@@ -713,6 +712,21 @@ class CloudCorpusStore(CorpusStore):
         # A new version just landed on this replica's scratch; sweep older ones.
         self._reap_scratch(corpus, version)
 
+    def _current_uncached(self, corpus: str) -> Optional[str]:
+        # Past the resolve cache: a version another host published since this
+        # process last looked must not be mistaken for the one held here. The
+        # gather holds the lease, so nothing moves the pointer after this.
+        version = self._control.resolve_current(corpus)
+        self._cache_version(corpus, version)
+        return version
+
+    @override
+    def held_version(self, corpus: str, dest_root: str) -> Optional[str]:
+        version = self._current_uncached(corpus)
+        if version is None or not _holds(corpus, dest_root, version):
+            return None
+        return version
+
     @override
     def seed_workspace(self, corpus: str, dest_root: str) -> Optional[str]:
         # Materialise the current published version into the gather workspace so
@@ -720,12 +734,7 @@ class CloudCorpusStore(CorpusStore):
         # instead of starting cold. Returns the version seeded, or None if none
         # is published yet (first-ever gather — nothing to seed) or the
         # workspace already holds it.
-        #
-        # Past the resolve cache: a version another host published since this
-        # process last looked must not be mistaken for the one held here. The
-        # caller holds the gather lease, so nothing moves the pointer after this.
-        version = self._control.resolve_current(corpus)
-        self._cache_version(corpus, version)
+        version = self._current_uncached(corpus)
         if version is None or _holds(corpus, dest_root, version):
             return None
         index_dir = os.path.join(get_index_dir(), corpus)
@@ -1239,7 +1248,7 @@ class CloudCorpusStore(CorpusStore):
                     continue  # an in-flight or leaked atomic-write temp
                 abs_path = os.path.join(dirpath, name)
                 rel = os.path.relpath(abs_path, workspace).replace(os.sep, "/")
-                if rel in (GATHER_STATUS_NAME, _HELD_NAME):
+                if rel in (GATHER_STATUS_NAME, HELD_VERSION_NAME):
                     continue  # this host's own records, not corpus content
                 staged[rel] = abs_path
         held: Optional[str] = None

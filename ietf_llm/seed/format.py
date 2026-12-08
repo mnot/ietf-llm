@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
 from ..atomicio import TMP_SUFFIX
-from ..paths import GATHER_STATUS_NAME, INDEX_FILE_NAMES
+from ..paths import GATHER_STATUS_NAME, HELD_VERSION_NAME, INDEX_FILE_NAMES
 
 #: Bumped only on an incompatible change to the JSON schema below. A consumer
 #: refuses an index whose `format` it does not understand.
@@ -441,6 +441,7 @@ def _excluded_from_bundle(arc: str) -> bool:
         ".live-cache.json",
         "seed-source",  # a producer that itself seeds must not ship its provenance
         GATHER_STATUS_NAME,
+        HELD_VERSION_NAME,
     ):
         return True
     # Index files come from index_dir explicitly (below); a scratch build DB is

@@ -348,6 +348,13 @@ class Publishing(ABC):
         reads the published version; it never publishes."""
         return None
 
+    def held_version(self, corpus: str, dest_root: str) -> Optional[str]:
+        """The current published version of `corpus` if the gather workspace at
+        `dest_root` already holds it unchanged, so `seed_workspace` would fetch
+        nothing; otherwise None. Default (local backend): None, as there is
+        nothing to seed."""
+        return None
+
 
 class GatherCoordination:
     """What keeps gathers from colliding: the per-corpus lease, the fleet-wide
