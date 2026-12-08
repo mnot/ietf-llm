@@ -54,8 +54,8 @@ from .grep_common import (
 )
 from .grep_rfc import grep_rfc_corpus
 from .guards import corpus_files_dir, requires_corpus
-from .offload import offload_scan_tool
 from .rfc_text import RFC_CORPUS
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -489,18 +489,104 @@ def tool_grep_corpus(
     files_only: bool = False,
     max_per_file: Optional[int] = None,
 ) -> str:
-    """Dispatch to the gathered-files scan or the RFC-series scan.
+    """Exact-string (or regex) search over a corpus's gathered files —
+    the lexical counterpart to `search_corpus`. Returns matching lines as
+    `file` + line number, each annotated with the chunk that contains it
+    where the index knows, plus the count of files scanned.
 
-    The two share a tool because they answer the same question — "does this
-    string appear, and where" — and a caller should not have to know that one
-    reads files and the other reads a chunk table. They differ in what a hit
-    can be located by; see the RFC section above.
+    **Use this whenever the exact token IS the question**, and especially
+    for any *negative* claim. `search_corpus` ranks by embedding
+    similarity, so a miss there is weak evidence of absence — a query for
+    "has anyone cited RFC 8890" can return unrelated threads and prove
+    nothing. This scans every file and reports its denominator, so a zero
+    is a finding you can state. Reach for it on:
 
-    `max_per_file` is refused here rather than clamped: unlike `limit`, a zero
-    or negative value has no sensible reading, and silently substituting one
-    would present a different listing from the one asked for. It shapes only
-    the gathered line view; the RFC scan already caps sections per RFC.
+    - "has X ever been said / cited / proposed here?"
+    - "does this corpus mention `fail closed` / `X.509` anywhere?"
+    - "which revision first used this parameter name?"
+
+    Stay with `search_corpus` for "what was said about X" and "what is the
+    argument for Y" — meaning, not spelling, is what that indexes.
+
+    It also sees what the index cannot: concluded-draft revisions are not
+    embedded, so wording that appeared only in a superseded revision is
+    findable here and nowhere else.
+
+    **`corpus="rfcs"` searches the full text of the whole RFC series**,
+    and is the way to answer "which RFCs contain this exact sentence" —
+    the question `search_rfc_text` cannot answer, because that ranks by
+    embedding similarity and never matches a string. It differs from a
+    gathered corpus in two ways:
+
+    - A hit is located as **RFC + section**, not file + line — the RFC
+      index carries no line numbers. Pivot with `get_rfc_section`.
+    - A literal pattern **matches across line breaks**, since RFC text is
+      hard-wrapped at 72 columns. So a whole sentence works here, where in
+      a gathered corpus it would be split by the wrap and missed.
+
+    Front and back matter (status of this memo, copyright, authors'
+    addresses, the reference list) is not indexed, so it bounds a negative
+    result — the zero-match reply says so. `file_pattern` globs the corpus
+    filename, which is `rfc9111.txt`.
+
+    **Everywhere else, a match is within one line.** A line is what lies
+    between `\\n`s, exactly as `read_file_section` and the chunk spans count
+    them, so the line numbers here can be passed straight to them. A form
+    feed (the page break in a draft) does not end a line, so `^` anchors
+    only after a real newline. A phrase broken across a mail wrap will not
+    match. Search the most distinctive single
+    token — `8890`, not `RFC 8890` — then widen once you have the files.
+
+    A zero over `issues/` / `pulls/` also reports **where the GitHub
+    record stops** — the highest issue/PR number held, and when that
+    archive was built. An issue filed above that number was never scanned,
+    so check the ceiling before reading a zero as "never raised".
+
+    Options:
+      - `file_pattern`: glob over the relative path (`threads/*`,
+        `drafts/draft-ietf-httpbis-*`, `*mlkem*`), the same glob
+        `list_files` takes. Narrowing also narrows what a zero result can
+        claim, so scan unscoped before concluding absence.
+      - `regex=True`: treat `pattern` as a Python regex instead of a
+        literal string. An invalid pattern is reported, not raised. A
+        regex scan has a time budget (20s on a gathered corpus): a
+        pattern that cannot finish in it — catastrophic backtracking, or
+        just too much text — is stopped and reported as an INCOMPLETE
+        SCAN, which supports no negative claim. Narrow with
+        `file_pattern` or simplify the pattern. A literal is not budgeted.
+      - `case_sensitive=True`: default is case-insensitive.
+      - `limit`: cap on rendered rows — matching lines normally, files
+        under `files_only` (default 50, max 200). The scan and the
+        reported totals are always complete; only the listing is cut.
+      - `max_per_file=N`: show at most N matching lines per file, so
+        one noisy file cannot use up `limit` ahead of the others. Applied
+        before `limit`, which still bounds the total lines, so a small N
+        reaches more files but not necessarily all of them: the footer
+        says how many matching files got no line, and how many lines each
+        cap omitted. Counts matching lines only; `context` lines are
+        extra. Totals and per-file counts stay complete.
+        Unset (default) means no per-file cap; must be at least 1.
+        Gathered corpora only: ignored under `files_only`, and the RFC
+        series already shows at most 3 sections per RFC.
+      - `context=N`: N lines either side of each hit (max 5).
+      - `files_only=True`: one row per file with its match count — the
+        breadth view for "which threads mention X at all".
+
+    `github/` (the issue-archive JSON) holds a second copy of what
+    `issues/` already carries, so it is skipped by default — otherwise
+    every issue hit reports twice. A `file_pattern` starting `github/`
+    scans it anyway, and the scope line always says when the skip
+    applied.
+
+    Read-only, offline, and needs no embedding index — only the gathered
+    files. Pivot to `read_file_section` or `get_chunk_text` to read a hit
+    in context.
     """
+    # One tool for the gathered-files scan and the RFC-series scan, because both
+    # answer "does this string appear, and where"; they differ in what locates a
+    # hit (see the RFC section above). `max_per_file` is refused rather than
+    # clamped: unlike `limit`, a zero or negative value has no sensible reading.
+    # It shapes only the gathered line view; the RFC scan caps sections per RFC.
     if not (pattern or "").strip():
         return (
             "grep_corpus needs a non-empty `pattern` — the literal string to "
@@ -681,120 +767,6 @@ def _grep_gathered(  # noqa: PLR0911
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Grep corpus"))
-    async def grep_corpus(
-        corpus: str,
-        pattern: str,
-        file_pattern: Optional[str] = None,
-        regex: bool = False,
-        case_sensitive: bool = False,
-        limit: int = 50,
-        context: int = 0,
-        files_only: bool = False,
-        max_per_file: Optional[int] = None,
-    ) -> str:
-        """Exact-string (or regex) search over a corpus's gathered files —
-        the lexical counterpart to `search_corpus`. Returns matching lines as
-        `file` + line number, each annotated with the chunk that contains it
-        where the index knows, plus the count of files scanned.
-
-        **Use this whenever the exact token IS the question**, and especially
-        for any *negative* claim. `search_corpus` ranks by embedding
-        similarity, so a miss there is weak evidence of absence — a query for
-        "has anyone cited RFC 8890" can return unrelated threads and prove
-        nothing. This scans every file and reports its denominator, so a zero
-        is a finding you can state. Reach for it on:
-
-        - "has X ever been said / cited / proposed here?"
-        - "does this corpus mention `fail closed` / `X.509` anywhere?"
-        - "which revision first used this parameter name?"
-
-        Stay with `search_corpus` for "what was said about X" and "what is the
-        argument for Y" — meaning, not spelling, is what that indexes.
-
-        It also sees what the index cannot: concluded-draft revisions are not
-        embedded, so wording that appeared only in a superseded revision is
-        findable here and nowhere else.
-
-        **`corpus="rfcs"` searches the full text of the whole RFC series**,
-        and is the way to answer "which RFCs contain this exact sentence" —
-        the question `search_rfc_text` cannot answer, because that ranks by
-        embedding similarity and never matches a string. It differs from a
-        gathered corpus in two ways:
-
-        - A hit is located as **RFC + section**, not file + line — the RFC
-          index carries no line numbers. Pivot with `get_rfc_section`.
-        - A literal pattern **matches across line breaks**, since RFC text is
-          hard-wrapped at 72 columns. So a whole sentence works here, where in
-          a gathered corpus it would be split by the wrap and missed.
-
-        Front and back matter (status of this memo, copyright, authors'
-        addresses, the reference list) is not indexed, so it bounds a negative
-        result — the zero-match reply says so. `file_pattern` globs the corpus
-        filename, which is `rfc9111.txt`.
-
-        **Everywhere else, a match is within one line.** A line is what lies
-        between `\n`s, exactly as `read_file_section` and the chunk spans count
-        them, so the line numbers here can be passed straight to them. A form
-        feed (the page break in a draft) does not end a line, so `^` anchors
-        only after a real newline. A phrase broken across a mail wrap will not
-        match. Search the most distinctive single
-        token — `8890`, not `RFC 8890` — then widen once you have the files.
-
-        A zero over `issues/` / `pulls/` also reports **where the GitHub
-        record stops** — the highest issue/PR number held, and when that
-        archive was built. An issue filed above that number was never scanned,
-        so check the ceiling before reading a zero as "never raised".
-
-        Options:
-          - `file_pattern`: glob over the relative path (`threads/*`,
-            `drafts/draft-ietf-httpbis-*`, `*mlkem*`), the same glob
-            `list_files` takes. Narrowing also narrows what a zero result can
-            claim, so scan unscoped before concluding absence.
-          - `regex=True`: treat `pattern` as a Python regex instead of a
-            literal string. An invalid pattern is reported, not raised. A
-            regex scan has a time budget (20s on a gathered corpus): a
-            pattern that cannot finish in it — catastrophic backtracking, or
-            just too much text — is stopped and reported as an INCOMPLETE
-            SCAN, which supports no negative claim. Narrow with
-            `file_pattern` or simplify the pattern. A literal is not budgeted.
-          - `case_sensitive=True`: default is case-insensitive.
-          - `limit`: cap on rendered rows — matching lines normally, files
-            under `files_only` (default 50, max 200). The scan and the
-            reported totals are always complete; only the listing is cut.
-          - `max_per_file=N`: show at most N matching lines per file, so
-            one noisy file cannot use up `limit` ahead of the others. Applied
-            before `limit`, which still bounds the total lines, so a small N
-            reaches more files but not necessarily all of them: the footer
-            says how many matching files got no line, and how many lines each
-            cap omitted. Counts matching lines only; `context` lines are
-            extra. Totals and per-file counts stay complete.
-            Unset (default) means no per-file cap; must be at least 1.
-            Gathered corpora only: ignored under `files_only`, and the RFC
-            series already shows at most 3 sections per RFC.
-          - `context=N`: N lines either side of each hit (max 5).
-          - `files_only=True`: one row per file with its match count — the
-            breadth view for "which threads mention X at all".
-
-        `github/` (the issue-archive JSON) holds a second copy of what
-        `issues/` already carries, so it is skipped by default — otherwise
-        every issue hit reports twice. A `file_pattern` starting `github/`
-        scans it anyway, and the scope line always says when the skip
-        applied.
-
-        Read-only, offline, and needs no embedding index — only the gathered
-        files. Pivot to `read_file_section` or `get_chunk_text` to read a hit
-        in context.
-        """
-        return await offload_scan_tool(
-            tool_grep_corpus,
-            corpus,
-            pattern,
-            file_pattern=file_pattern,
-            regex=regex,
-            case_sensitive=case_sensitive,
-            limit=limit,
-            context=context,
-            files_only=files_only,
-            max_per_file=max_per_file,
-        )
+    register_tool(
+        server, "grep_corpus", tool_grep_corpus, offline_read("Grep corpus"), scan=True
+    )

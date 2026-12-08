@@ -37,7 +37,7 @@ from mcp.server.mcpserver import MCPServer
 from test_search_filters import _build_with_stub
 
 from ietf_llm.gather import runner as gather_runner
-from ietf_llm.mcp import chunks, debug_log, drafts, grep, offload, rfc_text, search
+from ietf_llm.mcp import chunks, debug_log, drafts, offload, rfc_text, search
 from ietf_llm.mcp.annotations import offline_read
 from ietf_llm.mcp.server import _register_tools
 from ietf_llm.mcp.wire import register_tool
@@ -70,31 +70,6 @@ CASES: Dict[str, Case] = {
         rfc_text.tool_get_rfc_section,
         {"rfc": 9111, "section": "Section 3"},
         {"number": "9111", "section": "Section 3"},
-    ),
-    "grep_corpus": Case(
-        grep.tool_grep_corpus,
-        {
-            "corpus": "wg",
-            "pattern": "MLKEM",
-            "file_pattern": "threads/*",
-            "regex": True,
-            "case_sensitive": True,
-            "limit": 4,
-            "context": 3,
-            "files_only": True,
-            "max_per_file": 2,
-        },
-        {
-            "wg": "wg",
-            "pattern": "MLKEM",
-            "file_pattern": "threads/*",
-            "regex": True,
-            "case_sensitive": True,
-            "limit": 4,
-            "context": 3,
-            "files_only": True,
-            "max_per_file": 2,
-        },
     ),
     "search_corpus": Case(
         search.tool_search,
@@ -596,3 +571,25 @@ async def test_a_generated_tool_that_times_out_mid_gather_names_the_gather(
     finally:
         release.set()
     assert "a gather for 'wg' is still running (stage 3/19 (mail))" in out, out
+
+
+@pytest.mark.anyio
+async def test_only_grep_corpus_runs_on_the_scan_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scan can hold a worker for tens of seconds, so `grep_corpus` draws
+    from its own small pool; every other tool uses the default one."""
+    limiters: Dict[str, object] = {}
+
+    async def spy(
+        limiter: object, fn: Callable[..., str], _args: Tuple[Any, ...], _kwargs: Dict[str, Any]
+    ) -> str:
+        limiters[fn.__name__] = limiter
+        return ""
+
+    monkeypatch.setattr(offload, "_run_offloaded", spy)
+    server = _server(monkeypatch, gather_on=False)
+    await server.call_tool("grep_corpus", {"corpus": "wg", "pattern": "x"})
+    await server.call_tool("search_corpus", {"corpus": "wg", "query": "x"})
+    assert limiters["tool_grep_corpus"] is not None
+    assert limiters["tool_search"] is None

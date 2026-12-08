@@ -33,7 +33,7 @@ from typing import (
 
 from .annotations import ToolHints
 from .common import LOOSE, LooseStr, loose_str
-from .offload import offload_tool
+from .offload import offload_scan_tool, offload_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -60,8 +60,11 @@ def register_tool(
     name: str,
     fn: Callable[..., str],
     hints: ToolHints,
+    *,
+    scan: bool = False,
 ) -> None:
-    """Register `fn` as the tool `name`, described by its docstring."""
+    """Register `fn` as the tool `name`, described by its docstring. `scan`
+    runs it on the scan class's own worker pool (`offload_scan_tool`)."""
     if not fn.__doc__:
         raise ValueError(f"{name}: the tool_* function needs a docstring")
     loose: Set[str] = set()
@@ -79,6 +82,7 @@ def register_tool(
             loose.add(wire)
         params.append(param.replace(name=wire, annotation=wire_type))
     signature = inspect.Signature(params, return_annotation=str)
+    offload = offload_scan_tool if scan else offload_tool
 
     async def wrapper(**kwargs: Any) -> str:
         bound = signature.bind(**kwargs)
@@ -89,7 +93,7 @@ def register_tool(
             loose_str(value) if wire in loose else value
             for wire, value in bound.arguments.items()
         ]
-        return await offload_tool(fn, *args)
+        return await offload(fn, *args)
 
     wrapper.__name__ = wrapper.__qualname__ = name
     wrapper.__doc__ = fn.__doc__
