@@ -35,9 +35,9 @@ _W3_MID_RE = re.compile(
 
 def mailarchive_token(message_id: str, list_name: str) -> str:
     """The mailarchive token for `message_id` (brackets optional) on `list_name`."""
-    bare = message_id.strip()
-    if bare.startswith("<") and bare.endswith(">"):
-        bare = bare[1:-1]
+    # As ietf-tools/mailarch `get_msgid` (backend/mlarchive/archive/mail.py)
+    # does: strip brackets unpaired, so `<id@host>+HEX` hashes as `id@host>+HEX`.
+    bare = message_id.strip().strip("<>")
     digest = hashlib.sha1((bare + list_name).encode("utf-8")).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 

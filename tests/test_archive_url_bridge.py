@@ -33,6 +33,9 @@ def test_mailarchive_token_matches_the_archive() -> None:
     assert mailarchive_token(f"<{_MID}>", "tls") == "4XyAf_jz44JooGiEupxmZqB2zBo"
     mid = "<176772863352.3601227.5287439728960183533@dt-datatracker-5656579b89-p6k4r>"
     assert mailarchive_token(mid, "tls") == "H2D8c4Xzq1cEzLQIdKtlU-cMbw4"
+    # Brackets strip unpaired, as the archive does: this one hashes with `>+HEX`.
+    mid = "<202603090916474462508@chinaunicom.cn>+34E931D16C45875F"
+    assert mailarchive_token(mid, "v6ops") == "fYZFN6VKWoRbtJgIGl9QXLQzyzQ"
 
 
 def test_bridge_ignores_unrelated_urls() -> None:
