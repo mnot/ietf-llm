@@ -1,0 +1,362 @@
+"""Cross-reference GitHub issues and pull requests cited in messages.
+
+Mail cites issues and PRs constantly, often without a URL ("PR #3401",
+"#2841"), and the corpus usually has both sides gathered, but nothing
+joined them. This scans the per-thread, per-issue and per-PR files for
+references, resolves each to the gathered `issues/` or `pulls/` file, and
+renders `digests/item_citations.md`, read by `find_citations` (given
+`owner/repo#N`) and by `get_issue` ("Cited in").
+
+Detection rules:
+
+- A GitHub issue / PR URL names its repo outright. One for a repo or item
+  not gathered here is still listed, as not gathered.
+- A bare `#N` (also `PR #N`, `issue #N`) counts only in a thread file — in
+  an issue or PR its repo is known, which is a separate problem — and only
+  when exactly one gathered repo has an item N, opened on or before the
+  message and last updated no more than `WINDOW_DAYS` before it. Without
+  that window, numbers collide with repos that aren't gathered, and with
+  counters ("#4 of 5"). `PR #N` whose one candidate is a pull request
+  needs only the opening bound: it names the kind as well as the number,
+  and a review citing the PRs that shaped a draft comes long after they
+  merged. `issue N` / `PR N` without a `#` are mostly noise ("Digest,
+  Vol 29, Issue 50") and are not matched at all.
+- Subjects repeat on every reply, so they aren't scanned as body text.
+  Instead the thread's first message's `_Subject:_` gives one edge,
+  marked `[subject]`: what the thread is about, usually GitHub
+  notification mail mirrored to the list (`Re: Title (#3410)`). A
+  `[owner/repo]` tag in it names the repo, as a URL does.
+- Only message sections are scanned (not a file's title, header or
+  outline), and not quoted (`> `) lines.
+- Dedupe per (file, chunk_idx, item); an item never cites itself.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Dict, Iterator, List, Optional, Set, Tuple
+
+from ...atomicio import atomic_open
+from ...formats.item_refs import (
+    GITHUB_ITEM_URL_RE,
+    HEADER_LINES,
+    ITEM_CITATIONS_DIGEST,
+    NOT_GATHERED,
+    SUBJECT_MARK,
+    item_ref,
+    parse_date,
+    parse_item_header,
+)
+from ...log import LogLevel, Verbosity, log
+from ...paths import (
+    digest_path,
+    issues_dir,
+    iter_thread_issue_md_files,
+    pulls_dir,
+    remove_stale_digest,
+)
+
+#: How long after an item's last update a bare `#N` may still cite it.
+WINDOW_DAYS = 60
+
+_SECTION_RE = re.compile(r"^### \[(?P<idx>\d+)\] (?P<date>\S+)?")
+_SUBJECT_RE = re.compile(r"^_Subject:_\s*(?P<subject>.*?)\s*$")
+_ANY_URL_RE = re.compile(r"https?://\S+")
+# `#N` not inside a word, an entity (`&#38;`) or a path, but `PR#N` too.
+_BARE_RE = re.compile(
+    r"(?:(?<=\bPR)|(?<=\bissue)|(?<![\w#&/]))#(?P<num>\d{1,6})\b(?!\s+of\s+\d)",
+    re.IGNORECASE,
+)
+_SECTION_WORD_RE = re.compile(r"\b(?:section|sec\.?)\s*$", re.IGNORECASE)
+_PR_WORD_RE = re.compile(r"\b(?:PRs?|pull requests?)\s*$", re.IGNORECASE)
+_SUBJECT_REPO_RE = re.compile(r"\[(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\]")
+
+
+@dataclass(frozen=True)
+class GithubItem:
+    """A gathered issue or PR — the resolution target of a reference."""
+
+    repo: str  # owner/repo, as gathered
+    number: int
+    file: str  # path relative to the corpus root
+    title: str
+    opened: Optional[date]
+    updated: Optional[date]
+
+
+@dataclass
+class ItemCitation:
+    """One reference to an issue or PR from a message."""
+
+    src_file: str
+    src_chunk_idx: int
+    subject: bool  # from the thread's first subject: what it is about
+    ref: str  # `owner/repo#N`; the gathered repo's spelling when resolved
+    context: str  # ~120-char excerpt, single line
+    target: Optional[GithubItem]  # None → not gathered here
+
+
+class ItemIndex:
+    """The gathered issues and PRs, by repo and by number."""
+
+    def __init__(self) -> None:
+        self.items: Dict[Tuple[str, int], GithubItem] = {}
+        self.by_number: Dict[int, List[GithubItem]] = {}
+        self.repos: Dict[str, str] = {}  # lowercased → as gathered
+
+    def add(self, item: GithubItem) -> None:
+        self.items[(item.repo.lower(), item.number)] = item
+        self.by_number.setdefault(item.number, []).append(item)
+        self.repos.setdefault(item.repo.lower(), item.repo)
+
+    def explicit(self, repo: str, number: int) -> Tuple[str, Optional[GithubItem]]:
+        """`(ref, target)` for an item named with its repo."""
+        target = self.items.get((repo.lower(), number))
+        if target is not None:
+            return item_ref(target.repo, number), target
+        return item_ref(self.repos.get(repo.lower(), repo.lower()), number), None
+
+    def bare(
+        self, number: int, when: Optional[date], says_pr: bool
+    ) -> Optional[GithubItem]:
+        """The one gathered item a bare `#number` sent on `when` can mean;
+        `says_pr` when the text calls it a PR."""
+        candidates = self.by_number.get(number, [])
+        if when is None or len(candidates) != 1:
+            return None
+        item = candidates[0]
+        if item.opened is None or item.updated is None or when < item.opened:
+            return None
+        if says_pr and item.file.startswith("pulls/"):
+            return item
+        if when <= item.updated + timedelta(days=WINDOW_DAYS):
+            return item
+        return None
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def build_index(cache_dir: str) -> ItemIndex:
+    """Index every gathered issue and PR file by its header."""
+    index = ItemIndex()
+    for root in (issues_dir(cache_dir), pulls_dir(cache_dir)):
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in sorted(filenames):
+                stem, ext = os.path.splitext(name)
+                if ext != ".md" or not stem.isdigit():
+                    continue
+                path = os.path.join(dirpath, name)
+                header = parse_item_header(_read(path).splitlines()[:HEADER_LINES])
+                if header is None:
+                    continue
+                index.add(
+                    GithubItem(
+                        repo=header.repo,
+                        number=int(stem),
+                        file=os.path.relpath(path, cache_dir),
+                        title=header.title,
+                        opened=header.opened,
+                        updated=header.updated,
+                    )
+                )
+    return index
+
+
+def _excerpt(line: str, start: int, end: int) -> str:
+    return " ".join(line[max(0, start - 40) : min(len(line), end + 80)].split())
+
+
+def _line_refs(
+    line: str, index: ItemIndex, bare_when: Optional[date], bare: bool
+) -> Iterator[Tuple[str, Optional[GithubItem], str]]:
+    """`(ref, target, context)` for each reference on one body line. A
+    bare `#N` that repeats a URL's number on the line is the link text."""
+    numbers: Set[int] = set()
+    for match in GITHUB_ITEM_URL_RE.finditer(line):
+        number = int(match.group("num"))
+        numbers.add(number)
+        ref, target = index.explicit(
+            f"{match.group('owner')}/{match.group('repo')}", number
+        )
+        yield ref, target, _excerpt(line, match.start(), match.end())
+    if not bare:
+        return
+    blanked = _ANY_URL_RE.sub(lambda m: " " * len(m.group(0)), line)
+    for match in _BARE_RE.finditer(blanked):
+        number = int(match.group("num"))
+        before = blanked[: match.start()]
+        if number in numbers or _SECTION_WORD_RE.search(before):
+            continue
+        target = index.bare(number, bare_when, bool(_PR_WORD_RE.search(before)))
+        if target is not None:
+            numbers.add(number)
+            yield (
+                item_ref(target.repo, number),
+                target,
+                _excerpt(line, match.start(), match.end()),
+            )
+
+
+def _subject_refs(
+    subject: str, index: ItemIndex, when: Optional[date]
+) -> Iterator[Tuple[str, Optional[GithubItem]]]:
+    """References in a thread's first subject. A `[owner/repo]` tag (as
+    GitHub notification mail carries) names the repo of every `#N`."""
+    tag = _SUBJECT_REPO_RE.search(subject)
+    for ref, target, _context in _line_refs(subject, index, when, bare=tag is None):
+        yield ref, target
+    if tag is None:
+        return
+    blanked = _ANY_URL_RE.sub(lambda m: " " * len(m.group(0)), subject)
+    for match in _BARE_RE.finditer(blanked):
+        yield index.explicit(tag.group("repo"), int(match.group("num")))
+
+
+def _scan_file(text: str, relpath: str, index: ItemIndex) -> List[ItemCitation]:
+    """Scan one thread / issue / PR file, deduped per (chunk, item)."""
+    is_thread = relpath.startswith("threads/")
+    seen: Set[Tuple[int, bool, str]] = set()
+    out: List[ItemCitation] = []
+
+    def add(
+        chunk: int, subject: bool, ref: str, target: Optional[GithubItem], ctx: str
+    ) -> None:
+        key = (chunk, subject, ref.lower())
+        if key in seen or (target is not None and target.file == relpath):
+            return
+        seen.add(key)
+        out.append(ItemCitation(relpath, chunk, subject, ref, ctx, target))
+
+    chunk = 0
+    when: Optional[date] = None
+    for line in text.splitlines():
+        section = _SECTION_RE.match(line)
+        if section:
+            chunk = int(section.group("idx"))
+            when = parse_date(section.group("date") or "")
+            continue
+        if chunk == 0 or line.lstrip().startswith(">"):
+            continue
+        subject = _SUBJECT_RE.match(line)
+        if subject:
+            if is_thread and chunk == 1:
+                text_ = subject.group("subject")
+                for ref, target in _subject_refs(text_, index, when):
+                    add(chunk, True, ref, target, " ".join(text_.split())[:120])
+            continue
+        for ref, target, ctx in _line_refs(line, index, when, bare=is_thread):
+            add(chunk, False, ref, target, ctx)
+    return out
+
+
+def scan_item_citations(
+    cache_dir: str,
+    verbose: Verbosity = Verbosity.STATUS,
+) -> List[ItemCitation]:
+    """Walk threads/, issues/ and pulls/, resolving every issue / PR
+    reference against the gathered items. Stable order (source, chunk)."""
+    index = build_index(cache_dir)
+    out: List[ItemCitation] = []
+    n_files = 0
+    for path, relpath in iter_thread_issue_md_files(cache_dir):
+        n_files += 1
+        out.extend(_scan_file(_read(path), relpath, index))
+    out.sort(key=lambda c: (c.src_file, c.src_chunk_idx, c.subject, c.ref))
+    n_resolved = sum(1 for c in out if c.target)
+    log(
+        f"Scanned {n_files} thread / issue file(s); found {len(out)} "
+        f"issue / PR citation(s) ({n_resolved} resolved, "
+        f"{len(out) - n_resolved} not gathered)",
+        verbose,
+        level=LogLevel.STATUS,
+    )
+    return out
+
+
+def _ref_sort_key(ref: str) -> Tuple[str, int]:
+    repo, _, number = ref.rpartition("#")
+    return repo.lower(), int(number)
+
+
+def write_item_citations_digest(
+    cache_dir: str,
+    citations: List[ItemCitation],
+    verbose: Verbosity = Verbosity.STATUS,
+) -> Optional[str]:
+    """Render `digests/item_citations.md`, one section per cited item,
+    gathered ones first. Returns the path, or None (dropping any stale
+    digest) when there were no citations."""
+    if not citations:
+        remove_stale_digest(cache_dir, ITEM_CITATIONS_DIGEST)
+        return None
+    by_ref: Dict[str, List[ItemCitation]] = {}
+    targets: Dict[str, Optional[GithubItem]] = {}
+    for cit in citations:
+        by_ref.setdefault(cit.ref, []).append(cit)
+        targets[cit.ref] = cit.target
+    resolved = sorted((r for r in by_ref if targets[r]), key=_ref_sort_key)
+    external = sorted((r for r in by_ref if not targets[r]), key=_ref_sort_key)
+
+    out_path = digest_path(cache_dir, ITEM_CITATIONS_DIGEST)
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with atomic_open(out_path) as fh:
+        fh.write("# GitHub issue and pull request citations\n\n")
+        fh.write(
+            f"_{len(resolved)} gathered issue(s) / PR(s) cited from this "
+            f"corpus's threads, issues and PRs, and {len(external)} cited that "
+            "aren't gathered here. A GitHub URL, or a `[owner/repo]` tag in a "
+            "subject, names the repo. A bare `#N` counts only in a thread, "
+            "only when exactly one gathered repo has an item N, and only when "
+            "the message falls between that item's opening and "
+            f"{WINDOW_DAYS} days after its last update (`PR #N` naming a "
+            "gathered PR: any time after its opening); otherwise it is left "
+            f"out, as are quoted lines. `{SUBJECT_MARK}` marks a thread whose "
+            "first message's subject names the item: what it is about, "
+            "counted once rather than on every reply._\n\n"
+        )
+        for ref in resolved + external:
+            entries = by_ref[ref]
+            target = targets[ref]
+            noun = "citation" if len(entries) == 1 else "citations"
+            status = "" if target else "not gathered, "
+            fh.write(f"## `{ref}` ({status}{len(entries)} {noun})\n\n")
+            if target is not None:
+                title = f" — {target.title}" if target.title else ""
+                fh.write(f"`{target.file}`{title}\n\n")
+            else:
+                fh.write(f"{NOT_GATHERED}\n\n")
+            for cit in sorted(
+                entries, key=lambda c: (c.src_file, c.src_chunk_idx, c.subject)
+            ):
+                where = SUBJECT_MARK if cit.subject else f"[chunk {cit.src_chunk_idx}]"
+                fh.write(f"- `{cit.src_file}` {where} — _{cit.context}_\n")
+            fh.write("\n")
+    log(
+        f"Wrote item-citations digest: {len(resolved)} gathered item(s), "
+        f"{len(external)} not gathered",
+        verbose,
+        level=LogLevel.STATUS,
+    )
+    return out_path
+
+
+def build_item_citations(
+    cache_dir: str,
+    verbose: Verbosity = Verbosity.STATUS,
+) -> Optional[str]:
+    """Scan the corpus and render `digests/item_citations.md` (the gather
+    entry point). Returns the digest path, or None when nothing is cited."""
+    return write_item_citations_digest(
+        cache_dir, scan_item_citations(cache_dir, verbose=verbose), verbose=verbose
+    )

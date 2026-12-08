@@ -181,6 +181,7 @@ _STAGE_WORK = {
     "thread files": ["write_thread_files"],
     "citations": ["scan_citations", "write_citations_digest", "_gather_mentioned_drafts"],
     "message citations": ["build_message_citations"],
+    "item citations": ["build_item_citations"],
     "people": ["write_people_digest"],
     "timeline": ["write_timeline_digest"],
     "digests": ["generate_digests"],
@@ -190,7 +191,7 @@ _STAGE_WORK = {
 
 _AFTER_PDF = [
     "identity registry", "issue + PR files", "thread files", "citations",
-    "message citations", "people", "timeline", "digests",
+    "message citations", "item citations", "people", "timeline", "digests",
 ]
 _INDEX = ["embedding index", "topic map"]
 _GROUP = ["charter", "meetings", "mailing list", "transcripts", "documents"]

@@ -9,6 +9,12 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..config.service import gather_suggestion
 from ..formats.citations import normalize_draft_name
+from ..formats.item_refs import (
+    ITEM_CITATIONS_DIGEST,
+    item_ref,
+    parse_item_ref,
+    read_item_section,
+)
 from ..formats.thread_provenance import (
     CitationEdge,
     opened_by,
@@ -34,7 +40,8 @@ def tool_find_citations(
     wg: str, draft_name: str, file_pattern: Optional[str] = None
 ) -> str:
     """Find every mailing-list thread, GitHub issue or pull request in
-    an IETF/IRTF effort that cites a given Internet-Draft.
+    an IETF/IRTF effort that cites a given Internet-Draft, or a given
+    GitHub issue or pull request.
 
     The gather step scans per-thread, per-issue and per-PR markdown
     files for `draft-...` references and records them in
@@ -54,6 +61,17 @@ def tool_find_citations(
     `draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,
     `draft-foo-bar.txt` — version suffix stripped before lookup.
 
+    Pass `owner/repo#N` (or the item's GitHub URL) instead for the
+    messages citing that issue or PR, read from
+    `digests/item_citations.md`. A URL names its repo; a bare `#N` in a
+    thread is credited only when one gathered repo has that number and
+    the message falls between the item's opening and 60 days after its
+    last update (`PR #N` naming a gathered PR: any time after it opened),
+    so a citation of an old item by number alone can be missing. A
+    `[subject]` entry is a thread whose first subject names the item —
+    what the thread is about. Items cited by URL but not gathered are
+    listed too, marked so.
+
     `file_pattern` is a glob over the citing file's path (`issues/*`,
     `pulls/*`, `threads/2025-*`). A heavily cited draft can have
     hundreds of citations: a reply over 40,000 characters gives issues,
@@ -65,6 +83,9 @@ def tool_find_citations(
     # `gather.sources.citations.scan_citations`. A citation is one distinct
     # source (thread, issue or PR), however often it names the draft, and the
     # name is normalised as the scanner does (lowercase, version stripped).
+    item = parse_item_ref(draft_name)
+    if item is not None:
+        return _find_item_citations(wg, item[0], item[1], file_pattern)
     cache = corpus_files_dir(wg)
     citations_md = digest_path(cache, "citations")
     if not os.path.isfile(citations_md):
@@ -105,11 +126,55 @@ def tool_find_citations(
                 f"No citations of `{normalised}` in {wg} from a file matching "
                 f"`{file_pattern}`. Paths start `issues/`, `pulls/` or `threads/`.",
             )
-    title = f"# Citations for `{normalised}` in {wg}\n"
+    return with_freshness(
+        wg, _render_bullets(f"# Citations for `{normalised}` in {wg}\n", bullets)
+    )
+
+
+def _render_bullets(title: str, bullets: List[str]) -> str:
     body = "\n".join(bullets)
     if len(title) + 1 + len(body) > MAX_WINDOW_CHARS:
-        return with_freshness(wg, _cap_citations(title, bullets))
-    return with_freshness(wg, f"{title}\n{body}")
+        return _cap_citations(title, bullets)
+    return f"{title}\n{body}"
+
+
+def _find_item_citations(
+    wg: str, repo: str, number: int, file_pattern: Optional[str]
+) -> str:
+    """`find_citations` for an issue or PR (`owner/repo#N`)."""
+    ref = item_ref(repo, number)
+    md = digest_path(corpus_files_dir(wg), ITEM_CITATIONS_DIGEST)
+    if not os.path.isfile(md):
+        return with_freshness(
+            wg,
+            f"No issue / PR citations digest for {wg}. Either nothing in its "
+            "threads, issues or PRs cites a GitHub issue or PR, or this corpus "
+            "was gathered with an older version — "
+            f"{gather_suggestion(wg, purpose='to rebuild', force=True)}.",
+        )
+    try:
+        with open(md, "r", encoding="utf-8") as fh:
+            section = read_item_section(fh.read(), repo, number)
+    except OSError:
+        return f"Couldn't read the issue / PR citations digest for {wg}."
+    if section is None:
+        return with_freshness(
+            wg,
+            f"No citations recorded for `{ref}` in {wg}. (A bare `#{number}` "
+            "is credited only when it can mean one gathered item; "
+            f'`grep_corpus("{wg}", "#{number}")` finds every mention.)',
+        )
+    bullets = section.bullets
+    if file_pattern is not None:
+        bullets = [b for b in bullets if _bullet_matches(b, file_pattern)]
+        if not bullets:
+            return with_freshness(
+                wg,
+                f"No citations of `{section.ref}` in {wg} from a file matching "
+                f"`{file_pattern}`. Paths start `issues/`, `pulls/` or `threads/`.",
+            )
+    title = f"# Citations for `{section.ref}` in {wg}\n\n{section.target}\n"
+    return with_freshness(wg, _render_bullets(title, bullets))
 
 
 def _bullet_file(bullet: str) -> str:
