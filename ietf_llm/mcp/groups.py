@@ -11,9 +11,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 from ..config.registry import env_get
-from ..embeddings.search import index_model, index_model_unavailable
+from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
-from ..log import LogLevel, log
+from ..log import LogLevel, Verbosity, log
 from ..singletons import groups as mirror
 from ..singletons.catalog import render_efforts
 from ..store.singleton import CATALOG, GROUPS, pins_singletons
@@ -67,13 +67,15 @@ def index_installed() -> bool:
 
 def _fallback_note() -> str:
     """Why the keyword ranking is standing in for the charter search, when the
-    index is there but this server cannot embed a query for it."""
-    model_id = index_model_unavailable(mirror.GROUPS_CORPUS)
+    index is there but the query could not be embedded for it."""
+    model_id = index_model(mirror.GROUPS_CORPUS)
     if model_id is None:
         return ""
     return (
         f"_Keyword match only: the charter index was built with `{model_id}`, "
-        "which this server cannot load, so no semantic search was run._"
+        "and the query could not be embedded with it (this server cannot load "
+        "the model, or the embedding request failed), so no semantic search "
+        "was run._"
     )
 
 
@@ -98,11 +100,13 @@ def semantic_ranking(
     area: Optional[str] = None,
     kind: Optional[str] = None,
     window: Optional[float] = None,
-) -> Dict[str, float]:
+) -> Optional[Dict[str, float]]:
     """Best chunk score per group for `query`, best first. Empty when the
-    charter index is not installed or nothing clears the floor. `window`
-    additionally drops groups scoring that far below the best."""
-    if not query.strip() or not index_installed():
+    charter index is not installed or nothing clears the floor; None when the
+    query could not be embedded. `window` additionally drops groups scoring
+    that far below the best."""
+    model = index_model(mirror.GROUPS_CORPUS) if query.strip() else None
+    if model is None:
         return {}
     labels = [
         lab
@@ -111,6 +115,9 @@ def semantic_ranking(
     ]
     slug = _STATE_SLUGS.get((state or "").lower())
     try:
+        q_vec = embed_query(model, query, Verbosity.QUIET)
+        if q_vec is None:
+            return None
         hits = _search(
             mirror.GROUPS_CORPUS,
             query,
@@ -118,6 +125,8 @@ def semantic_ranking(
             label=labels[0] if labels else None,
             state=slug,
             diversify=False,
+            q_vec=q_vec,
+            q_model=model,
         )
     except Exception as err:  # noqa: BLE001
         # An unreachable embedding backend must not take `find_efforts` down
@@ -177,7 +186,8 @@ def tool_search_groups(
     if groups is None:
         return mirror.not_gathered()
     by_acronym = {g["acronym"]: g for g in groups}
-    scores = semantic_ranking(query, state=state, area=area, kind=kind)
+    ranking = semantic_ranking(query, state=state, area=area, kind=kind)
+    scores = ranking or {}
     note = ""
     if scores:
         ranked = [
@@ -188,7 +198,7 @@ def tool_search_groups(
         ]
     else:
         ranked = mirror.keyword_search(query, state=state, area=area, kind=kind)
-        note = _fallback_note() or (
+        note = (_fallback_note() if ranking is None else "") or (
             "_Keyword match over names and descriptions: the charter index is "
             "not installed here, or nothing in it was close._"
             if not index_installed()
@@ -247,9 +257,9 @@ def tool_find_efforts(query: str, limit: int = 15) -> str:
 
     `limit` caps results (default 15).
     """
-    semantic = list(semantic_ranking(query, window=_FIND_WINDOW))
-    out = render_efforts(query, limit, semantic=semantic)
-    note = "" if semantic else _fallback_note()
+    ranking = semantic_ranking(query, window=_FIND_WINDOW)
+    out = render_efforts(query, limit, semantic=list(ranking or {}))
+    note = _fallback_note() if ranking is None else ""
     return f"{out}\n\n{note}" if note else out
 
 

@@ -249,6 +249,21 @@ def test_a_missing_title_leaves_no_dangling_dash(corpus: Path) -> None:
     assert "## RFC 9111" in out
 
 
+class _FailingModel:
+    def embed(self, _text: str) -> Any:
+        raise RuntimeError("embedding endpoint down")
+
+
+def test_a_failed_query_embed_is_not_reported_as_no_hits(corpus: Path) -> None:
+    from ietf_llm import embeddings
+
+    embeddings._MODEL_CACHE["stub"] = _FailingModel()
+    out = rfc_text.tool_search_rfc_text("caching")
+    assert "No hits" not in out
+    assert "unavailable" in out and "`stub`" in out
+    assert "grep_corpus" in out
+
+
 def _add_rfcs(count: int) -> None:
     conn = _open_db(rfc_text.RFC_CORPUS)
     try:

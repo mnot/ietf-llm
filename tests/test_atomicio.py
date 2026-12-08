@@ -18,6 +18,7 @@ from ietf_llm.atomicio import (
     STALE_TMP_SECONDS,
     atomic_open,
     atomic_open_binary,
+    carry_over_file,
     hold_dir,
     remove_if_abandoned,
     scratch_sibling_name,
@@ -27,6 +28,24 @@ from ietf_llm.atomicio import (
     sweep_abandoned_dirs,
     sweep_stale_tmp,
 )
+
+
+def test_carry_over_file_removes_a_partial_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live, staged = tmp_path / "live", tmp_path / "staged"
+    live.mkdir()
+    staged.mkdir()
+    (live / "rec.json").write_text('{"state": "queued"}')
+    (staged / "rec.json").write_text('{"state": "running"}')
+
+    def torn(src: str, dst: str) -> None:
+        Path(dst).write_text('{"sta')
+        raise OSError("disk full")
+
+    monkeypatch.setattr("ietf_llm.atomicio.shutil.copy2", torn)
+    carry_over_file("rec.json", str(live), str(staged))
+    assert not (staged / "rec.json").exists()
 
 
 def test_scratch_sibling_name_is_dot_prefixed(tmp_path: Path) -> None:

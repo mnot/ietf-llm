@@ -67,12 +67,10 @@ def empty_search_message(
         )
         return f"({what} — {no_index})"
     active = [f"{name}={value!r}" for name, value in filters if value]
-    # `search()` also returns [] when the embedding model is unavailable or
-    # embedding the query fails, and the caller cannot tell the two apart.
     if not active:
         return (
             f"({what} — the search index is present, but the query matched no "
-            f"chunks{scope} or could not be embedded.)"
+            f"chunks{scope}.)"
         )
     hint = (
         " `author=` matches the sender named in the chunk header, so check the "
@@ -82,8 +80,27 @@ def empty_search_message(
     )
     return (
         f"({what} — the search index is present, but no chunks matched with "
-        f"{', '.join(active)}{scope}, or the query could not be embedded. "
-        f"Loosen or drop a filter.{hint})"
+        f"{', '.join(active)}{scope}. Loosen or drop a filter.{hint})"
+    )
+
+
+def embed_for_search(wg: str, query: str) -> "Tuple[Optional[str], Any]":
+    """`wg`'s index model and `query` embedded with it, to pass to `search` as
+    `q_model` / `q_vec`. Embedding up front lets a tool report a failed embed
+    as such: `search` answers [] for that and for a miss alike. `(None, None)`
+    when there is no index; the vector is None when the embed failed."""
+    model = index_model(wg)
+    if model is None:
+        return None, None
+    return model, embed_query(model, query, Verbosity.QUIET)
+
+
+def embed_failed_message(model: str) -> str:
+    """The reply when the query could not be embedded, so no search ran."""
+    return (
+        f"(no search was run — the query could not be embedded with `{model}`: "
+        "the model is unavailable or the embedding request failed; see the "
+        "server log. Retry, or use `grep_corpus` for exact wording.)"
     )
 
 
@@ -370,6 +387,9 @@ def tool_search(  # noqa: PLR0913, PLR0917
     # so the final list still reaches `k` distinct items.
     over_fetch = group_by == "file" or collapse_versions
     fetch_k = max(k * 4, 20) if over_fetch else k
+    model, q_vec = embed_for_search(wg, query)
+    if model is not None and q_vec is None:
+        return with_freshness(wg, embed_failed_message(model))
     hits = search(
         wg,
         query,
@@ -388,6 +408,8 @@ def tool_search(  # noqa: PLR0913, PLR0917
         # rollup do the de-duplication and keep the per-file best chunks.
         diversify=diversify and group_by != "file",
         verbose=Verbosity.QUIET,
+        q_vec=q_vec,
+        q_model=model,
     )
     if not hits:
         return with_freshness(

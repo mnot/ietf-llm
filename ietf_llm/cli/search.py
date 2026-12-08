@@ -12,7 +12,7 @@ import sys
 from .. import __version__
 from .completion import maybe_autocomplete, set_wg_completer
 from ..config import check as config_check
-from ..embeddings import search, stale_files
+from ..embeddings import embed_query, index_model, search, stale_files
 from ..log import Verbosity, graceful_keyboard_interrupt
 from ..store.corpus import get_corpus_store
 
@@ -72,6 +72,11 @@ def run(args: argparse.Namespace) -> int:
     config_check.enforce(config_check.check())
 
     verbosity = Verbosity.QUIET if args.quiet else Verbosity.STATUS
+    model = index_model(args.wg)
+    q_vec = embed_query(model, args.query, verbosity) if model else None
+    if model is not None and q_vec is None:
+        print(f"(the query could not be embedded with `{model}`)", file=sys.stderr)
+        return 1
     hits = search(
         args.wg,
         args.query,
@@ -80,6 +85,8 @@ def run(args: argparse.Namespace) -> int:
         since=args.since,
         until=args.until,
         verbose=verbosity,
+        q_vec=q_vec,
+        q_model=model,
     )
 
     if not hits:

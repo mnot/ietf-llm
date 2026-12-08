@@ -242,7 +242,10 @@ def test_one_corpus_that_cannot_be_released_does_not_hold_the_others(
 
     monkeypatch.setattr(control, "release_lease", release)
 
-    gather_runner.shutdown(timeout=1.0)
+    # The releases get the last half of the deadline (`_RELEASE_RESERVE_S` caps it at
+    # timeout / 2). 1.5s leaves room for a loaded runner to start the second thread
+    # late; the blocked httpbis release, not the margin, is what fails a serial one.
+    gather_runner.shutdown(timeout=3.0)
 
     out = capfd.readouterr().err
     assert "gave up on httpbis" in out and "tls," not in out.split("gave up on")[1]

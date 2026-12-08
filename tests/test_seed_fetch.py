@@ -235,6 +235,27 @@ def test_install_replaces_existing(isolated_home, tmp_path):
         os.path.join(get_cache_dir(), "httpbis", "files", "charter.txt"))
 
 
+@pytest.mark.parametrize("own", [None, '{"state": "queued"}'])
+def test_install_tree_keeps_the_hosts_own_status_record(isolated_home, tmp_path, own):
+    # An older bundle can carry its producer's status record (issue #344); the
+    # host keeps its own record, or none.
+    corpus_dir = os.path.join(get_cache_dir(), "httpbis")
+    os.makedirs(corpus_dir)
+    if own is not None:
+        with open(os.path.join(corpus_dir, "gather-status.json"), "w") as fh:
+            fh.write(own)
+    staging = str(tmp_path / "staging")
+    os.makedirs(staging)
+    with open(os.path.join(staging, "gather-status.json"), "w") as fh:
+        fh.write('{"state": "running", "pid": 1}')
+    fetch._install_tree("httpbis", staging)
+    path = os.path.join(corpus_dir, "gather-status.json")
+    if own is None:
+        assert not os.path.exists(path)
+    else:
+        assert open(path).read() == own
+
+
 def test_install_split_index_dir(isolated_home, tmp_path, monkeypatch):
     store = str(tmp_path / "store")
     idx = _publish_store(store)
