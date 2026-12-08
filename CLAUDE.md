@@ -137,7 +137,9 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   `instructions` field — it's the routing brain. Update it (and the tool
   docstrings) whenever behaviour changes. (The installed Agent Skills live
   separately under `ietf_llm/data/skills/<name>/SKILL.md`.)
-- The MCP server is read-only; gather is the only writer. Keep that
+- The MCP server is read-only; gather is the only writer, bar the
+  bookkeeping and index schema upgrade in `docs/architecture.md` ("The
+  serve path is read-only") and the gated tools below. Keep that
   boundary. (`get_wg_file_cache_dir` *creates* the dir — use a read-only
   existence check at the tool boundary so a mistyped corpus name doesn't
   materialise a junk cache.)

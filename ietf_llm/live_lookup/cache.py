@@ -7,10 +7,9 @@ does not re-hit Datatracker on every call. Also holds the primitives the
 meetings / drafts readers share — paged reads (`listing`), the datetime helpers
 (`_now_utc` / `_parse_utc`), and the `age_stamp` freshness footer.
 
-Writes nothing but the disk cache: no ETag store, never any corpus content,
-so a re-gather remains the only thing that mutates a corpus, and on a
-read-only cache mount the disk write silently no-ops. Tests stub the one
-network seam via `live_lookup.cache._fetch_json`.
+Writes nothing but the disk cache: no ETag store and never any corpus
+content, and on a read-only cache mount the disk write silently no-ops.
+Tests stub the one network seam via `live_lookup.cache._fetch_json`.
 """
 
 from __future__ import annotations
@@ -126,7 +125,7 @@ def _fetch_json(
     as `DatatrackerUnavailable` (a `requests.RequestException`) for
     `_cached_json` to turn into "unavailable" or a stale fallback.
 
-    No disk cache and no ETag store — the read path writes nothing. Goes
+    No disk cache and no ETag store — this fetch writes nothing. Goes
     through the shared rate governor so a burst of agenda lookups stays polite
     to Datatracker, but with `retrying=False`: a caller is waiting, and the
     shared session's retries (honouring `Retry-After`) can hold a call for a

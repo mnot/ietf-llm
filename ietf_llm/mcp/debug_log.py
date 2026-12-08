@@ -9,7 +9,7 @@ tail of the current process's file and returns it to the client so a
 running session can be inspected from the LLM side.
 
 This module is intentionally outside the documented `ietf_llm/` surface:
-the server is normally read-only and never writes to disk; this facility
+the server is normally read-only apart from best-effort bookkeeping; this facility
 violates that boundary deliberately so it stays decoupled from the MCP
 event loop (a stalled loop can't help us write its own diagnostics).
 

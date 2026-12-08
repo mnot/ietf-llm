@@ -8,7 +8,8 @@ backend it is a published fleet singleton (`store.singleton`) and a reader
 gets the current version's directory from the store instead.
 
 The data is three JSON blobs mirrored from rfc.fyi by
-`gather.sources.rfcs.ensure_rfc_index` (the only writer):
+`gather.sources.rfcs.ensure_rfc_index` (the only writer, bar
+`revalidate_index` refreshing `rfcs.json` on a stale miss):
 
   _rfc/rfcs.json   per-RFC metadata (title, status, stream, level,
                    keywords, wg, area, obsoletes, updates)
