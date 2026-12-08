@@ -44,7 +44,8 @@ them all.
 4. Ask your client about the group.
 
 The [documentation](https://github.com/mnot/ietf-llm/blob/main/docs/README.md) covers other
-clients, a shared server and a hosted deployment.
+clients, a shared server and a hosted deployment. [CHANGES.md](CHANGES.md) says what's changed
+for users, and what to do before upgrading.
 
 To speed up a first gather, `ietf-llm` fetches a prebuilt snapshot of the corpus from the public
 [seed store](https://github.com/mnot/ietf-llm/blob/main/docs/seed-store.md) at `seed-store.mnot.net`,
