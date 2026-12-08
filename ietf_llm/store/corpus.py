@@ -405,7 +405,9 @@ class LocalCorpusStore(CorpusStore):
         return self.list_corpora()
 
     @override
-    def list_versions(self, corpus: str) -> List[VersionInfo]:
+    def list_versions(
+        self, corpus: str, *, manifests: bool = True
+    ) -> List[VersionInfo]:
         if self.resolve_current(corpus) is None:
             return []
         return [

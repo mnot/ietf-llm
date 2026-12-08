@@ -70,7 +70,7 @@ def store_status(store: CorpusStore, now: Optional[float] = None) -> Dict[str, A
         }
         for owner, slot in sorted(store.gather_slots().items())
     ]
-    report["last_run"] = store.last_run()
+    report["last_run"] = _last_run(store.last_run())
     report["singletons"] = {
         name: _iso(store.singleton_confirmed(name)) for name in _SINGLETONS
     }
@@ -79,15 +79,23 @@ def store_status(store: CorpusStore, now: Optional[float] = None) -> Dict[str, A
 
 def corpus_status(store: CorpusStore, name: str, now: float) -> Dict[str, Any]:
     """One corpus's line of `status`."""
-    versions = store.list_versions(name)
+    versions = store.list_versions(name, manifests=False)
     current = next((v for v in versions if v.current), None)
-    # The store's own record on the cloud backend; the local one is a file the
-    # runner reads, relabelling a dead writer's `running` as `interrupted`.
-    gather = store.get_gather_status(name)
-    if gather is None and not store.capabilities.publishes_remotely:
-        gather = runner.read_status(name)
-    gather = gather or {}
-    lock = store.gather_lock_held(name)
+    lease = _lease(store.lease(name), now)
+    lock: Optional[str] = None
+    if store.capabilities.publishes_remotely:
+        # A queued or running record with no live lease is a gatherer that
+        # died, as `gather_status` reports it.
+        gather = store.gather_status_record(name) or {}
+        if gather.get("state") in ("queued", "running") and not (
+            lease and lease["state"] == "live"
+        ):
+            gather["state"] = "interrupted"
+    else:
+        # A file the runner reads, relabelling a dead writer's record likewise.
+        gather = runner.read_status(name) or {}
+        held = store.gather_lock_held(name)
+        lock = "unknown" if held is None else ("held" if held else "free")
     return {
         "corpus": name,
         "version": current.version if current else None,
@@ -95,12 +103,33 @@ def corpus_status(store: CorpusStore, name: str, now: float) -> Dict[str, Any]:
         "versions": len(versions),
         # A failed first gather (issue #547): content stored, nothing current.
         "pointerless": current is None and bool(versions),
-        "lease": _lease(store.lease(name), now),
-        "lock": None if lock is None else ("held" if lock else "free"),
+        "lease": lease,
+        "lock": lock,
         "gather_state": gather.get("state"),
         "gather_updated": gather.get("updated"),
         "last_access": _iso(store.last_accessed(name)),
     }
+
+
+#: The fields of a sweep record (`last_run`) that `status` reports.
+_LAST_RUN_FIELDS = (
+    "started_at",
+    "ended_at",
+    "host",
+    "version",
+    "gathered",
+    "fresh",
+    "busy",
+    "retired",
+    "failed",
+    "busy_corpora",
+    "failed_corpora",
+    "exit_status",
+)
+
+
+def _last_run(run: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return None if run is None else {k: run.get(k) for k in _LAST_RUN_FIELDS}
 
 
 def _lease(lease: Optional[LeaseInfo], now: float) -> Optional[Dict[str, Any]]:
@@ -183,7 +212,7 @@ def _sweep(run: Optional[Dict[str, Any]]) -> str:
     if not run:
         return "none recorded"
     counts = ", ".join(
-        f"{run.get(key, 0)} {label}"
+        f"{run.get(key) or 0} {label}"
         for key, label in (
             ("gathered", "gathered"),
             ("fresh", "not due"),

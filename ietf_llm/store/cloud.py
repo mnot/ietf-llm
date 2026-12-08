@@ -886,13 +886,31 @@ class CloudCorpusStore(CorpusStore):
         return self._control.stored_corpora()
 
     @override
-    def list_versions(self, corpus: str) -> List[VersionInfo]:
-        versions, complete = self._scan_versions(checked_corpus(corpus))
+    def list_versions(
+        self, corpus: str, *, manifests: bool = True
+    ) -> List[VersionInfo]:
+        # A delimiter listing names the versions without listing their files
+        # (`_scan_versions` pages through every file of every version); the
+        # manifest check is then one HEAD per version.
+        prefix = _versions_prefix(checked_corpus(corpus))
         current = self._control.resolve_current(corpus)
         return [
-            VersionInfo(v, v in complete, v == current, _version_time(v))
-            for v in versions
+            VersionInfo(
+                v,
+                self._blobs.exists(f"{prefix}{v}/{_MANIFEST}") if manifests else None,
+                v == current,
+                _version_time(v),
+            )
+            for v in self._blobs.list_children(prefix)
         ]
+
+    @override
+    def gather_status_record(self, corpus: str) -> Optional[Dict[str, Any]]:
+        raw = self._control.get_gather_status(corpus)
+        if raw is None:
+            return None
+        data: Dict[str, Any] = json.loads(raw)
+        return data
 
     @override
     def singleton_confirmed(self, name: str) -> Optional[datetime]:
@@ -1298,10 +1316,9 @@ class CloudCorpusStore(CorpusStore):
 
     @override
     def get_gather_status(self, corpus: str) -> Optional[Dict[str, Any]]:
-        raw = self._control.get_gather_status(corpus)
-        if raw is None:
+        data = self.gather_status_record(corpus)
+        if data is None:
             return None
-        data: Dict[str, Any] = json.loads(raw)
         # Liveness: a non-terminal (`queued`/`running`) record with no live lease
         # is a crashed gatherer. The cloud topology shares the control plane, not
         # the cache, so the lease — held from enqueue through completion — is the

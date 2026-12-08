@@ -113,9 +113,27 @@ On the local backend the first line names the cache directory instead of the buc
 and which is current. A version with no manifest is an upload that didn't finish. A publish keeps
 the current version and the one before it (`IETF_LLM_RETAIN_VERSIONS`).
 
-Both commands only read. On the cloud backend `status` lists the bucket's corpora once, then makes a
-few reads per corpus and lists its versions. `--json` prints the same report as JSON, with `null`
-where the table shows `-`.
+Both commands only read. On the cloud backend `status` lists the bucket's corpora once, then for each
+corpus reads its pointer, lease, gather status and access stamp, and lists the names of its versions
+(one request, whatever their size). `versions` lists the names the same way, then checks each
+version's manifest, one request apiece.
+
+`--json` prints the same report as JSON, with `null` where the table shows `-`. Times are UTC ISO
+8601 strings. `status --json` has:
+
+- `backend`, and `store` (the bucket URL) or `cache` (the local directory);
+- `corpora`, one object per corpus: `corpus`, `version`, `gathered_at`, `versions` (how many are
+  stored), `pointerless`, `lease` (`owner`, `acquired_at`, `expires_at`, and `state`: `live`,
+  `lapsed` or `released`; `null` without a lease record), `lock` (`held`, `free` or `unknown` on the
+  local backend, `null` on cloud), `gather_state`, `gather_updated` and `last_access`;
+- `slots`, one object per gather slot entry: `owner`, `corpus`, `expires_at` and `live`;
+- `last_run`, the latest sweep's `started_at`, `ended_at`, `host`, `version`, `gathered`, `fresh`,
+  `busy`, `retired`, `failed`, `busy_corpora`, `failed_corpora` and `exit_status`, as described
+  under [Watch it](#watch-it), or `null`;
+- `singletons`, each mirror's name mapped to when it was last confirmed current.
+
+`versions --json` has `corpus` and `versions`, a list of `version`, `gathered_at`, `complete` and
+`current`.
 
 ## Size it
 

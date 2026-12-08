@@ -87,8 +87,9 @@ class VersionInfo(NamedTuple):
 
     version: str
     #: It has a manifest. A prefix without one is a failed publish's orphan
-    #: (or a peer's upload still in progress) and was never current.
-    complete: bool
+    #: (or a peer's upload still in progress) and was never current. None when
+    #: the listing did not check.
+    complete: Optional[bool]
     #: The pointer names it.
     current: bool
     #: When it was gathered, if known: the cloud backend reads it from the
@@ -535,10 +536,13 @@ class Inspection:
         first gather). Default empty."""
         return []
 
-    def list_versions(self, corpus: str) -> List[VersionInfo]:
+    def list_versions(
+        self, corpus: str, *, manifests: bool = True
+    ) -> List[VersionInfo]:
         """Every stored version of `corpus`, oldest first, with the current one
-        read from the pointer itself rather than any resolve cache. Default
-        empty."""
+        read from the pointer itself rather than any resolve cache. Without
+        `manifests`, `complete` is None and the cloud backend skips a request
+        per version. Default empty."""
         return []
 
     def lease(self, corpus: str) -> Optional[LeaseInfo]:
@@ -547,10 +551,17 @@ class Inspection:
         which records no holder."""
         return None
 
+    def gather_status_record(self, corpus: str) -> Optional[Dict[str, Any]]:
+        """`corpus`'s gather status as the store holds it, with no liveness
+        relabel (`get_gather_status` adds one, at the cost of a lease read).
+        Default None: the local backend keeps status in a file."""
+        return None
+
     def gather_lock_held(self, corpus: str) -> Optional[bool]:
         """Whether a gather holds `corpus`'s local file lock; None when the
         backend has no such lock (the cloud backend: see `lease`) or it cannot
-        tell."""
+        tell. The local probe takes the lock for an instant, so a gather
+        starting in that window (microseconds) finds the corpus busy."""
         return None
 
     def singleton_confirmed(self, name: str) -> Optional[datetime]:

@@ -20,15 +20,21 @@ from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.corpus import CorpusStore, LocalCorpusStore
-from ietf_llm.store.kv import ANY, InMemoryKvStore
+from ietf_llm.store.kv import ANY, InMemoryKvStore, Record
 
 
 class _Kv(InMemoryKvStore):
-    """Records every write, so a test can say a command made none."""
+    """Records every write, so a test can say a command made none, and every
+    read, so it can count them."""
 
     def __init__(self) -> None:
         super().__init__()
         self.writes: List[str] = []
+        self.reads: List[str] = []
+
+    def get(self, key: str) -> Optional[Record]:
+        self.reads.append(key)
+        return super().get(key)
 
     def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
         self.writes.append(key)
@@ -43,6 +49,23 @@ class _Blobs(FileBlobStore):
     def __init__(self, base_dir: str) -> None:
         super().__init__(base_dir)
         self.writes: List[str] = []
+        self.reads: List[str] = []
+
+    def list_prefix(self, prefix: str) -> List[str]:
+        self.reads.append(f"list {prefix}")
+        return super().list_prefix(prefix)
+
+    def list_children(self, prefix: str) -> List[str]:
+        self.reads.append(f"children {prefix}")
+        return super().list_children(prefix)
+
+    def exists(self, key: str) -> bool:
+        self.reads.append(f"head {key}")
+        return super().exists(key)
+
+    def get(self, key: str) -> bytes:
+        self.reads.append(f"get {key}")
+        return super().get(key)
 
     def put(self, key: str, data: bytes) -> None:
         self.writes.append(key)
@@ -139,6 +162,53 @@ def test_cloud_status_only_reads(cloud: CloudCorpusStore) -> None:
     assert kv.writes == [] and blobs.writes == []
 
 
+def test_status_reads_little_per_corpus(cloud: CloudCorpusStore, tmp_path: Path) -> None:
+    kv, blobs = cloud.recorders  # type: ignore[attr-defined]
+    big = tmp_path / "ws" / "big" / "files"
+    big.mkdir(parents=True)
+    for i in range(50):
+        (big / f"f{i}.md").write_text(str(i))
+    cloud.publish("tls", str(big.parent), version="20261202T030000Z-ffffffff")
+    kv.reads.clear()
+    blobs.reads.clear()
+    admin.store_status(cloud)
+    # One delimiter LIST per corpus names its versions; no file is listed and
+    # no manifest is read.
+    assert sorted(blobs.reads) == [
+        "children corpora/quic/versions/",
+        "children corpora/tls/versions/",
+    ]
+    # The lease is read once per corpus, the gather status relabel included.
+    assert kv.reads.count("corpora/tls/lease") == 1
+    assert kv.reads.count("corpora/quic/lease") == 1
+    blobs.reads.clear()
+    report = admin.versions_report(cloud, "tls")
+    assert [v["complete"] for v in report["versions"]] == [True, True]
+    assert sorted(blobs.reads) == [
+        "children corpora/tls/versions/",
+        "head corpora/tls/versions/20261201T030000Z-bbbbbbbb/manifest.json",
+        "head corpora/tls/versions/20261202T030000Z-ffffffff/manifest.json",
+    ]
+
+
+def test_status_relabels_a_running_gather_without_a_live_lease(
+    cloud: CloudCorpusStore,
+) -> None:
+    control = cloud._control
+    for name in ("tls", "quic"):
+        control.set_gather_status(name, json.dumps({"corpus": name, "state": "running"}))
+    states = {c["corpus"]: c["gather_state"] for c in admin.store_status(cloud)["corpora"]}
+    # tls's lease is live; quic's lapsed.
+    assert states == {"tls": "running", "quic": "interrupted"}
+    assert json.loads(control.get_gather_status("quic") or "")["state"] == "running"
+
+
+def test_last_run_has_a_fixed_shape(cloud: CloudCorpusStore) -> None:
+    run = admin.store_status(cloud)["last_run"]
+    assert list(run) == list(admin._LAST_RUN_FIELDS)
+    assert (run["gathered"], run["host"]) == (1, None)
+
+
 def test_status_text(
     cloud: CloudCorpusStore, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -217,3 +287,14 @@ def test_local_status(
     assert by_name["tls"]["lease"] is None
     assert report["slots"] == [] and report["last_run"] is None
     assert "local  " in admin.render_status(report)
+
+
+def test_local_lock_state_unknown(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = LocalCorpusStore()
+    _use(monkeypatch, store)
+    (Path(get_cache_dir()) / "tls" / "files").mkdir(parents=True)
+    monkeypatch.setattr(store, "gather_lock_held", lambda corpus: None)
+    report = admin.store_status(store)
+    assert report["corpora"][0]["lock"] == "unknown"
+    tls = next(ln for ln in admin.render_status(report).splitlines() if ln.startswith("tls "))
+    assert "unknown" in tls and "free" not in tls

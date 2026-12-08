@@ -125,6 +125,13 @@ class BlobStore(ABC):
         (`""` lists the whole store); anything else raises ValueError."""
 
     @abstractmethod
+    def list_children(self, prefix: str) -> List[str]:
+        """The names one level below `prefix`, sorted: each object directly under
+        it and each next path segment that has objects beneath it, like a
+        directory listing. One delimiter LIST, however many objects lie deeper.
+        `prefix` ends with `/`; anything else raises ValueError."""
+
+    @abstractmethod
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
         """Copy every object under `prefix` into `dest_dir`, stripping `prefix`
         from each key to form the destination-relative path. `prefix` ends with
@@ -222,6 +229,19 @@ class FileBlobStore(BlobStore):
                 rel = os.path.relpath(os.path.join(dirpath, name), self._base)
                 keys.append(rel.replace(os.sep, "/"))
         return sorted(keys)
+
+    def list_children(self, prefix: str) -> List[str]:
+        root = os.path.join(self._base, check_prefix(prefix))
+        if not os.path.isdir(root):
+            return []
+        # An emptied directory left behind by `delete_prefix` has no objects,
+        # so S3 would not list it either.
+        return sorted(
+            name
+            for name in os.listdir(root)
+            if os.path.isfile(os.path.join(root, name))
+            or any(files for _d, _s, files in os.walk(os.path.join(root, name)))
+        )
 
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
         src_root = os.path.join(self._base, check_prefix(prefix))

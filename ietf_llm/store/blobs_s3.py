@@ -153,6 +153,25 @@ class S3BlobStore(BlobStore):
 
         return bkt.call("list objects", _list)
 
+    def list_children(self, prefix: str) -> List[str]:
+        bkt = self._b
+        full = bkt.prefixed(check_prefix(prefix))
+
+        def _list() -> List[str]:
+            names = set()
+            paginator = self._s3.get_paginator("list_objects_v2")
+            for page in paginator.paginate(
+                Bucket=bkt.bucket, Prefix=full, Delimiter="/"
+            ):
+                for common in page.get("CommonPrefixes", []):
+                    names.add(common["Prefix"][len(full) :].rstrip("/"))
+                for obj in page.get("Contents", []):
+                    names.add(obj["Key"][len(full) :])
+            names.discard("")
+            return sorted(names)
+
+        return bkt.call("list objects", _list)
+
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
         strip = check_prefix(prefix)
         keys = self.list_prefix(prefix)
