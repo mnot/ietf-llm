@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import io
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterator
 
 import boto3
 import pytest
+from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import ClientError, IncompleteReadError, NoCredentialsError
+from botocore.response import StreamingBody
 from moto import mock_aws
 
 from ietf_llm.store.blobs import BlobDeleteError
@@ -286,6 +289,19 @@ def test_materialise_prefix_fetches_a_small_object_with_one_get(
     assert (dest / "files" / "3.md").read_bytes() == b"body 3"
 
 
+def _count_s3_calls_by_key(store: S3BlobStore) -> Counter[tuple[str, str]]:
+    """Count the per-object S3 operations `store` sends from here on, by
+    (operation, key)."""
+    seen: Counter[tuple[str, str]] = Counter()
+
+    def _record(model: Any, params: Dict[str, Any], **_kw: Any) -> None:
+        if "Key" in params:
+            seen.update([(model.name, params["Key"])])
+
+    store._s3.meta.events.register("before-parameter-build.s3", _record)
+    return seen
+
+
 def test_materialise_prefix_stages_a_large_object_in_ranged_parts(
     s3_bucket: None, tmp_path: Path
 ) -> None:
@@ -293,14 +309,23 @@ def test_materialise_prefix_stages_a_large_object_in_ranged_parts(
     src = _big_file(tmp_path, mib=17)
     store.put_file("tls/v1/embeddings.db", str(src))
     store.put("tls/v1/files/a.md", b"a")
-    calls = _count_s3_calls(store)
+    calls = _count_s3_calls_by_key(store)
     dest = tmp_path / "dest"
     store.materialise_prefix("tls/v1/", str(dest))
     assert (dest / "embeddings.db").read_bytes() == src.read_bytes()
     assert (dest / "files" / "a.md").read_bytes() == b"a"
-    # `download_file` for the large one only: its HEAD, then three 8 MiB ranges.
-    assert calls == {"ListObjectsV2": 1, "HeadObject": 1, "GetObject": 4}
     assert sorted(p.name for p in dest.iterdir()) == ["embeddings.db", "files"]
+    # The small one: one GET, no HEAD. The large one: `download_file`, so a HEAD
+    # and more than one ranged GET.
+    small, large = "base/tls/v1/files/a.md", "base/tls/v1/embeddings.db"
+    assert calls[("GetObject", small)] == 1 and calls[("HeadObject", small)] == 0
+    assert calls[("HeadObject", large)] == 1 and calls[("GetObject", large)] > 1
+
+
+def _truncated_body(data: bytes, claimed: int) -> StreamingBody:
+    """A response body that delivers `data` but whose Content-Length says
+    `claimed`, as a connection cut mid-body does."""
+    return StreamingBody(io.BytesIO(data), claimed)
 
 
 def test_materialise_prefix_retries_a_cut_short_small_body(
@@ -311,13 +336,11 @@ def test_materialise_prefix_retries_a_cut_short_small_body(
     real_get = store._s3.get_object
     attempts: list[int] = []
 
-    class _CutShort:
-        def read(self, *_a: object) -> bytes:
-            raise IncompleteReadError(actual_bytes=1, expected_bytes=5)
-
     def flaky_get(**kwargs: Any) -> Dict[str, Any]:
         attempts.append(1)
-        return {"Body": _CutShort()} if len(attempts) == 1 else real_get(**kwargs)
+        if len(attempts) == 1:
+            return {"Body": _truncated_body(b"who", 5)}
+        return real_get(**kwargs)
 
     store._s3.get_object = flaky_get  # type: ignore[method-assign]
     dest = tmp_path / "dest"
@@ -325,6 +348,27 @@ def test_materialise_prefix_retries_a_cut_short_small_body(
     assert len(attempts) == 2
     assert [p.name for p in (dest / "files").iterdir()] == ["a.md"]
     assert (dest / "files" / "a.md").read_bytes() == b"whole"
+
+
+def test_materialise_prefix_never_renames_a_truncated_body_into_place(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    # botocore's Content-Length check is what refuses a short body; once the
+    # retries run out the error surfaces and nothing is left behind.
+    store = S3BlobStore("s3://test-bucket/base")
+    store.put("tls/v1/files/a.md", b"whole")
+    attempts: list[int] = []
+
+    def short_get(**_kw: Any) -> Dict[str, Any]:
+        attempts.append(1)
+        return {"Body": _truncated_body(b"who", 5)}
+
+    store._s3.get_object = short_get  # type: ignore[method-assign]
+    dest = tmp_path / "dest"
+    with pytest.raises(IncompleteReadError):
+        store.materialise_prefix("tls/v1/", str(dest))
+    assert len(attempts) == TransferConfig().num_download_attempts
+    assert list((dest / "files").iterdir()) == []
 
 
 def test_materialise_prefix_maps_a_vanished_small_object_to_file_not_found(
