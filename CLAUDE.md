@@ -63,10 +63,15 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   lose us users.
 - **Source burden.** We need to be friendly to our back-end services: datatracker,
   GitHub, etc.
-- **Read-only boundary.** Read tools stay read-only and offline. New
-  network/write code belongs only on the gather path (or the gather tools
-  `start_gather` / `gather_status`, registered only when gather is enabled).
-  Don't materialise a cache from a read tool.
+- **Read-only boundary.** Read tools stay read-only. They reach upstream
+  (Datatracker, GitHub, mail archives, anything on the public Internet) only
+  as one of the gated live tools, and only when gather is enabled. Our own
+  infrastructure (the object store, the control plane, a configured
+  embedding endpoint, the seed store) isn't upstream. New write code belongs
+  only on the gather path (or the gather tools `start_gather` /
+  `gather_status`, registered only when gather is enabled); a new upstream
+  read is a design decision (see the conventions below). Don't materialise a
+  cache from a read tool.
 - **Torch-free serve path.** The serve path must stay **torch-free**
   (`tests/test_serve_torch_free.py`): remote `openai-embed/` embeddings
   (`embeddings/models.py`) and HTTP transport must keep working without
@@ -132,23 +137,27 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   `instructions` field — it's the routing brain. Update it (and the tool
   docstrings) whenever behaviour changes. (The installed Agent Skills live
   separately under `ietf_llm/data/skills/<name>/SKILL.md`.)
-- The MCP server is read-only and never touches the network; gather is
-  the only writer. Keep that boundary. (`get_wg_file_cache_dir` *creates*
-  the dir — use a read-only existence check at the tool boundary so a
-  mistyped corpus name doesn't materialise a junk cache.)
-  - **The exceptions, all behind one gate.** `config.service.gather_enabled` is
-    the project's sanctioned networked-read gate: a networked *read* belongs
-    on the same side of the line as the networked *writer*, so both default on
-    for stdio and off for the HTTP replica, which keeps that deployment
-    read-only. Behind it today: the **gather tools** (`start_gather` /
-    `gather_status`), which let MCP initiate a gather, so they write *and*
-    reach the network; the **live Datatracker lookups** (`meeting_schedule`,
-    `draft_status`, `overview(live=True)`); the **seed catalog** refresh in
-    `list_corpora`; and **`get_rfc`**, which revalidates the `_rfc/` mirror on
-    a stale miss (`docs/architecture.md`, "The networked read exception").
-    Adding a *new* one is a real design decision — argue it against that
+- The MCP server is read-only; gather is the only writer. Keep that
+  boundary. (`get_wg_file_cache_dir` *creates* the dir — use a read-only
+  existence check at the tool boundary so a mistyped corpus name doesn't
+  materialise a junk cache.)
+  - **Upstream access is a mode, chosen by one gate.** *Upstream* is the
+    sources gather reads and the public Internet; our own infrastructure
+    (object store, control plane, embedding endpoint, seed store) isn't.
+    `config.service.gather_enabled` picks the mode: a networked *read*
+    belongs on the same side of the line as the networked *writer*, so both
+    default on for stdio and off for the HTTP replica, which keeps that
+    deployment off upstream. With the gate on: the **gather tools**
+    (`start_gather` / `gather_status` / `stop_gather`), which write *and*
+    reach upstream; the **live tools** `meeting_schedule`, `draft_status`,
+    `review_record` (Datatracker) and `suggest_github_repos` (GitHub); and
+    the sometimes-live `overview(live=True)` and `get_rfc_info`, which
+    revalidates the `_rfc/` mirror on a stale miss. The seed catalogue lookup
+    in `list_corpora` is behind the gate too, though the seed store is ours
+    (`docs/architecture.md`, "Upstream reads follow the gather gate"). Adding
+    a *new* upstream read is a real design decision — argue it against that
     section — but it is a sanctioned pattern, not a boundary breach.
-    Everything else stays read-only and offline. The gather tools default **on**
+    With the gate off, no read reaches upstream. The gather tools default **on**
     for a local stdio server (that user can already run `ietf-llm` against the
     same cache) and **off** for the shared HTTP deployment (keeping it
     read-only); `IETF_LLM_ENABLE_GATHER` overrides either way, and an
