@@ -1069,15 +1069,11 @@ def test_init_drains_the_charter_backlog_on_cloud_only(
     assert seen == [sys.maxsize, gather_groups.CHARTER_BATCH]
 
 
-def test_the_seed_publisher_will_not_refresh_groups_on_cloud(
-    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The seed publisher bundles the local cache. On cloud its group refresh would
-    publish into the bucket, and skip itself while another host holds the lease,
-    leaving whatever the scratch workspace holds to be bundled."""
-    from ietf_llm.seed import publish
+def _stub_group_refresh(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    ran: List[str] = []
 
     def refresh(*_a: Any) -> None:
+        ran.append("x")
         os.makedirs(group_reader.groups_files_dir(), exist_ok=True)
         with open(
             os.path.join(group_reader.groups_files_dir(), group_reader.GROUPS_FILE),
@@ -1087,9 +1083,44 @@ def test_the_seed_publisher_will_not_refresh_groups_on_cloud(
             json.dump([], handle)
 
     monkeypatch.setattr(gather_groups, "_ensure", refresh)
+    return ran
+
+
+def test_the_seed_publisher_refuses_to_run_on_cloud(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The seed publisher bundles the local cache. On cloud its gathers and group
+    refresh would publish into the bucket, and a refresh that finds the lease
+    held elsewhere would leave a stale scratch workspace to be bundled. (The
+    fixture configures no store URL, so this is also the under-configured case.)"""
+    from ietf_llm.seed import publish
+
+    ran = _stub_group_refresh(monkeypatch)
+    gathered: List[str] = []
     with pytest.raises(publish.PublishError, match="cloud"):
-        publish._refresh_groups()
+        publish.publish_store(
+            str(tmp_path / "store"),
+            add=["httpbis", group_reader.GROUPS_CORPUS],
+            gather=lambda corpus, _months: gathered.append(corpus),
+        )
+    assert ran == [] and gathered == []
+    assert not (tmp_path / "store").exists()
     assert cloud.store.resolve_current(singleton.GROUPS) is None
+
+
+def test_the_seed_publisher_refreshes_groups_on_the_local_backend(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.seed import publish
+
+    monkeypatch.delenv("IETF_LLM_STORE_BACKEND", raising=False)
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: LocalCorpusStore())
+    monkeypatch.setattr(
+        "ietf_llm.gather.sources.singleton_sync.get_corpus_store", lambda: LocalCorpusStore()
+    )
+    ran = _stub_group_refresh(monkeypatch)
+    publish._default_gather(group_reader.GROUPS_CORPUS, 12)
+    assert ran == ["x"]
 
 
 # --- a replica never downloads what it does not need, and downloads once --------------

@@ -40,11 +40,11 @@ A second family of readers — `local_last_gathered` / `local_last_accessed` /
 cache must not care what backend a shared deployment elsewhere happens to run:
 `LocalCorpusStore`'s own accessors, the local-only CLI tool (`cli.list`), the
 local gather-entry debounce/seed checks (`debounce_reason`,
-`gather.sequencer._maybe_seed`), and the seed-store producer/consumer
-(`seed.publish`, `seed.fetch`) all use the `local_*` readers instead of the
-seam-routed ones, so "this caller wants local truth" is a declared,
-discoverable choice at each call site rather than a private, easily-missed
-one.
+`gather.sequencer._maybe_seed`), and the seed-store consumer (`seed.fetch`)
+all use the `local_*` readers instead of the seam-routed ones, so "this caller
+wants local truth" is a declared, discoverable choice at each call site rather
+than a private, easily-missed one. The seed-store producer (`seed.publish`)
+uses them too, but refuses to run at all when the cloud backend is configured.
 
 Writers (`record_gather`, `record_seed_source`) always target the local
 gather workspace (`_sentinel_path`), which is what `publish` turns into

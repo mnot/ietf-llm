@@ -88,23 +88,12 @@ def _refresh_groups() -> None:
     """Bring the chartered-group mirror fully up to date, charters and index
     included. It has no gather of its own to shell out to; this runs the same
     writer the housekeeping step runs, without the per-run charter cap, so a
-    published snapshot is complete and no client has to trickle it in.
-
-    Refused on the cloud backend, where that writer works on scratch: it would
-    publish into the bucket, and while another host holds the mirror's lease it
-    refreshes nothing, leaving a possibly stale workspace to be bundled."""
+    published snapshot is complete and no client has to trickle it in."""
     # Lazy: the gather path stays off the seed module's import.
     from ..gather.sequencer import embed_settings  # noqa: PLC0415
     from ..gather.sources.groups import ensure_groups_index  # noqa: PLC0415
     from ..log import Verbosity  # noqa: PLC0415
     from ..singletons import groups as group_mirror  # noqa: PLC0415
-    from ..store.singleton import holds_singletons  # noqa: PLC0415
-
-    if holds_singletons():
-        raise PublishError(
-            "the chartered-group mirror cannot be refreshed for a seed store on "
-            "the cloud backend; publish from a local-backend environment"
-        )
 
     model, embed = embed_settings()
     ensure_groups_index(
@@ -338,7 +327,14 @@ def publish_store(
     `PublishReport`; raises `PublishError` only on an unusable request.
 
     Holds an exclusive lock on the store for the whole run: two publishers
-    interleaving would each drop the bundle the other's manifest names."""
+    interleaving would each drop the bundle the other's manifest names.
+
+    Refused when the cloud backend is configured. The run bundles the local
+    cache, which on cloud is scratch, and its gathers and in-process singleton
+    refreshes would publish into the bucket; a refresh that finds another
+    host holding the lease refreshes nothing, leaving a stale workspace to be
+    bundled."""
+    _refuse_cloud()
     lock: ContextManager[None] = (
         nullcontext()
         if dry_run
@@ -356,6 +352,20 @@ def publish_store(
             prune=prune,
             dry_run=dry_run,
             gather=gather,
+        )
+
+
+def _refuse_cloud() -> None:
+    # Read from config rather than by building the store, so a cloud backend
+    # with no store URL is refused here too instead of failing mid-run.
+    from ..store.capabilities import LOCAL  # noqa: PLC0415
+    from ..store.corpus import store_capabilities  # noqa: PLC0415
+
+    if store_capabilities().name != LOCAL.name:
+        raise PublishError(
+            "the cloud store backend is configured (IETF_LLM_STORE_BACKEND, "
+            "IETF_LLM_STORE_URL or config.json); seeds are published from the "
+            "local backend"
         )
 
 
