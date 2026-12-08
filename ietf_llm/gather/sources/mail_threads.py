@@ -912,9 +912,8 @@ def _mergeable_cluster(
 
 def _walk_imap_cache(wg: str) -> List[str]:
     """Return absolute paths of every .eml in the WG's IMAP cache, in os.walk
-    order. That order is filesystem-dependent, and the registry is ingested
-    in it, as it always has been: which identities it merges depends on the
-    order it sees them. build_threads sorts for its own determinism.
+    order, which is filesystem-dependent. Callers that need a stable order
+    sort: build_threads by path, the registry by date.
     """
     root = os.path.join(get_cache_dir(), "imap-cache", wg)
     if not os.path.isdir(root):

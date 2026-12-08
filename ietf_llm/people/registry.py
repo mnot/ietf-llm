@@ -149,6 +149,12 @@ _RELAY_DOMAINS = {
     "mailman3.ietf.org",
 }
 
+#: GitHub sends every user's notification mail from these, under that user's
+#: display name, so they say nothing about who sent it.
+_GITHUB_RELAYS = {"notifications@github.com", "noreply@github.com"}
+
+_BARE_ADDRESS_RE = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
+
 _NAME_SUFFIX_RE = re.compile(
     r"\s+(?:via\s+Datatracker|\(IETF\)|via\s+Mailman.*)$", re.IGNORECASE
 )
@@ -183,6 +189,8 @@ def _normalise_email(address: str) -> Optional[str]:
     domain = address.rsplit("@", 1)[-1] if "@" in address else ""
     local = address.split("@", 1)[0] if "@" in address else ""
     if domain in _RELAY_DOMAINS and local in {"noreply", "no-reply"}:
+        return None
+    if address in _GITHUB_RELAYS:
         return None
     return address
 
@@ -223,8 +231,22 @@ class Registry:
     def add_email_message(
         self, raw_from: str, date: Optional[datetime]
     ) -> Optional[Person]:
-        """Record one mailing list message. Returns the resolved Person."""
+        """Record one mailing list message. Returns the resolved Person.
+
+        Which addresses end up as one Person doesn't depend on the order
+        messages arrive in: a message whose address is already one Person's
+        and whose name is already another's makes them one. The canonical
+        name does depend on order (the first name seen sets it), so callers
+        feed messages in a fixed order."""
         name, addr = parse_from_header(raw_from)
+        if name and _looks_like_email(name):
+            # A display name holding an address (`"bob@x.com" <a@y.org>`) is
+            # no name to link people by: keyed as one, it could tie this
+            # address to whoever else wrote under it. Where the real address
+            # is a relay, the displayed one is the best address there is.
+            if addr is None and _BARE_ADDRESS_RE.fullmatch(name):
+                addr = _normalise_email(name)
+            name = None
         if not name and not addr:
             return None
 
@@ -233,6 +255,13 @@ class Registry:
         # 2. Fall back to display name.
         if person is None and name:
             person = self._by_name.get(name_key(name))
+        elif person is not None and name:
+            named = self._by_name.get(name_key(name))
+            if named is not None and named is not person:
+                # The older Person survives, so its first-seen name stands.
+                if self.persons.index(named) < self.persons.index(person):
+                    person, named = named, person
+                self._merge_persons(person, named)
 
         if person is None:
             # Brand new actor.
@@ -397,9 +426,10 @@ class Registry:
     def _merge_persons(self, keep: Person, drop: Person) -> None:
         """Fold `drop` into `keep` and remove it from the registry.
 
-        `keep` is the surviving identity (the mailing-list Person, which
-        carries the message history and a reviewed name); `drop` is the
-        GitHub-only Person being linked in. Every surface form and counter
+        `keep` is the surviving identity: for a GitHub-only or Datatracker
+        Person being linked in, the mailing-list Person, which carries the
+        message history and a reviewed name; for two mail Persons a message
+        ties together, the older. Every surface form and counter
         moves across, and each index entry pointing at `drop` is repointed
         at `keep`.
         """
