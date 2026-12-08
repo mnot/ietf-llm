@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Tuple
 
 from ..config.service import gather_enabled
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
+from ..formats.mail_threads import THREAD_MSG_HEADER_RE
 from ..paths import digest_kind_from_relpath
 from .annotations import offline_read
 from .banners import append_participation_nudge, with_freshness
@@ -442,6 +443,7 @@ def tool_read_file_section(
     file: str,
     start_line: int = 1,
     max_lines: int = MAX_LINES_DEFAULT,
+    author: Optional[str] = None,
 ) -> str:
     """Read a bounded section of any file in a corpus's
     ietf-llm cache (per-thread files, per-issue files, drafts,
@@ -452,8 +454,17 @@ def tool_read_file_section(
     comes first, so a thread with a pasted log can't blow the context
     window. A cut read carries a `PARTIAL READ` banner before and after
     the file text, naming the `start_line` to continue from; the banner
-    is not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large
+    is not part of the file. In a thread, issue or PR file the banner
+    also names the message the cut fell in and the messages not yet
+    read. Prefer `search_corpus` / `get_chunk_text` for very large
     files.
+
+    `author="<substring>"` (thread, issue and PR files) returns only
+    the messages whose sender's name contains it, case-insensitively,
+    in full -- "everything Alice said in this thread". Like
+    `search_corpus(author=)` it matches the **sender**: their messages
+    keep the text they quote, and someone else quoting them is not
+    matched. `start_line` and `max_lines` still count lines of the file.
     """
     # Reading a digest file by line range works but is the wrong shape
     # for catalogue queries — nudge towards read_digest with filters.
@@ -474,19 +485,71 @@ def tool_read_file_section(
             f"`read_digest(wg='{wg}', kind='{digest_kind}', ...)` — "
             f"it's faster and easier on context]\n\n"
         )
-        return hint + _read_section(path, start_line, max_lines)
+        return hint + _read_section(path, start_line, max_lines, author)
     path = safe_path(wg, file)
     if not path:
         return f"File not found in {wg} cache: {file}"
-    return append_participation_nudge(file, _read_section(path, start_line, max_lines))
+    return append_participation_nudge(
+        file, _read_section(path, start_line, max_lines, author)
+    )
 
 
-def _read_section(path: str, start_line: int, max_lines: int) -> str:
+class _Message(NamedTuple):
+    line: int
+    idx: str
+    sender: str
+    kept: bool  # passes the author filter; True when there is none
+
+
+def _message_header(text: str) -> Optional[Tuple[str, str]]:
+    """`(idx, sender)` if `text` is a message section header. Gather escapes
+    body lines that would match, so a match is a real boundary."""
+    if not text.startswith("### ["):
+        return None
+    m = THREAD_MSG_HEADER_RE.match(text)
+    return (m.group("idx"), m.group("sender")) if m else None
+
+
+def _message_list(msgs: List[_Message]) -> str:
+    nums = [int(m.idx) for m in msgs]
+    if len(nums) > 1 and nums == list(range(nums[0], nums[-1] + 1)):
+        return f"[{nums[0]}]–[{nums[-1]}]"
+    shown = ", ".join(f"[{n}]" for n in nums[:10])
+    return shown + (f" and {len(nums) - 10} more" if len(nums) > 10 else "")
+
+
+def _unread_messages(
+    msgs: List[_Message], end: int, cut_inside: bool, line_cut: bool
+) -> str:
+    """The banner's pointer into the rest of a thread: the message the cut
+    fell in, and the (kept) messages after it, so a caller can see what a
+    follow-up read would buy without making it."""
+    parts: List[str] = []
+    current = [m for m in msgs if m.line <= end]
+    if cut_inside and current and current[-1].kept:
+        where = "" if line_cut else " there"
+        parts.append(
+            f"message [{current[-1].idx}] is cut short{where} "
+            f"(it starts at line {current[-1].line})"
+        )
+    rest = [m for m in msgs if m.line > end and m.kept]
+    if rest:
+        verb = "is" if len(rest) == 1 else "are"
+        noun = "message" if len(rest) == 1 else "messages"
+        parts.append(f"{noun} {_message_list(rest)} {verb} unread")
+    return ", and ".join(parts)
+
+
+def _read_section(  # noqa: PLR0912, PLR0915
+    path: str, start_line: int, max_lines: int, author: Optional[str] = None
+) -> str:
     """A line window of `path`, bounded by `max_lines` *and* the character
-    budget `get_draft` / `get_issue` use, whichever binds first.
+    budget `get_draft` / `get_issue` use, whichever binds first. With
+    `author`, only the lines of messages from a matching sender count.
 
-    The file is streamed to the end even after the cut, only to count lines,
-    so the banner can say how much of it the caller has not seen.
+    The file is streamed to the end even after the cut, to count lines and
+    find the message headers, so the banner can say how much of it the
+    caller has not seen.
     """
     if max_lines > MAX_LINES_HARD_CAP:
         return (
@@ -495,21 +558,33 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
         )
     start = max(1, int(start_line))
     max_lines = max(1, max_lines)
+    needle = (author or "").strip().casefold()
+    msgs: List[_Message] = []
+    keep = not needle
     out: List[str] = []
     budget = MAX_WINDOW_CHARS
     end = start - 1
     total = 0
     cut = False
     line_cut = False
+    cut_inside = False  # the unread remainder of the cut message has text
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for total, line in enumerate(fh, 1):
-            if total < start or cut:
-                continue
             text = line.rstrip("\n")
-            sep = 1 if out else 0  # the join newline, not owed by the first line
-            if total >= start + max_lines:
-                cut = True
-            elif len(text) + sep > budget:
+            header = _message_header(text)
+            if header is not None:
+                kept = not needle or needle in header[1].casefold()
+                msgs.append(_Message(total, header[0], header[1], kept))
+                keep = kept
+            if not cut:
+                if total < start or not keep:
+                    continue
+                sep = 1 if out else 0  # the join newline, not owed by the first
+                if len(out) < max_lines and len(text) + sep <= budget:
+                    out.append(text)
+                    budget -= len(text) + sep
+                    end = total
+                    continue
                 cut = True
                 if not out:
                     # A single line over the whole budget (pasted base64, a
@@ -518,13 +593,20 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
                     out.append(text[:budget] + " …[line truncated]")
                     end = total
                     line_cut = True
-            else:
-                out.append(text)
-                budget -= len(text) + sep
-                end = total
+            if msgs and msgs[-1].line <= end and text.strip():
+                cut_inside = True
+    if needle and not out:
+        return _no_author_match(msgs, author or "", start)
     body = "\n".join(out)
+    if needle:
+        kept = sum(m.kept for m in msgs)
+        body = (
+            f"**Only the {kept} of {len(msgs)} messages whose sender matches "
+            f"`{author}`; the rest of the file is left out.**\n\n{body}"
+        )
     if not cut:
         return body
+    pointer = _unread_messages(msgs, end, cut_inside, line_cut)
     if line_cut:
         # The rest of the line is unreachable by `start_line`, so the usual
         # "continue from the next line" banner would misstate what was read.
@@ -536,9 +618,34 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
         if end < total:
             notice += f" The lines after it start at `start_line={end + 1}`."
         notice += "**"
+        if pointer:
+            notice += f" In the thread, {pointer}."
+    elif needle:
+        # Most lines in the window were filtered out, so the usual
+        # "lines a-b (n% of the file)" would overstate what was shown.
+        notice = (
+            f"**PARTIAL READ — matching messages through line {end} of "
+            f"{total}.** Continue with `start_line={end + 1}, "
+            f"author={author!r}`{f'; {pointer}' if pointer else ''}."
+        )
     else:
-        notice = truncation_notice(start, end, total)
+        notice = truncation_notice(start, end, total, f"; {pointer}" if pointer else "")
     return f"{notice}\n\n{body}\n\n{notice}"
+
+
+def _no_author_match(msgs: List[_Message], author: str, start: int) -> str:
+    if not msgs:
+        return "`author=` filters messages, and this file has no message sections."
+    if any(m.kept for m in msgs):
+        return f"No message from a sender matching `{author}` at or after line {start}."
+    senders = list(dict.fromkeys(m.sender for m in msgs))
+    named = ", ".join(senders[:30])
+    if len(senders) > 30:
+        named += f" and {len(senders) - 30} more"
+    return (
+        f"No message in this file is from a sender matching `{author}`. "
+        f"Senders: {named}."
+    )
 
 
 # --- MCP server wiring -------------------------------------------------------
