@@ -41,7 +41,7 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   groups by name, description and charter (concluded ones included, labelled and
   ranked below active ones) and flags which are cached; `which_corpus(query)`
   routes to a cached one. For what's *new* on a topic, where the gate allows
-  it, `recent_drafts(query=…)` lists the revisions posted across all groups
+  it, `posted_drafts(query=…)` lists the revisions posted across all groups
   in the last week, before any corpus is gathered.
 - **About a group's charter, milestones or history** (any chartered group, active
   or concluded, gathered or not): `get_group_info(acronym)`; `search_groups(query)`
@@ -125,7 +125,7 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 - **Drafts:** `list_drafts` (offline lifecycle), `draft_status` (live state —
   the WG state is where WGLC shows up; a draft in WGLC is still `I-D Exists`
   on the IESG side), `review_record` (live — who reviewed or balloted, and on
-  **which revision**), `recent_drafts` (live — every revision posted in a
+  **which revision**), `posted_drafts` (live — every revision posted in a
   date range of up to a week, across all groups and individual drafts; no
   corpus needed, so use it to find drafts on a topic before choosing what to
   gather), `draft_authors`, `get_draft` (verbatim text).

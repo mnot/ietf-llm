@@ -2,7 +2,7 @@
 
 These are among the read tools that reach upstream when gather is enabled
 (docs/architecture.md, "Upstream reads follow the gather gate").
-`meeting_schedule`, `draft_status`, `review_record` and `recent_drafts` hit
+`meeting_schedule`, `draft_status`, `review_record` and `posted_drafts` hit
 Datatracker *live* because the facts they serve — meeting schedules, IESG
 document states, who has reviewed which revision, what was posted this week —
 change daily and a gather cache (a 36-month
@@ -72,10 +72,10 @@ from .reviews import (
 )
 from .submissions import (
     MAX_SPAN_DAYS,
-    RecentDrafts,
+    PostedDrafts,
     Submission,
     datatracker_today,
-    fetch_recent_drafts,
+    fetch_posted_drafts,
 )
 from .meetings import (
     MeetingSession,
@@ -106,10 +106,10 @@ __all__ = [
     "fetch_review_record",
     # Posted revisions
     "MAX_SPAN_DAYS",
-    "RecentDrafts",
+    "PostedDrafts",
     "Submission",
     "datatracker_today",
-    "fetch_recent_drafts",
+    "fetch_posted_drafts",
     # Cache / rendering
     "LiveUnavailable",
     "age_stamp",

@@ -1,6 +1,6 @@
 """Draft revisions posted in a date range, across every group.
 
-Backs the `recent_drafts` read tool: "what was published last week" is a
+Backs the `posted_drafts` read tool: "what was published last week" is a
 question about the whole IETF, before anyone has chosen a corpus to gather, so
 no gather cache can answer it. Reads Datatracker's submission records
 (`submit/submission/?state=posted`), one per posted revision, individual
@@ -68,7 +68,7 @@ class Submission:
 
 
 @dataclass
-class RecentDrafts:
+class PostedDrafts:
     """The revisions posted in `[since, until)`, newest first."""
 
     since: datetime.date
@@ -92,9 +92,9 @@ def _listing_url(
     return url
 
 
-def fetch_recent_drafts(
+def fetch_posted_drafts(
     since: datetime.date, until: datetime.date, group: Optional[str] = None
-) -> Tuple[RecentDrafts, datetime.datetime]:
+) -> Tuple[PostedDrafts, datetime.datetime]:
     """Every revision posted from `since` up to but not including `until`,
     optionally only those submitted to `group`.
 
@@ -137,7 +137,7 @@ def fetch_recent_drafts(
         )
     rows.sort(key=lambda row: (row.date, row.id), reverse=True)
     return (
-        RecentDrafts(
+        PostedDrafts(
             since=since,
             until=until,
             rows=rows,

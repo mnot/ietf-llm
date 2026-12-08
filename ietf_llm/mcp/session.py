@@ -139,7 +139,7 @@ def session_section() -> str:
             f"re-gather stays readable: {_regather_read_clause()}); poll "
             f"{gather_status_call('…')} and keep the user posted rather than "
             "going silent. For live, daily-changing facts use `draft_status` / "
-            "`meeting_schedule` / `recent_drafts`; otherwise the offline "
+            "`meeting_schedule` / `posted_drafts`; otherwise the offline "
             "`list_drafts` / `list_meetings` / `read_minutes`."
         )
     else:

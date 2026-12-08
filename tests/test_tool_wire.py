@@ -540,7 +540,7 @@ UNGUARDED: Dict[str, str] = {
     "person_attendance": "reads the Datatracker",
     "draft_status": "reads the Datatracker",
     "review_record": "reads the Datatracker",
-    "recent_drafts": "reads the Datatracker",
+    "posted_drafts": "reads the Datatracker",
     "meeting_schedule": "reads the Datatracker",
     "suggest_github_repos": "reads the Datatracker",
     "start_gather": "creates the corpus",

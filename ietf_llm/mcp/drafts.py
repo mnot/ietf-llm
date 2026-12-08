@@ -1,5 +1,5 @@
 """Draft / issue tools: draft_authors, list_drafts, get_draft,
-get_issue, draft_status, review_record, recent_drafts."""
+get_issue, draft_status, review_record, posted_drafts."""
 
 from __future__ import annotations
 
@@ -1210,11 +1210,11 @@ _GROUP_ACRONYM = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 #: `group__acronym` values Datatracker's API turns into NULL.
 _NULL_GROUPS = frozenset({"none", "nil"})
 
-#: The most rows one `recent_drafts` call renders.
-_RECENT_MAX_LIMIT = 500
+#: The most rows one `posted_drafts` call renders.
+_POSTED_MAX_LIMIT = 500
 
 
-def _recent_range(
+def _posted_range(
     since: str, until: str, today: datetime.date
 ) -> Union[Tuple[datetime.date, datetime.date], str]:
     """`(since, until)` from the caller's ISO dates, or the message refusing
@@ -1265,7 +1265,7 @@ def _matches(row: "Submission", terms: List[str]) -> bool:
     return all(re.search(r"\b" + re.escape(term), text) for term in terms)
 
 
-def tool_recent_drafts(  # noqa: PLR0913, PLR0917
+def tool_posted_drafts(  # noqa: PLR0913, PLR0917
     since: str = "",
     until: str = "",
     group: str = "",
@@ -1321,7 +1321,7 @@ def tool_recent_drafts(  # noqa: PLR0913, PLR0917
     # Imports `live_lookup` lazily; registered only behind the gather gate.
     from .. import live_lookup  # noqa: PLC0415
 
-    bounds = _recent_range(since or "", until or "", live_lookup.datatracker_today())
+    bounds = _posted_range(since or "", until or "", live_lookup.datatracker_today())
     if isinstance(bounds, str):
         return bounds
     start, end = bounds
@@ -1336,11 +1336,11 @@ def tool_recent_drafts(  # noqa: PLR0913, PLR0917
             "`group` out and narrow with `query`."
         )
     terms = (query or "").lower().split()
-    limit = max(1, min(limit, _RECENT_MAX_LIMIT))
+    limit = max(1, min(limit, _POSTED_MAX_LIMIT))
     offset = max(0, offset)
 
     try:
-        result, fetched = live_lookup.fetch_recent_drafts(start, end, acronym or None)
+        result, fetched = live_lookup.fetch_posted_drafts(start, end, acronym or None)
     except live_lookup.LiveUnavailable as err:
         return live_lookup.unreachable_note(
             f"the drafts posted {start} to {end}", err.tried_at
@@ -1385,5 +1385,5 @@ def register_live(server: "MCPServer") -> None:
         server, "review_record", tool_review_record, live_read("Review record")
     )
     register_tool(
-        server, "recent_drafts", tool_recent_drafts, live_read("Recent drafts")
+        server, "posted_drafts", tool_posted_drafts, live_read("Posted drafts")
     )

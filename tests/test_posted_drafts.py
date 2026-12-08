@@ -1,4 +1,4 @@
-"""Tests for the `recent_drafts` MCP tool — draft revisions posted in a date range.
+"""Tests for the `posted_drafts` MCP tool — draft revisions posted in a date range.
 
 The canned bodies are trimmed from what Datatracker served for
 `submit/submission/?state=posted` on 2026-11-30: a WG draft, an individual
@@ -17,7 +17,7 @@ import pytest
 import requests
 
 from ietf_llm import live_lookup
-from ietf_llm.mcp.drafts import _recent_range, tool_recent_drafts
+from ietf_llm.mcp.drafts import _posted_range, tool_posted_drafts
 
 
 def _sub(
@@ -75,7 +75,7 @@ def _stub_fetch(monkeypatch, isolated_home):
 
 
 def _call(**kw: Any) -> str:
-    return tool_recent_drafts(since="2026-11-30", until="2026-12-07", **kw)
+    return tool_posted_drafts(since="2026-11-30", until="2026-12-07", **kw)
 
 
 def test_query_carries_the_range_state_and_a_stable_order(urls) -> None:
@@ -209,7 +209,7 @@ _TODAY = datetime.date(2026, 12, 8)
     ],
 )
 def test_range_defaults(since: str, until: str, want: tuple) -> None:
-    start, end = _recent_range(since, until, _TODAY)  # type: ignore[misc]
+    start, end = _posted_range(since, until, _TODAY)  # type: ignore[misc]
     assert (start.isoformat(), end.isoformat()) == want
 
 
@@ -224,7 +224,7 @@ def test_range_defaults(since: str, until: str, want: tuple) -> None:
     ],
 )
 def test_range_refusals(since: str, until: str, fragment: str) -> None:
-    result = _recent_range(since, until, _TODAY)
+    result = _posted_range(since, until, _TODAY)
     assert isinstance(result, str) and fragment in result
 
 

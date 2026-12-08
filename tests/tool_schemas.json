@@ -1549,6 +1549,72 @@
         "openWorldHint": true
       }
     },
+    "posted_drafts": {
+      "name": "posted_drafts",
+      "title": "Posted drafts",
+      "description": "**Which Internet-Draft revisions were posted in a date range**, across\nevery group and individual submissions too. **Live** from Datatracker.\n\nUse this for \"what drafts came out last week\", \"what's new on <topic>\nsince the meeting\", or to find drafts relevant to a topic *before*\nchoosing a corpus to gather. It needs no gathered corpus. For one\ndraft's state use `draft_status`. For a gathered group's drafts over\ntheir whole life use `list_drafts`.\n\nOne row per posted revision (a draft posted twice appears twice): date,\n`name-rev`, the group it was submitted to (or `individual`), title and\nDatatracker link. Newest first.\n\nDates are Datatracker's, which are US Pacific, and are the day the\nrevision was *uploaded*. A revision that waited for approval is listed\nunder its upload day, so a past week can gain rows later.\n\nA busy week posts several hundred revisions, so narrow the result:\n\n- `query`: words that must each start a word in the name, title or\n  abstract (case-insensitive, so `ai` doesn't match `domain`).\n  `query=\"httpbis\"` also finds individual drafts named for the group,\n  e.g. `draft-someone-httpbis-foo`.\n- `group`: only revisions submitted to that group (`httpbis`).\n  Datatracker files most individual drafts under no group, so this\n  leaves them out; use `query` to include them.\n- `abstracts=True` adds each abstract. Use it on a narrowed result.\n\nLive (short TTL + freshness stamp; it reaches the network).\n\nArgs:\n    since: First day to include, `YYYY-MM-DD` (US Pacific). Defaults to\n        seven days before `until`.\n    until: First day to *exclude*, `YYYY-MM-DD` (US Pacific). Defaults to\n        seven days after `since`, or tomorrow, whichever is earlier, so\n        with neither the result covers the last seven days including\n        today. The range is at most seven days.\n    group: A group acronym (`httpbis`). Optional.\n    query: Words that must each start a word in the name, title or\n        abstract. Optional.\n    abstracts: Include each revision's abstract.\n    limit: Rows to show (default 100, at most 500).\n    offset: Rows to skip, to page past `limit`.\n",
+      "inputSchema": {
+        "properties": {
+          "since": {
+            "default": "",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "default": "",
+            "title": "Until",
+            "type": "string"
+          },
+          "group": {
+            "default": "",
+            "title": "Group",
+            "type": "string"
+          },
+          "query": {
+            "default": "",
+            "title": "Query",
+            "type": "string"
+          },
+          "abstracts": {
+            "default": false,
+            "title": "Abstracts",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 100,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "title": "posted_draftsArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "posted_draftsOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Posted drafts",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
     "read_digest": {
       "name": "read_digest",
       "title": "Read digest",
@@ -2040,72 +2106,6 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false
-      }
-    },
-    "recent_drafts": {
-      "name": "recent_drafts",
-      "title": "Recent drafts",
-      "description": "**Which Internet-Draft revisions were posted in a date range**, across\nevery group and individual submissions too. **Live** from Datatracker.\n\nUse this for \"what drafts came out last week\", \"what's new on <topic>\nsince the meeting\", or to find drafts relevant to a topic *before*\nchoosing a corpus to gather. It needs no gathered corpus. For one\ndraft's state use `draft_status`. For a gathered group's drafts over\ntheir whole life use `list_drafts`.\n\nOne row per posted revision (a draft posted twice appears twice): date,\n`name-rev`, the group it was submitted to (or `individual`), title and\nDatatracker link. Newest first.\n\nDates are Datatracker's, which are US Pacific, and are the day the\nrevision was *uploaded*. A revision that waited for approval is listed\nunder its upload day, so a past week can gain rows later.\n\nA busy week posts several hundred revisions, so narrow the result:\n\n- `query`: words that must each start a word in the name, title or\n  abstract (case-insensitive, so `ai` doesn't match `domain`).\n  `query=\"httpbis\"` also finds individual drafts named for the group,\n  e.g. `draft-someone-httpbis-foo`.\n- `group`: only revisions submitted to that group (`httpbis`).\n  Datatracker files most individual drafts under no group, so this\n  leaves them out; use `query` to include them.\n- `abstracts=True` adds each abstract. Use it on a narrowed result.\n\nLive (short TTL + freshness stamp; it reaches the network).\n\nArgs:\n    since: First day to include, `YYYY-MM-DD` (US Pacific). Defaults to\n        seven days before `until`.\n    until: First day to *exclude*, `YYYY-MM-DD` (US Pacific). Defaults to\n        seven days after `since`, or tomorrow, whichever is earlier, so\n        with neither the result covers the last seven days including\n        today. The range is at most seven days.\n    group: A group acronym (`httpbis`). Optional.\n    query: Words that must each start a word in the name, title or\n        abstract. Optional.\n    abstracts: Include each revision's abstract.\n    limit: Rows to show (default 100, at most 500).\n    offset: Rows to skip, to page past `limit`.\n",
-      "inputSchema": {
-        "properties": {
-          "since": {
-            "default": "",
-            "title": "Since",
-            "type": "string"
-          },
-          "until": {
-            "default": "",
-            "title": "Until",
-            "type": "string"
-          },
-          "group": {
-            "default": "",
-            "title": "Group",
-            "type": "string"
-          },
-          "query": {
-            "default": "",
-            "title": "Query",
-            "type": "string"
-          },
-          "abstracts": {
-            "default": false,
-            "title": "Abstracts",
-            "type": "boolean"
-          },
-          "limit": {
-            "default": 100,
-            "title": "Limit",
-            "type": "integer"
-          },
-          "offset": {
-            "default": 0,
-            "title": "Offset",
-            "type": "integer"
-          }
-        },
-        "title": "recent_draftsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "recent_draftsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Recent drafts",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": true
       }
     },
     "review_record": {

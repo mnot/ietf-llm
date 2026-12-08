@@ -109,7 +109,7 @@ _cache_lock = threading.Lock()
 
 #: How long an expired in-process entry is kept as the stale-on-failure
 #: fallback. Without a limit a long-lived server keeps every body it has
-#: ever fetched, and a `recent_drafts` page is ~0.7 MB.
+#: ever fetched, and a `posted_drafts` page is ~0.7 MB.
 _STALE_HORIZON = 24 * 3600.0
 
 
