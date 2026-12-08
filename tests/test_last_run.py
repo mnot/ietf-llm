@@ -24,12 +24,12 @@ from ietf_llm.gather import sequencer
 from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.last_run import LOCAL_FILE, OUTCOME_COUNT, SweepTally
 from ietf_llm.paths import get_cache_dir
-from ietf_llm.store import cloud as store_cloud
-from ietf_llm.store import corpus as store_corpus
 from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane
-from ietf_llm.store.corpus import LocalCorpusStore, get_corpus_store
+from ietf_llm.config.store import CloudConfigStore
+from ietf_llm.store.corpus import (
+    LocalCorpusStore, ProcessStores, get_corpus_store, install_stores)
 from ietf_llm.store.kv import ANY, InMemoryKvStore
 
 
@@ -39,8 +39,7 @@ class _FakeServer:
 
 
 def _reset_memo() -> None:
-    with store_corpus._CLOUD_STORE_LOCK:
-        store_corpus._CLOUD_STORE.clear()
+    install_stores(None)
     _clear_resolve_cache()
 
 
@@ -64,8 +63,7 @@ def backend(
             FileBlobStore(str(isolated_home / "bucket")),
             str(scratch),
         )
-        with store_corpus._CLOUD_STORE_LOCK:
-            store_corpus._CLOUD_STORE[store_cloud.store_config_key()] = store
+        install_stores(ProcessStores(store, CloudConfigStore(store._control)))
     mcp.http_app._reset_sweep_cache()
     yield request.param
     _reset_memo()

@@ -61,10 +61,9 @@ from ..atomicio import (
     stage_split_dir,
     swap_dirs,
 )
-from ..config.registry import env_get
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
-from .blobs import BlobStore, blob_concurrency, parallel_each
+from .blobs import BlobStore, parallel_each
 from .capabilities import (
     CLOUD,
     PROBE_PREFIX,
@@ -77,6 +76,7 @@ from .control import KvControlPlane, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,
+    ProcessStores,
     VersionVanished,
     clean_relpath,
     pinned_version,
@@ -191,35 +191,14 @@ def _versions_prefix(corpus: str) -> str:
     return f"{key_prefix(corpus)}/versions/"
 
 
-def store_config_key() -> Tuple[Any, ...]:
-    """Everything `build_cloud_store` reads, as a comparable tuple: a store built
-    under one key is interchangeable with any other built under an equal key.
-    `get_corpus_store` memoizes on it, so an input added to `build_cloud_store`
-    (or read by `S3Bucket`) must be added here too, or a change to it would keep
-    serving the old store. The `AWS_*` credential, region and profile variables
-    are also read when the client is built but are left out: the process
-    environment is fixed in a deployment, and instance-role credentials refresh
-    themselves."""
-    from ..config import service as service_config  # noqa: PLC0415
-
-    return (
-        service_config.store_url(),
-        service_config.scratch_dir(),
-        service_config.resolve_ttl(),
-        service_config.retain_versions(),
-        # Read by `S3Bucket` straight from the environment.
-        env_get("IETF_LLM_STORE_ENDPOINT_URL") or None,
-        # Sizes the client's connection pool.
-        blob_concurrency(),
-    )
-
-
-def build_cloud_store() -> "CloudCorpusStore":
+def build_cloud_stores() -> ProcessStores:
     """Construct the cloud backend from service config, or raise ValueError if it
-    is selected but under-configured. The control plane and the blob plane share
-    one S3-compatible bucket. The serve path surfaces config problems earlier
-    via boot-time validation; this guards the CLI / gather path too."""
+    is selected but under-configured. The corpus store's control and blob planes
+    and the per-WG config store share one S3-compatible bucket, and so one boto3
+    client. The serve path surfaces config problems earlier via boot-time
+    validation; this guards the CLI / gather path too."""
     from ..config import service as service_config  # noqa: PLC0415
+    from ..config.store import CloudConfigStore  # noqa: PLC0415
 
     store_url = service_config.store_url()
     if not store_url:
@@ -252,18 +231,23 @@ def build_cloud_store() -> "CloudCorpusStore":
         # e.g. AWS_PROFILE names a profile that does not exist.
         raise ValueError(f"cannot set up the S3 client: {err}") from err
     # One KvStore over the bucket, shared by the control plane (pointer / lease /
-    # slot / status) and the gather-cache sync (the auxiliary accelerator-cache
-    # keys). The blob plane shares the same bucket via its own handle.
+    # slot / status / per-WG config) and the gather-cache sync (the auxiliary
+    # accelerator-cache keys). The blob plane shares the same bucket via its own
+    # handle.
     kv = S3KvStore(bucket)
-    return CloudCorpusStore(
-        KvControlPlane(kv),
+    control = KvControlPlane(kv)
+    resolve_ttl = service_config.resolve_ttl()
+    corpus = CloudCorpusStore(
+        control,
         S3BlobStore(bucket),
         service_config.scratch_dir(),
-        resolve_ttl=service_config.resolve_ttl(),
+        resolve_ttl=resolve_ttl,
         retain_versions=service_config.retain_versions(),
         cache_key=store_url,
         kv=kv,
     )
+    config = CloudConfigStore(control, resolve_ttl=resolve_ttl, cache_key=store_url)
+    return ProcessStores(corpus, config)
 
 
 class CloudCorpusStore(CorpusStore):
@@ -288,10 +272,10 @@ class CloudCorpusStore(CorpusStore):
         self._scratch = scratch_dir
         # The raw KvStore, for the gather-cache sync's auxiliary keys. Optional so
         # tests can construct a store without one (gather-cache sync then no-ops);
-        # `build_cloud_store` always supplies the bucket-backed store.
+        # `build_cloud_stores` always supplies the bucket-backed store.
         self._kv = kv
         # Current-version caching is opt-in: off (ttl 0) for direct construction,
-        # configured to a short TTL by `build_cloud_store`. `cache_key` scopes the
+        # configured to a short TTL by `build_cloud_stores`. `cache_key` scopes the
         # process-global cache to this control plane.
         self._resolve_ttl = resolve_ttl
         # How many published versions a publish keeps before reaping older blobs

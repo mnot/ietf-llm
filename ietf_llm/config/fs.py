@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from typing import Any, Dict, Mapping
+import threading
+import time
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..atomicio import atomic_open
 from ..log import LogLevel, log
@@ -80,6 +82,43 @@ def load_global() -> Dict[str, Any]:
         return read_global()
     except (ValueError, OSError):
         return {}
+
+
+#: The last `load_global_if_changed` result, keyed by the file's path and stat.
+_GLOBAL_SNAPSHOT: Tuple[Optional[Tuple[Any, ...]], Mapping[str, Any]] = (None, {})
+_GLOBAL_SNAPSHOT_LOCK = threading.Lock()
+#: How recent an mtime `load_global_if_changed` will not trust.
+_RACY_NS = 2_000_000_000
+
+
+def load_global_if_changed() -> Mapping[str, Any]:
+    """`load_global`, re-parsed only when the file's inode, mtime or size has
+    changed since the last call, for a caller that checks on every access.
+    Treat the result as read-only: it is shared between calls."""
+    global _GLOBAL_SNAPSHOT  # noqa: PLW0603
+    path = _global_config_path()
+    try:
+        st = os.stat(path)
+        stamp: Optional[Tuple[Any, ...]] = (
+            path,
+            st.st_ino,
+            st.st_mtime_ns,
+            st.st_size,
+        )
+        # A same-size rewrite within one mtime tick leaves the stat unchanged,
+        # so a stat this recent proves nothing until it ages.
+        if time.time_ns() - st.st_mtime_ns < _RACY_NS:
+            stamp = None
+    except OSError:
+        stamp = (path,)
+    if stamp is None:
+        with _GLOBAL_SNAPSHOT_LOCK:
+            _GLOBAL_SNAPSHOT = (None, load_global())
+            return _GLOBAL_SNAPSHOT[1]
+    with _GLOBAL_SNAPSHOT_LOCK:
+        if _GLOBAL_SNAPSHOT[0] != stamp:
+            _GLOBAL_SNAPSHOT = (stamp, load_global())
+        return _GLOBAL_SNAPSHOT[1]
 
 
 def read_global() -> Dict[str, Any]:

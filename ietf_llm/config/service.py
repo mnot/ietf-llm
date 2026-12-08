@@ -60,6 +60,7 @@ from typing import Any, Optional, Tuple
 
 from ..paths import get_cache_dir
 from . import fs, registry, values
+from .registry import env_get
 
 
 def _knob(env: str) -> Tuple[str, str]:
@@ -156,6 +157,35 @@ def store_backend() -> str:
     if explicit is not None:
         return explicit
     return "cloud" if store_url() else "local"
+
+
+def store_config_key() -> Tuple[Any, ...]:
+    """Everything the store factory reads to build the process's stores, as a
+    comparable tuple; the composition root rebuilds when it changes. Cheap
+    enough to call on every store access: the environment is read directly and
+    the global config file is re-parsed only when it changes. The `AWS_*`
+    credential, region and profile variables are left out: the process
+    environment is fixed in a deployment, and instance-role credentials refresh
+    themselves."""
+    saved = fs.load_global_if_changed()
+
+    def setting(key: Tuple[str, str]) -> Any:
+        return values.resolve(key[0], saved)[0]
+
+    url = setting(STORE_URL)
+    backend = setting(STORE_BACKEND) or ("cloud" if url else "local")
+    if backend != "cloud":
+        return (backend,)
+    return (
+        backend,
+        url,
+        setting(SCRATCH_DIR) or os.path.join(get_cache_dir(), ".scratch"),
+        setting(RESOLVE_TTL),
+        setting(RETAIN_VERSIONS),
+        # Read by `store.s3.S3Bucket`: the endpoint, and the pool size.
+        env_get("IETF_LLM_STORE_ENDPOINT_URL"),
+        env_get("IETF_LLM_S3_CONCURRENCY"),
+    )
 
 
 def store_url() -> Optional[str]:

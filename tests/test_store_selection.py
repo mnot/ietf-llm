@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ietf_llm.store.corpus import LocalCorpusStore, get_corpus_store
-from ietf_llm.store.cloud import CloudCorpusStore, build_cloud_store
+from ietf_llm.store.cloud import CloudCorpusStore, build_cloud_stores
 
 _STORE_ENV = (
     "IETF_LLM_STORE_BACKEND",
@@ -96,12 +96,56 @@ def test_concurrent_first_calls_build_one_store(
     assert len({id(s) for s in stores}) == 1
 
 
+def test_cloud_process_builds_one_s3_client(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The corpus store and the per-WG config store share one bucket, so the
+    lease, slots, pointer and config keys all go through one client, however
+    often they are reached under unchanged config."""
+    from ietf_llm import config
+    from ietf_llm.store import s3
+
+    _select_cloud(isolated_home / "store", monkeypatch)
+    built: list[object] = []
+    real_init = s3.S3Bucket.__init__
+
+    def counting_init(self: s3.S3Bucket, *args: object, **kwargs: object) -> None:
+        built.append(self)
+        real_init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(s3.S3Bucket, "__init__", counting_init)
+    for _ in range(3):
+        get_corpus_store()
+        config.get_config_store()
+    assert len(built) == 1
+    assert config.get_config_store()._control is get_corpus_store()._control  # pyright: ignore
+
+
+def test_a_config_file_edit_switches_backend_on_next_access(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.config import fs
+    from ietf_llm.store.capabilities import CLOUD, LOCAL
+    from ietf_llm.store.corpus import store_capabilities
+
+    _select_cloud(isolated_home / "store", monkeypatch)
+    monkeypatch.delenv("IETF_LLM_STORE_BACKEND")
+    monkeypatch.delenv("IETF_LLM_STORE_URL")
+    assert isinstance(get_corpus_store(), LocalCorpusStore)
+    assert store_capabilities() == LOCAL
+    fs.write_global({"store_url": "s3://test-bucket/prefix"})
+    assert store_capabilities() == CLOUD
+    assert isinstance(get_corpus_store(), CloudCorpusStore)
+    fs.write_global({})
+    assert isinstance(get_corpus_store(), LocalCorpusStore)
+
+
 def test_cloud_under_configured_raises(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")  # no db / blob / scratch
     with pytest.raises(ValueError):
-        build_cloud_store()
+        build_cloud_stores()
 
 
 def test_boot_validation_flags_cloud_misconfig(
@@ -147,7 +191,7 @@ def test_scratch_dir_defaults_under_the_cache_dir(
     expected = str(Path(get_cache_dir()) / ".scratch")
     assert service_config.scratch_dir() == expected
     assert mcp.http_app._serve_config_problems("127.0.0.1") == ([], [])
-    assert build_cloud_store()._scratch == expected  # pyright: ignore
+    assert build_cloud_stores().corpus._scratch == expected  # pyright: ignore
 
 
 def test_scratch_dir_override_wins(

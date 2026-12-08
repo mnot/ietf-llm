@@ -183,14 +183,24 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _reset_cloud_store_state() -> None:
-    """Drop the process-wide cloud store memo and resolve cache, so one test's
-    store (and its cached pointers) is never served to the next."""
-    from ietf_llm.store import corpus as store_corpus
+    """Drop the process's stores and the resolve cache, so one test's store (and
+    its cached pointers) is never served to the next."""
     from ietf_llm.store.cloud import _clear_resolve_cache
+    from ietf_llm.store.corpus import install_stores
 
-    with store_corpus._CLOUD_STORE_LOCK:
-        store_corpus._CLOUD_STORE.clear()
+    install_stores(None)
     _clear_resolve_cache()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_process_stores() -> Iterable[None]:
+    """Each test builds its stores from its own environment, as a fresh process
+    would."""
+    from ietf_llm.store.corpus import install_stores
+
+    install_stores(None)
+    yield
+    install_stores(None)
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -268,16 +278,15 @@ def inject_cloud_store(
     """Install a hand-built cloud store (an in-memory control plane, a store
     sharing a bucket with a second writer) as the one `get_corpus_store` returns.
 
-    The store goes into the factory's own memo and the backend is selected
-    through the environment, so every module that binds `get_corpus_store`
-    reaches it; patching the name in a few modules leaves the rest on the
-    local store. The environment also selects the cloud config store, which
-    reads an (empty) moto bucket."""
+    The store becomes the process's own, with a cloud config store over its
+    control plane, and the backend is selected through the environment, so
+    every module that binds `get_corpus_store` reaches it; patching the name in
+    a few modules leaves the rest on the local store."""
     import boto3
     from moto import mock_aws
 
-    from ietf_llm.store import corpus as store_corpus
-    from ietf_llm.store.cloud import store_config_key
+    from ietf_llm.config.store import CloudConfigStore
+    from ietf_llm.store.corpus import ProcessStores, install_stores
 
     def inject(store: Any) -> None:
         monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
@@ -288,7 +297,7 @@ def inject_cloud_store(
         monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
         monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
         _reset_cloud_store_state()
-        store_corpus._CLOUD_STORE[store_config_key()] = store
+        install_stores(ProcessStores(store, CloudConfigStore(store._control)))
         boto3.client("s3").create_bucket(Bucket="injected")
 
     with mock_aws():

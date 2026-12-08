@@ -64,7 +64,6 @@ from typing import Any, Dict, Optional
 from . import config
 from .atomicio import atomic_open
 from .config import fs as config_fs
-from .config.store import ConfigStore
 from .paths import checked_corpus, get_cache_dir
 
 _GATHERED_SENTINEL = "last-gathered"
@@ -204,13 +203,10 @@ _CREATED_KEY = "created"
 _GATHER_SCOPE = "gather"
 
 
-def corpus_created(
-    wg: str, config_store: Optional[ConfigStore] = None
-) -> Optional[datetime]:
+def corpus_created(wg: str) -> Optional[datetime]:
     """When `wg`'s first successful gather was recorded, or None for a corpus
-    gathered before `created` existed. A caller checking many corpora passes one
-    `config_store`, since the cloud one is built per `get_config_store()` call."""
-    cfg = (config_store or config.get_config_store()).load(wg, _GATHER_SCOPE)
+    gathered before `created` existed."""
+    cfg = config.load(wg, _GATHER_SCOPE)
     return parse_iso(str(cfg.get(_CREATED_KEY) or ""))
 
 
