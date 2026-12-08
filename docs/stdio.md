@@ -58,6 +58,10 @@ To update to the latest release:
    ```bash
    pipx upgrade ietf-llm
 
+Note that your client will need to restart (or start a new session, in some cases) to use
+the new server.
+
+## Next Steps
 - [Gathering](gathering.md): other kinds of corpus, refreshing, scheduling.
 - [Clients](clients.md): environment variables and WSL.
 - `ietf-llm skills install` installs the bundled IETF skills into the agent tools it finds.
