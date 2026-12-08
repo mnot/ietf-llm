@@ -42,13 +42,14 @@ _NO_GROUP = "none"
 DATATRACKER_ZONE = "America/Los_Angeles"
 
 
-def datatracker_today() -> datetime.date:
-    """Today's date as Datatracker stamps a submission: US Pacific, not UTC.
-    Without a tz database, UTC-8 is at most an hour out (daylight saving)."""
+def datatracker_today(now: Optional[datetime.datetime] = None) -> datetime.date:
+    """The date, at `now` (default: the current time), as Datatracker stamps
+    a submission: US Pacific, not UTC. Without a tz database, UTC-8 is at most
+    an hour out (daylight saving)."""
     zone = _resolve_zone(DATATRACKER_ZONE) or datetime.timezone(
         datetime.timedelta(hours=-8)
     )
-    return datetime.datetime.now(zone).date()
+    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(zone).date()
 
 
 @dataclass

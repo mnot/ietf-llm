@@ -9,6 +9,7 @@ stubbed at the one seam (`live_lookup.cache._fetch_json`).
 from __future__ import annotations
 
 import datetime
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -163,15 +164,10 @@ def test_null_group_values_are_refused(urls, group: str) -> None:
     assert not urls
 
 
-def test_today_is_datatrackers_pacific_date(monkeypatch) -> None:
+def test_today_is_datatrackers_pacific_date() -> None:
     # 05:00 UTC on 9 December is still 8 December in Los Angeles.
-    class _Clock(datetime.datetime):
-        @classmethod
-        def now(cls, tz=None):  # type: ignore[override]
-            return datetime.datetime(2026, 12, 9, 5, tzinfo=datetime.timezone.utc).astimezone(tz)
-
-    monkeypatch.setattr(live_lookup.submissions.datetime, "datetime", _Clock)
-    assert live_lookup.datatracker_today() == datetime.date(2026, 12, 8)
+    now = datetime.datetime(2026, 12, 9, 5, tzinfo=datetime.timezone.utc)
+    assert live_lookup.datatracker_today(now) == datetime.date(2026, 12, 8)
 
 
 def test_paging(urls) -> None:
@@ -232,13 +228,17 @@ def test_range_refusals(since: str, until: str, fragment: str) -> None:
     assert isinstance(result, str) and fragment in result
 
 
-def test_in_process_cache_drops_entries_past_the_stale_horizon(monkeypatch, urls) -> None:
+def test_in_process_cache_drops_entries_past_the_stale_horizon(urls) -> None:
     cache = live_lookup.cache
-    old = cache._CacheEntry(body={}, fetched_at=cache._now_utc(), monotonic=0.0)
-    recent = cache._CacheEntry(body={}, fetched_at=cache._now_utc(), monotonic=0.0)
-    monkeypatch.setattr(cache.time, "monotonic", lambda: cache._STALE_HORIZON + 10.0)
-    recent.monotonic = cache._STALE_HORIZON  # expired, but inside the horizon
-    cache._cache.update({"old": old, "recent": recent})
+    now = time.monotonic()
+
+    def entry(age: float) -> Any:
+        return cache._CacheEntry(body={}, fetched_at=cache._now_utc(), monotonic=now - age)
+
+    # Both are past the TTL; only "old" is past the horizon.
+    cache._cache.update(
+        {"old": entry(cache._STALE_HORIZON + 60), "recent": entry(cache._STALE_HORIZON / 2)}
+    )
     _call()
     assert "old" not in cache._cache
     assert "recent" in cache._cache
