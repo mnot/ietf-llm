@@ -8,9 +8,11 @@ default).
 
 ## What to provision
 
-- **A bucket that supports conditional writes**: AWS S3 and Cloudflare R2 do. The cloud store relies
-  on them for leases and publishing, and a store that ignores them lets two hosts gather one corpus
-  at once. For any other, run `ietf-llm doctor` (step 2), which fails a bucket that ignores them.
+- **An S3 bucket that enforces conditional writes** (`If-None-Match: *` and `If-Match` on
+  `PutObject`), from AWS or any other service with the S3 API. The cloud store relies on them for
+  leases and publishing, and a bucket that ignores them lets two hosts gather one corpus at once;
+  `ietf-llm doctor` (step 2) fails such a bucket. There's no adapter for Google Cloud Storage, Azure
+  Blob or any other non-S3 store, and none is planned.
   Don't add an age-based lifecycle expiry rule; it would delete content that's still current. On AWS, do add an
   `AbortIncompleteMultipartUpload` rule (after 2 days, say): nothing else removes the parts of an
   upload that failed, and they're billed. How R2 and MinIO treat incomplete uploads is unverified.
