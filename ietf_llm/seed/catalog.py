@@ -29,6 +29,7 @@ import threading
 import time
 from typing import Optional
 
+from ..atomicio import atomic_open
 from ..paths import seed_index_cache_path
 from . import format as fmt
 
@@ -78,10 +79,8 @@ def cache_index(index: fmt.Index) -> None:
     path = seed_index_cache_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
+        with atomic_open(path) as handle:
             handle.write(index.to_json())
-        os.replace(tmp, path)
     except OSError:
         pass
 

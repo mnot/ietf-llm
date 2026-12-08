@@ -68,6 +68,7 @@ import tarfile
 import zlib
 from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
+from ..atomicio import atomic_open_binary
 from ..gather.sources import (
     datatracker,
     datatracker_github,
@@ -699,7 +700,5 @@ def _read_json(path: str) -> Optional[Dict[str, Any]]:
 
 def _atomic_write(path: str, data: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "wb") as fh:
+    with atomic_open_binary(path) as fh:
         fh.write(data)
-    os.replace(tmp, path)

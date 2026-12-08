@@ -160,11 +160,9 @@ def save_members(store_dir: str, members: Dict[str, MemberSpec]) -> None:
             for name, spec in sorted(members.items())
         },
     }
-    tmp = _members_path(store_dir) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
+    with atomicio.atomic_open(_members_path(store_dir)) as handle:
         json.dump(payload, handle, indent=2)
         handle.write("\n")
-    os.replace(tmp, _members_path(store_dir))
 
 
 def _load_index(store_dir: str) -> Optional[fmt.Index]:
@@ -176,10 +174,8 @@ def _load_index(store_dir: str) -> Optional[fmt.Index]:
 
 
 def _write_index(store_dir: str, index: fmt.Index) -> None:
-    tmp = os.path.join(store_dir, fmt.INDEX_NAME + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as handle:
+    with atomicio.atomic_open(os.path.join(store_dir, fmt.INDEX_NAME)) as handle:
         handle.write(index.to_json())
-    os.replace(tmp, os.path.join(store_dir, fmt.INDEX_NAME))
 
 
 # --------------------------------------------------------------------------- #
@@ -226,10 +222,8 @@ def _write_member(
         bundle_sha256=digest,
         bundle_bytes=size,
     )
-    manifest_tmp = manifest_abs + ".tmp"
-    with open(manifest_tmp, "w", encoding="utf-8") as handle:
+    with atomicio.atomic_open(manifest_abs) as handle:
         handle.write(fmt.manifest_to_json(manifest))
-    os.replace(manifest_tmp, manifest_abs)
     # The old bundle stays until the next publish, so a client holding the old
     # manifest can finish its download; anything older goes now.
     _drop_old_bundles(

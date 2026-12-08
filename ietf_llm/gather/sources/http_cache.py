@@ -36,6 +36,7 @@ import time
 import zlib
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ...atomicio import atomic_open_binary
 from ...log import LogLevel, log
 
 #: The index file inside a store directory.
@@ -65,18 +66,8 @@ def body_file_name(url: str, etag: str) -> str:
 
 
 def _atomic_write(path: str, data: bytes) -> None:
-    # Unique per writer: threads share a store directory and so can processes.
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    with atomic_open_binary(path) as fh:
+        fh.write(data)
 
 
 def _float(value: Any, default: float) -> float:
