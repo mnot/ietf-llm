@@ -60,8 +60,11 @@ directory holding a corpus's current version; gather hands it a finished tree to
   sees the previous version or the new one whole, never a mixture.
 
 The cloud control plane has no SQL and no transactions, only `get` and a conditional `put`
-(`If-None-Match` to create, `If-Match` to swap), which is why the bucket must enforce them. It
-gives:
+(`If-None-Match` to create, `If-Match` to swap), which is why the bucket must enforce them. The
+cloud backend supports S3-API services that honour both on `PutObject`, and `ietf-llm doctor` checks
+a bucket for them; an adapter for Google Cloud Storage, Azure Blob or another non-S3 store isn't
+planned. `KvStore` and `BlobStore` are abstract only as the test boundary, so tests can run the
+control plane and blob plane over in-memory and on-disk doubles. The control plane gives:
 
 - A per-corpus **lease** (one hour, renewed by a heartbeat) makes one host the gatherer. A gatherer
   that loses its lease stops without publishing.

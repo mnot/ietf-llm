@@ -1,10 +1,10 @@
 """The blob plane for the cloud CorpusStore backend: a dumb, whole-object,
 immutable store of the versioned corpus bytes (`files/` + `embeddings.db`).
 
-`BlobStore` is the interface. `FileBlobStore` is the bundled `file://` backend
-(a base directory — works for development or over a shared volume); an
-object-store backend (S3-compatible) can plug in behind the same interface. Keys
-are POSIX-style relative paths (e.g. `tls/<version>/digests/index.md`). The store
+`BlobStore` is the interface, abstract only as the test boundary: production
+uses `S3BlobStore` (`store.blobs_s3`), and `FileBlobStore` (a base directory)
+is the test double. Keys are POSIX-style relative paths (e.g.
+`tls/<version>/digests/index.md`). The store
 uses only whole-object operations and no engine-special features, because all
 atomicity lives in the control-plane pointer, never here. See `docs/architecture.md`.
 """
@@ -185,7 +185,7 @@ class BlobStore(ABC):
 
 
 class FileBlobStore(BlobStore):
-    """Bundled `file://` backend rooted at `base_dir`."""
+    """Test double rooted at `base_dir`."""
 
     def __init__(self, base_dir: str) -> None:
         self._base = base_dir
