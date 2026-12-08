@@ -40,7 +40,9 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 - **No named corpus, just a topic?** `find_efforts(topic)` ranks chartered
   groups by name, description and charter (concluded ones included, labelled and
   ranked below active ones) and flags which are cached; `which_corpus(query)`
-  routes to a cached one.
+  routes to a cached one. For what's *new* on a topic, where the gate allows
+  it, `recent_drafts(query=…)` lists the revisions posted across all groups
+  in the last week, before any corpus is gathered.
 - **About a group's charter, milestones or history** (any chartered group, active
   or concluded, gathered or not): `get_group_info(acronym)`; `search_groups(query)`
   searches the charters themselves; `list_milestones` and `group_timeline` are

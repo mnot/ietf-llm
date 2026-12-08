@@ -1207,6 +1207,9 @@ def tool_review_record(name: str) -> str:
 
 _GROUP_ACRONYM = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
+#: `group__acronym` values Datatracker's API turns into NULL.
+_NULL_GROUPS = frozenset({"none", "nil"})
+
 #: The most rows one `recent_drafts` call renders.
 _RECENT_MAX_LIMIT = 500
 
@@ -1227,6 +1230,11 @@ def _recent_range(
         except ValueError:
             return f"`{label}` must be a date like `2026-11-30`, not `{raw}`."
     start, end = parsed["since"], parsed["until"]
+    if start is not None and start > today:
+        return (
+            f"`since` ({start}) is after today in Datatracker's time zone "
+            f"(US Pacific, where it is {today}), so nothing has been posted yet."
+        )
     if end is None:
         tomorrow = today + datetime.timedelta(days=1)
         end = min(start + span, tomorrow) if start else tomorrow
@@ -1251,8 +1259,10 @@ _LINK = re.compile(r"\S+://\S+|mailto:\S+")
 
 
 def _matches(row: "Submission", terms: List[str]) -> bool:
+    """Every term starts a word: `ai` would otherwise match `domain` and
+    `chain`, which is most of a week's postings."""
     text = _LINK.sub(" ", f"{row.name} {row.title} {row.abstract}").lower()
-    return all(term in text for term in terms)
+    return all(re.search(r"\b" + re.escape(term), text) for term in terms)
 
 
 def tool_recent_drafts(  # noqa: PLR0913, PLR0917
@@ -1277,11 +1287,16 @@ def tool_recent_drafts(  # noqa: PLR0913, PLR0917
     `name-rev`, the group it was submitted to (or `individual`), title and
     Datatracker link. Newest first.
 
+    Dates are Datatracker's, which are US Pacific, and are the day the
+    revision was *uploaded*. A revision that waited for approval is listed
+    under its upload day, so a past week can gain rows later.
+
     A busy week posts several hundred revisions, so narrow the result:
 
-    - `query`: words that must all appear in the name, title or abstract
-      (case-insensitive). `query="httpbis"` also finds individual drafts
-      named for the group, e.g. `draft-someone-httpbis-foo`.
+    - `query`: words that must each start a word in the name, title or
+      abstract (case-insensitive, so `ai` doesn't match `domain`).
+      `query="httpbis"` also finds individual drafts named for the group,
+      e.g. `draft-someone-httpbis-foo`.
     - `group`: only revisions submitted to that group (`httpbis`).
       Datatracker files most individual drafts under no group, so this
       leaves them out; use `query` to include them.
@@ -1290,15 +1305,15 @@ def tool_recent_drafts(  # noqa: PLR0913, PLR0917
     Live (short TTL + freshness stamp; it reaches the network).
 
     Args:
-        since: First day to include, `YYYY-MM-DD` (UTC). Defaults to seven
-            days before `until`.
-        until: First day to *exclude*, `YYYY-MM-DD` (UTC). Defaults to
+        since: First day to include, `YYYY-MM-DD` (US Pacific). Defaults to
+            seven days before `until`.
+        until: First day to *exclude*, `YYYY-MM-DD` (US Pacific). Defaults to
             seven days after `since`, or tomorrow, whichever is earlier, so
             with neither the result covers the last seven days including
             today. The range is at most seven days.
         group: A group acronym (`httpbis`). Optional.
-        query: Words that must all appear in the name, title or abstract.
-            Optional.
+        query: Words that must each start a word in the name, title or
+            abstract. Optional.
         abstracts: Include each revision's abstract.
         limit: Rows to show (default 100, at most 500).
         offset: Rows to skip, to page past `limit`.
@@ -1306,14 +1321,20 @@ def tool_recent_drafts(  # noqa: PLR0913, PLR0917
     # Imports `live_lookup` lazily; registered only behind the gather gate.
     from .. import live_lookup  # noqa: PLC0415
 
-    today = datetime.datetime.now(datetime.timezone.utc).date()
-    bounds = _recent_range(since or "", until or "", today)
+    bounds = _recent_range(since or "", until or "", live_lookup.datatracker_today())
     if isinstance(bounds, str):
         return bounds
     start, end = bounds
     acronym = (group or "").strip().lower()
     if acronym and not _GROUP_ACRONYM.match(acronym):
         return f"`group` must be a group acronym such as `httpbis`, not `{group}`."
+    if acronym in _NULL_GROUPS:
+        # Datatracker reads these as NULL, which drops the individual drafts
+        # filed under its `none` group and labels the result "posted to none".
+        return (
+            "`group` takes a real group acronym. For individual drafts, leave "
+            "`group` out and narrow with `query`."
+        )
     terms = (query or "").lower().split()
     limit = max(1, min(limit, _RECENT_MAX_LIMIT))
     offset = max(0, offset)

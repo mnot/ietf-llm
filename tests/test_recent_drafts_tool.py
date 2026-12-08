@@ -19,7 +19,9 @@ from ietf_llm import live_lookup
 from ietf_llm.mcp.drafts import _recent_range, tool_recent_drafts
 
 
-def _sub(id_: int, name: str, rev: str, date: str, group: Optional[int], **kw: Any) -> Dict[str, Any]:
+def _sub(
+    id_: int, name: str, rev: str, date: str, group: Optional[int], **kw: Any
+) -> Dict[str, Any]:
     return {
         "id": id_, "name": name, "rev": rev, "submission_date": date,
         "group": f"/api/v1/group/group/{group}/" if group else None,
@@ -29,12 +31,15 @@ def _sub(id_: int, name: str, rev: str, date: str, group: Optional[int], **kw: A
 
 
 _PAGE_1 = {
-    "meta": {"next": "/api/v1/submit/submission/?state=posted&offset=2&page=2"},
+    "meta": {
+        "next": "/api/v1/submit/submission/?state=posted&offset=2&page=2",
+        "total_count": 3,
+    },
     "objects": [
         _sub(1, "draft-ietf-oauth-sd-jwt-vc", "28", "2026-11-30", 1748,
              title="SD-JWT-based Verifiable Digital Credentials"),
         _sub(2, "draft-bormann-cbor-configuration", "01", "2026-11-30", None,
-             abstract="See https://datatracker.ietf.org/doc/x/ for CBOR."),
+             abstract="See https://datatracker.ietf.org/doc/x/ for CBOR in a domain."),
     ],
 }
 _PAGE_2 = {
@@ -87,6 +92,7 @@ def test_query_carries_the_range_state_and_a_stable_order(urls) -> None:
 def test_follows_pagination_and_resolves_groups_in_one_request(urls) -> None:
     out = _call()
     assert "**3 revisions**" in out
+    assert "incomplete" not in out
     assert sum("/group/group/" in url for url in urls) == 1
     assert "`draft-ietf-oauth-sd-jwt-vc-28` (oauth)" in out
 
@@ -118,6 +124,54 @@ def test_query_needs_every_word_and_ignores_links(urls) -> None:
     # The only `datatracker` is inside a URL in an abstract.
     assert "**0 revisions**" in _call(query="datatracker")
     assert "draft-bormann" in _call(query="cbor")
+
+
+def test_query_matches_word_starts_only(urls) -> None:
+    # `ai` is inside `domain` in one abstract; a substring match would list it.
+    assert "**0 revisions**" in _call(query="ai")
+    assert "draft-bormann" in _call(query="dom")
+
+
+def test_a_day_is_ordered_by_arrival(urls) -> None:
+    rows = [line for line in _call().splitlines() if line.startswith("- ")]
+    # Same day: submission 2 arrived after 1, though `bormann` sorts first.
+    assert "draft-bormann" in rows[1] and "draft-ietf-oauth" in rows[2]
+
+
+def test_unresolved_group_is_not_called_individual(monkeypatch, urls) -> None:
+    real = live_lookup.cache._fetch_json
+
+    def _no_groups(url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+        if "/group/group/" in url:
+            raise requests.ConnectionError("down")
+        return real(url, timeout)
+
+    monkeypatch.setattr(live_lookup.cache, "_fetch_json", _no_groups)
+    out = _call()
+    assert "`draft-ietf-oauth-sd-jwt-vc-28` (group unknown)" in out
+    assert "`draft-bormann-cbor-configuration-01` (individual)" in out
+
+
+def test_short_read_is_flagged(monkeypatch, urls) -> None:
+    monkeypatch.setitem(_PAGE_1["meta"], "total_count", 9000)
+    assert "this list is incomplete" in _call()
+
+
+@pytest.mark.parametrize("group", ["none", "NIL"])
+def test_null_group_values_are_refused(urls, group: str) -> None:
+    assert "real group acronym" in _call(group=group)
+    assert not urls
+
+
+def test_today_is_datatrackers_pacific_date(monkeypatch) -> None:
+    # 05:00 UTC on 9 December is still 8 December in Los Angeles.
+    class _Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return datetime.datetime(2026, 12, 9, 5, tzinfo=datetime.timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(live_lookup.submissions.datetime, "datetime", _Clock)
+    assert live_lookup.datatracker_today() == datetime.date(2026, 12, 8)
 
 
 def test_paging(urls) -> None:
@@ -168,6 +222,8 @@ def test_range_defaults(since: str, until: str, want: tuple) -> None:
     [
         ("2026-10-01", "2026-11-07", "at most 7"),
         ("2026-12-01", "2026-12-01", "must be before"),
+        ("2026-12-09", "", "after today"),
+        ("2026-12-20", "", "after today"),
         ("30/11/2026", "", "must be a date"),
     ],
 )

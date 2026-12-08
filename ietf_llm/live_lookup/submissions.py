@@ -19,7 +19,8 @@ from typing import List, Optional, Tuple
 from urllib.parse import quote
 
 from ..net.datatracker import API_BASE, SITE
-from .cache import LiveUnavailable, listing
+from .cache import LiveUnavailable, _cached_json, listing
+from .meetings import _resolve_zone
 from .reviews import _fetch_map, _slug
 
 #: The widest range one call may ask for. A week before a meeting's draft
@@ -37,6 +38,18 @@ _MAX_PAGES = 10
 #: Datatracker's placeholder group for individual submissions.
 _NO_GROUP = "none"
 
+#: The zone Datatracker dates a submission in (its `settings.TIME_ZONE`).
+DATATRACKER_ZONE = "America/Los_Angeles"
+
+
+def datatracker_today() -> datetime.date:
+    """Today's date as Datatracker stamps a submission: US Pacific, not UTC.
+    Without a tz database, UTC-8 is at most an hour out (daylight saving)."""
+    zone = _resolve_zone(DATATRACKER_ZONE) or datetime.timezone(
+        datetime.timedelta(hours=-8)
+    )
+    return datetime.datetime.now(zone).date()
+
 
 @dataclass
 class Submission:
@@ -44,12 +57,13 @@ class Submission:
 
     name: str
     rev: str
-    date: str  # YYYY-MM-DD, as Datatracker records it
+    date: str  # YYYY-MM-DD, US Pacific, as Datatracker records it
     title: str
     abstract: str
     group: Optional[str]  # acronym; None when individual or unresolved
     individual: bool
     url: str
+    id: int  # Datatracker's submission id; orders a day's rows by arrival
 
 
 @dataclass
@@ -59,7 +73,7 @@ class RecentDrafts:
     since: datetime.date
     until: datetime.date
     rows: List[Submission]
-    truncated: bool  # the page cap stopped the walk
+    truncated: bool  # fewer rows read than Datatracker reported
 
 
 def _listing_url(
@@ -88,11 +102,13 @@ def fetch_recent_drafts(
     one. Group acronyms are cosmetic, so a failed lookup leaves them out
     rather than failing the call.
     """
-    objects, fetched, answered = listing(
-        _listing_url(since, until, group), max_pages=_MAX_PAGES
-    )
+    url = _listing_url(since, until, group)
+    objects, fetched, answered = listing(url, max_pages=_MAX_PAGES)
     if not answered:
         raise LiveUnavailable(fetched)
+    # The first page is already cached by the walk, so this costs no request.
+    first, _, _ = _cached_json(url)
+    total = ((first or {}).get("meta") or {}).get("total_count")
     groups = _fetch_map("group/group", "id", (_slug(o.get("group")) for o in objects))
 
     rows: List[Submission] = []
@@ -115,15 +131,16 @@ def fetch_recent_drafts(
                 group=None if acronym == _NO_GROUP else acronym,
                 individual=group_id is None or acronym == _NO_GROUP,
                 url=f"{SITE}/doc/{name}/{rev}/",
+                id=obj["id"] if isinstance(obj.get("id"), int) else 0,
             )
         )
-    rows.sort(key=lambda row: (row.date, row.name, row.rev), reverse=True)
+    rows.sort(key=lambda row: (row.date, row.id), reverse=True)
     return (
         RecentDrafts(
             since=since,
             until=until,
             rows=rows,
-            truncated=len(objects) >= _PAGE_SIZE * _MAX_PAGES,
+            truncated=isinstance(total, int) and len(objects) < total,
         ),
         fetched,
     )

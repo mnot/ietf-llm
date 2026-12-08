@@ -74,6 +74,7 @@ from .submissions import (
     MAX_SPAN_DAYS,
     RecentDrafts,
     Submission,
+    datatracker_today,
     fetch_recent_drafts,
 )
 from .meetings import (
@@ -107,6 +108,7 @@ __all__ = [
     "MAX_SPAN_DAYS",
     "RecentDrafts",
     "Submission",
+    "datatracker_today",
     "fetch_recent_drafts",
     # Cache / rendering
     "LiveUnavailable",
