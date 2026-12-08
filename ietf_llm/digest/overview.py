@@ -773,7 +773,7 @@ def build_overview(wg: str, cache_dir: str) -> str:
     out.append(f"# {wg} — overview\n")
 
     # Freshness (the gather date, escalating to a refresh prompt when
-    # stale) is prepended by the MCP layer's `_with_freshness` on every
+    # stale) is prepended by the MCP layer's `with_freshness` on every
     # top-level response, so the overview itself no longer repeats it.
 
     out.append("## Working Group")

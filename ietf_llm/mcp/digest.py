@@ -7,17 +7,22 @@ from typing import TYPE_CHECKING, List, Optional
 
 from ..digest.query import SUPPORTED_FILTERS, query_digest, unsupported_filter_message
 from .annotations import offline_read
-from .banners import _with_freshness
-from .common import _date_refusal
-from .drafts import _cap_text
-from .guards import _digest_path, _missing_digest_message, _requires_corpus, _safe_path
+from .banners import with_freshness
+from .common import date_refusal
+from .drafts import cap_text
+from .guards import (
+    corpus_digest_path,
+    missing_digest_message,
+    requires_corpus,
+    safe_path,
+)
 from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
 
-@_requires_corpus
+@requires_corpus
 def tool_read_digest(  # noqa: PLR0913, PLR0917
     wg: str,
     kind: str = "index",
@@ -137,13 +142,13 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     always use filters rather than reading the full digest and
     scanning — both faster and easier on context.
     """
-    path = _digest_path(wg, kind)
+    path = corpus_digest_path(wg, kind)
     if not path:
-        return _missing_digest_message(wg, kind)
+        return missing_digest_message(wg, kind)
     # Whitespace around a value is never meant.
     org = org.strip() if org else None
     email_domain = email_domain.strip() if email_domain else None
-    date_error = _date_refusal(since, until)
+    date_error = date_refusal(since, until)
     if date_error:
         return date_error
     unsupported = unsupported_filter_message(
@@ -189,8 +194,8 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     if include_bodies and kind in ("issues", "pulls"):
         filtered = filtered + _append_issue_bodies(wg, filtered)
     if not full:
-        filtered = _cap_text(filtered, _narrowing_hint(kind, include_bodies))
-    return _with_freshness(wg, filtered)
+        filtered = cap_text(filtered, _narrowing_hint(kind, include_bodies))
+    return with_freshness(wg, filtered)
 
 
 def _narrowing_hint(kind: str, include_bodies: bool = False) -> str:
@@ -243,7 +248,7 @@ def _append_issue_bodies(wg: str, filtered_markdown: str) -> str:
         "to read full comment / review threads._\n"
     )
     for name in filenames:
-        path = _safe_path(wg, name)
+        path = safe_path(wg, name)
         if path is None:
             continue
         try:

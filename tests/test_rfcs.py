@@ -896,7 +896,7 @@ def _install_store(
     from ietf_llm.mcp import guards
 
     store = _RecordingStore(corpora)
-    # `_list_wgs` reaches the store through `guards`, the body lookup through
+    # `list_wgs` reaches the store through `guards`, the body lookup through
     # `mcp_rfcs`'s own import.
     monkeypatch.setattr(guards, "get_corpus_store", lambda: store)
     monkeypatch.setattr(mcp_rfcs, "get_corpus_store", lambda: store)

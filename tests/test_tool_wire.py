@@ -11,7 +11,7 @@ calls `tool_*` cannot see a swapped argument or a drifted default.
 finds them among the registered tools) and one generated tool for each thing
 `register_tool` changes. Two checks run off it:
 
-* `_offload` is stubbed to record what the wrapper hands to `tool_*`, and that
+* `offload_tool` is stubbed to record what the wrapper hands to `tool_*`, and that
   is compared with the table, with all arguments given and with only the
   required ones (which pins each wrapper default to the `tool_*` default).
 * Each tool is called through `server.call_tool` and the text compared with a
@@ -261,7 +261,7 @@ def _recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> List[Tuple[Callable[..., str], Dict[str, Any]]]:
     """Stub the offload hop: record what each wrapper passes to `tool_*`
-    instead of running it. `_offload` and `_offload_scan` both end in
+    instead of running it. `offload_tool` and `offload_scan_tool` both end in
     `offload._run_offloaded`."""
     calls: List[Tuple[Callable[..., str], Dict[str, Any]]] = []
 

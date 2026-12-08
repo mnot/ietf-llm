@@ -42,7 +42,7 @@ def test_offload_error_is_redacted_in_the_log(monkeypatch: pytest.MonkeyPatch) -
         raise RuntimeError("Max retries for https://u:p@h/v1/embeddings")
 
     with pytest.raises(RuntimeError):
-        asyncio.run(offload._offload(boom))
+        asyncio.run(offload.offload_tool(boom))
     (err,) = [e for e in events if e["event"] == "thread_error"]
     assert err["error"] == "Max retries for https://***@h/v1/embeddings"
 

@@ -137,13 +137,13 @@ def test_retired_stateless_setting_warns(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_log_verbosity_default_quiet_on_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_LOG_LEVEL", raising=False)
     monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
-    assert mcp.env._log_verbosity() is mcp.env.Verbosity.QUIET
+    assert mcp.env.log_verbosity() is mcp.env.Verbosity.QUIET
 
 
 def test_log_verbosity_default_status_on_http(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("IETF_LLM_LOG_LEVEL", raising=False)
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
-    assert mcp.env._log_verbosity() is mcp.env.Verbosity.STATUS
+    assert mcp.env.log_verbosity() is mcp.env.Verbosity.STATUS
 
 
 @pytest.mark.parametrize(
@@ -163,7 +163,7 @@ def test_log_verbosity_explicit_override(
     # An explicit level overrides the transport default in either direction.
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
     monkeypatch.setenv("IETF_LLM_LOG_LEVEL", value)
-    assert mcp.env._log_verbosity().name == expected
+    assert mcp.env.log_verbosity().name == expected
 
 
 def test_log_verbosity_unrecognised_falls_back_to_transport_default(
@@ -171,9 +171,9 @@ def test_log_verbosity_unrecognised_falls_back_to_transport_default(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_LOG_LEVEL", "loud")
     monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", "http")
-    assert mcp.env._log_verbosity() is mcp.env.Verbosity.STATUS
+    assert mcp.env.log_verbosity() is mcp.env.Verbosity.STATUS
     monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
-    assert mcp.env._log_verbosity() is mcp.env.Verbosity.QUIET
+    assert mcp.env.log_verbosity() is mcp.env.Verbosity.QUIET
 
 
 def test_posture_reports_log_level(monkeypatch: pytest.MonkeyPatch) -> None:

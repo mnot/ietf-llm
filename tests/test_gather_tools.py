@@ -452,7 +452,7 @@ def test_format_failed_includes_error() -> None:
 
 
 def test_elapsed_handles_missing_timestamps() -> None:
-    assert mcp.session._gather_elapsed({}) == ""
+    assert mcp.session.gather_elapsed({}) == ""
 
 
 def test_format_done_renders_pipeline_notes() -> None:
@@ -553,17 +553,17 @@ def test_gather_max_wait_env(monkeypatch: pytest.MonkeyPatch) -> None:
     default = mcp.env._GATHER_WAIT_MAX_DEFAULT
     # Unset -> the built-in default; unparseable -> the default too.
     monkeypatch.delenv("IETF_LLM_GATHER_MAX_WAIT", raising=False)
-    assert mcp.env._gather_max_wait() == default
+    assert mcp.env.gather_max_wait() == default
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "not-a-number")
-    assert mcp.env._gather_max_wait() == default
+    assert mcp.env.gather_max_wait() == default
     # A positive value re-caps both tools (request clamped; default block == cap).
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "5")
-    assert mcp.env._gather_max_wait() == 5.0
+    assert mcp.env.gather_max_wait() == 5.0
     assert mcp.gather._gather_wait_budget(30) == 5
     assert mcp.gather._gather_wait_budget(None) == 5
     # Negative clamps to 0.
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "-3")
-    assert mcp.env._gather_max_wait() == 0.0
+    assert mcp.env.gather_max_wait() == 0.0
 
 
 def test_gather_max_wait_zero_disables_blocking(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,15 +578,15 @@ def test_gather_max_wait_zero_disables_blocking(monkeypatch: pytest.MonkeyPatch)
 def test_gather_status_call_hint_respects_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     # The poll hint carries wait= at the cap, and drops it entirely when 0.
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "10")
-    assert "wait=10" in mcp.session._gather_status_call("tls")
+    assert "wait=10" in mcp.session.gather_status_call("tls")
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "0")
-    hint = mcp.session._gather_status_call("tls")
+    hint = mcp.session.gather_status_call("tls")
     assert "wait" not in hint
     assert 'gather_status(corpus="tls")' in hint
     # A sub-second (but non-zero) cap still blocks, so the hint shows wait>=1
     # rather than a contradictory "wait=0".
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "0.5")
-    assert "wait=1" in mcp.session._gather_status_call("tls")
+    assert "wait=1" in mcp.session.gather_status_call("tls")
 
 
 def test_start_gather_wait_returns_done(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -98,7 +98,7 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 
 def pins_singletons(*names: str) -> Callable[[_F], _F]:
     """Decorate a `tool_*` so every read in one call uses one version of each
-    named singleton, as `_requires_corpus` does for a corpus.
+    named singleton, as `requires_corpus` does for a corpus.
 
     Without the pin a publish landing mid-call could mix two versions in one
     answer (the JSON from one, the index from the next), and the scratch reaper

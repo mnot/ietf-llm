@@ -20,7 +20,7 @@ at a time. The RFC series (`corpus="rfcs"`) has no files to scan — only the
 `embeddings.db` that `ietf-llm --init` installs — so it is scanned as assembled
 section text instead, which also lets a phrase match across the 72-column wrap.
 The dispatcher at `tool_grep_corpus` picks; the RFC scan lives in `grep_rfc`,
-where the differences a caller sees are set out above `_grep_rfc_corpus`.
+where the differences a caller sees are set out above `grep_rfc_corpus`.
 """
 
 from __future__ import annotations
@@ -43,18 +43,18 @@ from ..regexscan import (
     split_lines,
 )
 from .annotations import offline_read
-from .banners import _append_participation_nudge, _with_freshness
+from .banners import append_participation_nudge, with_freshness
 from .grep_common import (
-    _MAX_GREP_LIMIT,
-    _REGEX_SCAN_BUDGET_S,
-    _SCAN_FAILED_REPLY,
-    _incomplete_scan_head,
-    _mode_phrase,
-    _note_scan_stop,
+    MAX_GREP_LIMIT,
+    REGEX_SCAN_BUDGET_S,
+    SCAN_FAILED_REPLY,
+    incomplete_scan_head,
+    mode_phrase,
+    note_scan_stop,
 )
-from .grep_rfc import _grep_rfc_corpus
-from .guards import _files_dir, _requires_corpus
-from .offload import _offload_scan
+from .grep_rfc import grep_rfc_corpus
+from .guards import corpus_files_dir, requires_corpus
+from .offload import offload_scan_tool
 from .rfc_text import RFC_CORPUS
 
 if TYPE_CHECKING:
@@ -368,7 +368,7 @@ def _hits_footer(
             return (
                 f"\n_Showing {len(hits)} of {total} matching line(s) — the "
                 "count is the complete scan, only the listing is capped. "
-                f"Raise `limit` (max {_MAX_GREP_LIMIT}), narrow with "
+                f"Raise `limit` (max {MAX_GREP_LIMIT}), narrow with "
                 "`file_pattern`, or pass `files_only=True` for one row per "
                 "file._"
             )
@@ -397,7 +397,7 @@ def _hits_footer(
     if by_cap:
         raise_what.append("`max_per_file`")
     if by_limit:
-        raise_what.append(f"`limit` (max {_MAX_GREP_LIMIT})")
+        raise_what.append(f"`limit` (max {MAX_GREP_LIMIT})")
     return (
         f"\n_Showing {len(hits)} of {total} matching line(s) — the count is "
         f"the complete scan, only the listing is capped: {'; '.join(reasons)}. "
@@ -519,7 +519,7 @@ def tool_grep_corpus(
                 "(lines to show per file), or unset for no per-file cap."
             )
     try:
-        limit = max(1, min(int(limit), _MAX_GREP_LIMIT))
+        limit = max(1, min(int(limit), MAX_GREP_LIMIT))
     except (TypeError, ValueError):
         limit = 50
     try:
@@ -527,7 +527,7 @@ def tool_grep_corpus(
     except (TypeError, ValueError):
         context = 0
     if wg == RFC_CORPUS:
-        return _grep_rfc_corpus(
+        return grep_rfc_corpus(
             pattern, file_pattern, regex, case_sensitive, limit, context, files_only
         )
     return _grep_gathered(
@@ -570,13 +570,13 @@ def _run_scan(
                 "keep": keep,
                 "per_file_cap": max_per_file,
             },
-            _REGEX_SCAN_BUDGET_S,
+            REGEX_SCAN_BUDGET_S,
             _FILE_SCAN_KEYS,
         ),
     )
 
 
-@_requires_corpus
+@requires_corpus
 def _grep_gathered(  # noqa: PLR0911
     wg: str,
     pattern: str,
@@ -598,7 +598,7 @@ def _grep_gathered(  # noqa: PLR0911
             "`regex=True` to search for it as a literal string."
         )
 
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     if not os.path.isdir(cache):
         return f"No cache for {wg}."
 
@@ -607,33 +607,33 @@ def _grep_gathered(  # noqa: PLR0911
     # counts are all it needs, and a broad pattern over a large corpus would
     # otherwise hold a hit per match for nothing.
     keep = 0 if files_only else limit
-    mode = _mode_phrase(regex, case_sensitive)
+    mode = mode_phrase(regex, case_sensitive)
     try:
         scan = _run_scan(matcher, regex, eligible, keep, max_per_file)
     except ScanTimedOut:
-        _note_scan_stop("timeout")
+        note_scan_stop("timeout")
         # No counts survive a kill, and a partial denominator supports no
         # negative, so say only that the scan did not finish.
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _incomplete_scan_head(
+            incomplete_scan_head(
                 pattern,
                 mode,
-                _REGEX_SCAN_BUDGET_S,
+                REGEX_SCAN_BUDGET_S,
                 "no result was recovered",
                 f"an unknown number of the {len(eligible)} file(s)",
             ),
         )
     except ScanFailed as exc:
-        _note_scan_stop("failed", exc)
-        return _SCAN_FAILED_REPLY
+        note_scan_stop("failed", exc)
+        return SCAN_FAILED_REPLY
     if not scan["complete"]:
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _incomplete_scan_head(
+            incomplete_scan_head(
                 pattern,
                 mode,
-                _REGEX_SCAN_BUDGET_S,
+                REGEX_SCAN_BUDGET_S,
                 f"{scan['total']} matching line(s) in {len(scan['per_file'])} "
                 "file(s) before it stopped",
                 f"{scan['scanned']} of {len(eligible)} file(s)",
@@ -649,7 +649,7 @@ def _grep_gathered(  # noqa: PLR0911
     # instead — the glob matched nothing, or matched only files the scan
     # excludes — and how to reach them.
     if scanned == 0:
-        return _with_freshness(
+        return with_freshness(
             wg, _nothing_scanned_body(wg, file_pattern, skipped, derived)
         )
     if not hits and not per_file:
@@ -657,7 +657,7 @@ def _grep_gathered(  # noqa: PLR0911
         body = _no_match_body(
             wg, pattern, file_pattern, mode, scanned, skipped, derived, edge
         )
-        return _with_freshness(wg, body)
+        return with_freshness(wg, body)
 
     # `eligible` is relpath-sorted and retention stopped at `keep`, so `hits`
     # is already in (file, line) order — no sort needed. Without a per-file cap
@@ -674,7 +674,7 @@ def _grep_gathered(  # noqa: PLR0911
         body = _render_hits(
             wg, hits, per_file, total, header, context, cache, max_per_file
         )
-    return _append_participation_nudge(list(per_file.keys()), _with_freshness(wg, body))
+    return append_participation_nudge(list(per_file.keys()), with_freshness(wg, body))
 
 
 # --- MCP server wiring -------------------------------------------------------
@@ -786,7 +786,7 @@ def register(server: "MCPServer") -> None:
         files. Pivot to `read_file_section` or `get_chunk_text` to read a hit
         in context.
         """
-        return await _offload_scan(
+        return await offload_scan_tool(
             tool_grep_corpus,
             corpus,
             pattern,

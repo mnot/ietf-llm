@@ -10,7 +10,7 @@ is where a stopping server hands that work to `gather.runner.shutdown`:
   no handler is registered for the first signal: `stop_gathers_on_shutdown` adds the
   release to that lifespan shutdown. A second Ctrl-C makes uvicorn skip the lifespan
   shutdown, and uvicorn then re-raises every signal it captured, last first, so a
-  SIGTERM-then-SIGINT ends the process with SIGTERM: `_run_http`'s server subclass
+  SIGTERM-then-SIGINT ends the process with SIGTERM: `run_http`'s server subclass
   releases at the end of uvicorn's own `shutdown`, before any re-raise.
 - **stdio.** Nothing handles SIGTERM, which ends the process on the spot, so
   `serve_stdio` registers a handler for it and SIGINT and, whether the client closed

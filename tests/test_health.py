@@ -27,7 +27,7 @@ from ietf_llm.store.kv import InMemoryKvStore
 
 def _seed_corpus(home: Any, wg: str, sentinel: str | None) -> None:
     """Materialise a corpus under the sandbox cache: a `files/` dir (what
-    `_list_wgs` keys on) and, when given, a `last-gathered` sentinel."""
+    `list_wgs` keys on) and, when given, a `last-gathered` sentinel."""
     base = os.path.join(get_cache_dir(), wg)
     os.makedirs(os.path.join(base, "files"), exist_ok=True)
     if sentinel is not None:
@@ -226,13 +226,13 @@ def test_freshness_sweep_is_shared_between_probes(isolated_home, monkeypatch):
     seconds rather than listing the store on every probe."""
     _seed_corpus(isolated_home, "tls", "2025-01-01T00:00:00Z")
     calls: list[int] = []
-    real = mcp.http_app._list_wgs
+    real = mcp.http_app.list_wgs
 
     def _counting() -> Any:
         calls.append(1)
         return real()
 
-    monkeypatch.setattr(mcp.http_app, "_list_wgs", _counting)
+    monkeypatch.setattr(mcp.http_app, "list_wgs", _counting)
     mcp.http_app._corpora_freshness()
     mcp.http_app._corpora_freshness()
     assert [name for name, _ in mcp.http_app._corpus_ages()] == ["tls"]
@@ -258,14 +258,14 @@ def test_probe_serves_the_stale_sweep_while_a_refresh_is_in_flight(
     assert mcp.http_app._corpora_freshness()["count"] == 1
     monkeypatch.setattr(mcp.http_app, "_SWEEP_TTL", 0.0)  # force a refresh
     entered, release = threading.Event(), threading.Event()
-    real = mcp.http_app._list_wgs
+    real = mcp.http_app.list_wgs
 
     def _blocked() -> Any:
         entered.set()
         release.wait(5)
         return real()
 
-    monkeypatch.setattr(mcp.http_app, "_list_wgs", _blocked)
+    monkeypatch.setattr(mcp.http_app, "list_wgs", _blocked)
     refresher = threading.Thread(target=mcp.http_app._corpus_ages)
     refresher.start()
     try:
@@ -287,7 +287,7 @@ def test_a_failed_sweep_is_remembered_not_rerun_by_each_probe(
         calls.append(1)
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(mcp.http_app, "_list_wgs", _failing)
+    monkeypatch.setattr(mcp.http_app, "list_wgs", _failing)
     for _ in range(3):
         with pytest.raises(RuntimeError, match="store down"):
             mcp.http_app._corpus_ages()
@@ -307,7 +307,7 @@ def test_a_failed_refresh_serves_the_previous_sweep(isolated_home, monkeypatch):
     def _failing() -> Any:
         raise RuntimeError("store down")
 
-    monkeypatch.setattr(mcp.http_app, "_list_wgs", _failing)
+    monkeypatch.setattr(mcp.http_app, "list_wgs", _failing)
     assert mcp.http_app._corpora_freshness()["count"] == 1
 
 

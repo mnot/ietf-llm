@@ -4,7 +4,7 @@ Distinct from `net/http_metrics.py` (gather/write-side egress accounting): this
 module is the process-global, in-memory registry behind the `GET /metrics`
 route the HTTP serve path exposes (R8). It records, for the running server:
 
-  - **RED per tool** — every `_offload`-wrapped MCP tool records its
+  - **RED per tool** — every `offload_tool`-wrapped MCP tool records its
     request count, error count, and a latency histogram, labelled by tool
     (issue #40).
   - **Embed backend** — each request to the remote OpenAI-compatible
@@ -142,7 +142,7 @@ _gather_started = [0]
 #: terminal state ("done" | "failed" | "cancelled" | "interrupted") -> count
 _gather_outcomes: Dict[str, int] = {}
 _gather_duration = _Histogram(_GATHER_BUCKETS)
-#: tool calls currently executing in `_offload` (the saturation "U" the RED
+#: tool calls currently executing in `offload_tool` (the saturation "U" the RED
 #: latency histograms can't show on their own): incremented on the way in,
 #: decremented in the `finally`, so a scrape sees concurrent in-flight work.
 #: A one-element list so it is mutated in place under the lock (like `_embed`),
@@ -155,7 +155,7 @@ def record_tool(
 ) -> None:
     """Record one MCP tool invocation: its latency and whether it errored.
 
-    Called from `_offload` in `mcp/offload.py` for every tool, on the way
+    Called from `offload_tool` in `mcp/offload.py` for every tool, on the way
     out (the `finally`), so a timeout or exception is still counted. A
     deadline hit passes `timeout=True` (and `error=True`): it lands in
     both the errors total and the separate timeouts total."""
@@ -225,7 +225,7 @@ def record_gather_finished(state: str, duration: float) -> None:
 
 
 def adjust_inflight(delta: int) -> None:
-    """Bump the in-flight tool-call gauge by `delta` (+1 entering `_offload`,
+    """Bump the in-flight tool-call gauge by `delta` (+1 entering `offload_tool`,
     -1 in its `finally`)."""
     with _LOCK:
         _inflight[0] += delta

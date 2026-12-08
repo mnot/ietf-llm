@@ -16,7 +16,7 @@ from ietf_llm import embeddings
 from ietf_llm.embeddings.search import build_index
 from ietf_llm.log import Verbosity
 from ietf_llm.mcp import grep
-from ietf_llm.mcp.grep import _MAX_GREP_LIMIT, tool_grep_corpus
+from ietf_llm.mcp.grep import MAX_GREP_LIMIT, tool_grep_corpus
 from ietf_llm.paths import get_wg_file_cache_dir
 
 from conftest import write_cache_file
@@ -305,10 +305,10 @@ def test_limit_caps_the_listing_but_not_the_count(isolated_home: Path) -> None:
 
 def test_limit_is_clamped_to_the_hard_cap(isolated_home: Path) -> None:
     write_cache_file(
-        isolated_home, "wg", "threads/many.md", "needle\n" * (_MAX_GREP_LIMIT + 50)
+        isolated_home, "wg", "threads/many.md", "needle\n" * (MAX_GREP_LIMIT + 50)
     )
     out = tool_grep_corpus("wg", "needle", limit=10_000)
-    assert f"Showing {_MAX_GREP_LIMIT} of {_MAX_GREP_LIMIT + 50}" in out
+    assert f"Showing {MAX_GREP_LIMIT} of {MAX_GREP_LIMIT + 50}" in out
 
 
 # --- max_per_file ------------------------------------------------------------
@@ -567,7 +567,7 @@ def test_chunk_attribution_is_right_for_blank_led_draft(isolated_home: Path) -> 
     write_cache_file(isolated_home, "wg", rel, raw)
     _build_with_stub("wg")
 
-    out = tool_grep_corpus("wg", r"^row-\d+", regex=True, limit=_MAX_GREP_LIMIT)
+    out = tool_grep_corpus("wg", r"^row-\d+", regex=True, limit=MAX_GREP_LIMIT)
     seen = 0
     for line in out.splitlines():
         if not re.match(r"\s+\d+: row-", line):

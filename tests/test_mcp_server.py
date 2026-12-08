@@ -1,7 +1,7 @@
 """Tests for the pure tool-function bodies in the ietf_llm.mcp package.
 
 Only the no-network pieces:
-- _safe_path: must reject path traversal and absolute paths
+- safe_path: must reject path traversal and absolute paths
 - tool_read_file_section: must enforce its line cap
 - tool_list_corpora: only WGs with a files/ subdir
 """
@@ -20,12 +20,12 @@ import pytest
 from conftest import write_cache_file
 
 
-# --- _safe_path ------------------------------------------------------------
+# --- safe_path ------------------------------------------------------------
 
 
 def test_safe_path_resolves_valid_file(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "ok.txt")
-    resolved = mcp.guards._safe_path("wg", "ok.txt")
+    resolved = mcp.guards.safe_path("wg", "ok.txt")
     assert resolved is not None
     assert resolved.endswith("/ok.txt")
 
@@ -34,13 +34,13 @@ def test_safe_path_rejects_traversal(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "ok.txt")
     # Even though /etc/passwd exists on most systems, the function
     # should refuse to resolve outside the WG's files/ dir.
-    assert mcp.guards._safe_path("wg", "../../../etc/passwd") is None
-    assert mcp.guards._safe_path("wg", "../../other-wg/files/x.txt") is None
+    assert mcp.guards.safe_path("wg", "../../../etc/passwd") is None
+    assert mcp.guards.safe_path("wg", "../../other-wg/files/x.txt") is None
 
 
 def test_safe_path_returns_none_for_missing(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "exists.txt")
-    assert mcp.guards._safe_path("wg", "missing.txt") is None
+    assert mcp.guards.safe_path("wg", "missing.txt") is None
 
 
 # --- tool_read_file_section -----------------------------------------------
@@ -66,7 +66,7 @@ def test_read_file_section_is_bounded_by_characters(isolated_home: Path) -> None
     out = mcp.chunks.tool_read_file_section("wg", "wide.txt", max_lines=5000)
     shown = [l for l in out.splitlines() if l.startswith("0")]
     assert 0 < len(shown) < 500
-    assert len(out) < mcp.drafts._MAX_WINDOW_CHARS + 1000
+    assert len(out) < mcp.drafts.MAX_WINDOW_CHARS + 1000
     assert out.startswith("**PARTIAL READ")
     assert out.count("PARTIAL READ") == 2
     # The banner's continuation point is exactly where the content stopped.
@@ -78,10 +78,10 @@ def test_read_file_section_is_bounded_by_characters(isolated_home: Path) -> None
 
 
 def test_read_file_section_cuts_a_single_oversized_line(isolated_home: Path) -> None:
-    blob = "A" * (mcp.drafts._MAX_WINDOW_CHARS * 5)
+    blob = "A" * (mcp.drafts.MAX_WINDOW_CHARS * 5)
     write_cache_file(isolated_home, "wg", "blob.txt", f"before\n{blob}\nafter")
     out = mcp.chunks.tool_read_file_section("wg", "blob.txt", start_line=2)
-    assert len(out) < mcp.drafts._MAX_WINDOW_CHARS + 1000
+    assert len(out) < mcp.drafts.MAX_WINDOW_CHARS + 1000
     assert "…[line truncated]" in out
     # The banner says the line was cut and points past it, not into it.
     assert "line 2 is longer than" in out
@@ -93,7 +93,7 @@ def test_read_file_section_cuts_a_single_oversized_line(isolated_home: Path) -> 
 def test_read_file_section_oversized_last_line_has_no_dead_end(
     isolated_home: Path,
 ) -> None:
-    blob = "A" * (mcp.drafts._MAX_WINDOW_CHARS * 2)
+    blob = "A" * (mcp.drafts.MAX_WINDOW_CHARS * 2)
     write_cache_file(isolated_home, "wg", "blob.txt", f"before\n{blob}")
     out = mcp.chunks.tool_read_file_section("wg", "blob.txt", start_line=2)
     assert "line 2 is longer than" in out
@@ -103,7 +103,7 @@ def test_read_file_section_oversized_last_line_has_no_dead_end(
 def test_read_file_section_line_of_exactly_the_budget_is_not_cut(
     isolated_home: Path,
 ) -> None:
-    line = "B" * mcp.drafts._MAX_WINDOW_CHARS
+    line = "B" * mcp.drafts.MAX_WINDOW_CHARS
     write_cache_file(isolated_home, "wg", "exact.txt", line)
     assert mcp.chunks.tool_read_file_section("wg", "exact.txt") == line
 
@@ -432,7 +432,7 @@ def test_offload_times_out_slow_calls(monkeypatch: object) -> None:
         return "unreached"
 
     async def run(fn: object) -> str:
-        return await mcp.offload._offload(fn)
+        return await mcp.offload.offload_tool(fn)
 
     assert anyio.run(run, fast) == "fast-result"
     out = anyio.run(run, slow)
@@ -448,7 +448,7 @@ def test_offload_timeout_disabled_by_zero(monkeypatch: object) -> None:
         return "ran"
 
     async def run() -> str:
-        return await mcp.offload._offload(quick)
+        return await mcp.offload.offload_tool(quick)
 
     assert anyio.run(run) == "ran"
 
@@ -470,7 +470,7 @@ def test_offload_emits_access_record_at_status(
         return "ok"
 
     async def run() -> str:
-        return await mcp.offload._offload(tool_overview)
+        return await mcp.offload.offload_tool(tool_overview)
 
     assert anyio.run(run) == "ok"
     records = [
@@ -499,7 +499,7 @@ def test_offload_access_record_silent_on_stdio(
         return "ok"
 
     async def run() -> str:
-        return await mcp.offload._offload(tool_overview)
+        return await mcp.offload.offload_tool(tool_overview)
 
     assert anyio.run(run) == "ok"
     assert "tool_call" not in capsys.readouterr().err  # type: ignore[attr-defined]
@@ -535,7 +535,7 @@ def test_list_labels_prefix_example_is_templated(isolated_home: Path) -> None:
 def test_top_level_response_carries_freshness_line_when_fresh(
     isolated_home: Path,
 ) -> None:
-    # _with_freshness now prepends the gather date to every top-level
+    # with_freshness now prepends the gather date to every top-level
     # response, not only when the cache is stale.
     from ietf_llm.freshness import record_gather
 
@@ -603,15 +603,15 @@ def test_inflight_note_omits_zero_index_stage(
 
 def test_stage_phrase_renders_or_none() -> None:
 
-    assert mcp.session._stage_phrase(None) is None
-    assert mcp.session._stage_phrase({"stage_index": 0, "stage_total": 19}) is None
+    assert mcp.session.stage_phrase(None) is None
+    assert mcp.session.stage_phrase({"stage_index": 0, "stage_total": 19}) is None
     assert (
-        mcp.session._stage_phrase(
+        mcp.session.stage_phrase(
             {"stage_index": 18, "stage_total": 19, "stage": "embedding index"}
         )
         == "stage 18/19 (embedding index)"
     )
-    assert mcp.session._stage_phrase({"stage": "mailing list"}) == "stage: mailing list"
+    assert mcp.session.stage_phrase({"stage": "mailing list"}) == "stage: mailing list"
 
 
 def test_first_gather_guard_refuses_when_never_gathered(
@@ -686,7 +686,7 @@ def test_first_gather_guard_refuses_a_seeded_corpus_with_no_index(
 def test_first_gather_guard_runs_inside_the_version_pin(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`_requires_corpus` resolves and pins a corpus's current version once,
+    """`requires_corpus` resolves and pins a corpus's current version once,
     so every read in the call sees one consistent version (G-1). Its own
     call to `_first_gather_guard` must run inside that same pin -- not
     before it, which would let the guard's freshness check resolve a second,
@@ -719,7 +719,7 @@ def test_first_gather_guard_runs_inside_the_version_pin(
 
     monkeypatch.setattr(mcp.guards, "_first_gather_guard", _spy_guard)
 
-    @mcp.guards._requires_corpus
+    @mcp.guards.requires_corpus
     def _tool(wg: str) -> str:
         seen["pinned_during_call"] = pinned_version(wg)
         return "ok"
@@ -766,18 +766,18 @@ def test_timeout_note_names_running_gather(monkeypatch: pytest.MonkeyPatch) -> N
         lambda wg: {"corpus": wg, "state": "running", "stage_index": 18,
                     "stage_total": 19, "stage": "embedding index"},
     )
-    note = mcp.banners._timeout_inflight_note(mcp.search.tool_search, ("wg", "query"))
+    note = mcp.banners.timeout_inflight_note(mcp.search.tool_search, ("wg", "query"))
     assert note is not None
     assert "still running" in note.lower()
     assert "18/19" in note and "embedding index" in note
     assert "not because the server is unresponsive" in note
     # A first arg that is not a valid corpus name (a query, a number) is ignored.
-    assert mcp.banners._timeout_inflight_note(mcp.search.tool_search, ("a query!", "q")) is None
+    assert mcp.banners.timeout_inflight_note(mcp.search.tool_search, ("a query!", "q")) is None
     # Empty args (a no-corpus tool) -> no note.
-    assert mcp.banners._timeout_inflight_note(mcp.search.tool_search, ()) is None
+    assert mcp.banners.timeout_inflight_note(mcp.search.tool_search, ()) is None
     # No gather live -> no note.
     monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
-    assert mcp.banners._timeout_inflight_note(mcp.search.tool_search, ("wg", "query")) is None
+    assert mcp.banners.timeout_inflight_note(mcp.search.tool_search, ("wg", "query")) is None
 
 
 def test_index_rebuilding_note(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -789,14 +789,14 @@ def test_index_rebuilding_note(monkeypatch: pytest.MonkeyPatch) -> None:
                     "stage_total": 19, "stage": "embedding index"},
     )
     monkeypatch.setattr(mcp.banners, "probe_index", lambda wg: False)
-    note = mcp.banners._index_rebuilding_note("wg")
+    note = mcp.banners.index_rebuilding_note("wg")
     assert note is not None and "being rebuilt" in note and "18/19" in note
     # A servable index -> the empty result is real, no "not ready" caveat.
     monkeypatch.setattr(mcp.banners, "probe_index", lambda wg: True)
-    assert mcp.banners._index_rebuilding_note("wg") is None
+    assert mcp.banners.index_rebuilding_note("wg") is None
     # No gather live -> no note.
     monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
-    assert mcp.banners._index_rebuilding_note("wg") is None
+    assert mcp.banners.index_rebuilding_note("wg") is None
 
 
 def test_top_level_response_silent_when_no_sentinel(isolated_home: Path) -> None:
@@ -1598,7 +1598,7 @@ def test_load_server_instructions_prepends_session_when_marker_missing(
     # the mode-specific block must still appear (prepended), not silently vanish.
     # Drive it by stubbing the markdown to marker-less text.
     monkeypatch.setattr(
-        mcp.server, "_strip_frontmatter", lambda _t: "# Routing\n\nbody, no marker"
+        mcp.server, "strip_frontmatter", lambda _t: "# Routing\n\nbody, no marker"
     )
     out = mcp.server._load_server_instructions()
     assert "{{SESSION}}" not in out
@@ -1865,7 +1865,7 @@ def test_a_cli_gathered_label_outside_the_gather_rule_is_still_readable(isolated
     for label in ("my corpus", "wg+plus", "wg@x", "-dash", "Ünï"):
         write_cache_file(isolated_home, label, "ok.txt", "hello")
         assert "hello" in mcp.chunks.tool_read_file_section(label, "ok.txt"), label
-        assert mcp.guards._corpus_exists(label), label
+        assert mcp.guards.corpus_exists(label), label
 
 
 def test_names_that_are_not_corpus_names_are_refused(isolated_home: Path) -> None:

@@ -2,7 +2,7 @@
 
 `register_tool` builds the `async` wrapper a client calls from the function's
 own signature and docstring, so a tool's parameters, defaults and description
-are written once. The wrapper offloads the call (`_offload`) and changes three
+are written once. The wrapper offloads the call (`offload_tool`) and changes three
 things on the way:
 
 - a parameter the body calls `wg` or `k` is `corpus` or `limit` on the wire
@@ -33,7 +33,7 @@ from typing import (
 
 from .annotations import ToolHints
 from .common import LOOSE, LooseStr, loose_str
-from .offload import _offload
+from .offload import offload_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -84,12 +84,12 @@ def register_tool(
         bound = signature.bind(**kwargs)
         bound.apply_defaults()
         # Positionally, in signature order: the timeout reply reads the corpus
-        # from the first positional argument (`_timeout_inflight_note`).
+        # from the first positional argument (`timeout_inflight_note`).
         args = [
             loose_str(value) if wire in loose else value
             for wire, value in bound.arguments.items()
         ]
-        return await _offload(fn, *args)
+        return await offload_tool(fn, *args)
 
     wrapper.__name__ = wrapper.__qualname__ = name
     wrapper.__doc__ = fn.__doc__

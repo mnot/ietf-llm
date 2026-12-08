@@ -217,12 +217,12 @@ def test_the_read_path_does_not_import_the_publisher_package() -> None:
     ],
 )
 def test_rfc_filenames_keep_a_lettered_suffix(asked: str, expected: str) -> None:
-    assert rfc_text._rfc_file(asked) == expected
+    assert rfc_text.rfc_file(asked) == expected
 
 
 @pytest.mark.parametrize("asked", ["nonsense", "", "rfc", "9110.5"])
 def test_a_non_rfc_number_has_no_file(asked: str) -> None:
-    assert rfc_text._rfc_file(asked) is None
+    assert rfc_text.rfc_file(asked) is None
 
 
 class _StubModel:

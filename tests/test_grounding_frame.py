@@ -5,7 +5,7 @@ consensus / individual positions shouldn't be read off snippets, the output
 gets an interpretive frame prepended at the TOP: it states the principle
 inline (IETF consensus is chair-declared, not counted; narrative is what was
 said, not decided) so there is nothing to skip and no separate tool call to
-make. Unit tests stub _thread_sizes for precise threshold checks; the
+make. Unit tests stub thread_sizes for precise threshold checks; the
 integration tests drive tool_search / tool_read_topic against a seeded digest.
 """
 
@@ -28,14 +28,14 @@ from conftest import write_cache_file
 _MARKER = "Before characterising any decision"
 
 
-# --- threshold logic (stubbed _thread_sizes) -------------------------------
+# --- threshold logic (stubbed thread_sizes) -------------------------------
 
 
 def test_frame_fires_over_msg_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        mcp.banners, "_thread_sizes", lambda wg: {"threads/big.md": ("325", "62")}
+        mcp.banners, "thread_sizes", lambda wg: {"threads/big.md": ("325", "62")}
     )
-    out = mcp.banners._grounding_frame("wg", ["threads/big.md"])
+    out = mcp.banners.grounding_frame("wg", ["threads/big.md"])
     assert _MARKER in out
     assert "read_ietf_interpretation_norms" in out
     assert "325 msgs, 62 participants" in out
@@ -45,33 +45,33 @@ def test_frame_fires_over_msg_threshold(monkeypatch: pytest.MonkeyPatch) -> None
 def test_frame_fires_on_participants_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     # Few messages but many distinct participants is still a real debate.
     monkeypatch.setattr(
-        mcp.banners, "_thread_sizes", lambda wg: {"threads/wide.md": ("12", "9")}
+        mcp.banners, "thread_sizes", lambda wg: {"threads/wide.md": ("12", "9")}
     )
-    assert "threads/wide.md" in mcp.banners._grounding_frame("wg", ["threads/wide.md"])
+    assert "threads/wide.md" in mcp.banners.grounding_frame("wg", ["threads/wide.md"])
 
 
 def test_frame_quiet_under_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        mcp.banners, "_thread_sizes", lambda wg: {"threads/small.md": ("6", "3")}
+        mcp.banners, "thread_sizes", lambda wg: {"threads/small.md": ("6", "3")}
     )
-    assert mcp.banners._grounding_frame("wg", ["threads/small.md"]) == ""
+    assert mcp.banners.grounding_frame("wg", ["threads/small.md"]) == ""
 
 
 def test_frame_ignores_non_thread_files(monkeypatch: pytest.MonkeyPatch) -> None:
     # A draft file never triggers the frame even if (somehow) sized.
     monkeypatch.setattr(
-        mcp.banners, "_thread_sizes", lambda wg: {"drafts/draft-x-00.txt": ("99", "99")}
+        mcp.banners, "thread_sizes", lambda wg: {"drafts/draft-x-00.txt": ("99", "99")}
     )
-    assert mcp.banners._grounding_frame("wg", ["drafts/draft-x-00.txt"]) == ""
+    assert mcp.banners.grounding_frame("wg", ["drafts/draft-x-00.txt"]) == ""
 
 
 def test_frame_picks_largest_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         mcp.banners,
-        "_thread_sizes",
+        "thread_sizes",
         lambda wg: {"threads/a.md": ("25", "8"), "threads/b.md": ("400", "70")},
     )
-    out = mcp.banners._grounding_frame("wg", ["threads/a.md", "threads/b.md"])
+    out = mcp.banners.grounding_frame("wg", ["threads/a.md", "threads/b.md"])
     assert "threads/b.md" in out and "400 msgs" in out
 
 
@@ -80,10 +80,10 @@ def test_frame_tolerates_unparseable_size_cells(monkeypatch: pytest.MonkeyPatch)
     # _first_int and falls below threshold rather than crashing.
     monkeypatch.setattr(
         mcp.banners,
-        "_thread_sizes",
+        "thread_sizes",
         lambda wg: {"threads/junk.md": ("(no subject)", "Selection, Config...")},
     )
-    assert mcp.banners._grounding_frame("wg", ["threads/junk.md"]) == ""
+    assert mcp.banners.grounding_frame("wg", ["threads/junk.md"]) == ""
 
 
 # --- integration through the tools -----------------------------------------

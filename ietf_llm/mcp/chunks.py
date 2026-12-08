@@ -11,11 +11,11 @@ from ..config.service import gather_enabled
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
 from ..paths import digest_kind_from_relpath
 from .annotations import offline_read
-from .banners import _append_participation_nudge, _with_freshness
+from .banners import append_participation_nudge, with_freshness
 from .common import MAX_CHUNK_RANGE, MAX_LINES_DEFAULT, MAX_LINES_HARD_CAP
-from .drafts import _MAX_WINDOW_CHARS, _resolve_issue_file, _truncation_notice
-from .guards import _DIGEST_KINDS, _files_dir, _requires_corpus, _safe_path
-from .session import _regather_call
+from .drafts import MAX_WINDOW_CHARS, resolve_issue_file, truncation_notice
+from .guards import DIGEST_KINDS, corpus_files_dir, requires_corpus, safe_path
+from .session import regather_call
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -31,7 +31,7 @@ def _digest_kind_for_file(wg: str, file: str) -> Optional[str]:  # noqa: ARG001
     files exist but aren't in the embedding index by design.
     """
     kind = digest_kind_from_relpath(file)
-    if kind is not None and kind in _DIGEST_KINDS:
+    if kind is not None and kind in DIGEST_KINDS:
         return kind
     return None
 
@@ -60,12 +60,14 @@ def _github_url_from_file(wg: str, url: str) -> Optional[str]:
     if match is None:
         return None
     repo = f"{match.group('owner')}/{match.group('repo')}"
-    path, _note = _resolve_issue_file(_files_dir(wg), match.group("number"), repo)
+    path, _note = resolve_issue_file(corpus_files_dir(wg), match.group("number"), repo)
     if path is None:
         # The corpus may track the repo under a different owner spelling
         # (or not at all); fall back to a number-only search across every
         # gathered repo before giving up.
-        path, _note = _resolve_issue_file(_files_dir(wg), match.group("number"), "")
+        path, _note = resolve_issue_file(
+            corpus_files_dir(wg), match.group("number"), ""
+        )
     if path is None:
         return None
     try:
@@ -73,11 +75,11 @@ def _github_url_from_file(wg: str, url: str) -> Optional[str]:
             text = fh.read()
     except OSError:
         return None
-    relpath = os.path.relpath(path, _files_dir(wg))
+    relpath = os.path.relpath(path, corpus_files_dir(wg))
     return f"# {url}\n_file:_ `{relpath}`  ·  _(read from disk; not indexed)_\n\n{text}"
 
 
-@_requires_corpus
+@requires_corpus
 def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
     """Fetch multiple chunks from a corpus in one call.
     `requests` is a list of dicts, each with:
@@ -138,12 +140,12 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
         out_parts.append("")
         out_parts.append(single)
         out_parts.append("")
-    return _append_participation_nudge(
-        seen_files, _with_freshness(wg, "\n".join(out_parts))
+    return append_participation_nudge(
+        seen_files, with_freshness(wg, "\n".join(out_parts))
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_get_by_url(wg: str, url: str) -> str:
     """Resolve a citation URL to its cached content in a corpus.
 
@@ -193,9 +195,9 @@ def tool_get_by_url(wg: str, url: str) -> str:
         # missing or stale.
         from_file = _github_url_from_file(wg, url)
         if from_file is not None:
-            return _with_freshness(wg, from_file)
+            return with_freshness(wg, from_file)
         reindex = (
-            f"re-gather it with {_regather_call(wg)}"
+            f"re-gather it with {regather_call(wg)}"
             if gather_enabled()
             else f"run `ietf-llm {wg} --rebuild-embeddings`"
         )
@@ -219,7 +221,7 @@ def tool_get_by_url(wg: str, url: str) -> str:
         file, chunk_idx, title, text, start_line, end_line = matches[0]
         where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
         header = f"# {title}{where}\n" f"_file:_ `{file}`  ·  _chunk:_ {chunk_idx}\n\n"
-        return _with_freshness(wg, header + text)
+        return with_freshness(wg, header + text)
     # Multiple chunks → file-level URL. A draft URL is stamped on every
     # revision's file, so render only the newest and list the rest.
     by_file: Dict[str, List[_UrlChunk]] = {}
@@ -238,14 +240,14 @@ def tool_get_by_url(wg: str, url: str) -> str:
     used = 0
     for k, (_f, idx, title, text, _s, _e) in enumerate(rows):
         piece = f"## chunk {idx}: {title}\n\n{text}\n"
-        if k and used + len(piece) > _MAX_WINDOW_CHARS:
+        if k and used + len(piece) > MAX_WINDOW_CHARS:
             notice = _chunks_truncation_notice(wg, rows, k)
-            return _with_freshness(
+            return with_freshness(
                 wg, "\n".join([notice, ""] + parts + shown + [notice, ""])
             )
         shown.append(piece)
         used += len(piece)
-    return _with_freshness(wg, "\n".join(parts + shown))
+    return with_freshness(wg, "\n".join(parts + shown))
 
 
 _UrlChunk = Tuple[str, int, str, str, Optional[int], Optional[int]]
@@ -277,7 +279,7 @@ def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
     """The banner for a file-level render cut after `cut` chunks.
 
     Not in the document's voice, and emitted at both ends, as
-    `drafts._truncation_notice` does for line windows; it names the chunk
+    `drafts.truncation_notice` does for line windows; it names the chunk
     range to fetch next, capped at what one `get_chunk_text` call allows.
     """
     file = rows[0][0]
@@ -299,7 +301,7 @@ def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_get_chunk(  # noqa: PLR0911
     wg: str,
     file: str,
@@ -357,7 +359,7 @@ def tool_get_chunk(  # noqa: PLR0911
             parts.append(f"## chunk {idx}: {title}{where}\n\n{text}")
         if not any_found:
             return _chunk_not_found_hint(wg, file, chunk_idx)
-        return _append_participation_nudge(
+        return append_participation_nudge(
             file, "\n\n---\n\n".join(parts), enabled=add_nudge
         )
 
@@ -366,7 +368,7 @@ def tool_get_chunk(  # noqa: PLR0911
         return _chunk_not_found_hint(wg, file, chunk_idx)
     title, text, start_line, end_line = result
     where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
-    return _append_participation_nudge(
+    return append_participation_nudge(
         file, f"# {title}{where}\n\n{text}", enabled=add_nudge
     )
 
@@ -392,7 +394,7 @@ def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:
     available = counts.get(file)
     if available is None:
         no_index = (
-            f"the search index hasn't been built — re-gather it with {_regather_call(wg)}"
+            f"the search index hasn't been built — re-gather it with {regather_call(wg)}"
             if gather_enabled()
             else f"`ietf-llm {wg} --embed` hasn't been run"
         )
@@ -407,7 +409,7 @@ def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_read_file_section(
     wg: str,
     file: str,
@@ -433,7 +435,7 @@ def tool_read_file_section(
         # Only emit the hint on the typical "show me this file" call —
         # if the caller already passed a non-default start_line they
         # know what they're doing.
-        path = _safe_path(wg, file)
+        path = safe_path(wg, file)
         if path is None:
             return (
                 f"`{file}` is a digest. Call "
@@ -446,10 +448,10 @@ def tool_read_file_section(
             f"it's faster and easier on context]\n\n"
         )
         return hint + _read_section(path, start_line, max_lines)
-    path = _safe_path(wg, file)
+    path = safe_path(wg, file)
     if not path:
         return f"File not found in {wg} cache: {file}"
-    return _append_participation_nudge(file, _read_section(path, start_line, max_lines))
+    return append_participation_nudge(file, _read_section(path, start_line, max_lines))
 
 
 def _read_section(path: str, start_line: int, max_lines: int) -> str:
@@ -467,7 +469,7 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
     start = max(1, int(start_line))
     max_lines = max(1, max_lines)
     out: List[str] = []
-    budget = _MAX_WINDOW_CHARS
+    budget = MAX_WINDOW_CHARS
     end = start - 1
     total = 0
     cut = False
@@ -501,14 +503,14 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
         # "continue from the next line" banner would misstate what was read.
         notice = (
             f"**PARTIAL READ — line {end} is longer than the "
-            f"{_MAX_WINDOW_CHARS:,}-character budget and was cut; the rest of "
+            f"{MAX_WINDOW_CHARS:,}-character budget and was cut; the rest of "
             "it cannot be reached with `start_line`."
         )
         if end < total:
             notice += f" The lines after it start at `start_line={end + 1}`."
         notice += "**"
     else:
-        notice = _truncation_notice(start, end, total)
+        notice = truncation_notice(start, end, total)
     return f"{notice}\n\n{body}\n\n{notice}"
 
 

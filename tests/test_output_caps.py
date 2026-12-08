@@ -19,7 +19,7 @@ from ietf_llm.gather.sources.citations import (
     write_citations_digest,
 )
 from ietf_llm.log import Verbosity
-from ietf_llm.mcp.drafts import _MAX_WINDOW_CHARS, _cap_text
+from ietf_llm.mcp.drafts import MAX_WINDOW_CHARS, cap_text
 from ietf_llm.paths import get_wg_file_cache_dir
 
 from conftest import write_cache_file, write_eml
@@ -29,24 +29,24 @@ BANNER = "PARTIAL RESULT"
 SLACK = 3000
 
 
-# --- _cap_text ------------------------------------------------------------
+# --- cap_text ------------------------------------------------------------
 
 
 def test_cap_text_stays_within_the_budget_banners_included() -> None:
     text = "".join(f"row {i:05d} {'x' * 60}\n" for i in range(2000))
     for keep_last in (False, True):
-        out = _cap_text(text, "Narrow it.", keep_last=keep_last)
-        assert len(out) <= _MAX_WINDOW_CHARS
+        out = cap_text(text, "Narrow it.", keep_last=keep_last)
+        assert len(out) <= MAX_WINDOW_CHARS
         assert out.count(BANNER) == 2
         assert "characters" in out.splitlines()[0]
 
 
 def test_cap_text_cuts_a_single_overlong_line_and_says_so() -> None:
-    out = _cap_text("head\n" + "x" * 100_000 + "\ntail\n", "Narrow it.")
-    assert len(out) <= _MAX_WINDOW_CHARS
+    out = cap_text("head\n" + "x" * 100_000 + "\ntail\n", "Narrow it.")
+    assert len(out) <= MAX_WINDOW_CHARS
     assert "head" in out  # whole lines before it are kept
-    out = _cap_text("x" * 100_000 + "\ntail\n", "Narrow it.")
-    assert len(out) <= _MAX_WINDOW_CHARS
+    out = cap_text("x" * 100_000 + "\ntail\n", "Narrow it.")
+    assert len(out) <= MAX_WINDOW_CHARS
     assert "…[line truncated]" in out
     assert out.count(BANNER) == 2
 
@@ -54,7 +54,7 @@ def test_cap_text_cuts_a_single_overlong_line_and_says_so() -> None:
 def test_cap_text_only_breaks_on_newline() -> None:
     # U+2028 and form feed split `str.splitlines`; neither may cut a row.
     row = "| a b\x0cc | " + "y" * 50 + " |\n"
-    out = _cap_text(row * 2000, "Narrow it.")
+    out = cap_text(row * 2000, "Narrow it.")
     body = out.split("\n\n")[1]
     assert body and set(body.split("\n")) == {row.rstrip("\n")}
 
@@ -76,7 +76,7 @@ def test_list_files_unfiltered_over_budget_is_a_directory_summary(
     _seed_many_files(isolated_home)
     out = mcp.corpus.tool_list_files("wg")
     assert out.count(BANNER) == 2  # both ends
-    assert len(out) < _MAX_WINDOW_CHARS
+    assert len(out) < MAX_WINDOW_CHARS
     assert "700 files" in out and "30 files" in out
     assert "threads/2026-01-01-topic-number-0001.md" not in out
     assert "charter.txt" in out
@@ -157,7 +157,7 @@ def test_find_citations_over_budget_shares_the_budget_across_sources(
     _seed_citations(isolated_home)
     out = mcp.citations.tool_find_citations("wg", "draft-ietf-foo-bar")
     assert out.count(BANNER) == 2
-    assert len(out) < _MAX_WINDOW_CHARS + SLACK
+    assert len(out) < MAX_WINDOW_CHARS + SLACK
     issues, pulls = _numbers(out, "issues"), _numbers(out, "pulls")
     threads = re.findall(r"- `threads/", out)
     # No source is crowded out, and the banner counts what each kept.
@@ -247,10 +247,10 @@ def _seed_threads_digest(home: Path, n: int) -> str:
 def test_read_digest_over_budget_is_cut_with_a_banner(isolated_home: Path) -> None:
     path = _seed_threads_digest(isolated_home, 600)
     whole = query_digest(path, "threads")
-    assert len(whole) > _MAX_WINDOW_CHARS  # the fixture is big enough
+    assert len(whole) > MAX_WINDOW_CHARS  # the fixture is big enough
     out = mcp.digest.tool_read_digest("wg", "threads")
     assert out.count(BANNER) == 2
-    assert len(out) < _MAX_WINDOW_CHARS + SLACK
+    assert len(out) < MAX_WINDOW_CHARS + SLACK
     assert "| Subject |" in out  # the header row is kept
     # The cut falls between rows: every shown row is a whole row.
     rows = [ln for ln in out.splitlines() if ln.startswith("| Topic number")]
@@ -317,7 +317,7 @@ def test_read_digest_every_kind_is_capped_and_names_its_own_filters(
     )
     out = mcp.digest.tool_read_digest("wg", kind)
     assert out.count(BANNER) == 2
-    assert len(out) < _MAX_WINDOW_CHARS + SLACK
+    assert len(out) < MAX_WINDOW_CHARS + SLACK
     assert f"`{own_filter}`" in out.splitlines()[0]
     assert BANNER not in mcp.digest.tool_read_digest("wg", kind, full=True)
 
@@ -357,7 +357,7 @@ def test_read_digest_include_bodies_counts_toward_the_budget(
         )
     out = mcp.digest.tool_read_digest("wg", "issues", include_bodies=True)
     assert out.count(BANNER) == 2
-    assert len(out) < _MAX_WINDOW_CHARS + SLACK
+    assert len(out) < MAX_WINDOW_CHARS + SLACK
     assert "bodies follow the table, so they are cut first" in out
     full = mcp.digest.tool_read_digest("wg", "issues", include_bodies=True, full=True)
-    assert BANNER not in full and len(full) > _MAX_WINDOW_CHARS
+    assert BANNER not in full and len(full) > MAX_WINDOW_CHARS

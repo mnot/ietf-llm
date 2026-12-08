@@ -14,10 +14,10 @@ from ..formats.documents_manifest import load_documents_manifest
 from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, pulls_dir
 from ..store.blobs import parallel_each
 from .annotations import live_read, offline_read
-from .banners import _with_freshness
+from .banners import with_freshness
 from .common import LooseParam, LooseStr, float_section_note, loose_str
-from .guards import _files_dir, _list_corpus_files, _list_wgs, _requires_corpus
-from .offload import _offload
+from .guards import corpus_files_dir, list_corpus_files, list_wgs, requires_corpus
+from .offload import offload_tool
 from .rfc_text import normalise_section
 from .wire import register_tool
 
@@ -57,7 +57,7 @@ def _newest_revision(wg: str, pattern: "re.Pattern[str]") -> Optional[Tuple[int,
     the draft costs one small GET and no download.
     """
     try:
-        names = _list_corpus_files(wg, DIR_DRAFTS)
+        names = list_corpus_files(wg, DIR_DRAFTS)
     except Exception as err:  # noqa: BLE001
         # A corpus that cannot answer holds nothing for this lookup; one bad
         # manifest or store hiccup must not fail it for every draft (as
@@ -80,13 +80,13 @@ def _find_latest_draft_file(name: str) -> Optional[str]:
     another corpus caches a newer revision. Otherwise every gathered corpus
     is asked concurrently, and the highest revision found wins (the first in
     sorted order on a tie, so the answer doesn't move between calls). Only the
-    corpus holding the winner is then staged (`_files_dir`): on the cloud
+    corpus holding the winner is then staged (`corpus_files_dir`): on the cloud
     backend a scan that staged each corpus would download the fleet to answer
     one draft. Read-only.
     """
     base = normalize_draft_name(name)
     pattern = re.compile(rf"^{re.escape(base)}-(\d+)\.txt$")
-    corpora = sorted(_list_wgs())
+    corpora = sorted(list_wgs())
     found: Optional[Tuple[str, str]] = None
     owners = _owner_candidates(base, corpora)
     for owner in owners:
@@ -113,7 +113,7 @@ def _find_latest_draft_file(name: str) -> Optional[str]:
         return None
     wg, fname = found
     try:
-        cache = _files_dir(wg)
+        cache = corpus_files_dir(wg)
     except FileNotFoundError:
         return None
     return os.path.join(drafts_dir(cache), fname)
@@ -193,7 +193,7 @@ _DRAFT_LIFECYCLE_LABELS = {
 }
 
 
-@_requires_corpus
+@requires_corpus
 def tool_list_drafts(wg: str, state: str = "") -> str:
     """List a corpus's drafts with their lifecycle state, offline from the
     cache: which are active, expired, became RFCs, were replaced, or
@@ -207,7 +207,7 @@ def tool_list_drafts(wg: str, state: str = "") -> str:
     """
     manifest = load_documents_manifest(wg)
     if not manifest:
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No draft lifecycle state recorded for {wg} — "
             f"{gather_suggestion(wg, purpose='to record it')}.",
@@ -223,7 +223,7 @@ def tool_list_drafts(wg: str, state: str = "") -> str:
         present = ", ".join(
             sorted({(rec.get("state") or "unknown") for rec in manifest.values()})
         )
-        return _with_freshness(
+        return with_freshness(
             wg, f"No drafts in state '{state}' for {wg}. States present: {present}."
         )
     name_w = max(len(n) for n, _, _ in rows)
@@ -239,7 +239,7 @@ def tool_list_drafts(wg: str, state: str = "") -> str:
         "Adoption is derivable from the name (`draft-ietf-<wg>-` is adopted).\n\n"
         + "\n".join(lines)
     )
-    return _with_freshness(wg, body)
+    return with_freshness(wg, body)
 
 
 #: Line caps for the verbatim artifact reads, so one call can't blow the
@@ -258,10 +258,10 @@ _ISSUE_MAX_LINES = 3000
 #: reading half a document believing they read all of it. Bounding by
 #: characters keeps a result under any plausible client limit, which is what
 #: makes our own truncation notice the only one and therefore the true one.
-_MAX_WINDOW_CHARS = 40_000
+MAX_WINDOW_CHARS = 40_000
 
 
-def _truncation_notice(start: int, end: int, total: int, extra: str = "") -> str:
+def truncation_notice(start: int, end: int, total: int, extra: str = "") -> str:
     """The banner for a partial read.
 
     Deliberately not in the document's voice: the failure this exists to stop
@@ -291,35 +291,35 @@ def _split_lines(text: str) -> List[str]:
     return lines
 
 
-def _partial_notice(summary: str, hint: str) -> str:
+def partial_notice(summary: str, hint: str) -> str:
     return (
         f"**PARTIAL RESULT — {summary}; the reply is capped at the "
-        f"{_MAX_WINDOW_CHARS:,}-character budget. {hint}**"
+        f"{MAX_WINDOW_CHARS:,}-character budget. {hint}**"
     )
 
 
-def _cap_text(text: str, hint: str, keep_last: bool = False) -> str:
-    """`text` unchanged if it fits `_MAX_WINDOW_CHARS` characters, else cut on
+def cap_text(text: str, hint: str, keep_last: bool = False) -> str:
+    """`text` unchanged if it fits `MAX_WINDOW_CHARS` characters, else cut on
     a line boundary and stamped with a `PARTIAL RESULT` banner at both ends (a
     client that truncates further eats the tail first). The reply, banners
     included, stays within the budget. `hint` names the call that narrows the
     result. `keep_last` keeps the end of the text rather than the start; a
     single line over the budget is cut and marked.
     """
-    if len(text) <= _MAX_WINDOW_CHARS:
+    if len(text) <= MAX_WINDOW_CHARS:
         return text
     lines = _split_lines(text)
     first_or_last = "last" if keep_last else "first"
     # Sized for the largest figures it can carry, so the real one is shorter.
     reserve = 2 * len(
-        _partial_notice(
+        partial_notice(
             f"the {first_or_last} {len(lines):,} of {len(lines):,} lines "
             f"({len(text):,} of {len(text):,} characters)",
             hint,
         )
     )
     kept: List[str] = []
-    budget = _MAX_WINDOW_CHARS - reserve - 4
+    budget = MAX_WINDOW_CHARS - reserve - 4
     for line in reversed(lines) if keep_last else lines:
         if len(line) > budget:
             if not kept:
@@ -331,7 +331,7 @@ def _cap_text(text: str, hint: str, keep_last: bool = False) -> str:
     if keep_last:
         kept.reverse()
     shown = sum(len(line) for line in kept)
-    notice = _partial_notice(
+    notice = partial_notice(
         f"the {first_or_last} {len(kept):,} of {len(lines):,} lines "
         f"({shown:,} of {len(text):,} characters)",
         hint,
@@ -344,8 +344,8 @@ def _glob_escape(prefix: str) -> str:
     return re.sub(r"([*?\[])", r"[\1]", prefix)
 
 
-def _fitting_globs(
-    items: List[Tuple[str, int]], budget: int = _MAX_WINDOW_CHARS - 2000
+def fitting_globs(
+    items: List[Tuple[str, int]], budget: int = MAX_WINDOW_CHARS - 2000
 ) -> List[Tuple[str, int, int]]:
     """`(glob, count, size)` groups of `(path, size)` items, each a path-prefix
     glob whose items total at most `budget` (a lone item over it is its own
@@ -389,7 +389,7 @@ def _read_file_window(
     """Return a bounded, header-stamped line window of `path`, banner-stamped
     at both ends when it is partial.
 
-    Bounded by `max_lines` *and* `_MAX_WINDOW_CHARS`, whichever binds first;
+    Bounded by `max_lines` *and* `MAX_WINDOW_CHARS`, whichever binds first;
     the banner reports the cut that actually happened, so it never promises
     lines the caller did not get.
 
@@ -415,7 +415,7 @@ def _read_file_window(
     satisfied = min(total, complete_at if complete_at is not None else total)
     end = min(total, start - 1 + max(1, max_lines))
     body: List[str] = []
-    budget = _MAX_WINDOW_CHARS
+    budget = MAX_WINDOW_CHARS
     for offset, line in enumerate(lines[start - 1 : end]):
         if budget - len(line) < 0:
             if body:
@@ -434,7 +434,7 @@ def _read_file_window(
     header = f"# {os.path.basename(path)} (lines {start}–{end} of {total})\n\n"
     if end >= satisfied:
         return header + "".join(body)
-    notice = _truncation_notice(start, end, total, section_hint)
+    notice = truncation_notice(start, end, total, section_hint)
     return f"{notice}\n\n{header}" + "".join(body) + f"\n{notice}\n"
 
 
@@ -627,9 +627,7 @@ def _issue_ref_error(number: str, repo: str) -> Optional[str]:
     return None
 
 
-def _resolve_issue_file(
-    cache: str, number: str, repo: str
-) -> Tuple[Optional[str], str]:
+def resolve_issue_file(cache: str, number: str, repo: str) -> Tuple[Optional[str], str]:
     """`_lookup_issue_file` behind a check that `number` and `repo` are what
     they claim to be, since they are joined into a path."""
     bad_ref = _issue_ref_error(number, repo)
@@ -677,7 +675,7 @@ def _lookup_issue_file(cache: str, number: str, repo: str) -> Tuple[Optional[str
     return matches[0][1], ""
 
 
-@_requires_corpus
+@requires_corpus
 def tool_get_issue(
     wg: str,
     number: LooseParam,
@@ -699,10 +697,10 @@ def tool_get_issue(
     corpus tracks several repos and the number is ambiguous. Page a long
     record with `start_line` (the truncation footer says where to resume).
     """
-    path, note = _resolve_issue_file(_files_dir(wg), str(number), repo)
+    path, note = resolve_issue_file(corpus_files_dir(wg), str(number), repo)
     if path is None:
-        return _with_freshness(wg, note)
-    return _with_freshness(
+        return with_freshness(wg, note)
+    return with_freshness(
         wg, _read_file_window(path, start_line, min(max_lines, _ISSUE_MAX_LINES))
     )
 
@@ -837,7 +835,7 @@ def register(server: "MCPServer") -> None:
         client's limit and that banner is the only truncation in play — but
         check for it before treating what you got as the whole section.
         """
-        return float_section_note(section) + await _offload(
+        return float_section_note(section) + await offload_tool(
             tool_get_draft, name, loose_str(section), start_line, max_lines
         )
 

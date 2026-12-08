@@ -38,10 +38,10 @@ from . import (
     stdio,
     topic,
 )
-from .common import _strip_frontmatter
-from .env import _resolve_transport
-from .http_app import _index_immutable_enabled, _run_http
-from .session import _session_section
+from .common import strip_frontmatter
+from .env import resolve_transport
+from .http_app import index_immutable_enabled, run_http
+from .session import session_section
 
 
 def _prewarm_one(model_name: str) -> None:
@@ -180,7 +180,7 @@ def _load_server_instructions() -> str:
     """
     try:
         path = resources.files("ietf_llm").joinpath("data/mcp-instructions.md")
-        text = _strip_frontmatter(path.read_text(encoding="utf-8"))
+        text = strip_frontmatter(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError):
         return ""
     # The mode-specific session facts must reach every client. Substitute at the
@@ -188,7 +188,7 @@ def _load_server_instructions() -> str:
     # the block silently vanish. The marker path is covered by
     # test_load_server_instructions_states_session_mode, the prepend fallback by
     # test_load_server_instructions_prepends_session_when_marker_missing.
-    section = _session_section()
+    section = session_section()
     if "{{SESSION}}" in text:
         return text.replace("{{SESSION}}", section)
     return f"{section}\n\n{text}"
@@ -254,7 +254,7 @@ def _startup_gather_default() -> bool:
     that would fail at index-write time). `IETF_LLM_ENABLE_GATHER` is still
     an explicit override on top of this default, in either direction.
     """
-    return _resolve_transport() == "stdio" and not _index_immutable_enabled()
+    return resolve_transport() == "stdio" and not index_immutable_enabled()
 
 
 def _installed_mcp_version() -> Optional[str]:
@@ -357,7 +357,7 @@ def _register_tools(server: Any) -> None:
     # tool list entirely rather than ship a no-op tool. It is stdio-only:
     # the log holds unredacted exception text, argv and paths, which must
     # not reach arbitrary HTTP callers. On HTTP the operator reads the file.
-    if debug_log.is_enabled() and _resolve_transport() == "stdio":
+    if debug_log.is_enabled() and resolve_transport() == "stdio":
         gather.register_session_log(server)
 
     # `start_gather` / `gather_status` write to the cache and reach the
@@ -400,8 +400,8 @@ def _parse_args() -> None:
 @graceful_keyboard_interrupt
 def main() -> None:
     _parse_args()
-    if _resolve_transport() != "http":
-        # `_run_http` runs the same check with its serve-only additions.
+    if resolve_transport() != "http":
+        # `run_http` runs the same check with its serve-only additions.
         config_check.enforce(config_check.check())
     try:
         from mcp.server.mcpserver import (  # noqa: PLC0415
@@ -424,7 +424,7 @@ def main() -> None:
     # must be established *before* the gather tools' registration gate below
     # so the gate and the user-facing "go gather" hints read the same resolved
     # value; IETF_LLM_ENABLE_GATHER still overrides either way.
-    transport = _resolve_transport()
+    transport = resolve_transport()
     set_gather_default(_startup_gather_default())
     # Record the transport so tool output can state the deployment topology
     # (local single-user vs possibly-shared) authoritatively — otherwise a
@@ -459,7 +459,7 @@ def main() -> None:
     if transport == "http":
         # Shared-server deployment: standard MCP Streamable HTTP. The
         # threaded-writer transport below is stdio-specific.
-        _run_http(server)
+        run_http(server)
         return
     # Replace MCPServer.run() with our own stdio transport. The default
     # upstream transport writes outbound responses on the asyncio loop

@@ -112,7 +112,7 @@ def test_a_kill_is_logged_and_counted(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(grep, "_REGEX_SCAN_BUDGET_S", 0.5)
+    monkeypatch.setattr(grep, "REGEX_SCAN_BUDGET_S", 0.5)
     monkeypatch.setattr(regexscan, "KILL_SLACK_S", 0.5)
     serve_metrics.reset()
     write_cache_file(isolated_home, "wg", "threads/evil.md", _EVIL_TEXT)

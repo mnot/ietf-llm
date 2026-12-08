@@ -16,8 +16,8 @@ from ..embeddings import IndexUnreadable
 from ..log import LogLevel, Verbosity, log
 from ..redact import redact_userinfo
 from . import debug_log
-from .banners import _timeout_inflight_note
-from .env import _log_verbosity, _tool_timeout_seconds
+from .banners import timeout_inflight_note
+from .env import log_verbosity, tool_timeout_seconds
 
 #: Default worker slots for the scan class (`grep_corpus`). Scans are the one
 #: tool that can occupy a worker for tens of seconds, so they get a small pool
@@ -50,13 +50,13 @@ def _scan_limiter() -> anyio.CapacityLimiter:
         return limiter
 
 
-async def _offload(fn: Callable[..., str], *args: Any, **kwargs: Any) -> str:
+async def offload_tool(fn: Callable[..., str], *args: Any, **kwargs: Any) -> str:
     """Run a blocking `tool_*` function in a worker thread (default pool)."""
     return await _run_offloaded(None, fn, args, kwargs)
 
 
-async def _offload_scan(fn: Callable[..., str], *args: Any, **kwargs: Any) -> str:
-    """`_offload` on the scan class's own small pool (`_scan_limiter`)."""
+async def offload_scan_tool(fn: Callable[..., str], *args: Any, **kwargs: Any) -> str:
+    """`offload_tool` on the scan class's own small pool (`_scan_limiter`)."""
     return await _run_offloaded(_scan_limiter(), fn, args, kwargs)
 
 
@@ -141,7 +141,7 @@ async def _run_offloaded(
         return result
 
     partial = functools.partial(_instrumented)
-    timeout = _tool_timeout_seconds()
+    timeout = tool_timeout_seconds()
     status = "unknown"
     serve_metrics.adjust_inflight(1)
     try:
@@ -190,7 +190,7 @@ async def _run_offloaded(
         tool_name = getattr(fn, "__name__", "tool")
         log(
             f"tool {tool_name} {status} {elapsed * 1000:.0f}ms",
-            _log_verbosity(),
+            log_verbosity(),
             level=LogLevel.STATUS,
             fields={
                 "event": "tool_call",
@@ -207,7 +207,7 @@ async def _run_offloaded(
         Verbosity.STATUS,
         level=LogLevel.ERROR,
     )
-    inflight = _timeout_inflight_note(fn, args)
+    inflight = timeout_inflight_note(fn, args)
     if inflight is not None:
         return inflight
     return (

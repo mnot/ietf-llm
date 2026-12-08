@@ -18,9 +18,9 @@ from ..paths import (
     valid_corpus_name,
 )
 from .annotations import live_read, offline_read
-from .banners import _with_freshness
+from .banners import with_freshness
 from .common import LooseParam
-from .guards import _files_dir, _requires_corpus
+from .guards import corpus_files_dir, requires_corpus
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -146,14 +146,14 @@ def _sessions_listing(wg: str, cache: str) -> str:
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_list_meetings(wg: str) -> str:
     """List a corpus's gathered meetings — each meeting code with its date
     and which artifacts are present (minutes, agenda, transcripts, polls).
     Offline, from the cache. Use it to find the `meeting` code to pass to
     `read_minutes`, or to see which meetings were captured.
     """
-    return _with_freshness(wg, _sessions_listing(wg, _files_dir(wg)))
+    return with_freshness(wg, _sessions_listing(wg, corpus_files_dir(wg)))
 
 
 def _read_polls(cache: str, code: str) -> str:
@@ -172,7 +172,7 @@ def _read_polls(cache: str, code: str) -> str:
     return "\n\n".join(chunks)
 
 
-@_requires_corpus
+@requires_corpus
 def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
     """Read the gathered minutes for one meeting, plus any recorded poll
     tallies. Offline, from the cache; the authoritative record of what a
@@ -185,9 +185,9 @@ def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
     exists, a count and a pointer to the full roster are appended;
     attendance is presence, not a position.
     """
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     if not meeting:
-        return _with_freshness(
+        return with_freshness(
             wg,
             "Pass a `meeting` code (e.g. `ietf125`). Call "
             f'`list_meetings("{wg}")` to see the gathered meetings and their '
@@ -197,7 +197,7 @@ def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
     # cannot be one we gathered.
     path = minutes_path(cache, meeting) if _MEETING_RE.fullmatch(meeting) else ""
     if not os.path.isfile(path):
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No minutes gathered for meeting '{meeting}' in {wg}. Call "
             f'`list_meetings("{wg}")` to see which meetings were gathered.',
@@ -220,7 +220,7 @@ def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
             "the room, NOT a position on any question. Read the full roster "
             f'with `read_file_section(file="{roster}")`._\n'
         )
-    return _with_freshness(wg, body)
+    return with_freshness(wg, body)
 
 
 def _render_upcoming_meetings(corpus: str) -> str:

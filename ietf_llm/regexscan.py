@@ -2,7 +2,7 @@
 
 Python's `re` runs a pattern in one uninterruptible C call, so a catastrophic
 pattern (`(\\w|\\w)*X`) cannot be stopped from inside the process: a thread
-cannot be killed, and `_offload` can only abandon it, leaving it to burn CPU
+cannot be killed, and `offload_tool` can only abandon it, leaving it to burn CPU
 and hold a worker slot for hours. So a user-supplied regex is scanned in a
 child process (`python -m ietf_llm.regexscan`) that the parent kills at the
 budget. A literal pattern has no such failure mode and is scanned in-process

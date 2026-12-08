@@ -44,7 +44,7 @@ from ..store.corpus import store_capabilities
 from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
 from .annotations import offline_read
 from .common import LooseParam, LooseStr, float_section_note, loose_str
-from .offload import _offload
+from .offload import offload_tool
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -100,7 +100,7 @@ def normalise_section(ask: str) -> Optional[str]:
 _NUMBER_RE = re.compile(r"^\s*(?:rfc[\s-]*)?(\d+)([a-z])?\s*$", re.IGNORECASE)
 
 
-def _rfc_file(number: str) -> Optional[str]:
+def rfc_file(number: str) -> Optional[str]:
     """The corpus filename for an RFC number.
 
     The suffix is preserved rather than parsed away. `format.py` and the
@@ -221,7 +221,7 @@ def section_text(number: str, section: Optional[str]) -> Optional[str]:
     reproduces the section as published — which is why this exists rather
     than a caller reading a single chunk.
     """
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if file is None:
         return None
     rows = section_rows(RFC_CORPUS, file, section)
@@ -238,7 +238,7 @@ def matched_passage(
     What the search matched is one chunk, not the section's opening. A leading
     `…` marks a passage that starts partway through its section.
     """
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if file is None:
         return None
     rows = section_rows(RFC_CORPUS, file, section)
@@ -251,7 +251,7 @@ def matched_passage(
 
 def _outline(number: str) -> List[Tuple[str, str, int]]:
     """`(section, title, characters)` for every indexed section of an RFC."""
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if file is None:
         return []
     return section_outline(RFC_CORPUS, file)
@@ -421,7 +421,7 @@ def tool_search_rfc_text(
     snippet_chars = _clamp(
         "snippet_chars", snippet_chars, _MAX_SNIPPET_CHARS, _SNIPPET_CHARS, notes
     )
-    file_pattern = _rfc_file(rfc) if rfc else None
+    file_pattern = rfc_file(rfc) if rfc else None
     if rfc and file_pattern is None:
         return f"'{rfc}' is not an RFC number."
     hits = _search(
@@ -551,6 +551,6 @@ def register(server: "MCPServer") -> None:
         This is the document text, so it *is* quotable — unlike `get_rfc_info`,
         which returns catalogue metadata only.
         """
-        return float_section_note(section) + await _offload(
+        return float_section_note(section) + await offload_tool(
             tool_get_rfc_section, loose_str(rfc), loose_str(section)
         )

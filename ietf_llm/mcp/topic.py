@@ -18,15 +18,15 @@ from ..people.positions import (
 )
 from .annotations import offline_read
 from .banners import (
-    _append_participation_nudge,
-    _grounding_frame,
-    _participation_nudge,
-    _thread_sizes,
-    _with_freshness,
+    append_participation_nudge,
+    grounding_frame,
+    participation_nudge,
+    thread_sizes,
+    with_freshness,
 )
-from .common import _date_refusal
-from .guards import _files_dir, _requires_corpus, _safe_path
-from .search import _empty_search_message
+from .common import date_refusal
+from .guards import corpus_files_dir, requires_corpus, safe_path
+from .search import empty_search_message
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -113,7 +113,7 @@ def _read_thread_file_text(wg: str, file: str) -> Optional[str]:
     """Read a thread file's raw text. Returns None if the file isn't in
     the corpus cache (so include_replies degrades gracefully — we just skip
     the expansion rather than erroring the whole call)."""
-    path = _safe_path(wg, file)
+    path = safe_path(wg, file)
     if path is None:
         return None
     try:
@@ -140,7 +140,7 @@ def _topic_thread_map(
     for row in rows:
         if row[6]:  # is_matched
             shown_per_file[row[1]] = shown_per_file.get(row[1], 0) + 1
-    sizes = _thread_sizes(wg)
+    sizes = thread_sizes(wg)
     ranked = sorted(matched_per_file.items(), key=lambda kv: kv[1], reverse=True)
     out = [
         f"## Threads in this topic ({len(matched_per_file)})",
@@ -161,7 +161,7 @@ def _topic_thread_map(
     return out
 
 
-@_requires_corpus
+@requires_corpus
 def tool_read_topic(  # noqa: PLR0912, PLR0915
     wg: str,
     query: str,
@@ -246,7 +246,7 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     Requires the embedding index (built by default on gather;
     skipped only with `--no-embed`).
     """
-    date_error = _date_refusal(since, until)
+    date_error = date_refusal(since, until)
     if date_error:
         return date_error
     # Per-message body cap: default 4000, but a synthesis task can dial it
@@ -280,9 +280,9 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
         verbose=Verbosity.QUIET,
     )
     if not hits:
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _empty_search_message(
+            empty_search_message(
                 wg,
                 f"no results for {query!r}",
                 [("file_pattern", file_pattern), ("since", since), ("until", until)],
@@ -308,7 +308,7 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     fetch_capped = len(hits) >= fetch_k
     score_by_key = {(h.file, h.chunk_idx): float(h.score) for h in matched}
     if not matched:
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"(no thread / issue messages match {query!r}. "
             "Try `search_corpus` to see whether the topic lives in "
@@ -402,7 +402,7 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     # a margin note won't pull them out. Fires only for a large/contentious
     # thread; scans all matched thread/issue files so a big thread shown only
     # in part still triggers it.
-    frame = _grounding_frame(wg, [h.file for h in thread_issue_hits])
+    frame = grounding_frame(wg, [h.file for h in thread_issue_hits])
     if frame:
         out.append(frame.rstrip("\n"))
         out.append("")
@@ -496,17 +496,17 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     # Write-side nudge, after the narrative: this is message material a reply
     # would quote, so flag the participation-norms gate at the point the
     # drafting decision is made (mirrors the read-side frame at the top).
-    nudge = _participation_nudge(files)
+    nudge = participation_nudge(files)
     if nudge:
         out.append("---")
         out.append("")
         out.append(nudge)
         out.append("")
 
-    return _with_freshness(wg, "\n".join(out))
+    return with_freshness(wg, "\n".join(out))
 
 
-@_requires_corpus
+@requires_corpus
 def tool_find_replies(
     wg: str,
     file: str,
@@ -609,10 +609,10 @@ def tool_find_replies(
         else:
             out.append(body)
         out.append("")
-    return _append_participation_nudge(file, _with_freshness(wg, "\n".join(out)))
+    return append_participation_nudge(file, with_freshness(wg, "\n".join(out)))
 
 
-@_requires_corpus
+@requires_corpus
 def tool_tally_positions(wg: str, file: str) -> str:
     """Surface the procedural backbone of ONE mailing-list thread,
     GitHub issue or pull request of an IETF/IRTF effort. Its high-value output is the
@@ -667,7 +667,7 @@ def tool_tally_positions(wg: str, file: str) -> str:
     # words stays high-confidence support; a negation after a poll marker
     # (`option 2, not 3`) is not seen; nor is a negation more than a couple of
     # words before an intent phrase.
-    cache_dir = _files_dir(wg)
+    cache_dir = corpus_files_dir(wg)
     if not file_supports_tally(file):
         return (
             f"`{file}` doesn't have the per-message section structure "
@@ -700,7 +700,7 @@ def tool_tally_positions(wg: str, file: str) -> str:
         aff_lookup,
         chair_statements,
     )
-    return _with_freshness(wg, body)
+    return with_freshness(wg, body)
 
 
 def register(server: "MCPServer") -> None:

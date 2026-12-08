@@ -1,7 +1,7 @@
 """A caller's regex is bounded: killed at the budget, off the shared worker pool.
 
 `re` cannot be interrupted, so a catastrophic pattern would otherwise run
-forever on an abandoned `_offload` worker and hold one of anyio's 40 default
+forever on an abandoned `offload_tool` worker and hold one of anyio's 40 default
 tokens. These tests drive a genuinely pathological pattern and assert the three
 things that matter: the reply says the scan is incomplete (never an absence),
 it returns near the budget, and nothing is left running or borrowed.
@@ -36,7 +36,7 @@ _EVIL_TEXT = "a" * 40 + "!\n"
 @pytest.fixture(name="tight")
 def _tight(monkeypatch: pytest.MonkeyPatch) -> None:
     """Shrink the budgets so the kill path takes a second or two, not 20+."""
-    monkeypatch.setattr(grep, "_REGEX_SCAN_BUDGET_S", 0.5)
+    monkeypatch.setattr(grep, "REGEX_SCAN_BUDGET_S", 0.5)
     monkeypatch.setattr(grep_rfc, "_RFC_SCAN_BUDGET_S", 0.5)
     monkeypatch.setattr(regexscan, "KILL_SLACK_S", 0.5)
 
@@ -106,7 +106,7 @@ def test_soft_stop_between_files_reports_what_was_read(
 ) -> None:
     """A slow-but-finishing regex stops at the budget between files and says
     how far it got, rather than being killed with nothing to report."""
-    monkeypatch.setattr(grep, "_REGEX_SCAN_BUDGET_S", -1.0)
+    monkeypatch.setattr(grep, "REGEX_SCAN_BUDGET_S", -1.0)
     write_cache_file(isolated_home, "wg", "threads/a.md", "needle\n")
     write_cache_file(isolated_home, "wg", "threads/b.md", "needle\n")
     out = tool_grep_corpus("wg", "need.e", regex=True)
@@ -155,7 +155,7 @@ def test_scans_draw_from_their_own_small_pool(
         holder.append(offload._scan_limiter())
         holder.append(anyio.to_thread.current_default_thread_limiter())
         seen["total"] = int(holder[0].total_tokens)
-        return await offload._offload_scan(probe)
+        return await offload.offload_scan_tool(probe)
 
     assert asyncio.run(go()) == "ok"
     assert seen == {"scan": 1, "default": 0, "total": 2}
@@ -178,7 +178,7 @@ def test_a_killed_scan_returns_its_token(
         return list(
             await asyncio.gather(
                 *(
-                    offload._offload_scan(
+                    offload.offload_scan_tool(
                         tool_grep_corpus, "wg", _EVIL, regex=True
                     )
                     for _ in range(2)

@@ -21,7 +21,7 @@ from ..singletons.rfcs import (
 )
 from .annotations import gated_read, offline_read
 from .common import LooseParam
-from .guards import _list_wgs
+from .guards import list_wgs
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ def _cached_body(number: str) -> Optional[Tuple[str, str]]:
     # The relpath goes back to the model as a `read_file_section` argument,
     # so it stays `/`-separated whatever the host separator is.
     relpath = f"{DIR_DRAFTS}/rfc{int(match.group(0))}.txt"
-    corpora = sorted(_list_wgs())
+    corpora = sorted(list_wgs())
     owner = working_group(number)
     if owner is not None and owner in corpora and _corpus_has(owner, relpath):
         return owner, relpath
@@ -137,9 +137,9 @@ def _rfc_text_available(number: str) -> bool:
     """
     from ..embeddings.storage import section_outline  # noqa: PLC0415
 
-    from .rfc_text import RFC_CORPUS, _rfc_file  # noqa: PLC0415
+    from .rfc_text import RFC_CORPUS, rfc_file  # noqa: PLC0415
 
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if not file:
         return False
     store = get_corpus_store()
