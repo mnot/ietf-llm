@@ -38,7 +38,7 @@ import requests
 from ...singletons.catalog import CATALOG_FILE, catalog_index_dir
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
-from ...net.datatracker import API_BASE
+from ...net.datatracker import API_BASE, listing_page
 from ...store.singleton import CATALOG
 from . import _mirror, singleton_sync
 
@@ -136,12 +136,12 @@ def _refresh_source(target_dir: str, name: str, url: str, verbosity: Verbosity) 
             LogLevel.PROGRESS,
         )
         return False
-    if _is_truncated(response.content):
+    problem = _listing_problem(response.content)
+    if problem:
         # Keep the last complete mirror (and its ETag) rather than build a
-        # catalog that silently lacks the tail.
+        # catalog that silently lacks some or all of this slice.
         log(
-            f"Catalog: {name} was truncated by the server's page cap; keeping "
-            "the previous copy.",
+            f"Catalog: fetch {name} failed: {problem}; keeping the previous copy.",
             verbosity,
             LogLevel.PROGRESS,
         )
@@ -153,15 +153,20 @@ def _refresh_source(target_dir: str, name: str, url: str, verbosity: Verbosity) 
     return True
 
 
-def _is_truncated(body: bytes) -> bool:
-    """True if a Tastypie list response has more pages (`meta.next`).
+def _listing_problem(body: bytes) -> Optional[str]:
+    """Why `body` is not one complete group listing, or None if it is.
 
-    `limit=0` asks for everything, but Datatracker caps it at 1000 rows."""
+    `limit=0` asks for everything, but Datatracker caps it at 1000 rows and
+    says so in `meta.next`."""
     try:
-        meta = json.loads(body).get("meta")
-    except (ValueError, AttributeError):
-        return False
-    return isinstance(meta, dict) and bool(meta.get("next"))
+        page = listing_page(json.loads(body))
+    except ValueError:
+        page = None
+    if page is None:
+        return "the reply is not a group listing"
+    if page[1].get("next"):
+        return "the server's page cap truncated it"
+    return None
 
 
 def _rebuild_catalog(target_dir: str, catalog_path: str, verbosity: Verbosity) -> None:
