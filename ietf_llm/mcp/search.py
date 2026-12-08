@@ -428,10 +428,6 @@ def tool_search(  # noqa: PLR0913, PLR0917
     return with_freshness(wg, f"{frame}\n{body}" if frame else body)
 
 
-def _related_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
-    return date_refusal(since, until)
-
-
 @requires_corpus
 def tool_find_related(  # noqa: PLR0913, PLR0917
     wg: str,
@@ -484,7 +480,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
     """
     # A missing index is an answer here, not an unknown corpus: the guard only
     # refuses a corpus that does not exist or is still on its first gather.
-    refusal = _related_refusal(since, until)
+    refusal = date_refusal(since, until)
     if refusal:
         return refusal
     try:

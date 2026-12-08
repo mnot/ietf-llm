@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional
 from ..log import LogLevel, Verbosity, log
 from ..net import DEFAULT_HEADERS, governed_get
 from ..seed.format import SeedFormatError, extract_bundle
-from .format import IndexManifest, RfcIndexError, read_manifest
+from .format import RfcIndexError, read_manifest
 
 #: The repository publishing the index. A parameter rather than a constant at
 #: the call site so a mirror or a fork can be pointed at in a test.
@@ -197,8 +197,3 @@ def download_index(
             f"the tag says {release.build!r}"
         )
     return index_dir
-
-
-def manifest_for(index_dir: str) -> IndexManifest:
-    """Convenience re-export so a caller needs only this module."""
-    return read_manifest(index_dir)

@@ -38,27 +38,6 @@ from .datatracker import _get_json
 #: tz suffix; the database stores UTC, so we attach it on parse.
 _DT_TIMESTAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})")
 
-#: Map Datatracker DocEvent type slugs to our event_kind taxonomy.
-#: Anything not in this map is dropped — there are dozens of slugs
-#: (added_comment, changed_action_holders, …) that aren't useful in a
-#: condensed timeline. We surface the lifecycle bookends only.
-_DOC_EVENT_KINDS = {
-    "started_iesg_process": "doc-iesg",
-    "iesg_approved": "doc-iesg",
-    "published_rfc": "doc-rfc",
-    # Document adoption by a WG arrives as a "changed_state" event in
-    # practice; the handler resolves that via the `desc` field rather
-    # than the type slug.
-}
-
-#: GroupEvent type slugs we surface. Most are housekeeping; we want
-#: the milestones a reader would want to see.
-_GROUP_EVENT_KINDS = {
-    "changed_state": "group-state",
-    # Charter events come in via several slugs over Datatracker history;
-    # we resolve them defensively in _classify_group_event.
-}
-
 
 def fetch_group_events(
     wg: str,

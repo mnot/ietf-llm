@@ -227,7 +227,7 @@ def test_downloads_and_verifies(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) 
     )
     index_dir = fetch.download_index(release, str(tmp_path / "out"))
     assert os.path.basename(index_dir) == fetch.ARCHIVE_ROOT
-    assert fetch.manifest_for(index_dir).build == build
+    assert fetch.read_manifest(index_dir).build == build
     # The tarball itself is not left behind.
     assert not [f for f in os.listdir(tmp_path / "out") if f.endswith(".tar.gz")]
 
