@@ -45,9 +45,13 @@ import email.errors
 import email.header
 import email.message
 import email.policy
+import multiprocessing
 import os
 import re
+import sys
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
@@ -145,7 +149,8 @@ _CONTROL_RUN_RE = re.compile(r"[\x00-\x20\x7f]+")
 
 
 def _from_header(msg: email.message.Message) -> str:
-    """The From header as one line of text. Never raises.
+    """The From header's text, as the registry ingests it. Never raises;
+    `_one_line` folds it for a rendered sender.
 
     The default policy raises on some From values (an RFC 2047 word that
     decodes to a newline, or input its address parser trips over), and one
@@ -163,6 +168,10 @@ def _from_header(msg: email.message.Message) -> str:
             )
         except Exception:  # noqa: BLE001
             text = raw
+    return text
+
+
+def _one_line(text: str) -> str:
     return _CONTROL_RUN_RE.sub(" ", text).strip()
 
 
@@ -173,6 +182,44 @@ def _decode_lenient(data: bytes, charset: Optional[str]) -> str:
         return data.decode("utf-8", errors="replace")
 
 
+@dataclass(frozen=True)
+class ParsedMail:
+    """One cached .eml, parsed without reference to a registry.
+
+    The identity registry and threading both read every message, and parsing
+    is most of what either costs, so `load_mailbox` parses each once and both
+    read the result. The registry is built *from* this parse, which is why the
+    sender is held raw and only resolved in `to_message`."""
+
+    path: str
+    from_header: str  # as `_from_header` gives it, not yet folded to one line
+    message_id: str
+    subject: str
+    date: Optional[datetime]
+    body: str
+    in_reply_to: Optional[str]
+    references: Tuple[str, ...]
+    archived_at: Optional[str]
+
+    def to_message(self, registry: Optional[Registry] = None) -> Message:
+        """A fresh `Message` (build_threads mutates it) whose sender is the
+        canonical name `registry` resolves, or the display name without one."""
+        raw_from = _one_line(self.from_header)
+        sender = _short_addr(raw_from)
+        if registry is not None:
+            sender = registry.canonical_for_email(raw_from) or sender
+        return Message(
+            message_id=self.message_id,
+            subject=self.subject,
+            sender=sender,
+            date=self.date,
+            body=self.body,
+            in_reply_to=self.in_reply_to,
+            references=list(self.references),
+            archived_at=self.archived_at,
+        )
+
+
 def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Message]:
     """Parse one .eml file. Returns None on unrecoverable read errors.
 
@@ -181,6 +228,13 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
     "Mark Nottingham" both render as "Mark Nottingham"). Without a
     registry we fall back to plain display-name extraction.
     """
+    parsed = parse_mail(path)
+    return None if parsed is None else parsed.to_message(registry)
+
+
+def parse_mail(path: str) -> Optional[ParsedMail]:
+    """Parse one .eml file without a registry. Returns None on unrecoverable
+    read errors. Module-level so a worker process can run it."""
     try:
         with open(path, "rb") as fh:
             msg = email.message_from_binary_file(fh, policy=email.policy.default)
@@ -188,11 +242,6 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
         return None
 
     subject = str(msg.get("Subject") or "(no subject)")
-    raw_from = _from_header(msg)
-    if registry is not None:
-        sender = registry.canonical_for_email(raw_from) or _short_addr(raw_from)
-    else:
-        sender = _short_addr(raw_from)
     date = _parse_date(msg.get("Date"))
     msgid = _normalize_msgid(msg.get("Message-Id"))
     if not msgid:
@@ -208,7 +257,6 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
         )
         msgid = f"<synthetic-{rel}@local>"
     in_reply_to = _normalize_msgid(msg.get("In-Reply-To"))
-    references = _extract_references(msg.get("References"))
     archived_at = _normalize_archived_at(msg.get("Archived-At"))
 
     try:
@@ -221,14 +269,15 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
     except Exception:  # noqa: BLE001
         body = ""
 
-    return Message(
+    return ParsedMail(
+        path=path,
+        from_header=_from_header(msg),
         message_id=msgid,
         subject=subject,
-        sender=sender,
         date=date,
         body=body,
         in_reply_to=in_reply_to,
-        references=references,
+        references=tuple(_extract_references(msg.get("References"))),
         archived_at=archived_at,
     )
 
@@ -860,12 +909,10 @@ def _mergeable_cluster(
 
 
 def _walk_imap_cache(wg: str) -> List[str]:
-    """Return absolute paths of every .eml in the WG's IMAP cache.
-
-    Sorted so the order is deterministic across runs and machines (os.walk
-    order is filesystem-dependent). build_threads relies on this: when the
-    same Message-Id is cached under two lists (a cross-post), the first copy
-    in this order is the one kept, so a stable order means a stable choice.
+    """Return absolute paths of every .eml in the WG's IMAP cache, in os.walk
+    order. That order is filesystem-dependent, and the registry is ingested
+    in it, as it always has been: which identities it merges depends on the
+    order it sees them. build_threads sorts for its own determinism.
     """
     root = os.path.join(get_cache_dir(), "imap-cache", wg)
     if not os.path.isdir(root):
@@ -875,7 +922,85 @@ def _walk_imap_cache(wg: str) -> List[str]:
         for name in filenames:
             if name.endswith(".eml"):
                 out.append(os.path.join(dirpath, name))
-    return sorted(out)
+    return out
+
+
+#: Below this many messages, starting worker processes (each imports the
+#: package afresh) costs more than parsing in this one.
+PARALLEL_PARSE_MIN = 500
+_PARSE_WORKERS_MAX = 8
+_PARSE_CHUNK = 64
+
+#: The last mailbox parsed, keyed by corpus and the (path, size, mtime) of
+#: every .eml, so the registry and the thread stages of one gather share a
+#: parse while a later IMAP sync still forces a fresh one. One entry, so an
+#: `--all` sweep holds one corpus's mail at a time. Gather-only: no read tool
+#: parses mail.
+_MAILBOX_MEMO: Dict[str, Tuple[Tuple[Tuple[str, int, int], ...], List[ParsedMail]]] = {}
+
+
+def _mailbox_signature(paths: List[str]) -> Tuple[Tuple[str, int, int], ...]:
+    sig: List[Tuple[str, int, int]] = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+            sig.append((path, st.st_size, st.st_mtime_ns))
+        except OSError:
+            sig.append((path, -1, -1))
+    return tuple(sig)
+
+
+def _parse_workers(count: int) -> int:
+    """How many processes to parse `count` messages with. One core is left for
+    the MCP server, as `pipeline._limit_child_cpu` does for the embedder."""
+    if count < PARALLEL_PARSE_MIN:
+        return 1
+    if sys.platform == "linux":  # counts a container's CPU set, not the host's
+        cpus = len(os.sched_getaffinity(0))
+    else:
+        cpus = os.cpu_count() or 1
+    return max(1, min(_PARSE_WORKERS_MAX, cpus - 1, count // _PARSE_CHUNK))
+
+
+def _parse_all(paths: List[str], verbose: Verbosity) -> List[Optional[ParsedMail]]:
+    """`parse_mail` over `paths`, in order. Header parsing under the default
+    email policy is CPU-bound pure Python, so a large mailbox is spread over
+    worker processes. "spawn", not "fork": the gather child runs a lease
+    heartbeat thread, and forking a threaded process can deadlock the child."""
+    workers = _parse_workers(len(paths))
+    if workers > 1:
+        log(
+            f"  parsing {len(paths)} cached messages with {workers} processes",
+            verbose,
+            level=LogLevel.PROGRESS,
+        )
+        try:
+            with ProcessPoolExecutor(
+                max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+            ) as pool:
+                return list(pool.map(parse_mail, paths, chunksize=_PARSE_CHUNK))
+        except (OSError, BrokenProcessPool) as exc:
+            log(
+                f"  parallel mail parse failed ({exc}); parsing serially",
+                verbose,
+                level=LogLevel.WARN,
+            )
+    return [parse_mail(path) for path in paths]
+
+
+def load_mailbox(wg: str, verbose: Verbosity = Verbosity.STATUS) -> List[ParsedMail]:
+    """Every readable .eml in the WG's IMAP cache, parsed, in
+    `_walk_imap_cache` order (not sorted). A message cross-posted to several lists appears
+    once per list; build_threads de-duplicates, the registry counts each."""
+    paths = _walk_imap_cache(wg)
+    sig = _mailbox_signature(paths)
+    hit = _MAILBOX_MEMO.get(wg)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    mails = [m for m in _parse_all(paths, verbose) if m is not None]
+    _MAILBOX_MEMO.clear()
+    _MAILBOX_MEMO[wg] = (sig, mails)
+    return mails
 
 
 def _threads_better(new: Message, old: Message) -> bool:
@@ -890,10 +1015,11 @@ def _threads_better(new: Message, old: Message) -> bool:
     return new_signal and not old_signal
 
 
-#: Three gather stages call build_threads with the same wg + registry, each
-#: re-parsing every .eml. Holding the registry keeps `is` sound against id()
-#: reuse; a later gather brings a fresh one and recomputes. Gather-only — no
-#: read tool builds threads, so this cannot go stale under the MCP server.
+#: Three gather stages call build_threads with the same wg + registry, and
+#: each would otherwise regroup the whole mailbox. Holding the registry keeps
+#: `is` sound against id() reuse; a later gather brings a fresh one and
+#: recomputes. Gather-only — no read tool builds threads, so this cannot go
+#: stale under the MCP server.
 _THREAD_MEMO: Dict[str, Tuple[Registry, List[Thread]]] = {}
 
 
@@ -916,12 +1042,11 @@ def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
     # (a cycle in the message-id graph; the cause of a 45GB OOM). One object
     # per id keeps the parent/children graph a forest, so no cycle is
     # reachable from a root. dict insertion order is preserved when a value
-    # is replaced, so this stays deterministic given _walk_imap_cache's sort.
+    # is replaced, so sorting by path makes the choice deterministic across
+    # runs and machines.
     by_id: Dict[str, Message] = {}
-    for path in _walk_imap_cache(wg):
-        parsed = parse_eml(path, registry=registry)
-        if parsed is None:
-            continue
+    for mail in sorted(load_mailbox(wg), key=lambda m: m.path):
+        parsed = mail.to_message(registry)
         prev = by_id.get(parsed.message_id)
         if prev is None or _threads_better(parsed, prev):
             by_id[parsed.message_id] = parsed

@@ -8,7 +8,6 @@ authorship. The model itself is in `registry`.
 from __future__ import annotations
 
 import dataclasses
-import email.policy
 import json
 import os
 import re
@@ -18,12 +17,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from ..atomicio import write_if_changed
 from ..gather.sources.datatracker import Role, fetch_wg_roles
 from ..gather.sources.document_authors import fetch_document_authors
+from ..gather.sources.mail_threads import load_mailbox
 from ..formats.draft_authors import latest_draft_paths, parse_authors
 from ..formats.github import iter_issue_archives
 from ..formats.postal import parse_document_year
 from ..log import LogLevel, Verbosity, log
 from ..paths import get_cache_dir, get_wg_file_cache_dir, roles_data_path
-from ..text import _parse_date
 from .linking import (
     link_github_logins_by_name,
     reconcile_mail_via_datatracker,
@@ -89,31 +88,15 @@ def build_registry(
 
 
 def _ingest_mail(wg: str, registry: Registry, verbose: Verbosity) -> None:
-    """Walk the IMAP cache and feed every From header through the registry."""
-    # Done inline (not via mail_threads.parse_eml) because we need every
-    # message — not just ones that thread cleanly — and we want minimal
-    # parsing (no body extraction).
-    imap = os.path.join(get_cache_dir(), "imap-cache", wg)
-    if not os.path.isdir(imap):
-        return
-    count = 0
-    for dirpath, _, filenames in os.walk(imap):
-        for name in filenames:
-            if not name.endswith(".eml"):
-                continue
-            path = os.path.join(dirpath, name)
-            try:
-                with open(path, "rb") as fh:
-                    msg = email.message_from_binary_file(
-                        fh, policy=email.policy.default
-                    )
-            except Exception:  # noqa: BLE001
-                continue
-            from_h = str(msg.get("From") or "")
-            date = _parse_date(msg.get("Date"))
-            registry.add_email_message(from_h, date)
-            count += 1
-    log(f"  ingested {count} mail messages", verbose, level=LogLevel.PROGRESS)
+    """Feed every cached message's From header through the registry.
+
+    Reads the same parse the thread stages later reuse (`load_mailbox`), so a
+    gather parses the mailbox once. Every copy of a cross-posted message
+    counts, as each is a message the list carried."""
+    mails = load_mailbox(wg, verbose)
+    for mail in mails:
+        registry.add_email_message(mail.from_header, mail.date)
+    log(f"  ingested {len(mails)} mail messages", verbose, level=LogLevel.PROGRESS)
 
 
 def _ingest_github(wg: str, registry: Registry, verbose: Verbosity) -> None:

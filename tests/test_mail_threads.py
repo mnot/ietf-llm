@@ -1759,3 +1759,76 @@ def test_odd_from_header_does_not_abort_threads(
     assert msg.sender and not set(msg.sender) & {"\r", "\n"}
     threads = build_threads("wg")
     assert {t.root.message_id for t in threads} == {"<odd@x>", "<other@x>"}
+
+
+# --- load_mailbox ------------------------------------------------------------
+
+
+def _two_messages(isolated_home: Path) -> None:
+    for uid, mid in ((1, "<a@x>"), (2, "<b@x>")):
+        _write_eml(
+            isolated_home, "wg", uid,
+            subject=f"Topic {uid}", sender="Alice <a@x>",
+            date=f"Mon, 0{uid} Jan 2025 10:00:00 +0000", message_id=mid,
+        )
+
+
+def test_registry_and_threads_share_one_parse(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The registry build and the thread stages each read every message; the
+    # second must reuse the first's parse rather than parse the mailbox again.
+    from ietf_llm.gather.sources import mail_threads
+    from ietf_llm.people import Registry
+    from ietf_llm.people.build import _ingest_mail
+
+    _two_messages(isolated_home)
+    parsed: list[str] = []
+    real = mail_threads.parse_mail
+    monkeypatch.setattr(mail_threads, "parse_mail", lambda p: parsed.append(p) or real(p))
+    reg = Registry()
+    _ingest_mail("wg", reg, Verbosity.STATUS)
+    assert len(build_threads("wg", registry=reg)) == 2
+    assert len(parsed) == 2
+    assert [p.canonical_name for p in reg.persons] == ["Alice"]
+
+
+def test_load_mailbox_reparses_after_new_mail(isolated_home: Path) -> None:
+    from ietf_llm.gather.sources.mail_threads import load_mailbox
+
+    _two_messages(isolated_home)
+    first = load_mailbox("wg")
+    assert load_mailbox("wg") is first
+    _write_eml(
+        isolated_home, "wg", 3,
+        subject="Topic 3", sender="Bob <b@x>",
+        date="Fri, 03 Jan 2025 10:00:00 +0000", message_id="<c@x>",
+    )
+    assert len(load_mailbox("wg")) == 3
+
+
+def test_parallel_parse_matches_serial(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather.sources import mail_threads
+
+    _two_messages(isolated_home)
+    paths = mail_threads._walk_imap_cache("wg")
+    serial = mail_threads._parse_all(paths, Verbosity.STATUS)
+    monkeypatch.setattr(mail_threads, "_parse_workers", lambda count: 2)
+    assert mail_threads._parse_all(paths, Verbosity.STATUS) == serial
+
+
+def test_parse_falls_back_to_serial_without_a_pool(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather.sources import mail_threads
+
+    def no_pool(*args: object, **kwargs: object) -> None:
+        raise OSError("no processes here")
+
+    _two_messages(isolated_home)
+    monkeypatch.setattr(mail_threads, "_parse_workers", lambda count: 2)
+    monkeypatch.setattr(mail_threads, "ProcessPoolExecutor", no_pool)
+    paths = mail_threads._walk_imap_cache("wg")
+    assert len(mail_threads._parse_all(paths, Verbosity.STATUS)) == 2
