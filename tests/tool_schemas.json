@@ -1766,7 +1766,7 @@
     "read_file_section": {
       "name": "read_file_section",
       "title": "Read file section",
-      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n",
+      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. In a thread, issue or PR file the banner\nalso names the message the cut fell in and the messages not yet\nread. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n\n`author=\"<substring>\"` (thread, issue and PR files) returns only\nthe messages whose sender's name contains it, case-insensitively,\nin full -- \"everything Alice said in this thread\" -- and names the\nsenders it matched. It matches the name only, not the role tag after\nit, and not an email address: the files carry display names (a\nsender without one appears as the address's local part). Like\n`search_corpus(author=)` it matches the **sender**: their messages\nkeep the text they quote, and someone else quoting them is not\nmatched. `start_line` is still a line of the file; `max_lines` caps\nthe lines returned.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -1786,6 +1786,18 @@
             "default": 400,
             "title": "Max Lines",
             "type": "integer"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Author"
           }
         },
         "required": [
@@ -4517,7 +4529,7 @@
     "read_file_section": {
       "name": "read_file_section",
       "title": "Read file section",
-      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n",
+      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. In a thread, issue or PR file the banner\nalso names the message the cut fell in and the messages not yet\nread. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n\n`author=\"<substring>\"` (thread, issue and PR files) returns only\nthe messages whose sender's name contains it, case-insensitively,\nin full -- \"everything Alice said in this thread\" -- and names the\nsenders it matched. It matches the name only, not the role tag after\nit, and not an email address: the files carry display names (a\nsender without one appears as the address's local part). Like\n`search_corpus(author=)` it matches the **sender**: their messages\nkeep the text they quote, and someone else quoting them is not\nmatched. `start_line` is still a line of the file; `max_lines` caps\nthe lines returned.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -4537,6 +4549,18 @@
             "default": 400,
             "title": "Max Lines",
             "type": "integer"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Author"
           }
         },
         "required": [

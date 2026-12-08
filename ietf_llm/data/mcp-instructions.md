@@ -297,3 +297,5 @@ look upward for the attribution rather than only at the line above the quote,
 and where none survives, attribute the quote to no one rather than to the
 sender. `search_corpus(author=)` matches the **sender**, so a person quoted at
 length will not surface there; use `grep_corpus` to find their words.
+`read_file_section(corpus, file, author=…)` reads one sender's messages in a
+thread in full, on the same sender-only terms.
