@@ -14,6 +14,7 @@ from __future__ import annotations
 from ietf_llm import mcp
 
 import datetime
+import time
 from typing import Any, Dict, Optional
 
 import pytest
@@ -621,6 +622,43 @@ def test_stale_fallback_on_fetch_failure(monkeypatch):
     monkeypatch.setattr(live_lookup.cache, "_fetch_json", _down)
     status, _ = live_lookup.fetch_draft_status("draft-ietf-httpbis-foo")
     assert status is not None and status.draft_state == "Active"
+
+
+def _aged(age: float) -> Any:
+    cache = live_lookup.cache
+    body = {"age": age}
+    return cache._CacheEntry(
+        body=body, fetched_at=cache._now_utc(), monotonic=time.monotonic() - age
+    )
+
+
+def test_expired_entry_inside_the_stale_horizon_still_serves_an_outage(monkeypatch):
+    cache = live_lookup.cache
+    live_lookup._reset_cache()
+    expired = cache._DEFAULT_TTL + 60  # past the TTL, inside the horizon
+    cache._cache.update(
+        {"u:expired": _aged(expired), "u:old": _aged(cache._STALE_HORIZON + 60)}
+    )
+    monkeypatch.setattr(cache, "_fetch_json", lambda url, timeout=10.0: {"ok": 1})
+    live_lookup._cached_json("u:new")  # an insert runs the sweep
+    assert "u:old" not in cache._cache
+
+    monkeypatch.setattr(cache, "_fetch_json", _down)
+    body, _, answered = live_lookup._cached_json("u:expired")
+    assert answered and body == {"age": expired}
+    assert live_lookup._cached_json("u:old")[2] is False
+
+
+def test_a_ttl_beyond_the_horizon_keeps_fresh_entries(monkeypatch):
+    cache = live_lookup.cache
+    live_lookup._reset_cache()
+    monkeypatch.setenv("IETF_LLM_LIVE_TTL", str(cache._STALE_HORIZON * 2))
+    age = cache._STALE_HORIZON + 60  # older than 24h, but still fresh
+    cache._cache["u:fresh"] = _aged(age)
+    monkeypatch.setattr(cache, "_fetch_json", lambda url, timeout=10.0: {"ok": 1})
+    live_lookup._cached_json("u:new")
+    monkeypatch.setattr(cache, "_fetch_json", _down)
+    assert live_lookup._cached_json("u:fresh")[0] == {"age": age}
 
 
 # --- Overview reconciliation -----------------------------------------------

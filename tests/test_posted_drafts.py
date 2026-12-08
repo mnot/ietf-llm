@@ -9,7 +9,6 @@ stubbed at the one seam (`live_lookup.cache._fetch_json`).
 from __future__ import annotations
 
 import datetime
-import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -227,18 +226,3 @@ def test_range_refusals(since: str, until: str, fragment: str) -> None:
     result = _posted_range(since, until, _TODAY)
     assert isinstance(result, str) and fragment in result
 
-
-def test_in_process_cache_drops_entries_past_the_stale_horizon(urls) -> None:
-    cache = live_lookup.cache
-    now = time.monotonic()
-
-    def entry(age: float) -> Any:
-        return cache._CacheEntry(body={}, fetched_at=cache._now_utc(), monotonic=now - age)
-
-    # Both are past the TTL; only "old" is past the horizon.
-    cache._cache.update(
-        {"old": entry(cache._STALE_HORIZON + 60), "recent": entry(cache._STALE_HORIZON / 2)}
-    )
-    _call()
-    assert "old" not in cache._cache
-    assert "recent" in cache._cache

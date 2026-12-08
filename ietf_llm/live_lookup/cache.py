@@ -107,9 +107,11 @@ class _CacheEntry:
 _cache: Dict[str, _CacheEntry] = {}
 _cache_lock = threading.Lock()
 
-#: How long an expired in-process entry is kept as the stale-on-failure
-#: fallback. Without a limit a long-lived server keeps every body it has
-#: ever fetched, and a `posted_drafts` page is ~0.7 MB.
+#: How long after its fetch an in-process entry may be dropped, so expired
+#: entries serve as the stale-on-failure fallback for about a day. The limit
+#: is `max(TTL, this)` and is applied when another entry is cached. Without it
+#: a long-lived server keeps every body it has ever fetched, and a
+#: `posted_drafts` page can be about 1 MB.
 _STALE_HORIZON = 24 * 3600.0
 
 
@@ -225,7 +227,8 @@ def _disk_put(
 def _stale_entry(
     url: str,
 ) -> Optional[Tuple[Dict[str, Any], datetime.datetime]]:
-    """Any previously-cached `(body, fetched_at)` for `url`, however old.
+    """A previously-cached `(body, fetched_at)` for `url`: an in-process
+    entry within the stale horizon, else a disk entry however old.
 
     The fetch-failure fallback: in-process first, then a stale disk entry — the
     cold-process case the disk cache exists for (a fresh process, network
