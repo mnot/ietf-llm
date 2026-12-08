@@ -488,9 +488,12 @@ def reap_pointerless(
     removed; a corpus that fails is logged and the rest carry on.
 
     The checks are made again under the corpus's lease, since a gather may have
-    published or uploaded between the scan and the acquire. Holding the lease
-    is what keeps it so: a gather can't start, and one still running can't
-    publish, because publish proves its lease before flipping the pointer."""
+    published or uploaded between the scan and the acquire. The lease stops a
+    gather starting or publishing, but not `rollback --force`, so a corpus with
+    a complete version is never reaped: only that can be rolled back to, and
+    it is also what a restore that lost its pointer leaves (a version id gives
+    its original publish time, so restored data is never young). Such a corpus
+    is logged for the operator instead."""
     if not store.capabilities.publishes_remotely:
         return []
     cutoff = time.time() - after
@@ -508,6 +511,15 @@ def reap_pointerless(
             owner = f"{lifecycle.process_owner()}:reap"
             with lifecycle.held_lease(store, name, owner, ADMIN_LEASE_TTL) as acquired:
                 if not acquired or not _idle_pointerless(store, name, cutoff):
+                    continue
+                if any(v.complete for v in store.list_versions(name)):
+                    log(
+                        f"{name}: has a complete version but no pointer; not "
+                        f"removed. Run `ietf-llm rollback {name}` to serve it, "
+                        f"or `ietf-llm rm {name}` to delete it",
+                        verbosity,
+                        level=LogLevel.WARN,
+                    )
                     continue
                 store.remove_corpus(name, owner)
         except Exception as exc:  # noqa: BLE001

@@ -584,9 +584,10 @@ class Inspection:
 
     def pointer(self, corpus: str) -> Optional[str]:
         """The version `corpus`'s pointer names, read past any cache, even one
-        that is no longer stored; None when it has no pointer. Default None:
-        the local backend has no pointer."""
-        return None
+        that is no longer stored; None when it has no pointer. The local
+        backend has no pointer, so the default refuses rather than answer
+        None, which would read every corpus as pointerless."""
+        raise NotImplementedError("this store has no pointer")
 
     def lease(self, corpus: str) -> Optional[LeaseInfo]:
         """`corpus`'s gather lease record, live, lapsed or released; None when

@@ -182,10 +182,14 @@ To restore:
 - **Local:** copy the settings and `imap-cache/` back, then gather each corpus that has saved flags
   by name. `--all` won't find them, since it looks for gathered files.
   [Back up the mail cache](http-server.md#back-up-the-mail-cache) has the commands.
-- **Cloud:** with no gather running, copy the prefix back with its keys unchanged, then run
-  `ietf-llm status`. Each corpus should show a version. One showing `none (N stored, no pointer)`
-  lost its pointer in the copy, and the next `--all` deletes it if its newest version and lease are
-  more than a day old; `ietf-llm rollback NAME` points it at its newest complete version.
+- **Cloud:** pause the scheduled `--all` and make sure no gather is running, copy the prefix back
+  with its keys unchanged, then run `ietf-llm status`. Each corpus should show a version. One
+  showing `none (N stored, no pointer)` lost its pointer in the copy; `ietf-llm rollback NAME`
+  points it at its newest complete version. Restored data gets no grace period: a version's age
+  comes from its id, so it is already old. `--all` still leaves it alone, because it never deletes
+  a corpus that has a complete version (one with a manifest); it logs a warning naming `rollback`
+  and `rm` instead. A copy that runs in parallel (rclone, `aws s3 sync`) can land the versions
+  before the pointers, which is why `--all` should stay paused until it finishes.
 
 ## Recover
 
@@ -223,7 +227,9 @@ the rollback.
 A first gather that failed leaves keys but no published version (`ietf-llm status` shows `none (N
 stored, no pointer)`), and each bucket listing then costs an extra request for that corpus.
 `ietf-llm --all` removes them, as `rm` would, once the newest version and the lease are more than a
-day old. It skips a corpus whose lease is live, and holds the lease while it deletes. To remove them
+day old. It skips a corpus whose lease is live, and holds the lease while it deletes. It also skips,
+with a warning, one that has a complete version, which a gather killed just before publishing can
+leave. To remove them
 sooner, run `ietf-llm rm NAME`, then gather again. `rm` deletes everything the bucket holds for one
 corpus: its pointer, versions, gather status, access stamp, saved flags, stored mail, stored HTTP
 responses (the ETag cache) and its entry in the routing table. Stored mail older than the `--months`

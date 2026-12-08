@@ -84,7 +84,8 @@ Retention keeps the current version and the previous one, so a request that reso
 just before a flip still finds its content. Replicas cache the pointer lookup briefly
 (`IETF_LLM_RESOLVE_TTL`), and since versions are immutable, a stale lookup serves a valid older
 version. A first gather that fails after uploading leaves versions with no pointer; `--all` deletes
-such a corpus under its lease once its newest version and lease are a day old.
+such a corpus under its lease once its newest version and lease are a day old, unless a version is
+complete, which only the operator removes.
 
 Every gather, from the CLI or from MCP, goes through one lifecycle (`gather/lifecycle.py`): lease and
 slot, seed, hydrate the gather caches, gather, publish, persist the caches, record status. A CLI

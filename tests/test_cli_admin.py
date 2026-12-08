@@ -862,7 +862,6 @@ def test_reap_keeps_a_corpus_published_between_scan_and_delete(
 ) -> None:
     store = _writable(tmp_path)
     version = _orphan(store, "dead", 2 * _DAY, 2 * _DAY)
-    store._blobs.put(f"corpora/dead/versions/{version}/manifest.json", b"{}")
     real = store.acquire_lease
 
     def published_first(corpus: str, owner: str, ttl: float) -> bool:
@@ -876,6 +875,77 @@ def test_reap_keeps_a_corpus_published_between_scan_and_delete(
     assert [v.version for v in store.list_versions("dead")] == [version]
     # The reaper's lease is released, so the next gather can take it.
     assert store._control.lease_holder("dead") is None
+
+
+def test_reap_keeps_a_pointerless_corpus_with_a_complete_version(
+    tmp_path: Path, isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A kill between the manifest write and the flip, or a restore that lost
+    # the pointer: the operator decides.
+    store = _writable(tmp_path)
+    version = _orphan(store, "dead", 2 * _DAY, 2 * _DAY)
+    store._blobs.put(f"corpora/dead/versions/{version}/manifest.json", b"{}")
+    assert admin.reap_pointerless(store, Verbosity.STATUS) == []
+    assert [v.version for v in store.list_versions("dead")] == [version]
+    err = capsys.readouterr().err
+    assert "`ietf-llm rollback dead`" in err and "`ietf-llm rm dead`" in err
+    assert store._control.lease_holder("dead") is None
+
+
+def test_reap_after_a_restore_that_lost_every_pointer(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No pointers, so `--all` takes the empty-store path; its housekeeping
+    # still reaps, and must leave every complete version alone.
+    from ietf_llm.cli import list as cli_list
+
+    store = _writable(tmp_path)
+    for name in ("tls", "quic"):
+        store._control.delete_pointer(name)
+    before = {n: store.list_versions(n) for n in ("tls", "quic")}
+    for name in ("ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
+                 "ensure_groups_index", "ensure_attendance_index", "sync_if_pristine"):
+        monkeypatch.setattr(cli_main, name, lambda *a, **k: None)
+    monkeypatch.setattr(cli_main, "get_corpus_store", lambda: store)
+    monkeypatch.setattr(cli_list, "get_corpus_store", lambda: store)
+    reaped: List[List[str]] = []
+    real = admin.reap_pointerless
+    monkeypatch.setattr(
+        cli_main, "reap_pointerless", lambda s, v: reaped.append(real(s, v)) or []
+    )
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all", "--quiet"])
+    with pytest.raises(SystemExit):
+        cli_main.main()
+    assert reaped == [[]]
+    assert {n: store.list_versions(n) for n in ("tls", "quic")} == before
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_reap_racing_a_forced_rollback_loses_nothing(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], complete: bool,
+) -> None:
+    # `rollback --force` takes no lease, so it can land after the re-check.
+    store = _writable(tmp_path)
+    version = _orphan(store, "dead", 2 * _DAY, 2 * _DAY)
+    if complete:
+        store._blobs.put(f"corpora/dead/versions/{version}/manifest.json", b"{}")
+    real = store.remove_corpus
+    rolled: List[int] = []
+
+    def rolled_back_first(corpus: str, owner: str) -> None:
+        rolled.append(admin.rollback(store, corpus, force=True))
+        real(corpus, owner)
+
+    monkeypatch.setattr(store, "remove_corpus", rolled_back_first)
+    if complete:
+        # Never reaches the delete, so the rollback can't be wiped out.
+        assert _reap(store) == [] and rolled == []
+        assert [v.version for v in store.list_versions("dead")] == [version]
+    else:
+        # Nothing complete to roll back to, so nothing to lose.
+        assert _reap(store) == ["dead"] and rolled == [1]
+        assert "no complete version" in capsys.readouterr().err
 
 
 def test_reap_skips_the_local_backend(isolated_home: Path) -> None:
