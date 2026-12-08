@@ -1,6 +1,6 @@
 # Reference
 
-Every command, flag and environment variable. For tasks, start at the [docs index](README.md).
+For tasks, start at the [docs index](README.md).
 
 | Command | Job |
 |---|---|

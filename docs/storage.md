@@ -1,8 +1,5 @@
 # Choose where the data lives
 
-**For:** anyone deciding between local disk and a bucket, or moving the cache. **You end up with:**
-the backend you need and, if local, the directories where you want them.
-
 |  | Local disk (default) | S3-compatible bucket |
 |---|---|---|
 | Choose it for | the CLI, a stdio server, a server on one host | several replicas that must serve the same corpora |
@@ -37,12 +34,12 @@ corpora stay on disk. Indexes are SQLite databases, so:
 ## The bucket
 
 One bucket holds every published version of every corpus, plus the coordination records that keep
-gathers from colliding. Setting `IETF_LLM_STORE_URL` selects it, and `IETF_LLM_SCRATCH_DIR` is
-optional; what to provision is in [Cloud deployment](cloud.md). Per-corpus gather
-settings live in the bucket, so gather hosts needn't share a config directory. The global
-`config.json` stays on each host.
+gathers from colliding. Setting `IETF_LLM_STORE_URL` selects it; `IETF_LLM_SCRATCH_DIR` is optional.
+[Cloud deployment](cloud.md) lists what to provision. Per-corpus gather settings live in the
+bucket, so gather hosts needn't share a config directory. The global `config.json` stays on each
+host.
 
-What to back up is in [Operating](operating.md#back-up).
+[Operating](operating.md#back-up) says what to back up.
 
 ## Next steps
 

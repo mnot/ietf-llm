@@ -1,12 +1,9 @@
 # Deploy a hosted service
 
-**For:** an operator running `ietf-llm` for many users, with several replicas behind a load balancer.
-**You end up with:** one scheduled gather job that publishes corpora to an S3-compatible bucket, and
-any number of stateless server replicas that serve what's published.
-
-A **bucket** holds every published version of every corpus. The **gather job** reads the IETF's
-servers and publishes to it. **Replicas** read from the bucket, never talk to the IETF, and share no
-state, so add as many as you need. They see a publish within `IETF_LLM_RESOLVE_TTL` seconds (10 by
+A hosted service has several replicas behind a load balancer. An S3-compatible *bucket* holds every
+published version of every corpus. A scheduled *gather job* reads the IETF's servers and publishes
+to it. *Replicas* read from the bucket, never contact the IETF, and share no state, so add as many
+as you need. They see a publish within `IETF_LLM_RESOLVE_TTL` seconds (10 by
 default).
 
 ## What to provision
@@ -63,9 +60,9 @@ default).
    `IETF_LLM_STORE_ENDPOINT_URL` to `ietf-llm.env` for a non-AWS service such as R2.
 
 2. Gather the first corpus from the job host. The image is `ghcr.io/mnot/ietf-llm:X.Y.Z`, tagged with
-   the release version, as listed under the repository's Packages (`latest` follows plain releases; pin
-   a version for anything you depend on). It's `linux/amd64` only; `docker build -t ietf-llm .` builds your own. Use `--entrypoint ietf-llm`
-   to run the CLI from it.
+   the release version, as listed under the repository's Packages (`latest` follows plain releases;
+   pin a version for anything you depend on). It's `linux/amd64` only; `docker build -t ietf-llm .`
+   builds your own. Use `--entrypoint ietf-llm` to run the CLI from it.
 
    ```bash
    docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z httpbis
@@ -134,9 +131,10 @@ The index records its model, so the corpora must have been gathered with the on-
 built with a remote one needs the remote settings here instead. Set `store_url` in
 `~/.config/ietf-llm/config.json`, which the CLI and the client's server both read;
 `IETF_LLM_STORE_BACKEND=local` in the environment points one command at the local cache instead.
-Credentials come from the standard AWS chain: a shared `~/.aws/credentials` profile works, and exported variables don't reach a GUI client.
-For R2 or MinIO, also set `IETF_LLM_STORE_ENDPOINT_URL`, which is environment only, so pass it through
-the client (`claude mcp add -e NAME=value`). Use read-only credentials unless this machine gathers.
+Credentials come from the standard AWS chain: a shared `~/.aws/credentials` profile works, and
+exported variables don't reach a GUI client. For R2 or MinIO, also set
+`IETF_LLM_STORE_ENDPOINT_URL`, which is environment only, so pass it through the client
+(`claude mcp add -e NAME=value`). Use read-only credentials unless this machine gathers.
 
 ## Next steps
 

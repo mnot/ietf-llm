@@ -1,15 +1,12 @@
 # Gather corpora and keep them fresh
 
-**For:** anyone adding corpora or keeping them current. **You end up with:** the corpora you want,
-refreshed on a schedule.
-
 A *corpus* is a named bundle of an effort's public record: charter, drafts, meetings, mailing list
 archives, GitHub issues and pull requests. `ietf-llm <name>` fetches it and builds its search index.
 Running it again fetches only what changed.
 
 ## Add a corpus
 
-The name is classified for you.
+The name and flags decide what kind of corpus it is.
 
 | Command | Corpus |
 |---|---|
@@ -45,7 +42,7 @@ resets it.
 ## Schedule
 
 `--all` refreshes every corpus the store knows about, using each one's saved flags. `--used-within`
-skips corpora that no client has read recently, so the rest go stale instead of costing upstream
+skips corpora that no client has read recently, letting them go stale instead of costing upstream
 requests. A corpus nobody has read counts from its first gather, and the run lists what it skipped.
 Reads must be recorded, so it's refused with `IETF_LLM_RECORD_ACCESS=off`. From cron, daily:
 
@@ -56,12 +53,12 @@ ietf-llm --all --used-within 30
 A corpus that fails is logged and the sweep carries on; the exit status is non-zero if any failed, and
 on an empty store. A corpus another gatherer holds is skipped without failing the run. Each run ends
 with a `Sweep finished:` line and a record of what it did, which a server reports so you can
-[alert when the sweeps stop](operating.md#watch-it). Set `GITHUB_TOKEN` (a read-only token will do) if you hit GitHub's anonymous limit
-of 60 requests an hour.
+[alert when the sweeps stop](operating.md#watch-it). Set `GITHUB_TOKEN` (a read-only token will do)
+if you hit GitHub's anonymous limit of 60 requests an hour.
 
 Ctrl-C and SIGTERM stop a gather cleanly: it releases what it holds, publishes nothing further and
-exits 130 (Ctrl-C) or 143 (SIGTERM). A second Ctrl-C exits at once; a repeated SIGTERM is ignored. A gather killed
-outright leaves its cloud lease to lapse ([Recover](operating.md#recover)).
+exits 130 (Ctrl-C) or 143 (SIGTERM). A second Ctrl-C exits at once; a repeated SIGTERM is ignored.
+A gather killed outright leaves its cloud lease to lapse ([Recover](operating.md#recover)).
 
 ## RFC-series data
 
@@ -85,14 +82,12 @@ another run leaves it alone.
 
 ## What a gather contacts
 
-For firewalls and egress rules:
-
 - `datatracker.ietf.org`, `mailarchive.ietf.org`, `www.ietf.org` and `www.rfc-editor.org`, over HTTPS.
 - `imap.ietf.org` on TCP 993 (IMAPS), for mailing-list archives.
 - `api.github.com` and `github.com`, over HTTPS.
 - `rfc.fyi` (the RFC index) and `seed-store.mnot.net` (the [seed store](seed-store.md)).
 
-Gathers go easy on these servers: responses are cached by ETag, and concurrent requests per host are
+To limit load on these servers, responses are cached by ETag and concurrent requests per host are
 capped (`IETF_LLM_HTTP_MAX_DATATRACKER`, `IETF_LLM_HTTP_MAX_PER_HOST`). Behind a TLS-inspecting proxy,
 see [Troubleshooting](troubleshooting.md#gathering).
 

@@ -1,8 +1,5 @@
 # Seed store
 
-**For:** anyone who wonders why a first gather is fast or wants it off, and anyone who wants to run
-their own snapshots. **You end up with:** seeding on, off, or pointed at your mirror.
-
 The seed store is a static, public mirror of prebuilt corpora at `https://seed-store.mnot.net/`. When
 you gather a corpus it covers, the gather starts from the snapshot and fetches only what changed
 since. It also supplies the RFC-series full text that `ietf-llm --init` installs. Seeding is on by
@@ -24,15 +21,15 @@ still save the fetching, but the first index build embeds everything.
 ietf-llm httpbis --no-seed
 ```
 
-That's remembered across gathers; `--seed` turns it back on. Gathers then run from scratch and
-offline, and `list_corpora` skips its lookup of the snapshot catalogue. You can also set
+`--no-seed` is remembered across gathers; `--seed` turns it back on. Gathers then run from scratch
+and offline, and `list_corpora` skips its lookup of the snapshot catalogue. You can also set
 `IETF_LLM_SEED_ENABLED=off`, or `IETF_LLM_SEED_URL=off` (or empty) to disable by URL. Any other
 `IETF_LLM_SEED_URL` points gathers at your own mirror. `--refresh-base` re-pulls the snapshot even
 when a local copy exists.
 
 ## Publish your own
 
-For an organisation that wants its own snapshots on a static host. You need a repository checkout
+To serve your own snapshots from a static host, you need a repository checkout
 (`scripts/` isn't in the package), installed with on-device embeddings into a virtual environment you
 run the script from, because a store holds one model. You also need somewhere that serves files over
 HTTPS (a web server, S3 or R2, GitHub Pages).
@@ -63,8 +60,8 @@ HTTPS (a web server, S3 or R2, GitHub Pages).
 
    Or set `"seed_url"` in `~/.config/ietf-llm/config.json`.
 
-4. Repeat steps 1 (without the `--add` flags) and 2 on a schedule, monthly for the 12-month window. After a release that changes
-   the index format, republish every member.
+4. Repeat steps 1 (without the `--add` flags) and 2 on a schedule, monthly for the 12-month window.
+   After a release that changes the index format, republish every member.
 
 The RFC full text (`rfcs`) lives in its own store under `rfcs/`, built from the index
 [rfc.fyi](https://github.com/mnot/rfc.fyi) publishes plus an RFC Editor text mirror (needs `rsync` and

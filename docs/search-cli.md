@@ -1,7 +1,6 @@
 # Search from the command line
 
-**For:** anyone who wants ranked excerpts from a gathered corpus on stdout, with no MCP client.
-**You end up with:** `ietf-llm-search` returning hits you can read or pipe.
+`ietf-llm-search` prints ranked excerpts from a gathered corpus to stdout, with no MCP client.
 
 1. Install and [gather a corpus](gathering.md). `ietf-llm-search` needs the same embedding backend the
    corpus was indexed with, so either install `ietf-llm[local-embeddings]` or set a
