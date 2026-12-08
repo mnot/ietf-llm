@@ -998,6 +998,26 @@ def test_enqueue_rollback_logs_a_failed_lease_release(
     assert "[WARN] gather: could not release the lease on tls" in err
 
 
+def test_failed_worker_spawn_leaves_nothing_queued(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The rollback releases the lease, so a spec left on the queue would be run
+    # by a live pool worker with no lease. A private queue no worker reads keeps
+    # the spec, if one is left, from reaching the real pool after the test.
+    import queue
+
+    def _refuse(owner: str) -> None:
+        raise RuntimeError("can't start new thread")
+
+    private: "queue.Queue[Any]" = queue.Queue()
+    monkeypatch.setattr(gather_runner, "_queue", private)
+    monkeypatch.setattr(gather_runner, "_ensure_worker", _refuse)
+    result = gather_runner.start(gather_runner.GatherSpec(corpus="tls"))
+    assert result == {"started": False, "reason": "could not start gather", "corpus": "tls"}
+    assert private.empty()
+    assert "tls" not in gather_runner._jobs
+
+
 def test_all_statuses_and_read_status(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
