@@ -23,10 +23,7 @@ already guarantees a single writer:
     the fleet, and the gather binds a per-corpus ETag store to its thread so the
     runner's up-to-N concurrent in-process gathers each write their own corpus
     store (not one shared root one). Together that makes hydrate -> gather ->
-    persist a plain read-modify-write — no CAS, no lost delta. A blob stored
-    before the directory layout (`http-cache.json`, one JSON object holding
-    every body) is restored to where the store looks for it to migrate, and
-    deleted once the tar is stored.
+    persist a plain read-modify-write — no CAS, no lost delta.
   - `_github-users.json` / `_datatracker-github.json` / `_datatracker-people.json`
     — corpus-independent identity maps, **shared** at a fleet prefix. Two
     different-corpus gathers can run at once, so persist does a bounded
@@ -91,8 +88,6 @@ _SYNCED_NAME = ".synced.json"
 #: How far an entry's `last_used` may move past the stored one before that alone
 #: earns an upload.
 _TOUCH_GRACE = 86400.0
-#: What earlier versions stored there: one JSON blob of every cached body.
-_LEGACY_HTTP_CACHE_KEY = "corpora/{corpus}/gather-cache/http-cache.json"
 #: Per-corpus prefix for the IMAP mail cache: `<list>/index.json` plus
 #: `<list>/chunk-<n>.tar.gz`. Same single-writer (lease) reasoning as above.
 _IMAP_PREFIX = "corpora/{corpus}/gather-cache/imap/"
@@ -166,7 +161,6 @@ def clear(kv: KvStore, corpus: str) -> None:
     a half-done clear would let the next hydrate bring it back. Per-corpus keys
     only: the shared identity maps are other corpora's too."""
     kv.delete(_HTTP_CACHE_KEY.format(corpus=corpus))
-    kv.delete(_LEGACY_HTTP_CACHE_KEY.format(corpus=corpus))
     prefix = _IMAP_PREFIX.format(corpus=corpus)
     for name in kv.list_children(prefix):
         _clear_imap_unit(kv, f"{prefix}{name}/")
@@ -306,10 +300,8 @@ def _differs_from_synced(
 
 
 def _restore_http_cache(kv: KvStore, corpus: str) -> None:
-    """Restore the corpus's ETag store to disk. A store with nothing in the tar
-    form yet gets the older single-file blob, if any, placed where the store
-    migrates it from -- unless this host already holds a store of its own. Best
-    effort: any error leaves local state as it was (and persist uploading)."""
+    """Restore the corpus's ETag store to disk. Best effort: any error leaves
+    local state as it was (and persist uploading)."""
     directory = datatracker.http_cache_path(corpus)
     try:
         # Whatever this host last matched no longer describes what it is about
@@ -324,12 +316,6 @@ def _restore_http_cache(kv: KvStore, corpus: str) -> None:
             restored = http_cache.read_index(directory)
             if restored is not None:
                 _write_synced(directory, restored)
-        elif http_cache.read_index(directory) is None:
-            _restore(
-                kv,
-                _LEGACY_HTTP_CACHE_KEY.format(corpus=corpus),
-                datatracker.legacy_http_cache_path(corpus),
-            )
     except Exception:  # noqa: BLE001
         pass
 
@@ -337,7 +323,7 @@ def _restore_http_cache(kv: KvStore, corpus: str) -> None:
 def _persist_http_cache(kv: KvStore, corpus: str) -> None:
     """Upload the corpus's ETag store if it holds anything the stored tar does
     not (see `_differs_from_synced`; CAS-free: the caller holds the per-corpus
-    gather lease), then drop the older blob it supersedes. Never raises."""
+    gather lease). Never raises."""
     directory = datatracker.http_cache_path(corpus)
     try:
         current = http_cache.read_index(directory)
@@ -350,7 +336,6 @@ def _persist_http_cache(kv: KvStore, corpus: str) -> None:
             return
         kv.put(_HTTP_CACHE_KEY.format(corpus=corpus), blob)
         _write_synced(directory, current)
-        kv.delete(_LEGACY_HTTP_CACHE_KEY.format(corpus=corpus))
     except Exception:  # noqa: BLE001
         pass
 

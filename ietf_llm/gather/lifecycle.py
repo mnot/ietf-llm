@@ -406,10 +406,6 @@ def clear_local_state(corpus: str, workspace: str) -> None:
         datatracker.http_cache_path(corpus),
     ):
         shutil.rmtree(tree, ignore_errors=True)
-    try:
-        os.remove(datatracker.legacy_http_cache_path(corpus))
-    except FileNotFoundError:
-        pass
 
 
 def prepare_workspace(

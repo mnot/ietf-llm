@@ -66,7 +66,6 @@ def _cache_dir(monkeypatch, path: Path) -> Path:
 # --- http cache: per-corpus round-trip ------------------------------------
 
 _HTTP_KEY = "corpora/{}/gather-cache/http-cache.tar"
-_LEGACY_HTTP_KEY = "corpora/{}/gather-cache/http-cache.json"
 
 
 def _stored_http_cache(kv: KvStore, corpus: str) -> dict:
@@ -188,36 +187,6 @@ def test_persist_with_no_local_store_leaves_the_stored_one(monkeypatch, tmp_path
     assert kv.get(_HTTP_KEY.format("tls"))[0] == stored[0]
 
 
-def test_a_blob_stored_before_the_directory_layout_is_migrated(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    url = "https://datatracker.ietf.org/api/v1/group/?format=json"
-    legacy = {url: {"etag": "old", "body": '{"was": "blob"}', "last_used": 1.0e9}}
-    kv.put(_LEGACY_HTTP_KEY.format("tls"), json.dumps(legacy).encode())
-    _cache_dir(monkeypatch, tmp_path / "cold")
-
-    cache_sync.hydrate(kv, "tls")
-    with datatracker.gather_http_cache("tls"):
-        cache = datatracker.active_http_cache()
-        assert cache.get(url)["etag"] == "old"
-        assert cache.body(url) == '{"was": "blob"}'
-    cache_sync.persist(kv, "tls")
-
-    assert _stored_urls(kv, "tls") == {url}
-    assert kv.get(_LEGACY_HTTP_KEY.format("tls")) is None  # superseded
-
-
-@pytest.mark.parametrize("blob", [b"", b"{truncated", b"[1, 2]", b'{"u": 5}'])
-def test_a_corrupt_stored_blob_does_not_fail_the_gather(monkeypatch, tmp_path, blob):
-    kv = InMemoryKvStore()
-    kv.put(_LEGACY_HTTP_KEY.format("tls"), blob)
-    _cache_dir(monkeypatch, tmp_path / "cold")
-
-    assert cache_sync.hydrate(kv, "tls") == []
-    _gather_stores("tls", "u", "e")  # the gather starts from nothing
-    cache_sync.persist(kv, "tls")
-    assert _stored_urls(kv, "tls") == {"u"}
-
-
 def test_a_corrupt_stored_archive_does_not_fail_the_gather(monkeypatch, tmp_path):
     kv = InMemoryKvStore()
     kv.put(_HTTP_KEY.format("tls"), b"this is not a tar")
@@ -320,20 +289,6 @@ def test_a_truncated_archive_leaves_the_local_index_alone(monkeypatch, tmp_path)
 
     index = http_cache.read_index(datatracker.http_cache_path("tls"))
     assert index is not None and set(index) == {"other-url"}
-
-
-def test_hydrate_keeps_a_local_store_over_a_stored_blob(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    kv.put(
-        _LEGACY_HTTP_KEY.format("tls"),
-        json.dumps({"stored": {"etag": "e", "body": "{}"}}).encode(),
-    )
-    _cache_dir(monkeypatch, tmp_path / "warm")
-    _gather_stores("tls", "local", "e")  # this host already has a store
-    cache_sync.hydrate(kv, "tls")
-    index = http_cache.read_index(datatracker.http_cache_path("tls"))
-    assert index is not None and set(index) == {"local"}
-    assert not os.path.exists(datatracker.legacy_http_cache_path("tls"))
 
 
 class _PutLog(InMemoryKvStore):

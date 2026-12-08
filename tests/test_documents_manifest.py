@@ -31,23 +31,6 @@ def test_manifest_roundtrip(isolated_home: Path) -> None:
     }
 
 
-def test_manifest_normalises_legacy_flat_shape(isolated_home: Path) -> None:
-    """A manifest written before state was recorded mapped name → expiry
-    string. The loader lifts that into the record shape so a stale cache
-    keeps working until its next gather rewrites it."""
-    import json
-
-    from ietf_llm.paths import get_cache_dir
-
-    path = os.path.join(get_cache_dir(), "httpbis", "documents.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"draft-ietf-httpbis-old": "2020-01-01T00:00:00Z"}, fh)
-    assert load_documents_manifest("httpbis") == {
-        "draft-ietf-httpbis-old": {"expires": "2020-01-01T00:00:00Z", "state": None}
-    }
-
-
 def test_skip_embed_draft_names(isolated_home: Path) -> None:
     """Only drafts whose state is in SKIP_EMBED_STATES (rfc / repl) are
     returned; active / expired stay embeddable, as do unknown-state

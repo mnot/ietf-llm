@@ -90,9 +90,7 @@ def _default_http_cache() -> HttpCache:
     global _DEFAULT_CACHE  # noqa: PLW0603
     with _default_lock:
         if _DEFAULT_CACHE is None:
-            _DEFAULT_CACHE = HttpCache(
-                http_cache_path(), legacy=legacy_http_cache_path()
-            )
+            _DEFAULT_CACHE = HttpCache(http_cache_path())
         return _DEFAULT_CACHE
 
 
@@ -114,27 +112,13 @@ def http_cache_path(corpus: Optional[str] = None) -> str:
     return os.path.join(get_cache_dir(), ".http-cache", corpus or "_shared")
 
 
-def legacy_http_cache_path(corpus: Optional[str] = None) -> str:
-    """Where earlier versions kept the store: a single JSON file holding every
-    body. `HttpCache` migrates one it finds there."""
-    if corpus:
-        return os.path.join(get_cache_dir(), ".http-cache", f"{corpus}.json")
-    return os.path.join(get_cache_dir(), ".http-cache.json")
-
-
 def bind_gather_corpus(corpus: Optional[str]) -> None:
     """Bind this thread's ETag store to `corpus`'s own directory -- a *fresh*
     instance, so it reloads the index on disk rather than carrying stale in-memory
     entries from a prior gather on this reused worker thread. Pass None to unbind
     (back to the process-default store) and release the per-corpus one."""
     _active.cache = (
-        HttpCache(
-            http_cache_path(corpus),
-            persist_at_exit=False,
-            legacy=legacy_http_cache_path(corpus),
-        )
-        if corpus
-        else None
+        HttpCache(http_cache_path(corpus), persist_at_exit=False) if corpus else None
     )
 
 
