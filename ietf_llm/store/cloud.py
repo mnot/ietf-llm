@@ -203,8 +203,8 @@ def _versions_prefix(corpus: str) -> str:
 def build_cloud_stores() -> ProcessStores:
     """Construct the cloud backend from service config, or raise ValueError if it
     is selected but under-configured. The corpus store's control and blob planes
-    and the per-WG config store share one S3-compatible bucket, and so one boto3
-    client. The serve path surfaces config problems earlier via boot-time
+    and the per-WG config store share one S3-compatible bucket, and so one pair
+    of boto3 clients. The serve path surfaces config problems earlier via boot-time
     validation; this guards the CLI / gather path too."""
     from ..config import service as service_config  # noqa: PLC0415
     from ..config.store import CloudConfigStore  # noqa: PLC0415
@@ -239,12 +239,13 @@ def build_cloud_stores() -> ProcessStores:
     except BotoCoreError as err:
         # e.g. AWS_PROFILE names a profile that does not exist.
         raise ValueError(f"cannot set up the S3 client: {err}") from err
-    # One KvStore over the bucket, shared by the control plane (pointer / lease /
-    # slot / status / per-WG config) and the gather-cache sync (the auxiliary
-    # accelerator-cache keys). The blob plane shares the same bucket via its own
-    # handle.
+    # Two KvStores over the bucket: the control plane's (pointer / lease / slot /
+    # status / per-WG config) on the short-timeout client, and the auxiliary
+    # keys' (the gather accelerator caches, the fleet routing table), which can
+    # be megabytes, on the bulk one. The blob plane shares the same bucket via
+    # its own handle.
     kv = S3KvStore(bucket)
-    control = KvControlPlane(kv)
+    control = KvControlPlane(S3KvStore(bucket, control=True))
     resolve_ttl = service_config.resolve_ttl()
     corpus = CloudCorpusStore(
         control,

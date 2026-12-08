@@ -143,12 +143,11 @@ def test_a_policy_without_delete_fails(
 def test_bad_credentials_fail_and_skip_the_bucket_writes(
     cloud_replica: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    client = get_corpus_store()._blobs._s3  # type: ignore[attr-defined]
-
     def paginator(_name: str) -> Any:
         raise _access_denied("ListObjectsV2")
 
-    monkeypatch.setattr(client, "get_paginator", paginator)
+    for client in _clients():
+        monkeypatch.setattr(client, "get_paginator", paginator)
     status, report = _run(capsys)
     assert status == 1
     statuses = _statuses(report)
@@ -249,20 +248,32 @@ def _client() -> Any:
     return get_corpus_store()._blobs._s3  # type: ignore[attr-defined]
 
 
+def _clients() -> List[Any]:
+    """The bucket's bulk and control-plane clients."""
+    bucket = get_corpus_store()._blobs._b  # type: ignore[attr-defined]
+    return [bucket.client, bucket.control_client]
+
+
+def _patch_put(monkeypatch: pytest.MonkeyPatch, refusal: Callable[[Dict[str, Any]], Optional[Exception]]) -> None:
+    """Make both clients' `put_object` raise what `refusal` returns for a call,
+    or pass the call through when it returns None."""
+    for client in _clients():
+        def put_object(put: Callable[..., Any] = client.put_object, **kw: Any) -> Any:
+            error = refusal(kw)
+            if error is not None:
+                raise error
+            return put(**kw)
+
+        monkeypatch.setattr(client, "put_object", put_object)
+
+
 def test_a_replica_role_is_told_to_use_the_gather_credentials(
     cloud_replica: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A replica may write only `corpora/*/access`, and has no delete or multipart rights.
-    client = _client()
-    put = client.put_object
-
-    def put_object(**kw: Any) -> Any:
-        if not kw["Key"].endswith("/access"):
-            raise _access_denied("PutObject")
-        return put(**kw)
-
-    monkeypatch.setattr(client, "put_object", put_object)
-    monkeypatch.setattr(client, "delete_object", _refuse("DeleteObject"))
+    _patch_put(monkeypatch, lambda kw: None if kw["Key"].endswith("/access") else _access_denied("PutObject"))
+    for client in _clients():
+        monkeypatch.setattr(client, "delete_object", _refuse("DeleteObject"))
     assert doctor.run(argparse.Namespace(embed=False, json=True)) == 1
     captured = capsys.readouterr()
     checks = {c["name"]: c for c in json.loads(captured.out)["checks"]}
@@ -276,15 +287,12 @@ def test_a_replica_role_is_told_to_use_the_gather_credentials(
 def test_a_bucket_that_rejects_the_headers_does_not_support_conditional_writes(
     cloud_replica: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    client = _client()
-    put = client.put_object
-
-    def put_object(**kw: Any) -> Any:
+    def refusal(kw: Dict[str, Any]) -> Optional[Exception]:
         if "IfNoneMatch" in kw or "IfMatch" in kw:
-            raise ClientError({"Error": {"Code": "NotImplemented", "Message": "no"}}, "PutObject")
-        return put(**kw)
+            return ClientError({"Error": {"Code": "NotImplemented", "Message": "no"}}, "PutObject")
+        return None
 
-    monkeypatch.setattr(client, "put_object", put_object)
+    _patch_put(monkeypatch, refusal)
     status, report = _run(capsys)
     assert status == 1
     check = next(c for c in report["checks"] if c["name"] == "conditional writes")
@@ -312,15 +320,7 @@ def test_a_probe_that_cannot_complete_is_not_called_unsupported(
     capsys: pytest.CaptureFixture[str],
     error: Exception,
 ) -> None:
-    client = _client()
-    put = client.put_object
-
-    def put_object(**kw: Any) -> Any:
-        if "IfNoneMatch" in kw or "IfMatch" in kw:
-            raise error
-        return put(**kw)
-
-    monkeypatch.setattr(client, "put_object", put_object)
+    _patch_put(monkeypatch, lambda kw: error if "IfNoneMatch" in kw or "IfMatch" in kw else None)
     status, report = _run(capsys)
     assert status == 1
     check = next(c for c in report["checks"] if c["name"] == "conditional writes")
