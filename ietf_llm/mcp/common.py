@@ -4,7 +4,7 @@ parameters, date validation, and frontmatter stripping."""
 from __future__ import annotations
 
 import datetime
-from typing import Optional, Union, overload
+from typing import Annotated, Optional, Union, overload
 
 MAX_LINES_DEFAULT = 400
 
@@ -12,6 +12,14 @@ MAX_LINES_DEFAULT = 400
 #: label, an issue number). A client that sends the bare `3` or `3.3` delivers a
 #: JSON number, which a plain `str` parameter rejects before the tool runs.
 LooseStr = Union[str, int, float]
+
+#: Marks a `LooseParam`.
+LOOSE = "loose"
+
+#: A `tool_*` parameter the body reads as a string that a client may send as a
+#: number: the registered tool takes a `LooseStr` and passes `loose_str(value)`
+#: (see `wire.register_tool`).
+LooseParam = Annotated[str, LOOSE]
 
 
 def float_section_note(value: object) -> str:

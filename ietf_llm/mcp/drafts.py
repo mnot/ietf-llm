@@ -15,10 +15,11 @@ from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, p
 from ..store.blobs import parallel_each
 from .annotations import live_read, offline_read
 from .banners import _with_freshness
-from .common import LooseStr, float_section_note, loose_str
+from .common import LooseParam, LooseStr, float_section_note, loose_str
 from .guards import _files_dir, _list_corpus_files, _list_wgs, _requires_corpus
 from .offload import _offload
 from .rfc_text import normalise_section
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -119,12 +120,20 @@ def _find_latest_draft_file(name: str) -> Optional[str]:
 
 
 def tool_draft_authors(name: str) -> str:
-    """Render a draft's authors/editors with contact emails, from the cache.
+    """The authors/editors of a draft, with contact emails — for a
+    call-for-presenters or to reach a draft's owners.
 
-    Reads the Authors' Addresses section of the newest cached revision (the
-    same text gather already parses; the owning WG's corpus is preferred) — no
-    network. Returns what the draft itself records; a chair may know a better
-    working address from mail and can override.
+    Reads the Authors' Addresses section of the newest **cached** revision
+    of the draft, preferring the owning WG's corpus over other gathered
+    corpora that cache it; offline, no network. Each
+    entry gives the name, role (author/editor), organisation, and the
+    email the draft itself lists. The owning corpus (the draft's WG) must
+    be gathered. These are draft-stated addresses — a chair may have a
+    better working address from mail and can override.
+
+    Args:
+        name: The draft name (`draft-ietf-httpbis-resumable-upload`); the
+            version suffix is optional (the newest cached revision is used).
     """
     from ..formats.draft_authors import (  # noqa: PLC0415
         parse_authors,
@@ -186,6 +195,16 @@ _DRAFT_LIFECYCLE_LABELS = {
 
 @_requires_corpus
 def tool_list_drafts(wg: str, state: str = "") -> str:
+    """List a corpus's drafts with their lifecycle state, offline from the
+    cache: which are active, expired, became RFCs, were replaced, or
+    withdrawn, with expiry dates. Optionally filter to one `state` slug.
+
+    This is the corpus-wide, offline, COARSE view. It does NOT include
+    WG-process state (WG Last Call, IESG evaluation) for a single draft —
+    for that use `draft_status` (live, one draft by name). Adoption is
+    derivable from the draft name (`draft-ietf-<wg>-` is adopted). Always
+    available; `draft_status` is authoritative where the live path is on.
+    """
     manifest = load_documents_manifest(wg)
     if not manifest:
         return _with_freshness(
@@ -661,11 +680,25 @@ def _lookup_issue_file(cache: str, number: str, repo: str) -> Tuple[Optional[str
 @_requires_corpus
 def tool_get_issue(
     wg: str,
-    number: str,
+    number: LooseParam,
     repo: str = "",
     start_line: int = 1,
     max_lines: int = _ISSUE_MAX_LINES,
 ) -> str:
+    """Verbatim text of one GitHub issue OR pull request — opening
+    description and comment / review thread — from a corpus, by number,
+    as a bounded line window.
+
+    GitHub numbers issues and PRs in one sequence, so pass the number you
+    have and this resolves whichever it is; a PR additionally carries its
+    merge disposition (merged by whom, into which commit), the issues it
+    closes, and its review verdicts.
+
+    Use this to quote the ACTUAL text for a citation rather than a
+    search snippet. Pass `repo` (owner/repo) to disambiguate when the
+    corpus tracks several repos and the number is ambiguous. Page a long
+    record with `start_line` (the truncation footer says where to resume).
+    """
     path, note = _resolve_issue_file(_files_dir(wg), str(number), repo)
     if path is None:
         return _with_freshness(wg, note)
@@ -688,13 +721,32 @@ _ELIGIBILITY_LABELS = {
 
 
 def tool_draft_status(name: str) -> str:
-    """Render one draft's live Datatracker status + agenda-eligibility signal.
+    """**First call for where an IETF draft actually stands** — prefer
+    it to web search for any "what state is draft-… in / how far along is
+    it / is it in WGLC, IESG, or published" question. One draft's current
+    status, **live** from Datatracker, with a derived eligibility signal.
 
-    Live read-path tool (lazy `live_lookup` import, gather-gated). Reports the
-    draft state, the WG/stream state (where WGLC lives), the resolved IESG
-    state, expiry, RFC number, and the derived in-wg / in-iesg / published /
-    dead signal an agenda decision turns on.
+    Returns the revision, the draft state (Active / Expired / Replaced /
+    RFC), the **WG state** — the stream state the WG itself drives (`WG
+    Document`, `In WG Last Call`, `WG Consensus: Waiting for Write-Up`,
+    `Submitted to IESG for Publication`, …), which is where WGLC shows up
+    — the IESG state (`I-D Exists`, `AD Evaluation`, `IESG Evaluation`,
+    `RFC Ed Queue`, …), the expiry date, the intended status, and the RFC
+    number if published — plus a derived signal: **in-wg** (still in WG
+    hands), **in-iesg** (past the WG, in IESG processing), **published**,
+    or **dead** (expired or replaced). A draft in WGLC is still `I-D
+    Exists` on the IESG side, so read the WG state line for where it sits
+    in the WG's own process. The gather cache's curated active-draft list
+    can lag the real state by days, so reach here when the *current*
+    standing matters (deciding an agenda is the obvious case).
+
+    Live (short TTL + freshness stamp; it reaches the network).
+
+    Args:
+        name: The draft name (`draft-ietf-httpbis-resumable-upload`);
+            the version suffix is optional.
     """
+    # Imports `live_lookup` lazily; registered only behind the gather gate.
     from .. import live_lookup  # noqa: PLC0415
 
     name = (name or "").strip()
@@ -743,38 +795,10 @@ def tool_draft_status(name: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Draft authors"))
-    async def draft_authors(name: str) -> str:
-        """The authors/editors of a draft, with contact emails — for a
-        call-for-presenters or to reach a draft's owners.
-
-        Reads the Authors' Addresses section of the newest **cached** revision
-        of the draft, preferring the owning WG's corpus over other gathered
-        corpora that cache it; offline, no network. Each
-        entry gives the name, role (author/editor), organisation, and the
-        email the draft itself lists. The owning corpus (the draft's WG) must
-        be gathered. These are draft-stated addresses — a chair may have a
-        better working address from mail and can override.
-
-        Args:
-            name: The draft name (`draft-ietf-httpbis-resumable-upload`); the
-                version suffix is optional (the newest cached revision is used).
-        """
-        return await _offload(tool_draft_authors, name)
-
-    @server.tool(**offline_read("List drafts"))
-    async def list_drafts(corpus: str, state: str = "") -> str:
-        """List a corpus's drafts with their lifecycle state, offline from the
-        cache: which are active, expired, became RFCs, were replaced, or
-        withdrawn, with expiry dates. Optionally filter to one `state` slug.
-
-        This is the corpus-wide, offline, COARSE view. It does NOT include
-        WG-process state (WG Last Call, IESG evaluation) for a single draft —
-        for that use `draft_status` (live, one draft by name). Adoption is
-        derivable from the draft name (`draft-ietf-<wg>-` is adopted). Always
-        available; `draft_status` is authoritative where the live path is on.
-        """
-        return await _offload(tool_list_drafts, corpus, state)
+    register_tool(
+        server, "draft_authors", tool_draft_authors, offline_read("Draft authors")
+    )
+    register_tool(server, "list_drafts", tool_list_drafts, offline_read("List drafts"))
 
     @server.tool(**offline_read("Read draft"))
     async def get_draft(
@@ -817,31 +841,9 @@ def register(server: "MCPServer") -> None:
             tool_get_draft, name, loose_str(section), start_line, max_lines
         )
 
-    @server.tool(**offline_read("Read issue or pull request"))
-    async def get_issue(
-        corpus: str,
-        number: LooseStr,
-        repo: str = "",
-        start_line: int = 1,
-        max_lines: int = 3000,
-    ) -> str:
-        """Verbatim text of one GitHub issue OR pull request — opening
-        description and comment / review thread — from a corpus, by number,
-        as a bounded line window.
-
-        GitHub numbers issues and PRs in one sequence, so pass the number you
-        have and this resolves whichever it is; a PR additionally carries its
-        merge disposition (merged by whom, into which commit), the issues it
-        closes, and its review verdicts.
-
-        Use this to quote the ACTUAL text for a citation rather than a
-        search snippet. Pass `repo` (owner/repo) to disambiguate when the
-        corpus tracks several repos and the number is ambiguous. Page a long
-        record with `start_line` (the truncation footer says where to resume).
-        """
-        return await _offload(
-            tool_get_issue, corpus, loose_str(number), repo, start_line, max_lines
-        )
+    register_tool(
+        server, "get_issue", tool_get_issue, offline_read("Read issue or pull request")
+    )
 
 
 def _review_rows(record: "ReviewRecord") -> List[str]:
@@ -976,13 +978,43 @@ def _coverage_verdict(record: "ReviewRecord") -> List[str]:
 
 
 def tool_review_record(name: str) -> str:
-    """Render one draft's review and ballot history, keyed by revision.
+    """**Who has reviewed which revision of a draft** — every directorate
+    review and IESG ballot position, each with the revision it was cast
+    against, plus the current revision. **Live** from Datatracker.
 
-    Live read-path tool (lazy `live_lookup` import, gather-gated), for the
-    question a document at Last Call or on a telechat turns on: has anyone
-    reviewed *this* text. See `live_lookup.reviews` for why the join has to
-    happen here rather than being left to the caller.
+    Call this before reviewing or commenting on a draft at WGLC, IETF Last
+    Call, or on an IESG telechat. It answers the question the individual
+    records cannot: *has anyone looked at the text actually in front of
+    them?* A revision posted after the reviews were written is unreviewed
+    text, and that reframes a review — a finding in unexamined text a week
+    before a telechat is a different contribution from the same finding in
+    text four reviewers cleared.
+
+    Returns a verdict line first (whether anything has been cast against
+    the current revision, and how many revisions behind the newest input
+    is), then the reviews, then the ballot. **Assignments that produced no
+    review are included** — rejected, or assigned and never completed —
+    because a directorate that returned nothing is a fact about the
+    coverage, and filtering to completed rows hides it.
+
+    Two things this is the only way to get: Datatracker's ballot *page*
+    does not show which revision a position was cast against, so scraping
+    it cannot answer the question; and the review and ballot halves live
+    at separate endpoints, which is a join that is easy to get wrong by
+    hand (three reviews collapse into one, the -06 rows vanish).
+
+    `draft_status` for where the draft sits in the process;
+    `read_digest(kind="timeline", event_kind="ballot")` and the gathered
+    `ballots/<draft>.md` for DISCUSS text and the WG's own record.
+
+    Live (short TTL + freshness stamp; it reaches the network).
+
+    Args:
+        name: The draft name (`draft-ietf-httpbis-no-vary-search`);
+            the version suffix is optional.
     """
+    # Imports `live_lookup` lazily; registered only behind the gather gate. See
+    # `live_lookup.reviews` for why the join happens here, not in the caller.
     from .. import live_lookup  # noqa: PLC0415
 
     name = (name or "").strip()
@@ -1036,70 +1068,7 @@ def tool_review_record(name: str) -> str:
 
 
 def register_live(server: "MCPServer") -> None:
-    @server.tool(**live_read("Draft status"))
-    async def draft_status(name: str) -> str:
-        """**First call for where an IETF draft actually stands** — prefer
-        it to web search for any "what state is draft-… in / how far along is
-        it / is it in WGLC, IESG, or published" question. One draft's current
-        status, **live** from Datatracker, with a derived eligibility signal.
-
-        Returns the revision, the draft state (Active / Expired / Replaced /
-        RFC), the **WG state** — the stream state the WG itself drives (`WG
-        Document`, `In WG Last Call`, `WG Consensus: Waiting for Write-Up`,
-        `Submitted to IESG for Publication`, …), which is where WGLC shows up
-        — the IESG state (`I-D Exists`, `AD Evaluation`, `IESG Evaluation`,
-        `RFC Ed Queue`, …), the expiry date, the intended status, and the RFC
-        number if published — plus a derived signal: **in-wg** (still in WG
-        hands), **in-iesg** (past the WG, in IESG processing), **published**,
-        or **dead** (expired or replaced). A draft in WGLC is still `I-D
-        Exists` on the IESG side, so read the WG state line for where it sits
-        in the WG's own process. The gather cache's curated active-draft list
-        can lag the real state by days, so reach here when the *current*
-        standing matters (deciding an agenda is the obvious case).
-
-        Live (short TTL + freshness stamp; it reaches the network).
-
-        Args:
-            name: The draft name (`draft-ietf-httpbis-resumable-upload`);
-                the version suffix is optional.
-        """
-        return await _offload(tool_draft_status, name)
-
-    @server.tool(**live_read("Review record"))
-    async def review_record(name: str) -> str:
-        """**Who has reviewed which revision of a draft** — every directorate
-        review and IESG ballot position, each with the revision it was cast
-        against, plus the current revision. **Live** from Datatracker.
-
-        Call this before reviewing or commenting on a draft at WGLC, IETF Last
-        Call, or on an IESG telechat. It answers the question the individual
-        records cannot: *has anyone looked at the text actually in front of
-        them?* A revision posted after the reviews were written is unreviewed
-        text, and that reframes a review — a finding in unexamined text a week
-        before a telechat is a different contribution from the same finding in
-        text four reviewers cleared.
-
-        Returns a verdict line first (whether anything has been cast against
-        the current revision, and how many revisions behind the newest input
-        is), then the reviews, then the ballot. **Assignments that produced no
-        review are included** — rejected, or assigned and never completed —
-        because a directorate that returned nothing is a fact about the
-        coverage, and filtering to completed rows hides it.
-
-        Two things this is the only way to get: Datatracker's ballot *page*
-        does not show which revision a position was cast against, so scraping
-        it cannot answer the question; and the review and ballot halves live
-        at separate endpoints, which is a join that is easy to get wrong by
-        hand (three reviews collapse into one, the -06 rows vanish).
-
-        `draft_status` for where the draft sits in the process;
-        `read_digest(kind="timeline", event_kind="ballot")` and the gathered
-        `ballots/<draft>.md` for DISCUSS text and the WG's own record.
-
-        Live (short TTL + freshness stamp; it reaches the network).
-
-        Args:
-            name: The draft name (`draft-ietf-httpbis-no-vary-search`);
-                the version suffix is optional.
-        """
-        return await _offload(tool_review_record, name)
+    register_tool(server, "draft_status", tool_draft_status, live_read("Draft status"))
+    register_tool(
+        server, "review_record", tool_review_record, live_read("Review record")
+    )

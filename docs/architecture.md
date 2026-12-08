@@ -219,10 +219,12 @@ its own store under `rfcs/`.
 
 - A **gather source** goes under `gather/sources/` and is skipped for `x-` corpora if it needs the
   Datatracker.
-- An **MCP tool** is a pure `tool_*` function plus a thin `@server.tool()` wrapper, with its routing
-  described in `data/mcp-instructions.md`. A tool that writes or always reaches the network sits
-  behind the gather gate. Every tool needs a title and the behaviour hints from `mcp/annotations.py`,
-  and a tool marked read-only must be.
+- An **MCP tool** is a pure `tool_*` function, registered with `mcp/wire.py`'s `register_tool`,
+  which builds the wrapper from its signature and docstring; its routing is described in
+  `data/mcp-instructions.md`. `tests/tool_schemas.json` snapshots every tool as a client sees
+  it. A tool that writes or always reaches the network sits behind the gather gate. Every tool
+  needs a title and the behaviour hints from `mcp/annotations.py`, and a tool marked read-only
+  must be.
 - A **cache path** is a helper in `paths.py`; the layout is defined nowhere else.
 - A **helper both gather and the readers need** (a file name, a manifest loader, a header regex)
   goes in `formats/`, which imports nothing from `gather/`. `tests/test_layers.py` fails when

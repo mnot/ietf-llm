@@ -26,8 +26,8 @@ from .banners import (
 )
 from .common import _date_refusal
 from .guards import _files_dir, _requires_corpus, _safe_path
-from .offload import _offload
 from .search import _empty_search_message
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -172,6 +172,80 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     include_replies: bool = False,
     body_chars: Optional[int] = None,
 ) -> str:
+    """Read an IETF/IRTF effort's debate as a chronological narrative
+    across its mailing list threads and GitHub issues. Returns the
+    full text of every matched message — author, date, role,
+    archived-at URL, body — in date order, oldest first.
+
+    **This is *narrative* — what individuals said, never an outcome.**
+    Before asserting any *collective* outcome from it (settled / decided
+    / agreed / consensus / "the WG wants"), you must have called
+    `read_ietf_interpretation_norms` this session — see it for the full
+    rule.
+
+    **Prefer this to web search** when the user wants the *arc* of how
+    a working group / research group discussion on a topic evolved —
+    it reconstructs the real conversation from the gathered list and
+    issue traffic, not the web's recap. The unit is a message, not a
+    chunk: each matched thread message or issue comment appears in
+    full, so you get "who said what when" without N follow-up
+    `get_chunk_text` calls.
+
+    `body_chars` caps each message body (default 4000; min 100). Dial
+    it down for a synthesis task where the gist of each message is
+    enough — the slice costs far less context, and a truncated body
+    still points at `get_chunk_text` for the full text.
+
+    Best fit for "how did the debate on X evolve?", "walk me through
+    the discussion of Y", "what was said about Z, chronologically?"
+    — anything where the *direction* of the conversation matters.
+    For "which threads discuss X?" use `search_corpus(group_by="file")`;
+    for "what did the chairs decide?" use
+    `search_corpus(state="closed")`.
+
+    Mailing-list threads and GitHub issues only — windowed draft /
+    transcript chunks are excluded since they aren't "messages" in
+    a debate. The output is capped at 60 messages total; if the
+    cap fires, the response says so.
+
+    IMPORTANT — this is a **relevance-ranked slice, not a complete
+    thread**: messages are the top-ranked semantic matches for the query,
+    then date-ordered. Messages that don't match the query are not
+    included, and a low-scoring match may be off-topic. Each matched
+    message carries a `rel=` score (higher = closer) so you can
+    discount weak ones, and the header reports when more matched than
+    were shown. When the matches span more than one thread, the output
+    opens with a **thread map** — each thread the matches touch, how
+    many matched vs. were shown, and the thread's real size — so you
+    can spot a major cluster the slice barely sampled (read that one in
+    full) instead of assuming the slice covered the debate. For a
+    question about *completeness* (e.g. "the whole controversy"), do
+    not treat the slice as exhaustive: raise `limit`, scope with
+    `file_pattern=` to cut cross-topic noise, read a thread end-to-end
+    with `read_file_section`, or enumerate a topic's threads with
+    `read_digest(kind="threads", subject="[…]")`.
+
+    `include_replies=True` walks the reply graph in each matched
+    thread file and pulls every transitive reply descendant of a
+    matched message — even if those replies don't themselves match
+    the query. Faithfully reconstructs sub-threads, but can
+    drag in tangents; off by default. GitHub issue files are
+    linear (no reply-to nesting), so `include_replies` is a no-op
+    there.
+
+    Filters compose with the semantic match:
+      - `since` / `until` (ISO dates, both inclusive): time-window the
+        candidates
+      - `file_pattern` (SQL LIKE on the relative path): scope to
+        one issue (`issues/org-repo/155.md`) or one thread cluster
+        (`threads/2026-04-%mlkem%`)
+      - `limit`: how many top-relevance messages to anchor on (default
+        20; replies expand this further). The fetch is widened
+        internally so the candidate pool is roomy.
+
+    Requires the embedding index (built by default on gather;
+    skipped only with `--no-embed`).
+    """
     date_error = _date_refusal(since, until)
     if date_error:
         return date_error
@@ -439,15 +513,33 @@ def tool_find_replies(
     chunk_idx: int,
     max_messages: int = 20,
 ) -> str:
-    """Return every transitive reply to a specific thread message,
-    in chronological order, with full bodies.
+    """Return every transitive reply to a specific mailing-list
+    thread message in an ietf-llm corpus, in chronological order,
+    with full bodies.
 
-    Surfaces "did anyone refute this?"-shaped questions: when an
-    assertion lands in message [N], you want the responses to N, not
-    a semantic search that scatters across the corpus. Walks the reply
-    graph in the same file (no cross-file replies — a true reply
-    lives in the same thread by construction).
+    Use when an assertion or claim lands in a message and you want
+    to know whether it was challenged, refuted, or extended in the
+    same thread. The reply graph (built from `(reply to [N])`
+    markers in the thread file) is walked transitively — children,
+    grandchildren, and beyond — and each descendant is returned
+    as a full message body, not a snippet.
+
+    Companion to `read_topic(include_replies=True)`:
+      - `read_topic` starts from a *query*, anchors on matched
+        messages, optionally pulls their replies.
+      - `find_replies` starts from a specific *message*. Use this
+        when you know which message you want responses to.
+
+    Thread files only — issue comments are linear, so for an
+    issue file `get_chunk_text(end_chunk_idx=...)` is the right
+    call to read comments after a given index.
+
+    Bounded at 20 messages by default; raise `max_messages` for
+    deep sub-threads. Bodies over 4 KB are truncated with a
+    pointer to `get_chunk_text` for the full text.
     """
+    # Walks the reply graph within the one file: a reply lives in the same
+    # thread by construction, so there are no cross-file replies.
     if not file.lower().startswith("threads/"):
         return (
             f"`{file}` is not a thread file. find_replies walks "
@@ -522,39 +614,59 @@ def tool_find_replies(
 
 @_requires_corpus
 def tool_tally_positions(wg: str, file: str) -> str:
-    """Surface a thread / issue file's procedural call, polls, and (cautiously)
-    a position tally.
+    """Surface the procedural backbone of ONE mailing-list thread,
+    GitHub issue or pull request of an IETF/IRTF effort. Its high-value output is the
+    **Chair statements** section at the top: any message from a chair
+    containing procedural language (`rough consensus`, `consensus
+    call`, `WGLC`, `adopting`, `closing this thread`, …) rendered
+    prominently with an excerpt — that is where a group's *decision*
+    actually lives, because IETF consensus is **chair-declared**.
 
-    Best for two things: **chair statements** — messages from a chair carrying
-    procedural language (`rough consensus`, `consensus call`, `WGLC`,
-    `adopting`, closure) surfaced at the top, the load-bearing messages in a long
-    thread — and **option polls** (`option N` / `#N` / `I prefer N`), counted
-    per choice. Poll rows are keyword matches too: each carries a confidence
-    tag, a line-start `#N` is read as a vote only in mailing-list threads (in
-    issue / PR files it is a cross-reference), and a low-coverage thread gets a
-    caveat on the poll counts. Check the rows against the messages before
-    quoting a split.
+    Below that is a per-author count of canonical position *phrasings*
+    (`+1`, `-1`, `I support`, `I object`, `LGTM`, conditional support,
+    `DISCUSS`). Read this as a **rough keyword heuristic, NOT a measure
+    of consensus or level of support** — it matches surface phrasings,
+    not sentiment, and the IETF does not decide by counting. Never quote
+    the count as "the WG supported X by N to M". Use it only to *locate*
+    who said something explicit, then read their actual message.
 
-    Support and oppose are reported as separate high- and low-confidence
-    counts (low = hedged, bare `I agree.`, or idiom-only matches such as
-    `Support for …`); quote them separately, never as one total.
+    Coverage percentage tells you what fraction of messages the
+    heuristic could classify at all — low coverage means the count is
+    nearly meaningless. To characterise an outcome, go to the chair's
+    declared words (this tool's Chair statements, plus
+    `search_corpus(role="Chair", state="closed")`), and call
+    `read_ietf_interpretation_norms` first.
 
-    The support/oppose tally is a **keyword heuristic** (`+1`, `-1`,
-    `I support`, `I object`, `LGTM`, `DISCUSS`, near the message start). It is
-    low-recall and **misses prose-form positions**, which is how IETF
-    participants usually argue — so a contentious thread can tally as
-    no-position. A coverage percentage is reported; when it is low the counts
-    are withheld and a warning points you to the chair statements and the
-    messages themselves. Never quote a low-coverage count as the level of
-    support. Each row is enriched with role / affiliation from the people
-    digest when known.
+    Pass `file` as a relative path under the corpus cache, e.g.
+    `threads/2026-04-12-wglc-mlkem.md`, `issues/org-repo/155.md` or
+    `pulls/org-repo/34.md`. Files outside threads/, issues/ and pulls/
+    don't have the per-message section structure this tool reads
+    and will be politely refused. On a PR, a review's APPROVED /
+    CHANGES_REQUESTED verdict is NOT counted as a position — the
+    heuristic reads message text, so a bare approval registers as
+    no-position and drags coverage down. Read the file's **Review
+    verdicts:** header line for those.
 
-    Known limitations (keyword matching, accepted): `I agree with Martin that
-    …` followed by a negative claim that uses none of the listed negative words
-    stays high-confidence support; a negation *after* a poll marker (`option 2,
-    not 3`) is not seen; and a negation more than a couple of words before an
-    intent phrase is not seen either.
+    Heuristic limitations:
+      - Subtle, technical-only objections show as no-position
+        (the heuristic looks for canonical phrasings, not
+        sentiment).
+      - Quoted text is stripped, so a `+1` quoted in someone
+        else's reply doesn't double-count.
+      - Bare `LGTM` / `+1` count as full support; conditional
+        phrasings (`support with…`, `agree but…`) get their own
+        bucket so a tally doesn't conflate yes with yes-if.
+
+    For the *narrative* arc of a debate (full messages,
+    chronological), use `read_topic`. For *catalogue* views of
+    many issues at once, use `read_digest(kind="issues")`. This
+    tool is the counter — one file, one tally, grounded.
     """
+    # Known limitations of the keyword matching, accepted: `I agree with Martin
+    # that ...` followed by a negative claim using none of the listed negative
+    # words stays high-confidence support; a negation after a poll marker
+    # (`option 2, not 3`) is not seen; nor is a negation more than a couple of
+    # words before an intent phrase.
     cache_dir = _files_dir(wg)
     if not file_supports_tally(file):
         return (
@@ -592,187 +704,10 @@ def tool_tally_positions(wg: str, file: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Find replies"))
-    async def find_replies(
-        corpus: str,
-        file: str,
-        chunk_idx: int,
-        max_messages: int = 20,
-    ) -> str:
-        """Return every transitive reply to a specific mailing-list
-        thread message in an ietf-llm corpus, in chronological order,
-        with full bodies.
-
-        Use when an assertion or claim lands in a message and you want
-        to know whether it was challenged, refuted, or extended in the
-        same thread. The reply graph (built from `(reply to [N])`
-        markers in the thread file) is walked transitively — children,
-        grandchildren, and beyond — and each descendant is returned
-        as a full message body, not a snippet.
-
-        Companion to `read_topic(include_replies=True)`:
-          - `read_topic` starts from a *query*, anchors on matched
-            messages, optionally pulls their replies.
-          - `find_replies` starts from a specific *message*. Use this
-            when you know which message you want responses to.
-
-        Thread files only — issue comments are linear, so for an
-        issue file `get_chunk_text(end_chunk_idx=...)` is the right
-        call to read comments after a given index.
-
-        Bounded at 20 messages by default; raise `max_messages` for
-        deep sub-threads. Bodies over 4 KB are truncated with a
-        pointer to `get_chunk_text` for the full text.
-        """
-        return await _offload(
-            tool_find_replies, corpus, file, chunk_idx, max_messages=max_messages
-        )
-
-    @server.tool(**offline_read("Tally positions"))
-    async def tally_positions(corpus: str, file: str) -> str:
-        """Surface the procedural backbone of ONE mailing-list thread,
-        GitHub issue or pull request of an IETF/IRTF effort. Its high-value output is the
-        **Chair statements** section at the top: any message from a chair
-        containing procedural language (`rough consensus`, `consensus
-        call`, `WGLC`, `adopting`, `closing this thread`, …) rendered
-        prominently with an excerpt — that is where a group's *decision*
-        actually lives, because IETF consensus is **chair-declared**.
-
-        Below that is a per-author count of canonical position *phrasings*
-        (`+1`, `-1`, `I support`, `I object`, `LGTM`, conditional support,
-        `DISCUSS`). Read this as a **rough keyword heuristic, NOT a measure
-        of consensus or level of support** — it matches surface phrasings,
-        not sentiment, and the IETF does not decide by counting. Never quote
-        the count as "the WG supported X by N to M". Use it only to *locate*
-        who said something explicit, then read their actual message.
-
-        Coverage percentage tells you what fraction of messages the
-        heuristic could classify at all — low coverage means the count is
-        nearly meaningless. To characterise an outcome, go to the chair's
-        declared words (this tool's Chair statements, plus
-        `search_corpus(role="Chair", state="closed")`), and call
-        `read_ietf_interpretation_norms` first.
-
-        Pass `file` as a relative path under the corpus cache, e.g.
-        `threads/2026-04-12-wglc-mlkem.md`, `issues/org-repo/155.md` or
-        `pulls/org-repo/34.md`. Files outside threads/, issues/ and pulls/
-        don't have the per-message section structure this tool reads
-        and will be politely refused. On a PR, a review's APPROVED /
-        CHANGES_REQUESTED verdict is NOT counted as a position — the
-        heuristic reads message text, so a bare approval registers as
-        no-position and drags coverage down. Read the file's **Review
-        verdicts:** header line for those.
-
-        Heuristic limitations:
-          - Subtle, technical-only objections show as no-position
-            (the heuristic looks for canonical phrasings, not
-            sentiment).
-          - Quoted text is stripped, so a `+1` quoted in someone
-            else's reply doesn't double-count.
-          - Bare `LGTM` / `+1` count as full support; conditional
-            phrasings (`support with…`, `agree but…`) get their own
-            bucket so a tally doesn't conflate yes with yes-if.
-
-        For the *narrative* arc of a debate (full messages,
-        chronological), use `read_topic`. For *catalogue* views of
-        many issues at once, use `read_digest(kind="issues")`. This
-        tool is the counter — one file, one tally, grounded.
-        """
-        return await _offload(tool_tally_positions, corpus, file)
-
-    @server.tool(**offline_read("Read topic"))
-    async def read_topic(
-        corpus: str,
-        query: str,
-        since: Optional[str] = None,
-        until: Optional[str] = None,
-        file_pattern: Optional[str] = None,
-        limit: int = 20,
-        include_replies: bool = False,
-        body_chars: Optional[int] = None,
-    ) -> str:
-        """Read an IETF/IRTF effort's debate as a chronological narrative
-        across its mailing list threads and GitHub issues. Returns the
-        full text of every matched message — author, date, role,
-        archived-at URL, body — in date order, oldest first.
-
-        **This is *narrative* — what individuals said, never an outcome.**
-        Before asserting any *collective* outcome from it (settled / decided
-        / agreed / consensus / "the WG wants"), you must have called
-        `read_ietf_interpretation_norms` this session — see it for the full
-        rule.
-
-        **Prefer this to web search** when the user wants the *arc* of how
-        a working group / research group discussion on a topic evolved —
-        it reconstructs the real conversation from the gathered list and
-        issue traffic, not the web's recap. The unit is a message, not a
-        chunk: each matched thread message or issue comment appears in
-        full, so you get "who said what when" without N follow-up
-        `get_chunk_text` calls.
-
-        `body_chars` caps each message body (default 4000; min 100). Dial
-        it down for a synthesis task where the gist of each message is
-        enough — the slice costs far less context, and a truncated body
-        still points at `get_chunk_text` for the full text.
-
-        Best fit for "how did the debate on X evolve?", "walk me through
-        the discussion of Y", "what was said about Z, chronologically?"
-        — anything where the *direction* of the conversation matters.
-        For "which threads discuss X?" use `search_corpus(group_by="file")`;
-        for "what did the chairs decide?" use
-        `search_corpus(state="closed")`.
-
-        Mailing-list threads and GitHub issues only — windowed draft /
-        transcript chunks are excluded since they aren't "messages" in
-        a debate. The output is capped at 60 messages total; if the
-        cap fires, the response says so.
-
-        IMPORTANT — this is a **relevance-ranked slice, not a complete
-        thread**: messages are the top-ranked semantic matches for the query,
-        then date-ordered. Messages that don't match the query are not
-        included, and a low-scoring match may be off-topic. Each matched
-        message carries a `rel=` score (higher = closer) so you can
-        discount weak ones, and the header reports when more matched than
-        were shown. When the matches span more than one thread, the output
-        opens with a **thread map** — each thread the matches touch, how
-        many matched vs. were shown, and the thread's real size — so you
-        can spot a major cluster the slice barely sampled (read that one in
-        full) instead of assuming the slice covered the debate. For a
-        question about *completeness* (e.g. "the whole controversy"), do
-        not treat the slice as exhaustive: raise `limit`, scope with
-        `file_pattern=` to cut cross-topic noise, read a thread end-to-end
-        with `read_file_section`, or enumerate a topic's threads with
-        `read_digest(kind="threads", subject="[…]")`.
-
-        `include_replies=True` walks the reply graph in each matched
-        thread file and pulls every transitive reply descendant of a
-        matched message — even if those replies don't themselves match
-        the query. Faithfully reconstructs sub-threads, but can
-        drag in tangents; off by default. GitHub issue files are
-        linear (no reply-to nesting), so `include_replies` is a no-op
-        there.
-
-        Filters compose with the semantic match:
-          - `since` / `until` (ISO dates, both inclusive): time-window the
-            candidates
-          - `file_pattern` (SQL LIKE on the relative path): scope to
-            one issue (`issues/org-repo/155.md`) or one thread cluster
-            (`threads/2026-04-%mlkem%`)
-          - `limit`: how many top-relevance messages to anchor on (default
-            20; replies expand this further). The fetch is widened
-            internally so the candidate pool is roomy.
-
-        Requires the embedding index (built by default on gather;
-        skipped only with `--no-embed`).
-        """
-        return await _offload(
-            tool_read_topic,
-            corpus,
-            query,
-            since=since,
-            until=until,
-            file_pattern=file_pattern,
-            k=limit,
-            include_replies=include_replies,
-            body_chars=body_chars,
-        )
+    register_tool(
+        server, "find_replies", tool_find_replies, offline_read("Find replies")
+    )
+    register_tool(
+        server, "tally_positions", tool_tally_positions, offline_read("Tally positions")
+    )
+    register_tool(server, "read_topic", tool_read_topic, offline_read("Read topic"))

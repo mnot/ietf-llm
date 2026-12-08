@@ -14,7 +14,7 @@ from .annotations import offline_read
 from .banners import _with_freshness
 from .drafts import _MAX_WINDOW_CHARS, _fitting_globs, _partial_notice
 from .guards import _files_dir, _requires_corpus
-from .offload import _offload
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -27,27 +27,38 @@ _SOURCE_ORDER = ("issues", "pulls", "threads")
 def tool_find_citations(
     wg: str, draft_name: str, file_pattern: Optional[str] = None
 ) -> str:
-    """Return every thread / issue / PR file that cites the given draft.
+    """Find every mailing-list thread, GitHub issue or pull request in
+    an IETF/IRTF effort that cites a given Internet-Draft.
 
-    A "citation" is one distinct source (thread, issue or PR) that references
-    the draft, de-duplicated per source — a thread mentioning it three
-    times counts once. So the `cited in N` figure in `overview` is the
-    cumulative count of such sources across the gathered corpus; it is not
-    weighted by recency, so read it as accumulated attention, not
-    necessarily current activity.
+    The gather step scans per-thread, per-issue and per-PR markdown
+    files for `draft-...` references and records them in
+    `digests/citations.md`. This tool reads that digest for the
+    given draft name and returns each citing file plus the
+    chunk_idx and a short context excerpt.
 
-    Reads `digests/citations.md` (built at gather time by
-    `gather.sources.citations.scan_citations`). Draft name is normalised the
-    same way the scanner normalises matches (lowercase, version
-    suffix stripped), so `draft-Foo-Bar-07` and `draft-foo-bar` both
-    yield the same result.
+    Use when:
+      - Reading a draft and wanting the surrounding list discussion
+        ("what threads engage with this draft?").
+      - Reading a thread that mentions a draft and wanting to find
+        the *other* threads that engage the same draft.
+      - Triaging "is this draft actually being discussed in the WG"
+        from a count alone (overview's Documents section shows the
+        count inline; this tool drills into the locations).
+
+    `draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,
+    `draft-foo-bar.txt` — version suffix stripped before lookup.
 
     `file_pattern` is a glob over the citing file's path (`issues/*`,
-    `threads/2025-*`). A reply over the character budget is cut: each source
-    (issues, pulls, threads) gets an equal share, keeping its newest bullets
-    (by issue / PR number, or thread date), and the banner says how many of
-    each were shown and which globs reach the rest.
+    `pulls/*`, `threads/2025-*`). A heavily cited draft can have
+    hundreds of citations: a reply over 40,000 characters gives issues,
+    pulls and threads an equal share, newest kept, says `PARTIAL RESULT`
+    at both ends with how many of each were shown, and names
+    `file_pattern` globs that reach the rest and fit the budget.
     """
+    # Reads `digests/citations.md`, built at gather time by
+    # `gather.sources.citations.scan_citations`. A citation is one distinct
+    # source (thread, issue or PR), however often it names the draft, and the
+    # name is normalised as the scanner does (lowercase, version stripped).
     cache = _files_dir(wg)
     citations_md = digest_path(cache, "citations")
     if not os.path.isfile(citations_md):
@@ -247,32 +258,32 @@ def _parse_message_citations(
 def tool_find_message_citations(
     wg: str, file: str, chunk_idx: Optional[int] = None
 ) -> str:
-    """Walk the message reference graph for a thread / issue / PR file.
+    """Walk the message reference graph for a thread / issue / PR file —
+    which messages cite it, and which archive links it cites.
 
-    Mailing-list messages routinely cite *other messages* by archive
-    permalink — an appeal links the message being appealed, a split thread
-    links the message it forked from, a reply footnotes the one it
-    answers. The gather step resolves those links (against the
-    `Archived-At:` permalinks on the gathered messages) into
-    `digests/message_citations.md`; this tool reads the graph for one
-    file and returns:
+    Messages cite *other messages* by archive permalink constantly:
+    an appeal links the message being appealed, a split thread links the
+    message it forked from, a reply footnotes the one it answers. The
+    gather step resolves those links into `digests/message_citations.md`;
+    this reads the graph for one file.
 
-      - **Inbound** — other messages that cite this file (optionally the
-        specific message `chunk_idx`). The reverse index `get_by_url`
-        can't give you: "who else references this message / decision?".
-      - **Outbound** — the archive links this file cites, each resolved
-        to its local `file` / `chunk_idx` (pivot with `read_file_section`
-        / `get_chunk_text`) or flagged external (a message not gathered
-        here — often another list; gather it and retry).
+    Returns **Inbound** (other messages that cite this file — the
+    reverse index `get_by_url` can't give you) and **Outbound** (the
+    archive links this file cites, each resolved to a local
+    `file` / `chunk_idx` to pivot on, or flagged external — a message
+    not gathered here, often another list to gather and retry).
 
-    `file` is a corpus-relative path like `threads/<file>.md` or
-    `issues/<org-repo>/<n>.md`, `pulls/<org-repo>/<n>.md`. Pass `chunk_idx`
-    to scope to one message.
+    Use when:
+      - Reading a message whose body footnotes an archive URL and you
+        want the message behind it (or `get_by_url` for one URL).
+      - Tracing a dispute / appeal / split thread back to its origin.
+      - Asking "who else referenced this message or decision?".
 
-    Within-scheme resolution only: a `mailarchive.ietf.org` token is not
-    bridged to a stored `www.w3.org/mid` Message-ID, so on a list that
-    stamps one scheme while bodies cite the other, real targets can show
-    as external. To fetch a single URL directly, use `get_by_url`.
+    `file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,
+    `pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme
+    resolution only (a `mailarchive` token is not bridged to a
+    `w3.org/mid` Message-ID), so real targets can show as external on
+    a list that stamps the opposite scheme from what bodies cite.
     """
     cache = _files_dir(wg)
     md = digest_path(cache, "message_citations")
@@ -337,71 +348,15 @@ def tool_find_message_citations(
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Find draft citations"))
-    async def find_citations(
-        corpus: str, draft_name: str, file_pattern: Optional[str] = None
-    ) -> str:
-        """Find every mailing-list thread, GitHub issue or pull request in
-        an IETF/IRTF effort that cites a given Internet-Draft.
-
-        The gather step scans per-thread, per-issue and per-PR markdown
-        files for `draft-...` references and records them in
-        `digests/citations.md`. This tool reads that digest for the
-        given draft name and returns each citing file plus the
-        chunk_idx and a short context excerpt.
-
-        Use when:
-          - Reading a draft and wanting the surrounding list discussion
-            ("what threads engage with this draft?").
-          - Reading a thread that mentions a draft and wanting to find
-            the *other* threads that engage the same draft.
-          - Triaging "is this draft actually being discussed in the WG"
-            from a count alone (overview's Documents section shows the
-            count inline; this tool drills into the locations).
-
-        `draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,
-        `draft-foo-bar.txt` — version suffix stripped before lookup.
-
-        `file_pattern` is a glob over the citing file's path (`issues/*`,
-        `pulls/*`, `threads/2025-*`). A heavily cited draft can have
-        hundreds of citations: a reply over 40,000 characters gives issues,
-        pulls and threads an equal share, newest kept, says `PARTIAL RESULT`
-        at both ends with how many of each were shown, and names
-        `file_pattern` globs that reach the rest and fit the budget.
-        """
-        return await _offload(
-            tool_find_citations, corpus, draft_name, file_pattern=file_pattern
-        )
-
-    @server.tool(**offline_read("Find message citations"))
-    async def find_message_citations(
-        corpus: str, file: str, chunk_idx: Optional[int] = None
-    ) -> str:
-        """Walk the message reference graph for a thread / issue / PR file —
-        which messages cite it, and which archive links it cites.
-
-        Messages cite *other messages* by archive permalink constantly:
-        an appeal links the message being appealed, a split thread links the
-        message it forked from, a reply footnotes the one it answers. The
-        gather step resolves those links into `digests/message_citations.md`;
-        this reads the graph for one file.
-
-        Returns **Inbound** (other messages that cite this file — the
-        reverse index `get_by_url` can't give you) and **Outbound** (the
-        archive links this file cites, each resolved to a local
-        `file` / `chunk_idx` to pivot on, or flagged external — a message
-        not gathered here, often another list to gather and retry).
-
-        Use when:
-          - Reading a message whose body footnotes an archive URL and you
-            want the message behind it (or `get_by_url` for one URL).
-          - Tracing a dispute / appeal / split thread back to its origin.
-          - Asking "who else referenced this message or decision?".
-
-        `file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,
-        `pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme
-        resolution only (a `mailarchive` token is not bridged to a
-        `w3.org/mid` Message-ID), so real targets can show as external on
-        a list that stamps the opposite scheme from what bodies cite.
-        """
-        return await _offload(tool_find_message_citations, corpus, file, chunk_idx)
+    register_tool(
+        server,
+        "find_citations",
+        tool_find_citations,
+        offline_read("Find draft citations"),
+    )
+    register_tool(
+        server,
+        "find_message_citations",
+        tool_find_message_citations,
+        offline_read("Find message citations"),
+    )
