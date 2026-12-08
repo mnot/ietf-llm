@@ -4,15 +4,37 @@ For tasks, start at the [docs index](README.md).
 
 | Command | Job |
 |---|---|
-| `ietf-llm` | Gather and refresh corpora, and set a machine up |
-| `ietf-llm-search` | Semantic search over a gathered corpus, on stdout |
+| `ietf-llm` | Gather, refresh and search corpora, and set a machine up |
+| `ietf-llm-search` | Semantic search over a gathered corpus, on stdout; the same as `ietf-llm`'s `search` |
 | `ietf-llm-mcp` | The MCP server, over stdio or HTTP. It takes only `--help` and `--version`, and ignores other arguments with a warning; see [environment variables](#environment-variables) |
 
 ## ietf-llm
 
 ```bash
+ietf-llm COMMAND [OPTIONS]
 ietf-llm [OPTIONS] [NAME]
 ```
+
+| Command | Job | Flag form |
+|---|---|---|
+| `gather NAME...` | Gather each corpus in turn, with the same options. One failing doesn't stop the rest; the exit status is non-zero if any failed | `ietf-llm NAME` |
+| `refresh` | Refresh every corpus, with each one's saved flags. Takes `--used-within` and the gather options except `--clear-cache` and `--clear-config` | `--all` |
+| `list` | List cached corpora | `--list` |
+| `init` | Set a machine up without gathering. Takes `--seed`, `--no-seed`, `--embed`, `--no-embed`, `--embed-model`, `-q` and `-v` | `--init` |
+| `search NAME "QUERY"` | Semantic search, with the [`ietf-llm-search`](#ietf-llm-search) options | `ietf-llm-search` |
+| `skills install` | Install the bundled IETF skills | `--install-skills` |
+| `completion SHELL` | Print a completion script | `--completion SHELL` |
+
+```bash
+ietf-llm gather httpbis tls --force
+ietf-llm refresh --used-within 30
+```
+
+The flag form still works. A first argument that names a command runs it; any other is a corpus, so
+a corpus named like a command (`list` is a concluded working group) needs `ietf-llm gather list`, or
+`ietf-llm --discover-github -- list`. Options may come before or after a command's name, but they must
+be ones that command takes; `gather` also takes them between names. `ietf-llm COMMAND --help` lists a
+command's options.
 
 `NAME` is a Working Group, Research Group, editorial group or BoF shortname (`httpbis`), a mailing
 list archived at mailarchive.ietf.org (`last-call`), or a label for a custom corpus (an `x-` prefix

@@ -660,8 +660,9 @@ def test_cli_busy_corpus_exits_nonzero_without_gathering(
     assert exc.value.code == 1
 
 
+@pytest.mark.parametrize("argv", [["--all"], ["refresh"]])
 def test_cli_all_skips_busy_and_continues(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, argv: List[str]
 ) -> None:
     # A sweep: a corpus another gatherer holds is left to it (not a failure),
     # the rest are gathered, and the run exits zero.
@@ -682,7 +683,7 @@ def test_cli_all_skips_busy_and_continues(
         return GatherOutcome.GATHERED
 
     monkeypatch.setattr(cli_main, "_gather_one", fake)
-    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "--all"])
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", *argv])
     cli_main.main()
     assert seen == ["bb"]
     assert store.calls.count("publish") == 1
@@ -886,6 +887,54 @@ def test_cli_single_corpus_still_raises(
     monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "tls"])
     with pytest.raises(RuntimeError):
         cli_main.main()
+
+
+def test_cli_gather_several_carries_on_past_a_failure(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `gather aa bb cc` is the shell loop it replaces: a fault in one corpus is
+    # logged, the rest still run with the shared flags, and the exit is non-zero.
+    _quiet_housekeeping(monkeypatch)
+    store = _SpyStore()
+    _patch_store(monkeypatch, store)
+    _fake_preflight(monkeypatch)
+    seen: List[Any] = []
+
+    def fake(args: argparse.Namespace, _v: Any, **kw: Any) -> GatherOutcome:
+        seen.append((args.wg, args.force))
+        if args.wg == "aa":
+            raise RuntimeError("503 from the bucket")
+        return GatherOutcome.GATHERED
+
+    monkeypatch.setattr(cli_main, "_gather_one", fake)
+    argv = ["ietf-llm", "gather", "aa", "bb", "cc", "--force"]
+    monkeypatch.setattr(cli_main.sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main()
+    assert exc.value.code == 1
+    assert seen == [("aa", True), ("bb", True), ("cc", True)]
+    assert store.calls.count("publish") == 2
+    # Closes like a sweep, naming what failed.
+    err = capsys.readouterr().err
+    assert "Gather finished: 2 gathered" in err and "1 failed (aa)" in err
+
+
+def test_cli_gather_several_exits_zero_when_all_gather(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _quiet_housekeeping(monkeypatch)
+    _patch_store(monkeypatch, _SpyStore())
+    _fake_preflight(monkeypatch)
+    seen: List[str] = []
+
+    def fake(args: argparse.Namespace, _v: Any, **kw: Any) -> GatherOutcome:
+        seen.append(args.wg)
+        return GatherOutcome.GATHERED
+
+    monkeypatch.setattr(cli_main, "_gather_one", fake)
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", "gather", "aa", "bb"])
+    cli_main.main()
+    assert seen == ["aa", "bb"]
 
 
 def test_cli_all_refuses_clear_cache(

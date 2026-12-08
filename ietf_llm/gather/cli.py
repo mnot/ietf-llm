@@ -1,8 +1,8 @@
-"""Argument parser for the `ietf-llm` gather CLI.
+"""Argument parsing for the `ietf-llm` gather CLI.
 
-Split out of `cli/main.py` so the flag surface lives in one focused module:
-both `main()` and the programmatic entry point (`run_gather`, used by the
-MCP gather runner) build the same fully-defaulted `GatherOptions` from it.
+The flag surface lives in one focused module: `main()`, its subcommands and
+the programmatic entry point (`run_gather`, used by the MCP gather runner) all
+build the same fully-defaulted `GatherOptions` from it.
 """
 
 from __future__ import annotations
@@ -19,25 +19,29 @@ from .options import GatherOptions
 
 def gather_options(args: argparse.Namespace) -> GatherOptions:
     """The gather settings in parsed CLI `args`. The corpus name is empty
-    when the CLI named none (`--all`, `--init`); `--all` sets it per corpus."""
+    when the CLI named none (`--all`, `--init`, the subcommands); the caller
+    sets it per corpus."""
     names = {f.name for f in fields(GatherOptions)}
     values = {key: value for key, value in vars(args).items() if key in names}
-    values["wg"] = args.wg or ""
+    values["wg"] = getattr(args, "wg", None) or ""
     return GatherOptions(**values)
 
 
 def parse_gather_argv(argv: List[str]) -> GatherOptions:
-    """`GatherOptions` from a CLI-style argv, parsed exactly as `main()` does."""
+    """`GatherOptions` from a flag-form argv (`NAME [OPTIONS]`), parsed by
+    `build_parser`. Unlike `ietf-llm`, it neither routes on subcommand names
+    nor applies the CLI's checks on combinations of flags."""
     return gather_options(build_parser().parse_args(argv))
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Construct the `ietf-llm` argument parser.
+    """Construct the parser for the flag form of `ietf-llm`: `ietf-llm NAME`,
+    `--all`, `--list` and the other action flags. The subcommands
+    (`cli.commands`) reuse its flag groups.
 
-    Extracted from `main()` so the programmatic entry point
-    (`run_gather`, used by the MCP gather runner) can turn a CLI-style
-    argv into the same fully-defaulted, validated Namespace that `main()`
-    builds — one source of truth for the flag surface and its defaults.
+    The programmatic entry point (`run_gather`, used by the MCP gather runner)
+    turns a CLI-style argv into options through it too, so there is one
+    source of truth for the flag surface and its defaults.
     """
     parser = argparse.ArgumentParser(
         description=(
@@ -93,16 +97,54 @@ def build_parser() -> argparse.ArgumentParser:
         "positional NAME argument; --clear-config and --clear-cache are refused in "
         "this mode. Exits non-zero if any corpus failed to gather.",
     )
+    add_used_within(parser, legacy=True)
+    parser.add_argument(
+        "--init",
+        action="store_true",
+        dest="init_machine",
+        help="Set this machine up without gathering anything: refresh the "
+        "RFC-series metadata mirror and the effort catalog, install the full "
+        "text of the RFC series from the seed store (about 285 MB, so "
+        "`search_rfc_text` and `get_rfc_section` work), and sync the bundled "
+        "skills. Every gather does all of this afterwards as housekeeping; "
+        "this is for the machine that never gathers -- a read-only MCP "
+        "deployment, or a first run before you have chosen a corpus. Then "
+        "exits. Does not gather.",
+    )
+    parser.add_argument(
+        "--install-skills",
+        action="store_true",
+        help="Install the bundled IETF skills into every supported agent "
+        "harness detected on this machine (Claude Code, Codex, Gemini CLI, "
+        "opencode) and exit. A convenience for the same skills you can install "
+        "yourself from mnot/ietf-skill (their canonical home), whichever it "
+        "publishes. Overwrites any existing copy. Does not gather.",
+    )
+    add_gather_arguments(parser)
+    return parser
+
+
+def add_used_within(parser: argparse.ArgumentParser, legacy: bool = False) -> None:
+    """`--used-within`, for `refresh` and the `--all` it stands for."""
+    lead = "With --all, refresh only" if legacy else "Refresh only"
     parser.add_argument(
         "--used-within",
         type=int,
         metavar="DAYS",
         dest="used_within",
-        help="With --all, refresh only corpora read within the last DAYS days "
+        help=f"{lead} corpora read within the last DAYS days "
         "(by the MCP read tools). Corpora with no recorded access count from "
         "when they were first gathered, so a new corpus is not skipped. "
         "Lets a cron keep active corpora fresh without refreshing zombies.",
     )
+
+
+def add_gather_arguments(
+    parser: argparse.ArgumentParser, per_corpus: bool = True
+) -> None:
+    """The flags a gather takes, shared by `ietf-llm NAME`, `gather` and
+    `refresh`. `per_corpus` adds `--clear-cache` and `--clear-config`, which
+    a refresh of every corpus refuses."""
     parser.add_argument(
         "--github",
         action="append",
@@ -198,6 +240,69 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="MODEL",
         help="Model id for --summarize (defaults to `llm`'s configured default).",
     )
+    add_embed_arguments(parser)
+    parser.add_argument(
+        "--rebuild-embeddings",
+        action="store_true",
+        help="Drop and re-embed everything (instead of incrementally "
+        "updating). Useful after a schema migration that adds a new "
+        "per-chunk column.",
+    )
+    # No effect: gather no longer writes the raw/ dumps it suppressed. Accepted
+    # for one release so existing scripts don't break.
+    parser.add_argument("--no-raw", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--no-pdf",
+        action="store_true",
+        help="Don't keep slide-deck .pdf sources: still extract each "
+        "deck's .pdf.txt (the served, indexed content), then drop the .pdf. "
+        "Auto-enabled for MCP gathers and the cloud backend; local keeps them.",
+    )
+    add_seed_arguments(parser)
+    parser.add_argument(
+        "--refresh-base",
+        action="store_true",
+        help="Re-pull the seed base even when a local copy exists and is not "
+        "stale, replacing it before freshening. Normally seeding only jumps a "
+        "cold or stale-relative-to-the-snapshot corpus forward. This is an "
+        "explicit override that pulls the snapshot as-is; if your window is "
+        "wider or you carry extra sources, freshen re-fetches the difference.",
+    )
+    parser.add_argument(
+        "--rfcs",
+        action="store_true",
+        help="Also download the WG's published RFC bodies into drafts/ and "
+        "index them. Off by default: RFC metadata and full text are always "
+        "available globally via search_rfc_index / get_rfc_info, so mirroring them into "
+        "every corpus is wasted gather and embed time. The WG's RFC list "
+        "still appears in the overview regardless.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Re-gather even if the corpus is within the freshness window "
+        "(IETF_LLM_GATHER_MIN_INTERVAL, default 6h); overrides the debounce "
+        "that otherwise skips a just-gathered corpus.",
+    )
+    if per_corpus:
+        parser.add_argument(
+            "--clear-cache",
+            action="store_true",
+            help="Wipe everything cached for this corpus -- its gathered files, its "
+            "cached mailing-list mail, and (on the cloud backend) the copies held in "
+            "the store -- and re-download. Mail older than --months can't be "
+            "re-downloaded, so this discards it for good.",
+        )
+        parser.add_argument(
+            "--clear-config",
+            action="store_true",
+            help="Clear the persisted configuration for this corpus.",
+        )
+    add_verbosity_arguments(parser)
+
+
+def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
+    """`--no-embed`, `--embed` and `--embed-model`."""
     embed_group = parser.add_mutually_exclusive_group()
     embed_group.add_argument(
         "--no-embed",
@@ -225,23 +330,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Embedding model id. Defaults to a small local "
         "sentence-transformers model with no API key.",
     )
-    parser.add_argument(
-        "--rebuild-embeddings",
-        action="store_true",
-        help="Drop and re-embed everything (instead of incrementally "
-        "updating). Useful after a schema migration that adds a new "
-        "per-chunk column.",
-    )
-    # No effect: gather no longer writes the raw/ dumps it suppressed. Accepted
-    # for one release so existing scripts don't break.
-    parser.add_argument("--no-raw", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument(
-        "--no-pdf",
-        action="store_true",
-        help="Don't keep slide-deck .pdf sources: still extract each "
-        "deck's .pdf.txt (the served, indexed content), then drop the .pdf. "
-        "Auto-enabled for MCP gathers and the cloud backend; local keeps them.",
-    )
+
+
+def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
+    """`--seed` and `--no-seed`."""
     parser.add_argument(
         "--seed",
         dest="seed",
@@ -262,70 +354,13 @@ def build_parser() -> argparse.ArgumentParser:
         "`list_corpora` looks the catalog up there; --no-seed turns both off so "
         "gathers run fully cold and offline.",
     )
-    parser.add_argument(
-        "--refresh-base",
-        action="store_true",
-        help="Re-pull the seed base even when a local copy exists and is not "
-        "stale, replacing it before freshening. Normally seeding only jumps a "
-        "cold or stale-relative-to-the-snapshot corpus forward. This is an "
-        "explicit override that pulls the snapshot as-is; if your window is "
-        "wider or you carry extra sources, freshen re-fetches the difference.",
-    )
-    parser.add_argument(
-        "--rfcs",
-        action="store_true",
-        help="Also download the WG's published RFC bodies into drafts/ and "
-        "index them. Off by default: RFC metadata and full text are always "
-        "available globally via search_rfc_index / get_rfc_info, so mirroring them into "
-        "every corpus is wasted gather and embed time. The WG's RFC list "
-        "still appears in the overview regardless.",
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Re-gather even if the corpus is within the freshness window "
-        "(IETF_LLM_GATHER_MIN_INTERVAL, default 6h); overrides the debounce "
-        "that otherwise skips a just-gathered corpus.",
-    )
-    parser.add_argument(
-        "--clear-cache",
-        action="store_true",
-        help="Wipe everything cached for this corpus -- its gathered files, its "
-        "cached mailing-list mail, and (on the cloud backend) the copies held in "
-        "the store -- and re-download. Mail older than --months can't be "
-        "re-downloaded, so this discards it for good.",
-    )
-    parser.add_argument(
-        "--clear-config",
-        action="store_true",
-        help="Clear the persisted configuration for this corpus.",
-    )
-    parser.add_argument(
-        "--init",
-        action="store_true",
-        dest="init_machine",
-        help="Set this machine up without gathering anything: refresh the "
-        "RFC-series metadata mirror and the effort catalog, install the full "
-        "text of the RFC series from the seed store (about 285 MB, so "
-        "`search_rfc_text` and `get_rfc_section` work), and sync the bundled "
-        "skills. Every gather does all of this afterwards as housekeeping; "
-        "this is for the machine that never gathers -- a read-only MCP "
-        "deployment, or a first run before you have chosen a corpus. Then "
-        "exits. Does not gather.",
-    )
-    parser.add_argument(
-        "--install-skills",
-        action="store_true",
-        help="Install the bundled IETF skills into every supported agent "
-        "harness detected on this machine (Claude Code, Codex, Gemini CLI, "
-        "opencode) and exit. A convenience for the same skills you can install "
-        "yourself from mnot/ietf-skill (their canonical home), whichever it "
-        "publishes. Overwrites any existing copy. Does not gather.",
-    )
+
+
+def add_verbosity_arguments(parser: argparse.ArgumentParser) -> None:
+    """`--quiet` and `--verbose`."""
     parser.add_argument(
         "--quiet", "-q", action="store_true", help="Only output errors."
     )
     parser.add_argument(
         "--verbose", "-v", action="store_true", help="Detailed progress reporting."
     )
-    return parser
