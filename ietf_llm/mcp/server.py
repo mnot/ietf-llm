@@ -264,6 +264,7 @@ def _load_server_instructions() -> str:
 SERVER_FEATURES: tuple[str, ...] = (
     "live-lookup",  # overview(live=), draft_status, draft_authors, meeting_schedule
     "review-record",  # review_record — reviews + ballot positions, per revision
+    "posted-drafts",  # posted_drafts — revisions posted in a date range, all groups
     "label-digest",  # read_digest(label=) — label-filtered issue/thread digests
     "person-attendance",  # person_attendance — plenary attendance for a person
 )
@@ -427,8 +428,8 @@ def _register_tools(server: Any) -> None:
     # contract — so they are registered only when gather is enabled. That
     # defaults on for local stdio and off for the shared HTTP replica;
     # IETF_LLM_ENABLE_GATHER overrides either way. `meeting_schedule` and
-    # `draft_status` / `review_record` reach Datatracker live, so they ride
-    # the same gate.
+    # `draft_status` / `review_record` / `posted_drafts` reach Datatracker
+    # live, so they ride the same gate.
     if gather_enabled():
         gather.register(server)
         meetings.register_live(server)

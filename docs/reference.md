@@ -149,7 +149,7 @@ The environment wins.
 | `IETF_LLM_MCP_PORT` | `8000` | Bind port |
 | `IETF_LLM_MCP_ALLOWED_HOSTS` | unset | Comma-separated `Host` allow-list (`host`, `host:port` or `host:*`); setting it turns on DNS-rebinding protection and rejects others with `421`. `loopback` stands for `localhost`, `127.0.0.1` and `[::1]` at the bound port |
 | `IETF_LLM_MCP_ALLOWED_ORIGINS` | none; `http://` loopback origins if the hosts list `loopback` | Comma-separated `Origin` allow-list, replacing the default; applies only with `IETF_LLM_MCP_ALLOWED_HOSTS`. Others get `403`; a request with no `Origin` passes |
-| `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`, and `person_attendance`'s live answer) |
+| `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`, `posted_drafts`, and `person_attendance`'s live answer) |
 | `IETF_LLM_TOOL_TIMEOUT` | `120` | Per-call deadline in seconds; `0` disables |
 | `IETF_LLM_GATHER_MAX_WAIT` | `10` | Seconds `start_gather` and `gather_status` block; `0` never blocks |
 | `IETF_LLM_SCAN_CONCURRENCY` | `4` | Concurrent `grep_corpus` scans |

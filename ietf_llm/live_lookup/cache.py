@@ -107,6 +107,34 @@ class _CacheEntry:
 _cache: Dict[str, _CacheEntry] = {}
 _cache_lock = threading.Lock()
 
+#: How long after its fetch an in-process entry may be dropped, so expired
+#: entries serve as the stale-on-failure fallback for about a day. The limit
+#: is `max(TTL, this)` and is applied when another entry is cached. Without it
+#: a long-lived server keeps every body it has ever fetched, and a
+#: `posted_drafts` page can be about 1 MB.
+_STALE_HORIZON = 24 * 3600.0
+
+#: The most entries kept in process; the oldest fetches go first. The horizon
+#: bounds age, not number, and each `posted_drafts` range is its own entry.
+#: A `draft_status` call adds about six entries (state objects are shared), so
+#: a 30-draft agenda session fits without evicting its own fresh entries.
+_MAX_ENTRIES = 256
+
+
+def _remember(url: str, entry: _CacheEntry, ttl: float) -> None:
+    """Cache `entry`, dropping entries past the stale horizon and then the
+    oldest beyond `_MAX_ENTRIES`. Call with `_cache_lock` held."""
+    horizon = max(ttl, _STALE_HORIZON)
+    now = time.monotonic()
+    for key in [k for k, v in _cache.items() if now - v.monotonic >= horizon]:
+        del _cache[key]
+    _cache.pop(url, None)
+    excess = len(_cache) + 1 - _MAX_ENTRIES
+    if excess > 0:
+        for key in sorted(_cache, key=lambda k: _cache[k].monotonic)[:excess]:
+            del _cache[key]
+    _cache[url] = entry
+
 
 #: `(connect, read)` timeouts for a live fetch, in seconds. There is no retry
 #: (see `_fetch_json`), so these bound a tool call: an unreachable host costs
@@ -210,7 +238,8 @@ def _disk_put(
 def _stale_entry(
     url: str,
 ) -> Optional[Tuple[Dict[str, Any], datetime.datetime]]:
-    """Any previously-cached `(body, fetched_at)` for `url`, however old.
+    """A previously-cached `(body, fetched_at)` for `url`: an in-process
+    entry within the stale horizon, else a disk entry however old.
 
     The fetch-failure fallback: in-process first, then a stale disk entry — the
     cold-process case the disk cache exists for (a fresh process, network
@@ -255,10 +284,14 @@ def _cached_json(
         # served for a further full TTL (up to ~2×TTL total).
         age = max(0.0, time.time() - disk_epoch)
         with _cache_lock:
-            _cache[url] = _CacheEntry(
-                body=disk_body,
-                fetched_at=disk_fetched,
-                monotonic=time.monotonic() - age,
+            _remember(
+                url,
+                _CacheEntry(
+                    body=disk_body,
+                    fetched_at=disk_fetched,
+                    monotonic=time.monotonic() - age,
+                ),
+                ttl,
             )
         return disk_body, disk_fetched, True
     try:
@@ -272,8 +305,10 @@ def _cached_json(
     if body is None:
         return None, fetched_at, True
     with _cache_lock:
-        _cache[url] = _CacheEntry(
-            body=body, fetched_at=fetched_at, monotonic=time.monotonic()
+        _remember(
+            url,
+            _CacheEntry(body=body, fetched_at=fetched_at, monotonic=time.monotonic()),
+            ttl,
         )
     _disk_put(url, body, fetched_at, ttl)
     return body, fetched_at, True

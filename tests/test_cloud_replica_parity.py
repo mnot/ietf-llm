@@ -73,6 +73,7 @@ MSG_URL = "https://mailarchive.ietf.org/arch/msg/wg/aaa/"
 EXEMPT: dict[str, str] = {
     "draft_status": "live Datatracker lookup",
     "review_record": "live Datatracker lookup",
+    "posted_drafts": "live Datatracker lookup",
     "meeting_schedule": "live Datatracker lookup",
     "suggest_github_repos": "live GitHub lookup, gather-gated",
     "start_gather": "writes; gather control plane",

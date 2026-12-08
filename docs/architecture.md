@@ -174,7 +174,8 @@ of two modes:
 - **Gate off** (the default for the shared HTTP replica): no read reaches upstream.
 - **Gate on** (the default for a local stdio server): a fixed set of tools reaches upstream, because
   what they report changes daily and a gathered cache is too stale for it.
-  - `meeting_schedule`, `draft_status` and `review_record` always read the Datatracker.
+  - `meeting_schedule`, `draft_status`, `review_record` and `posted_drafts` always read the
+    Datatracker.
   - `suggest_github_repos` always reads GitHub.
   - `overview(live=True)` cross-checks the Datatracker.
   - `person_attendance` reads the Datatracker when the attendance record hasn't been gathered.
