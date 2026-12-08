@@ -156,6 +156,18 @@ def _render_header(filename: str, ctx: TranscriptContext) -> str:
     return "\n".join(lines) + "\n"
 
 
+def strip_context_header(text: str) -> str:
+    """`text` without the header `enrich_transcripts` prepends.
+
+    The header plus the blank line written after it ends in the file's first
+    pair of consecutive blank lines; a header line never contains a newline,
+    and the body is left exactly as it was copied."""
+    if not text.startswith(_SENTINEL):
+        return text
+    end = text.find("\n\n\n")
+    return text if end < 0 else text[end + 3 :]
+
+
 def enrich_transcripts(
     cache_dir: str,
     verbose: Verbosity = Verbosity.STATUS,

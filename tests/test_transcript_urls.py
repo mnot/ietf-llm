@@ -18,6 +18,7 @@ import pytest
 
 from ietf_llm.embeddings.chunking import Chunk, _chunk_file
 from ietf_llm.formats.transcripts import (
+    CONTEXT_HEADER_SENTINEL,
     TranscriptPage,
     _parse_directive,
     chunk_urls,
@@ -203,6 +204,81 @@ def test_a_new_sibling_replans_an_earlier_session(isolated_home: Path) -> None:
     _gather({"IETF127-CFRG-20261120-0030.md": _said("00:01:00", "Bob", "Again.")})
     _build_with_stub(WG, isolated_home)
     assert urls() == {f"{PAGE}/ietf127/cfrg-transcript.html"}
+
+
+def _correct(name: str, body: str) -> None:
+    (Path(get_cache_dir()) / "transcripts-repo" / "transcripts" / name).write_text(body, encoding="utf-8")
+
+
+def test_an_unchanged_transcript_is_not_rewritten(isolated_home: Path) -> None:
+    # CRLF upstream, as a naive text comparison against the LF copy would
+    # rewrite it every gather; leading blank lines, which sit next to the
+    # context header.
+    body = "\r\n\r\n" + "\r\n\r\n".join([_said("00:01:00", "Alice", "Welcome."), _said("00:02:00", "Bob", "Hi.")])
+    dest = _gather({"IETF127-CFRG-20261118-1930.md": body})
+    path = os.path.join(dest, "meetings/ietf127/transcripts/202611181930.md")
+    before = Path(path).read_bytes()
+    os.utime(path, (1, 1))
+    assert transcripts.process_transcripts(WG, dest) == []
+    enrich_transcripts(dest, wg=WG)
+    assert os.stat(path).st_mtime == 1 and Path(path).read_bytes() == before
+
+
+def test_an_upstream_correction_is_refreshed(isolated_home: Path) -> None:
+    name = "IETF127-CFRG-20261118-1930.md"
+    dest = _gather({name: _said("00:01:00", "Alice", "Welcome.")})
+    path = os.path.join(dest, "meetings/ietf127/transcripts/202611181930.md")
+    _correct(name, _said("00:01:00", "Alice", "Welcome, all."))
+    assert transcripts.process_transcripts(WG, dest) == [path]
+    enrich_transcripts(dest, wg=WG)
+    text = Path(path).read_text(encoding="utf-8")
+    assert "Welcome, all." in text and "Welcome. " not in text
+    assert text.count(CONTEXT_HEADER_SENTINEL) == 1
+    # The corrected copy is then left alone.
+    assert transcripts.process_transcripts(WG, dest) == []
+
+
+def test_an_undecodable_upstream_file_keeps_the_cached_copy(isolated_home: Path) -> None:
+    name = "IETF127-CFRG-20261118-1930.md"
+    dest = _gather({name: _said("00:01:00", "Alice", "Welcome.")})
+    path = os.path.join(dest, "meetings/ietf127/transcripts/202611181930.md")
+    before = Path(path).read_bytes()
+    (Path(get_cache_dir()) / "transcripts-repo" / "transcripts" / name).write_bytes(b"Caf\xe9 \xff\n")
+    assert transcripts.process_transcripts(WG, dest) == []
+    assert Path(path).read_bytes() == before
+
+
+def test_a_correction_reanchors_the_session_and_its_siblings(isolated_home: Path) -> None:
+    import sqlite3
+
+    from test_search_filters import _build_with_stub
+
+    from ietf_llm.embeddings.storage import _db_path
+
+    page = f"{PAGE}/ietf127/cfrg-transcript.html"
+    rel1 = "meetings/ietf127/transcripts/202611181930.md"
+    rel2 = "meetings/ietf127/transcripts/202611200030.md"
+
+    def urls(rel: str) -> set:
+        with sqlite3.connect(_db_path(WG)) as conn:
+            return {r[0] for r in conn.execute("SELECT url FROM chunks WHERE file=?", (rel,))}
+
+    _gather(
+        {
+            "IETF127-CFRG-20261118-1930.md": _said("00:01:00", "Alice", "Welcome."),
+            "IETF127-CFRG-20261120-0030.md": _said("00:02:00", "Bob", "Again."),
+        }
+    )
+    _build_with_stub(WG, isolated_home)
+    assert urls(rel1) == {f"{page}#:~:text=%5B00%3A01%3A00%5D"}
+    assert urls(rel2) == {f"{page}#:~:text=%5B00%3A02%3A00%5D"}
+    # Upstream corrects the second session's timestamp to one the first
+    # also has: neither is unique on the page any more, though the first
+    # session's bytes are unchanged.
+    _correct("IETF127-CFRG-20261120-0030.md", _said("00:01:00", "Bob", "Again."))
+    _gather({})
+    _build_with_stub(WG, isolated_home)
+    assert urls(rel1) == urls(rel2) == {page}
 
 
 def test_meeting_without_a_cached_transcript(isolated_home: Path) -> None:

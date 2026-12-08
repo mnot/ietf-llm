@@ -11,6 +11,7 @@ from ...atomicio import atomic_open, file_lock
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
 from ...paths import get_cache_dir, transcript_path, transcripts_dir
+from .transcript_context import strip_context_header
 
 if TYPE_CHECKING:
     from .meetings import MeetingCluster
@@ -194,23 +195,32 @@ def process_transcripts(
                 except OSError:
                     pass
 
-        if not os.path.exists(dest_path):
-            log(
-                f"Copying transcript: {os.path.relpath(dest_path, destination)}...",
-                verbose,
-                level=LogLevel.PROGRESS,
-            )
-            try:
-                # O_NOFOLLOW closes the window between the link check above
-                # and this open (absent on Windows, where the check stands).
-                fd = os.open(src_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                with os.fdopen(fd, "r", encoding="utf-8") as f_in:
-                    content = f_in.read()
-                with atomic_open(dest_path) as f_out:
-                    f_out.write(content)
-                updated_files.append(dest_path)
-            except OSError as err:
-                log(f"Error copying transcript {file}: {err}", level=LogLevel.ERROR)
+        try:
+            # O_NOFOLLOW closes the window between the link check above
+            # and this open (absent on Windows, where the check stands).
+            fd = os.open(src_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(fd, "r", encoding="utf-8") as f_in:
+                content = f_in.read()
+        except (OSError, UnicodeDecodeError) as err:
+            log(f"Error copying transcript {file}: {err}", level=LogLevel.ERROR)
+            continue
+        # Upstream corrects transcripts after publishing them, so a cached
+        # copy is replaced whenever its text differs from the clone's.
+        cached = _cached_text(dest_path)
+        if cached == content:
+            continue
+        log(
+            f"{'Copying' if cached is None else 'Refreshing'} transcript: "
+            f"{os.path.relpath(dest_path, destination)}...",
+            verbose,
+            level=LogLevel.PROGRESS,
+        )
+        try:
+            with atomic_open(dest_path) as f_out:
+                f_out.write(content)
+            updated_files.append(dest_path)
+        except OSError as err:
+            log(f"Error copying transcript {file}: {err}", level=LogLevel.ERROR)
 
     if not updated_files:
         log(
@@ -220,6 +230,16 @@ def process_transcripts(
         )
 
     return updated_files
+
+
+def _cached_text(path: str) -> Optional[str]:
+    """The upstream text of a cached transcript, without the context header
+    `enrich_transcripts` adds; None if there is no readable copy."""
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return strip_context_header(fh.read())
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _match_interim_cluster(
