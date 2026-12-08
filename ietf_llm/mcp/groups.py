@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 from ..config.registry import env_get
-from ..embeddings.query_model import accepted_query_model
+from ..embeddings.query_model import accepted_query_model, stand_in_note
 from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..log import LogLevel, Verbosity, log
@@ -80,9 +80,12 @@ def _fallback_note() -> str:
         else "the query could not be embedded with it (this server cannot load "
         "the model, or the embedding request failed)"
     )
+    note = stand_in_note(model_id).strip()
     return (
         f"_Keyword match only: the charter index was built with `{model_id}`, "
-        f"and {why}, so no semantic search was run._"
+        f"and {why}, so no semantic search was run."
+        + (f" {note}" if note else "")
+        + "_"
     )
 
 

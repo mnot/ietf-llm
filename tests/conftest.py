@@ -186,9 +186,11 @@ def _empty_model_cache() -> Iterable[None]:
     cache = models._MODEL_CACHE  # noqa: SLF001
     cache.clear()
     query_model.reset_verdicts()
+    query_model.set_log_verbosity(None)
     yield
     cache.clear()
     query_model.reset_verdicts()
+    query_model.set_log_verbosity(None)
 
 
 #: How long a test's leftover gather job gets to finish before the test fails.

@@ -22,7 +22,7 @@ import sqlite3
 import statistics
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -34,6 +34,11 @@ from .storage import _try_connect_ro, _unpack_matrix, read_codec
 
 #: How many stored chunks the probe re-embeds, spread evenly across the index.
 _PROBE_CHUNKS = 12
+
+#: Fewer eligible chunks than this and a corpus decides nothing: the median of
+#: one or two cosines is too noisy to settle the verdict for every index with
+#: that model.
+_MIN_PROBE_SAMPLES = 6
 
 #: Probe chunks are at least this long, so a heading-sized fragment, which
 #: embeds noisily, isn't one of them. The upper bound is the embedding budget:
@@ -50,10 +55,19 @@ _PROBE_MIN_CHARS = 200
 #: 384-wide model (all-MiniLM-L6-v2) about 0.2.
 _MIN_MEDIAN_COSINE = 0.94
 
-#: Seconds an undecided probe (endpoint failure, nothing to sample) is
+#: Seconds an undecided probe (endpoint failure, over its time budget) is
 #: remembered, so a down endpoint costs one probe per interval rather than
 #: one per query.
 _UNDECIDED_TTL_S = 60.0
+
+#: Seconds a probe may spend before giving up as undecided. Checked between
+#: requests, so one slow request can overrun it by its own timeout; together
+#: they stay inside a tool call's deadline.
+_PROBE_BUDGET_S = 30.0
+
+#: Seconds a search waits for another thread's probe of the same model pair
+#: before going ahead with the index's own model for that one query.
+_WAIT_S = 20.0
 
 _clock = time.monotonic
 
@@ -64,6 +78,26 @@ _VERDICTS: Dict[Tuple[str, str], Tuple[Optional[bool], float]] = {}
 #: its answer, and they take that answer rather than probing again.
 _PAIR_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
 _PAIR_LOCKS_LOCK = threading.Lock()
+#: (corpus, index model, query model) already warned about having too few
+#: chunks to probe, so the warning isn't repeated on every query.
+_NO_SAMPLE_WARNED: Set[Tuple[str, str, str]] = set()
+
+#: The verbosity verdicts are logged at, when a server has registered one.
+#: Searches embed with `Verbosity.QUIET`, but a verdict is a once-per-process
+#: event an operator needs to see, so it follows the server's log level
+#: instead; see `set_log_verbosity`.
+_log_verbosity: Optional[Callable[[], Verbosity]] = None
+
+
+def set_log_verbosity(resolve: Optional[Callable[[], Verbosity]]) -> None:
+    """Log verdicts at the verbosity `resolve` returns, rather than the
+    caller's. The server registers its own log level here at startup."""
+    global _log_verbosity  # noqa: PLW0603
+    _log_verbosity = resolve
+
+
+def _verdict_verbosity(caller: Verbosity) -> Verbosity:
+    return _log_verbosity() if _log_verbosity is not None else caller
 
 
 def configured_query_model() -> Optional[str]:
@@ -83,37 +117,56 @@ def query_model_for(
     mismatch is logged once and leaves the index's own model in use, which on
     a torch-free server means the search reports itself unavailable rather
     than returning results from the wrong space. When the endpoint fails
-    during the probe, the index's model is used and the probe is tried again
-    after `_UNDECIDED_TTL_S`. Searches arriving while a probe runs wait for
-    its answer. A corpus with no chunks to probe decides nothing, so the next
-    corpus with the same model can still settle it.
+    during the probe, or the probe runs over `_PROBE_BUDGET_S`, the index's
+    model is used and the probe is tried again after `_UNDECIDED_TTL_S`.
+
+    Searches arriving while a probe runs wait up to `_WAIT_S` for its answer,
+    then use the index's model for that query. A corpus with too few chunks
+    to probe decides nothing, so the next corpus with the same model can
+    still settle it.
     """
     override = configured_query_model()
     if override is None or override == index_model:
         return index_model
     key = (index_model, override)
     found = _cached(key)
-    if found is None:
-        with _pair_lock(key):
-            found = _cached(key)
-            if found is None:
-                samples = _probe_samples(corpus)
-                if not samples:
-                    log(
-                        f"IETF_LLM_QUERY_MODEL={override}: {corpus} has no "
-                        f"chunks to check it against {index_model} with; not "
-                        "using it there.",
-                        verbose,
-                        level=LogLevel.WARN,
-                    )
-                    return index_model
-                verdict = _probe(samples, corpus, index_model, override, verbose)
-                expiry = (
-                    float("inf") if verdict is not None else _clock() + _UNDECIDED_TTL_S
-                )
-                _VERDICTS[key] = (verdict, expiry)
-                found = (verdict,)
+    if found is not None:
+        return override if found[0] else index_model
+    lock = _pair_lock(key)
+    if not lock.acquire(timeout=_WAIT_S):
+        return index_model
+    try:
+        found = _cached(key)
+        if found is None:
+            found = (_decide(key, corpus, verbose),)
+    finally:
+        lock.release()
     return override if found[0] else index_model
+
+
+def _decide(key: Tuple[str, str], corpus: str, verbose: Verbosity) -> Optional[bool]:
+    """Probe `corpus` for the model pair `key` and record the verdict; None
+    when the corpus has too few chunks (recorded nowhere) or the probe could
+    not finish (recorded until `_UNDECIDED_TTL_S`)."""
+    index_model, override = key
+    samples = _probe_samples(corpus)
+    if len(samples) < _MIN_PROBE_SAMPLES:
+        warned = (corpus, index_model, override)
+        if warned not in _NO_SAMPLE_WARNED:
+            _NO_SAMPLE_WARNED.add(warned)
+            log(
+                f"IETF_LLM_QUERY_MODEL={override}: {corpus} has "
+                f"{len(samples)} chunks to check it against {index_model} with "
+                f"(needs {_MIN_PROBE_SAMPLES}); not using it there unless "
+                "another index with that model settles it.",
+                _verdict_verbosity(verbose),
+                level=LogLevel.WARN,
+            )
+        return None
+    verdict = _probe(samples, corpus, index_model, override, verbose)
+    expiry = float("inf") if verdict is not None else _clock() + _UNDECIDED_TTL_S
+    _VERDICTS[key] = (verdict, expiry)
+    return verdict
 
 
 def accepted_query_model(index_model: str) -> Optional[str]:
@@ -125,6 +178,38 @@ def accepted_query_model(index_model: str) -> Optional[str]:
         return None
     found = _cached((index_model, override))
     return override if found is not None and found[0] else None
+
+
+def stand_in_note(index_model: str) -> str:
+    """A sentence on why `IETF_LLM_QUERY_MODEL` isn't standing in for
+    `index_model`, when it was checked and refused or its check failed; ""
+    otherwise (unset, accepted, or not checked yet). Never probes."""
+    override = configured_query_model()
+    if override is None or override == index_model:
+        return ""
+    state = _state(_VERDICTS.get((index_model, override)))
+    if state == "refused":
+        return (
+            f"`IETF_LLM_QUERY_MODEL` (`{override}`) was checked against "
+            "this index and refused: it doesn't reproduce the index's "
+            "vectors (see the server log). "
+        )
+    if state == "failed":
+        return (
+            f"The check of `IETF_LLM_QUERY_MODEL` (`{override}`) against "
+            "this index could not finish (see the server log); it is tried "
+            "again within a minute. "
+        )
+    return ""
+
+
+def _state(entry: Optional[Tuple[Optional[bool], float]]) -> Optional[str]:
+    """`accepted`, `refused` or `failed` for a cached verdict, None for none.
+    A failure past its expiry still reads `failed`: it is the latest known."""
+    if entry is None:
+        return None
+    verdict = entry[0]
+    return "accepted" if verdict else "refused" if verdict is False else "failed"
 
 
 def _cached(key: Tuple[str, str]) -> Optional[Tuple[Optional[bool]]]:
@@ -149,12 +234,30 @@ def _probe(
     verbose: Verbosity,
 ) -> Optional[bool]:
     """Whether `override` reproduces the stored vectors of `samples`, taken
-    from `corpus`; None when the model could not be reached."""
+    from `corpus`; None when the model could not be loaded or reached, or
+    the probe ran over `_PROBE_BUDGET_S`."""
+    loud = _verdict_verbosity(verbose)
     model = _get_embed_model(override, verbose)
     if model is None:
+        log(
+            f"IETF_LLM_QUERY_MODEL={override} could not be loaded to check it "
+            f"against {index_model}.",
+            loud,
+            level=LogLevel.WARN,
+        )
         return None
+    started = _clock()
     cosines: List[float] = []
     for text, stored in samples:
+        if _clock() - started > _PROBE_BUDGET_S:
+            log(
+                f"IETF_LLM_QUERY_MODEL={override}: checking it against "
+                f"{index_model} took over {_PROBE_BUDGET_S:.0f}s "
+                f"({len(cosines)} of {len(samples)} chunks); trying again later.",
+                loud,
+                level=LogLevel.WARN,
+            )
+            return None
         try:
             fresh = np.asarray(list(model.embed(text)), dtype=np.float32)
         except Exception as err:  # noqa: BLE001
@@ -162,7 +265,7 @@ def _probe(
             log(
                 f"IETF_LLM_QUERY_MODEL={override}: checking it against "
                 f"{index_model} failed: {type(err).__name__}: {err}",
-                verbose,
+                loud,
                 level=LogLevel.WARN,
             )
             return None
@@ -176,7 +279,7 @@ def _probe(
         log(
             f"Embedding queries for {index_model} indexes with {override} "
             f"(median cosine {median:.3f} over {len(cosines)} chunks of {corpus}).",
-            verbose,
+            loud,
             level=LogLevel.STATUS,
         )
         return True
@@ -187,7 +290,7 @@ def _probe(
         f"{_MIN_MEDIAN_COSINE}). It is a different model, or the same one with "
         "different pooling or normalisation; queries for those indexes keep "
         f"using {index_model}.",
-        verbose,
+        loud,
         level=LogLevel.WARN,
     )
     return False
@@ -241,18 +344,17 @@ def _probe_samples(
 def summary() -> Optional[Dict[str, Any]]:
     """What `/health` reports: None when `IETF_LLM_QUERY_MODEL` is unset;
     otherwise the model and, per index model it has been checked against,
-    `accepted`, `refused` or `failed` (the endpoint could not be reached;
-    retried later). No entry yet means nothing has been checked."""
+    `accepted`, `refused` or `failed` (the check could not finish: the model
+    could not be loaded or reached, or it ran out of time; retried later).
+    No entry yet means nothing has been checked."""
     override = configured_query_model()
     if override is None:
         return None
     checks: Dict[str, str] = {}
-    for (index_model, query_model), (verdict, _expiry) in list(_VERDICTS.items()):
-        if query_model != override:
-            continue
-        checks[index_model] = (
-            "accepted" if verdict else "refused" if verdict is False else "failed"
-        )
+    for (index_model, query_model), entry in list(_VERDICTS.items()):
+        state = _state(entry)
+        if query_model == override and state is not None:
+            checks[index_model] = state
     return {"model": override, "checks": checks}
 
 
@@ -261,3 +363,4 @@ def reset_verdicts() -> None:
     with _PAIR_LOCKS_LOCK:
         _VERDICTS.clear()
         _PAIR_LOCKS.clear()
+        _NO_SAMPLE_WARNED.clear()

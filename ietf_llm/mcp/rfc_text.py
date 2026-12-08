@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..embeddings.query_model import accepted_query_model
+from ..embeddings.query_model import accepted_query_model, stand_in_note
 from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..embeddings.storage import (
@@ -171,7 +171,7 @@ def model_unavailable(model_id: str) -> str:
         why = (
             "and the query could not be embedded with it: this server cannot "
             "load the model, or the embedding request failed (see the server "
-            "log). "
+            "log). " + stand_in_note(model_id)
         )
     return (
         "`search_rfc_text` is unavailable, so no search was run "

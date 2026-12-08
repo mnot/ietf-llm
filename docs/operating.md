@@ -13,8 +13,9 @@ to the embedding endpoint, so an outage there doesn't flap readiness. The JSON b
   `index_probe` (`ok`, `no-corpora` or `failed`) and `embed_endpoint_configured`;
 - `query_model`: `null` unless `IETF_LLM_QUERY_MODEL` is set; otherwise its `model` and, in `checks`,
   each index model it was checked against with `accepted`, `refused` (a different vector space, so
-  those searches stay unavailable) or `failed` (the endpoint couldn't be reached; retried). Empty
-  `checks` means nothing has been checked yet. It doesn't affect readiness
+  those indexes keep their own model, which a torch-free server can't load) or `failed` (the model
+  couldn't be loaded or reached, or the check ran out of time; retried). Empty `checks` means
+  nothing has been checked yet. It doesn't affect readiness
   ([Embeddings](embeddings.md#search-an-index-built-on-device-from-a-torch-free-server));
 - on cloud, `scratch_free_bytes`, and `store: unreachable` when the corpora can't be listed. That
   doesn't fail readiness, so a bucket outage doesn't recycle replicas; alert on it instead;

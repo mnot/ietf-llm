@@ -36,6 +36,9 @@ TEXTS: Dict[str, List[float]] = {
     "a" * 300: [1.0, 0.0, 0.0, 0.0],
     "b" * 300: [0.0, 1.0, 0.0, 0.0],
     "c" * 300: [0.0, 0.0, 1.0, 0.0],
+    "e" * 300: [0.0, 0.0, 0.0, 1.0],
+    "f" * 300: [1.0, 1.0, 0.0, 0.0],
+    "g" * 300: [0.0, 0.0, 1.0, 1.0],
 }
 #: Ineligible: too short, and too long to have been embedded whole.
 SHORT = "short"
@@ -442,3 +445,137 @@ def test_no_startup_check_without_the_setting(isolated_home: Path) -> None:
     assert "ietf-llm-query-model-check" not in {
         t.name for t in threading.enumerate()
     } - before
+
+
+# --- second review: logging, time limits, replies, grouping, sample size ---
+
+
+def test_a_verdict_reached_by_a_quiet_search_is_logged_at_the_server_level(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(query_model, "_log_verbosity", lambda: Verbosity.STATUS)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _OtherModel()
+    rfc_text.tool_search_rfc_text("caching")
+    err = capsys.readouterr().err
+    assert "does not match" in err and "median cosine" in err
+
+
+def test_without_a_registered_level_the_caller_decides(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _OtherModel()
+    query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL, Verbosity.QUIET)
+    assert "does not match" not in capsys.readouterr().err
+
+
+def test_a_probe_over_its_time_budget_counts_as_failed(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(query_model, "_clock", lambda: now[0])
+
+    class _Slow(_SameModel):
+        def embed(self, text: str) -> List[float]:
+            now[0] += query_model._PROBE_BUDGET_S / 2 + 1
+            return super().embed(text)
+
+    slow = _Slow()
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = slow
+    assert query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL) == INDEX_MODEL
+    assert slow.calls == 2
+    assert query_model.summary() == {"model": OVERRIDE, "checks": {INDEX_MODEL: "failed"}}
+
+
+def test_a_search_stops_waiting_for_a_slow_probe(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(query_model, "_WAIT_S", 0.05)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _SameModel()
+    lock = query_model._pair_lock((INDEX_MODEL, OVERRIDE))
+    lock.acquire()
+    try:
+        start = time.monotonic()
+        got = query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL)
+        assert got == INDEX_MODEL
+        assert time.monotonic() - start < 1.0
+    finally:
+        lock.release()
+    # Nothing was decided on the waiter's behalf; the next search probes.
+    assert query_model.summary() == {"model": OVERRIDE, "checks": {}}
+    assert query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL) == OVERRIDE
+
+
+def test_replies_say_the_stand_in_was_refused(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.singletons import groups as mirror  # noqa: PLC0415
+
+    _seed(mirror.GROUPS_CORPUS, TEXTS)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _OtherModel()
+    out = rfc_text.tool_search_rfc_text("caching")
+    assert f"`IETF_LLM_QUERY_MODEL` (`{OVERRIDE}`) was checked" in out
+    assert "refused" in out
+    assert "refused" in search_tool.embed_failed_message(INDEX_MODEL)
+    assert "refused" in groups_tool._fallback_note()
+
+
+def test_replies_say_the_check_failed(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _DownModel()
+    out = rfc_text.tool_search_rfc_text("caching")
+    assert "could not finish" in out and f"`{OVERRIDE}`" in out
+
+
+def test_no_note_before_any_check(rfcs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    assert query_model.stand_in_note(INDEX_MODEL) == ""
+
+
+def test_search_corpora_keeps_prefixed_and_unprefixed_queries_apart(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bge index whose stand-in is an alias gets the bge instruction; an index
+    built with the alias itself does not. Same model, different query vectors:
+    not one comparable group."""
+    bge = "sentence-transformers/BAAI/bge-small-en-v1.5"
+    alias = "openai-embed/my-alias"
+    _corpus(isolated_home, "seeded", TEXTS, bge)
+    _corpus(isolated_home, "gathered", TEXTS, alias)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", alias)
+    queries: List[str] = []
+
+    class _Counting(_SameModel):
+        def embed(self, text: str) -> List[float]:
+            if text not in TEXTS:
+                queries.append(text)
+            return super().embed(text)
+
+    embeddings._MODEL_CACHE[alias] = _Counting()
+    out = search_tool.tool_search_corpora(["seeded", "gathered"], "caching", k=4)
+    assert sorted(queries) == sorted(
+        ["caching", embeddings.models.query_prefix(bge) + "caching"]
+    )
+    assert "NOT comparable" in out
+    assert f"`{alias}` (with the query instruction)" in out
+    assert f"`{alias}` (without the query instruction)" in out
+
+
+def test_too_few_chunks_decide_nothing_and_warn_once(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    few = dict(list(TEXTS.items())[: query_model._MIN_PROBE_SAMPLES - 1])
+    _seed(rfc_text.RFC_CORPUS, few)
+    monkeypatch.setattr(query_model, "_log_verbosity", lambda: Verbosity.STATUS)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _SameModel()
+    for _ in range(2):
+        assert query_model.query_model_for(rfc_text.RFC_CORPUS, INDEX_MODEL) == INDEX_MODEL
+    assert query_model.summary() == {"model": OVERRIDE, "checks": {}}
+    assert capsys.readouterr().err.count("chunks to check it against") == 1

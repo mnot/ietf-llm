@@ -16,7 +16,11 @@ from .. import __version__
 from ..config import check as config_check
 from ..config.service import gather_enabled, set_deployment_mode, set_gather_default
 from ..embeddings import _get_embed_model, index_model, is_remote_embed_model
-from ..embeddings.query_model import configured_query_model, query_model_for
+from ..embeddings.query_model import (
+    configured_query_model,
+    query_model_for,
+    set_log_verbosity,
+)
 from ..embeddings.storage import _open_ro
 from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
 from ..paths import get_index_dir
@@ -514,6 +518,9 @@ def main() -> None:
     _register_tools(server)
 
     _prewarm_embedding_model_async()
+    # Searches embed quietly; a stand-in model's verdict follows the server's
+    # own log level so an operator sees it whichever path decides it.
+    set_log_verbosity(log_verbosity)
     _check_query_model_async()
     if transport == "http":
         # Shared-server deployment: standard MCP Streamable HTTP. The

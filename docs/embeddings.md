@@ -72,12 +72,14 @@ index built with another model, the server re-embeds twelve chunks spread across
 compares them with the stored vectors. It uses the model only if the median cosine similarity is at
 least 0.94. The check runs in the background when the server starts, against the charter index (or,
 without one, the RFC index, but not on the cloud backend, where a replica would have to download it
-first). A search that arrives before it finishes waits for its answer, and an index built with
-another model is checked on the first search that needs it. An accepted model is logged; a mismatch
-is logged as a warning with the measured similarity, and leaves the default behaviour in place:
+first). A search that arrives before it finishes waits up to 20 seconds for its answer, and an
+index built with another model is checked on the first search that needs it. An index with fewer
+than six suitable chunks decides nothing on its own. An accepted model is logged; a mismatch is
+logged as a warning with the measured similarity, and leaves the default behaviour in place:
 `search_rfc_text` stays unavailable, and `search_groups` and `find_efforts` keep ranking by keyword.
-A check that couldn't finish (the endpoint down, say) is tried again a minute later. The HTTP
-server's `/health` reports the result under `query_model` ([Operating](operating.md#watch-it)).
+Their replies say that the stand-in model was refused. A check that couldn't finish (the endpoint
+down, or 30 seconds gone) is tried again a minute later. The HTTP server's `/health` reports the
+result under `query_model` ([Operating](operating.md#watch-it)).
 
 Pooling is the usual cause of a mismatch. The on-device model pools by CLS, and Cloudflare Workers AI's
 `@cf/baai/bge-small-en-v1.5` [pools by mean unless asked
