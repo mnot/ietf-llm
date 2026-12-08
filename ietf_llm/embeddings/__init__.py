@@ -17,11 +17,8 @@ from __future__ import annotations
 from .chunking import (
     EMBED_CHAR_BUDGET,
     EMBED_CHAR_OVERLAP,
-    MAX_CHUNK_CHARS,
     Chunk,
     _chunk_file,
-    _chunk_issues_file,
-    _chunk_message_file,
     _chunk_windowed,
     _eligible_files,
     _window_text,
@@ -32,7 +29,15 @@ from .models import (
     _get_embed_model,
     is_remote_embed_model,
 )
-from .search import Hit, build_index, index_model, related, search
+from .search import (
+    Hit,
+    build_index,
+    embed_query,
+    index_model,
+    related,
+    search,
+    stale_files,
+)
 from .storage import (
     IndexUnreadable,
     any_indexed_wg,
@@ -61,6 +66,7 @@ __all__ = [
     "build_topics",
     "chunk_counts",
     "chunk_spans",
+    "embed_query",
     "find_chunks_by_url",
     "generate_topics",
     "has_topics",
@@ -76,6 +82,7 @@ __all__ = [
     "topics_stale",
     "related",
     "search",
+    "stale_files",
     # Used by ietf_llm/mcp/server.py for pre-warming
     "_get_embed_model",
     "_MODEL_CACHE",
@@ -83,10 +90,7 @@ __all__ = [
     # Used by tests
     "EMBED_CHAR_BUDGET",
     "EMBED_CHAR_OVERLAP",
-    "MAX_CHUNK_CHARS",
     "_chunk_file",
-    "_chunk_issues_file",
-    "_chunk_message_file",
     "_chunk_windowed",
     "_eligible_files",
     "_window_text",

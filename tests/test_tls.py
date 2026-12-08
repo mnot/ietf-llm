@@ -352,7 +352,7 @@ def test_no_requests_call_bypasses_the_trust_store() -> None:
     """Scanned across the whole package rather than a list of known transports.
 
     "We missed one" happened twice — the remote embedding client, then the
-    remote summariser and the NotebookLM push — and both times the guard named
+    remote summariser — and both times the guard named
     the modules it already knew about, so it could not have caught either. A
     module-level `requests.get`/`post` or a bare `HTTPAdapter` is the shape of
     the mistake, so that is what this looks for.

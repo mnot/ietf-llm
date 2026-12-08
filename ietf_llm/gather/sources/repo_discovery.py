@@ -23,19 +23,19 @@ per-repo contents/issues probe, and `GITHUB_TOKEN` is honoured. Anything
 dropped by a cap is logged, never silently truncated.
 """
 
-import argparse
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
 from ... import config
-from ...datatracker_api import get_group_resources
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
+from ...net.datatracker import DatatrackerUnavailable, get_group_resources
+from ..options import GatherOptions
 from .drafts import get_wg_documents
 
 #: How recently a repo must have been pushed to (and have issue activity) to
@@ -318,6 +318,7 @@ def _live_wg_draft_keys(wg: str, verbose: Verbosity) -> "set[str]":
     Drives the high-confidence test: a repo whose draft files include an
     active WG draft is almost certainly *the* repo. Expired / published /
     replaced drafts are excluded so a repo of finished work doesn't qualify.
+    Raises `DatatrackerUnavailable` when the listing cannot be read.
     """
     docs = get_wg_documents(wg, verbose=verbose)
     keys: "set[str]" = set()
@@ -361,11 +362,35 @@ def discover_group_repos(
     discovery is advisory and must not break a gather.
     """
     client = _GhClient(token)
-    owners, direct = _parse_resources(get_group_resources(wg))
+    resources = get_group_resources(wg)
+    if resources is None:
+        return DiscoveryResult(
+            wg=wg,
+            incomplete=True,
+            note=(
+                "Could not read the group's Additional Resources from "
+                "Datatracker; will retry."
+            ),
+        )
+    owners, direct = _parse_resources(resources)
     if not owners and not direct:
         return DiscoveryResult(
             wg=wg, note="Datatracker lists no GitHub org or repo for this group."
         )
+    if live_draft_keys is None:
+        # Without them no repo can match an active draft, so an unreadable
+        # listing must not read as "none match".
+        try:
+            live_draft_keys = _live_wg_draft_keys(wg, verbose)
+        except DatatrackerUnavailable:
+            return DiscoveryResult(
+                wg=wg,
+                incomplete=True,
+                note=(
+                    "Could not read the group's documents from Datatracker; "
+                    "will retry."
+                ),
+            )
 
     objs: List[Dict[str, Any]] = []
     for owner in owners:
@@ -399,9 +424,6 @@ def discover_group_repos(
             level=LogLevel.STATUS,
         )
         survivors = survivors[:max_probe]
-
-    if live_draft_keys is None:
-        live_draft_keys = _live_wg_draft_keys(wg, verbose)
 
     for cand in survivors:
         cand.draft_files = _draft_files(client, cand.full_name)
@@ -480,16 +502,16 @@ def print_discovery(wg: str, verbose: Verbosity = Verbosity.STATUS) -> int:
 
 
 def autotrack_github(
-    args: argparse.Namespace,
+    args: GatherOptions,
     persisted: Dict[str, Any],
     group_backed: bool,
     scope: str,
     verbose: Verbosity,
     note_fn: Optional[Callable[[str], None]] = None,
-) -> None:
-    """On a group-backed corpus's first gather with no `--github` set, fold
-    the high-confidence discovered repos into `args.github` so they're
-    tracked from the start.
+) -> GatherOptions:
+    """On a group-backed corpus's first gather with no `--github` set, return
+    `args` with the high-confidence discovered repos as its `github`, so
+    they're tracked from the start; otherwise `args` unchanged.
 
     Runs **once per corpus**: a `github_discovered` marker is written to the
     config afterwards, so a later gather never re-adds a repo the user has
@@ -520,15 +542,15 @@ def autotrack_github(
             note_fn(msg)
 
     if not group_backed:
-        return
+        return args
     # Skip when the user already controls the github set this run, has one
     # persisted, or discovery has already run once for this corpus.
     if args.github or persisted.get("github") or persisted.get("github_discovered"):
-        return
+        return args
 
     result = discover_group_repos(args.wg, verbose=verbose)
     if result.high_confidence:
-        args.github = list(result.high_confidence)
+        args = replace(args, github=list(result.high_confidence))
         _emit(
             f"Auto-tracked {len(result.high_confidence)} GitHub repo(s) from "
             f"discovery: {', '.join(result.high_confidence)}."
@@ -557,11 +579,11 @@ def autotrack_github(
             # Nothing tracked: withhold the marker so the next gather retries
             # discovery rather than permanently skipping it.
             _emit(
-                "No GitHub repos were auto-tracked because discovery was "
-                "throttled; it will retry on the next gather. Set GITHUB_TOKEN "
-                "to avoid the unauthenticated GitHub rate limit."
+                "No GitHub repos were auto-tracked: "
+                f"{result.note or 'discovery was incomplete; it will retry.'}"
             )
-            return
+            return args
     marker_cfg = config.load(args.wg, scope)
     marker_cfg["github_discovered"] = True
     config.save(args.wg, scope, marker_cfg)
+    return args

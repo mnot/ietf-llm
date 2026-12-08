@@ -21,9 +21,9 @@ import json
 import os
 from pathlib import Path
 
-from ietf_llm.digest.pulls import _build_pulls_digest
+from ietf_llm.gather.digest.pulls import _build_pulls_digest
 from ietf_llm.digest.query import query_digest
-from ietf_llm.digest.summarizer import _Summarizer
+from ietf_llm.gather.digest.summarizer import _Summarizer
 from ietf_llm.gather.sources.pull_files import (
     _closes,
     _normalised_state,
@@ -409,28 +409,28 @@ def test_get_issue_resolves_a_pull_by_number(isolated_home: Path) -> None:
     """GitHub numbers issues and PRs in one sequence, so a caller citing
     "#34" has no way to know which it is. One tool, both trees."""
     from ietf_llm.gather.sources.issue_files import write_issue_files
-    from ietf_llm.mcp.drafts import _resolve_issue_file
+    from ietf_llm.mcp.drafts import resolve_issue_file
     from conftest import make_issue
 
     cache = _seed(isolated_home, [make_pull(3, "Third")], issues=[make_issue(4, "Four")])
     write_pull_files(cache, verbose=Verbosity.QUIET)
     write_issue_files("wg", cache, verbose=Verbosity.QUIET)
 
-    path, note = _resolve_issue_file(cache, "3", "")
+    path, note = resolve_issue_file(cache, "3", "")
     assert path is not None and path.endswith("pulls/org-repo/3.md") and note == ""
-    path, note = _resolve_issue_file(cache, "4", "")
+    path, note = resolve_issue_file(cache, "4", "")
     assert path is not None and path.endswith("issues/org-repo/4.md")
     # Explicit repo also spans both trees.
-    path, _ = _resolve_issue_file(cache, "3", REPO)
+    path, _ = resolve_issue_file(cache, "3", REPO)
     assert path is not None and path.endswith("pulls/org-repo/3.md")
-    path, note = _resolve_issue_file(cache, "99", "")
+    path, note = resolve_issue_file(cache, "99", "")
     assert path is None and "issue or PR #99" in note
 
 
 def test_registry_ingests_pull_reviewers(isolated_home: Path) -> None:
     """Someone who reviews steadily but never files an issue was invisible
     to the people registry while it walked `issues` alone."""
-    from ietf_llm.people import _ingest_github
+    from ietf_llm.people.build import _ingest_github
     from conftest import make_issue
 
     write_github_archive(
@@ -473,7 +473,7 @@ def test_pull_bodies_appended_to_a_filtered_pulls_digest(
         ],
     )
     write_pull_files(cache, verbose=Verbosity.QUIET)
-    monkeypatch.setattr(digest_mod, "_safe_path", lambda wg, f: os.path.join(cache, f))
+    monkeypatch.setattr(digest_mod, "safe_path", lambda wg, f: os.path.join(cache, f))
     out = digest_mod._append_issue_bodies("wg", "| 3 | `pulls/org-repo/3.md` |\n")
     assert "**Disposition:** merged by bob" in out
     assert "why this change" in out
@@ -497,7 +497,7 @@ def test_issue_body_containing_a_discussion_heading_is_not_truncated(
     write_github_archive(isolated_home, "wg", REPO, [make_issue(4, "Four", body=body)])
     cache = get_wg_file_cache_dir("wg")
     write_issue_files("wg", cache, verbose=Verbosity.QUIET)
-    monkeypatch.setattr(digest_mod, "_safe_path", lambda wg, f: os.path.join(cache, f))
+    monkeypatch.setattr(digest_mod, "safe_path", lambda wg, f: os.path.join(cache, f))
     out = digest_mod._append_issue_bodies("wg", "| 4 | `issues/org-repo/4.md` |\n")
     assert "the substance" in out
 
@@ -546,7 +546,7 @@ def test_get_by_url_resolves_a_pull_link_off_disk(
 
     cache = _seed(isolated_home, [make_pull(3, "Third", body="why this change")])
     write_pull_files(cache, verbose=Verbosity.QUIET)
-    monkeypatch.setattr(chunks_mod, "_files_dir", lambda wg: cache)
+    monkeypatch.setattr(chunks_mod, "corpus_files_dir", lambda wg: cache)
     monkeypatch.setattr(chunks_mod, "find_chunks_by_url", lambda wg, url: [])
 
     out = chunks_mod._github_url_from_file("wg", "https://github.com/org/repo/pull/3")

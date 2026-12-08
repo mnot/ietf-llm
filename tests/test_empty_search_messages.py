@@ -112,7 +112,7 @@ def test_zero_byte_index_left_by_an_older_version_reads_as_absent(
 
 
 def _offloaded(fn: Callable[..., str], *args: str) -> str:
-    return asyncio.run(mcp.common._offload(fn, *args))
+    return asyncio.run(mcp.offload.offload_tool(fn, *args))
 
 
 def test_corrupt_index_is_unreadable_not_absent(isolated_home: Path) -> None:
@@ -249,16 +249,25 @@ def test_embedding_failure_is_not_reported_as_a_clean_miss(
     _build_with_stub("wg")
     assert "score=" in mcp.search.tool_search("wg", "mlkem")  # control: hits exist
     embeddings._MODEL_CACHE["stub"] = _FailingModel()
-    for kwargs in ({}, {"author": "Alice"}):
-        out = mcp.search.tool_search("wg", "mlkem", **kwargs)
+    for out in (
+        mcp.search.tool_search("wg", "mlkem"),
+        mcp.search.tool_search("wg", "mlkem", author="Alice"),
+        mcp.topic.tool_read_topic("wg", "mlkem"),
+    ):
         assert "score=" not in out
-        assert "could not be embedded" in out
+        assert "no search was run" in out and "could not be embedded with `stub`" in out
+        assert "matched" not in out and "no results" not in out
         assert "re-gather" not in out and "start_gather" not in out
-    out = mcp.search.tool_search("wg", "mlkem", author="Alice")
-    assert "check the spelling" in out  # pointer kept, without asserting a miss
-    assert "no chunks matched with author" in out and "or the query could not" in out
-    topic = mcp.topic.tool_read_topic("wg", "mlkem")
-    assert "could not be embedded" in topic
+
+
+def test_a_clean_miss_does_not_hedge_about_embedding(isolated_home: Path) -> None:
+    _seed(isolated_home)
+    _build_with_stub("wg")
+    out = mcp.search.tool_search("wg", "mlkem", author="Nobody")
+    assert "no chunks matched with author='Nobody'" in out
+    assert "embedded" not in out
+    out = mcp.topic.tool_read_topic("wg", "mlkem", since="2030-01-01")
+    assert "index is present" in out and "embedded" not in out
 
 
 def test_find_related_does_not_claim_an_embedding_failure(
@@ -274,9 +283,11 @@ def test_find_related_does_not_claim_an_embedding_failure(
 def test_find_related_empty_while_index_rebuilds(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from ietf_llm.freshness import record_gather
     from ietf_llm.gather import runner as gather_runner
 
     _seed(isolated_home)
+    record_gather("wg")  # a re-gather: a completed version exists to read
     monkeypatch.setattr(
         gather_runner, "local_inflight",
         lambda wg: {"state": "running", "stage_index": 18, "stage_total": 19},
@@ -329,3 +340,23 @@ def test_search_corpora_all_unreadable_says_so(isolated_home: Path) -> None:
     assert "no results" not in out
     assert "Skipped (index unreadable): good: " in out
     assert "Skipped (index unreadable): bad: " in out
+
+
+def test_cli_search_reports_an_embedding_failure(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import argparse
+
+    from ietf_llm.cli import search as cli_search
+
+    _seed(isolated_home)
+    _build_with_stub("wg")
+    embeddings._MODEL_CACHE["stub"] = _FailingModel()
+    args = argparse.Namespace(
+        wg="wg", query="mlkem", top=5, file=None, since=None, until=None,
+        format="text", quiet=True,
+    )
+    assert cli_search.run(args) == 1
+    err = capsys.readouterr().err
+    assert "could not be embedded with `stub`" in err
+    assert "(no results)" not in err

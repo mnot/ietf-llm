@@ -16,6 +16,7 @@ Layout on the static host::
     index.json                              root index (+ compatibility tuple)
     <name>/manifest.json                    one per corpus (self-describing)
     <name>/<name>-<version>.tar.gz          one gzipped-tar bundle per corpus
+                                            (``-<version>-<n>`` on a republish)
 
 A bundle's arcnames are version-relative paths a consumer installs into
 ``<cache>/<corpus>/``: ``files/…`` (minus ``files/raw/``), the incremental-gather
@@ -33,10 +34,10 @@ import sqlite3
 import tarfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import AbstractSet, Any, Dict, List, Optional, Tuple
 
 from ..atomicio import TMP_SUFFIX
-from ..paths import INDEX_FILE_NAMES
+from ..paths import GATHER_STATUS_NAME, INDEX_FILE_NAMES
 
 #: Bumped only on an incompatible change to the JSON schema below. A consumer
 #: refuses an index whose `format` it does not understand.
@@ -92,6 +93,15 @@ class CompatTuple:
         if self.vector_dim is None or other.vector_dim is None:
             return True
         return self.vector_dim == other.vector_dim
+
+    def files_usable_by(self, other: "CompatTuple") -> bool:
+        """True if `other` can use the bundle's text and incremental-gather
+        manifests even when `matches` is False. Only `schema_version` rules a
+        client out: model, chunker and dimension describe the index files
+        alone (`INDEX_FILES`), and the rest of the bundle does not depend on
+        them. A schema bump selects a different store generation, so a real
+        client never sees a differing one; this is the guard if it does."""
+        return self.schema_version == other.schema_version
 
     def describe_mismatch(self, other: "CompatTuple") -> str:
         """Human summary of which field(s) make `other` incompatible with this
@@ -383,11 +393,12 @@ def iter_bundle_members(corpus_dir: str, index_dir: str) -> List[Tuple[str, str]
     sorted by arcname. `arcname` is the version-relative path a consumer installs
     into `<cache>/<corpus>/`.
 
-    Excludes the `files/raw/` subtree (not indexed; grep/NotebookLM only) and
-    producer-local sidecars (`gather-metrics.json`, the `last-accessed` /
-    `.live-cache.json` read-path state, any `.building` scratch DB). The index
-    files (`INDEX_FILES`) are added from `index_dir` at the top level, so a
-    split `IETF_LLM_INDEX_DIR` still lands them in the bundle."""
+    Excludes the `files/raw/` subtree (text dumps an older gather left) and
+    producer-local sidecars (`gather-metrics.json`, `gather-status.json`, the
+    `last-accessed` / `.live-cache.json` read-path state, any `.building`
+    scratch DB). The index files (`INDEX_FILES`) are added from `index_dir` at
+    the top level, so a split `IETF_LLM_INDEX_DIR` still lands them in the
+    bundle."""
     members: Dict[str, str] = {}
     for root, _dirs, names in os.walk(corpus_dir):
         for name in names:
@@ -408,8 +419,8 @@ def iter_index_members(index_dir: str) -> List[Tuple[str, str]]:
 
     For a member assembled from an upstream artifact rather than gathered
     (issue #230): there is no corpus directory to walk, because the text lives
-    in the index itself. `docs/seed-store.md` lists embeddings-only
-    distribution as a non-goal, on the grounds that the per-file gather skip
+    in the index itself. Embeddings-only distribution of a gathered
+    corpus is a non-goal, on the grounds that the per-file gather skip
     makes the saving unreliable; that reasoning is about gathering, and this
     member is never gathered.
     """
@@ -429,6 +440,7 @@ def _excluded_from_bundle(arc: str) -> bool:
         "last-accessed",
         ".live-cache.json",
         "seed-source",  # a producer that itself seeds must not ship its provenance
+        GATHER_STATUS_NAME,
     ):
         return True
     # Index files come from index_dir explicitly (below); a scratch build DB is
@@ -478,10 +490,14 @@ def verify_sha256(path: str, expected: str) -> None:
         )
 
 
-def extract_bundle(bundle_path: str, dest_dir: str) -> None:
+def extract_bundle(
+    bundle_path: str, dest_dir: str, skip: AbstractSet[str] = frozenset()
+) -> None:
     """Extract a seed bundle into `dest_dir`, refusing any member that would
     escape it or is not a regular file/dir (no symlinks, hardlinks, or device
-    nodes — a seed bundle only ever carries corpus files).
+    nodes — a seed bundle only ever carries corpus files). Members whose
+    archive name is in `skip` are validated like the rest but not written, so
+    a files-only install never puts an index on disk.
 
     Written to be safe on Python 3.10–3.14 without relying on the 3.12+
     extraction `filter`, so the guard is explicit here."""
@@ -504,6 +520,8 @@ def extract_bundle(bundle_path: str, dest_dir: str) -> None:
             # honours a symlink/device member (already rejected above).
             if member.isdir():
                 os.makedirs(target, exist_ok=True)
+                continue
+            if os.path.normpath(member.name) in skip:
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
             source = tar.extractfile(member)

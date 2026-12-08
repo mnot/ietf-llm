@@ -23,7 +23,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from ...atomicio import atomic_open
 from ...log import LogLevel, Verbosity, log
@@ -34,6 +34,7 @@ from ...paths import (
     poll_path,
     polls_dir,
 )
+from ...net.datatracker import DatatrackerUnavailable
 from .datatracker import iter_group_documents
 
 #: Datatracker polls document name: `polls-<meeting>-<wg>-<YYYYMMDDHHmm>`.
@@ -60,10 +61,17 @@ def process_session_polls(
     renders it to markdown, and writes it under
     `meetings/ietf<meeting>/polls/<YYYYMMDDHHmm>.md`. Polls already
     cached (same filename present) are skipped, so re-runs are cheap.
-    Returns the list of newly written file paths.
+    Returns the list of newly written file paths. A listing that cannot be
+    read in full still processes the polls read before the failure: polls are
+    only ever added.
     """
     written: List[str] = []
-    for doc in iter_group_documents(wg, "polls"):
+    docs: List[Dict[str, Any]] = []
+    try:
+        docs.extend(iter_group_documents(wg, "polls"))
+    except DatatrackerUnavailable:
+        pass
+    for doc in docs:
         name = str(doc.get("name") or "")
         match = _POLLS_NAME_RE.match(name)
         if not match:

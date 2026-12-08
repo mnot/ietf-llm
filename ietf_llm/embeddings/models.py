@@ -14,7 +14,7 @@ on first embed()) and the agent would appear to hang.
 
 from __future__ import annotations
 
-import os
+import math
 import re
 import sys
 import threading
@@ -25,6 +25,8 @@ from typing import Any, Dict, Iterable, List, Sequence
 import requests
 
 from .. import serve_metrics
+from ..config.registry import env_get
+from ..config.values import switch
 from ..log import LogLevel, Verbosity, log
 from ..tls import trust_store_adapter
 from . import oai_compat
@@ -68,7 +70,7 @@ def query_prefix(model_name: str) -> str:
     """The retrieval instruction to prepend to a **query** for `model_name`,
     or "" when the model doesn't take one.
 
-    Set `IETF_LLM_QUERY_PREFIX=off` to disable — an escape hatch for a
+    Turn `IETF_LLM_QUERY_PREFIX` off to disable — an escape hatch for a
     deployment whose own measurements disagree, and the switch to flip first
     if search quality regresses after this landed.
 
@@ -77,7 +79,7 @@ def query_prefix(model_name: str) -> str:
     query moves the score distribution that calibration was fitted to. Making
     routing use this means re-running `scripts/calibrate_routing.py` first.
     """
-    if os.environ.get("IETF_LLM_QUERY_PREFIX", "").strip().lower() == "off":
+    if not switch("IETF_LLM_QUERY_PREFIX", True):
         return ""
     return _BGE_EN_QUERY_PREFIX if _BGE_EN_RE.search(model_name) else ""
 
@@ -116,7 +118,7 @@ def embed_concurrency() -> int:
     model is GPU-bound and stays serial). Override with
     `IETF_LLM_EMBED_CONCURRENCY`; floored at 1 (serial)."""
     try:
-        return max(1, int(os.environ.get("IETF_LLM_EMBED_CONCURRENCY", "8")))
+        return max(1, int(env_get("IETF_LLM_EMBED_CONCURRENCY", "8")))
     except ValueError:
         return 8
 
@@ -129,13 +131,10 @@ _MODEL_CACHE: dict[str, Any] = {}
 _MODEL_LOAD_LOCK = threading.Lock()
 
 
-_TRUTHY = {"1", "true", "yes", "on"}
-
-
 def _debug_logging() -> bool:
     """Whether `IETF_LLM_DEBUG_LOG` is on. Mirrors `mcp.debug_log`; duplicated
     so the embeddings layer stays independent of the MCP layer."""
-    return os.environ.get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
+    return switch("IETF_LLM_DEBUG_LOG", False)
 
 
 def _cuda_available() -> bool:
@@ -160,13 +159,13 @@ def _embed_device(verbose: Verbosity = Verbosity.QUIET) -> str:
     CPU held ~1–2 GB for the same work, at a ~15–30% time cost and
     numerically-equivalent vectors (max abs diff ~3e-7, min cosine 0.99999982,
     so no re-embed). CUDA has no such pathology, so it is kept. See
-    docs/architecture.md ("Embedding device") and the PyTorch MPS memory
+    docs/embeddings.md and the PyTorch MPS memory
     issues; revisit the default (drop back to MPS) if that is fixed.
 
     A recognised override (`cpu` / `mps` / `cuda`, optionally `:N`) is used
     verbatim; an unknown value (a typo like `gpu`) is warned about and dropped
     to the default rather than passed to torch to fail with a raw error."""
-    override = os.environ.get("IETF_LLM_EMBED_DEVICE", "").strip().lower()
+    override = env_get("IETF_LLM_EMBED_DEVICE", "").strip().lower()
     if override:
         if override.split(":", 1)[0] in ("cpu", "mps", "cuda"):
             return override
@@ -330,6 +329,9 @@ class _OpenAICompatEmbeddingModel:
     rate-sensitive); ``embed`` is the single-input query-time case, where
     someone is waiting (on the serve path, an anyio worker thread is pinned),
     so it gets its own small retry budget and a shorter ``Retry-After`` cap.
+
+    ``embed_multi`` returns ``[]`` in place of a row the provider sent empty or
+    non-finite; ``embed`` raises instead.
     """
 
     def __init__(
@@ -372,11 +374,14 @@ class _OpenAICompatEmbeddingModel:
         self._session.mount("http://", adapter)
 
     def embed(self, text: str) -> list[float]:
-        return self._embed_batch(
+        vec = self._embed_batch(
             [text],
             max_retries=self._query_retries,
             retry_after_max=_QUERY_RETRY_AFTER_MAX,
         )[0]
+        if not vec:
+            raise ValueError("embed backend returned an empty or non-finite vector")
+        return vec
 
     def embed_multi(self, texts: Iterable[str]) -> list[list[float]]:
         items = list(texts)
@@ -465,7 +470,10 @@ class _OpenAICompatEmbeddingModel:
                 )
             result[idx] = [float(x) for x in row["embedding"]]
             filled[idx] = True
-        return result
+        # An empty or non-finite row is blanked to [] rather than failing the
+        # batch: the caller skips just that chunk, where raising would retry
+        # the whole file forever on a deterministic bad row.
+        return [vec if vec and all(map(math.isfinite, vec)) else [] for vec in result]
 
 
 def _load_openai_compat(model_name: str, verbose: Verbosity) -> Any:
@@ -477,7 +485,7 @@ def _load_openai_compat(model_name: str, verbose: Verbosity) -> Any:
     when the endpoint isn't configured, matching the other loaders.
     """
     model_id = model_name[len(_OPENAI_EMBED_PREFIX) :]
-    base_url = os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip()
+    base_url = env_get("IETF_LLM_EMBED_BASE_URL", "").strip()
     if not base_url:
         log(
             "Remote embedding model configured but IETF_LLM_EMBED_BASE_URL "
@@ -488,8 +496,8 @@ def _load_openai_compat(model_name: str, verbose: Verbosity) -> Any:
         )
         return None
     headers = oai_compat.build_headers(
-        os.environ.get("IETF_LLM_EMBED_TOKEN", ""),
-        os.environ.get("IETF_LLM_EMBED_HEADERS", ""),
+        env_get("IETF_LLM_EMBED_TOKEN", ""),
+        env_get("IETF_LLM_EMBED_HEADERS", ""),
         "IETF_LLM_EMBED_HEADERS",
         verbose,
     )

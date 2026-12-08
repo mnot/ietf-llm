@@ -74,6 +74,14 @@ def test_compat_matches():
     assert fmt.CompatTuple(8, "m", "2", None).matches(a)
 
 
+def test_compat_files_usable_by():
+    a = fmt.CompatTuple(8, "m", "2", 384)
+    # Everything but the schema describes the index alone.
+    assert a.files_usable_by(fmt.CompatTuple(8, "other", "3", 512))
+    assert a.files_usable_by(fmt.CompatTuple(8, "m", "2", None))
+    assert not a.files_usable_by(fmt.CompatTuple(9, "m", "2", 384))
+
+
 def _seed_corpus(root):
     """A minimal corpus tree under root/<corpus>/ + index files; returns
     (corpus_dir, index_dir)."""
@@ -98,6 +106,8 @@ def _seed_corpus(root):
         fh.write("{}")
     with open(os.path.join(corpus, "seed-source"), "w") as fh:
         fh.write("{}")  # a producer that itself seeds
+    with open(os.path.join(corpus, "gather-status.json"), "w") as fh:
+        fh.write("{}")
     _make_db(os.path.join(corpus, "embeddings.db"))
     with open(os.path.join(corpus, "topics.json"), "w") as fh:
         fh.write("{}")
@@ -118,6 +128,7 @@ def test_iter_bundle_members_selection(tmp_path):
     assert not any(a.startswith("files/raw/") for a in arcs)
     assert "gather-metrics.json" not in arcs
     assert "seed-source" not in arcs
+    assert "gather-status.json" not in arcs
 
 
 def test_iter_bundle_members_split_index(tmp_path):
@@ -144,6 +155,32 @@ def test_build_and_extract_roundtrip(tmp_path):
     assert open(os.path.join(dest, "files", "charter.txt")).read() == "charter"
     assert os.path.isfile(os.path.join(dest, "embeddings.db"))
     assert not os.path.exists(os.path.join(dest, "files", "raw"))
+
+
+def test_extract_skips_named_members_only(tmp_path):
+    corpus, index = _seed_corpus(str(tmp_path))
+    bundle = os.path.join(str(tmp_path), "out", "httpbis.tar.gz")
+    fmt.build_bundle(fmt.iter_bundle_members(corpus, index), bundle)
+    dest = os.path.join(str(tmp_path), "installed")
+    fmt.extract_bundle(bundle, dest, skip=fmt.INDEX_FILES)
+    assert open(os.path.join(dest, "files", "charter.txt")).read() == "charter"
+    assert os.path.isfile(os.path.join(dest, "documents.json"))
+    for name in fmt.INDEX_FILES:
+        assert not os.path.exists(os.path.join(dest, name))
+
+
+def test_extract_skip_matches_a_normalised_member_name(tmp_path):
+    import tarfile
+    src = tmp_path / "f"
+    src.write_text("x")
+    bundle = str(tmp_path / "b.tar.gz")
+    with tarfile.open(bundle, "w:gz") as tar:
+        tar.add(str(src), arcname="./embeddings.db", recursive=False)
+        tar.add(str(src), arcname="files/keep.txt", recursive=False)
+    dest = str(tmp_path / "out")
+    fmt.extract_bundle(bundle, dest, skip=fmt.INDEX_FILES)
+    assert not os.path.exists(os.path.join(dest, "embeddings.db"))
+    assert os.path.isfile(os.path.join(dest, "files", "keep.txt"))
 
 
 def test_verify_sha256_detects_tamper(tmp_path):

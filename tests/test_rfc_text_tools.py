@@ -217,12 +217,12 @@ def test_the_read_path_does_not_import_the_publisher_package() -> None:
     ],
 )
 def test_rfc_filenames_keep_a_lettered_suffix(asked: str, expected: str) -> None:
-    assert rfc_text._rfc_file(asked) == expected
+    assert rfc_text.rfc_file(asked) == expected
 
 
 @pytest.mark.parametrize("asked", ["nonsense", "", "rfc", "9110.5"])
 def test_a_non_rfc_number_has_no_file(asked: str) -> None:
-    assert rfc_text._rfc_file(asked) is None
+    assert rfc_text.rfc_file(asked) is None
 
 
 class _StubModel:
@@ -247,6 +247,21 @@ def test_a_missing_title_leaves_no_dangling_dash(corpus: Path) -> None:
     out = rfc_text.tool_search_rfc_text("caching", limit=1)
     assert "— \n" not in out and not out.rstrip().endswith("—")
     assert "## RFC 9111" in out
+
+
+class _FailingModel:
+    def embed(self, _text: str) -> Any:
+        raise RuntimeError("embedding endpoint down")
+
+
+def test_a_failed_query_embed_is_not_reported_as_no_hits(corpus: Path) -> None:
+    from ietf_llm import embeddings
+
+    embeddings._MODEL_CACHE["stub"] = _FailingModel()
+    out = rfc_text.tool_search_rfc_text("caching")
+    assert "No hits" not in out
+    assert "unavailable" in out and "`stub`" in out
+    assert "grep_corpus" in out
 
 
 def _add_rfcs(count: int) -> None:

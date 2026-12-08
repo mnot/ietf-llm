@@ -11,11 +11,12 @@ loop.
 
 A value's version token is opaque (an object-store ETag, say). Pass the token
 from a prior `get` back as `expect` to make a write conditional on the value not
-having changed underneath you. See `docs/storage.md`.
+having changed underneath you. See `docs/architecture.md`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import threading
 from abc import ABC, abstractmethod
 from typing import Dict, List, Optional, Tuple
@@ -58,16 +59,19 @@ class KvStore(ABC):
 
 class InMemoryKvStore(KvStore):
     """A dict-backed `KvStore` for tests: real compare-and-swap semantics, no
-    durability. Thread-safe, so concurrency tests are meaningful."""
+    durability. Thread-safe, so concurrency tests are meaningful. Checked against
+    `S3KvStore` by `tests/test_store_contracts.py`."""
 
     def __init__(self) -> None:
         self._data: Dict[str, Record] = {}
-        self._seq = 0
         self._lock = threading.Lock()
 
-    def _next_token(self) -> str:
-        self._seq += 1
-        return str(self._seq)
+    @staticmethod
+    def _token(value: bytes) -> str:
+        """The quoted md5 of `value`, which is what S3 returns as an ETag: equal
+        content has an equal token, so a test sees the same ABA and identical-
+        rewrite behaviour as production."""
+        return f'"{hashlib.md5(value, usedforsecurity=False).hexdigest()}"'
 
     def get(self, key: str) -> Optional[Record]:
         with self._lock:
@@ -82,7 +86,7 @@ class InMemoryKvStore(KvStore):
             elif expect is not ANY:
                 if current is None or current[1] != expect:
                     return None
-            token = self._next_token()
+            token = self._token(value)
             self._data[key] = (value, token)
             return token
 

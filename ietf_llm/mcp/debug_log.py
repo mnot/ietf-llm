@@ -19,12 +19,12 @@ session. Most MCP clients (Claude Desktop, Claude Code, Cursor, Zed)
 let you set env vars per-server in their config.
 
 Events emitted per request:
-    offload_start    — _offload entered (tool dispatched off the loop)
+    offload_start    — offload_tool entered (tool dispatched off the loop)
     thread_started   — worker thread picked up the call
                        (gap from offload_start = anyio pool queue wait)
     thread_returned  — tool function returned cleanly
     thread_error     — tool function raised
-    offload_end      — _offload about to return (always emitted via finally)
+    offload_end      — offload_tool about to return (always emitted via finally)
 
 Plus periodic `heartbeat` events from a daemon thread so an idle
 process is distinguishable from a wedged one, and a `session_start`
@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
+from ..config.values import switch
 from ..paths import get_cache_dir
 
 _counter = itertools.count(1)
@@ -67,11 +68,13 @@ def set_writer_state_getter(getter: Callable[[], Any]) -> None:
     _writer_state_getter = getter
 
 
-_TRUTHY = {"1", "true", "yes", "on"}
+#: Most events `read_tail` returns, and so the most it reads.
+MAX_TAIL_EVENTS = 1000
+_TAIL_BLOCK = 65536
 
 
-def _is_enabled_env() -> bool:
-    return os.environ.get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
+def is_enabled_env() -> bool:
+    return switch("IETF_LLM_DEBUG_LOG", False)
 
 
 def init() -> None:
@@ -83,7 +86,7 @@ def init() -> None:
     global _fd, _path, _enabled, _heartbeat_thread  # noqa: PLW0603
     if _enabled:
         return
-    if not _is_enabled_env():
+    if not is_enabled_env():
         return
     try:
         base = Path(get_cache_dir()) / "_debug"
@@ -166,27 +169,43 @@ def read_tail(
 ) -> List[dict[str, Any]]:
     """Read recent events from the current process's log file.
 
-    Whole-file read + slice — fine for a temporary debug log; sessions
-    rarely exceed a few thousand events. Returns [] if logging is off
-    or the file isn't there yet."""
+    Reads only the last `limit` lines, clamped to `MAX_TAIL_EVENTS` (0 or
+    less means the cap), because the file is never rotated. `since_seconds`
+    then filters those. Returns [] if logging is off or the file isn't
+    there yet."""
     if _path is None or not _path.exists():
         return []
-    events: List[dict[str, Any]] = []
+    count = MAX_TAIL_EVENTS if limit <= 0 else min(limit, MAX_TAIL_EVENTS)
     try:
-        with open(_path, "rb") as handle:
-            for raw in handle:
-                try:
-                    events.append(json.loads(raw))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    continue
+        lines = _tail_lines(_path, count)
     except OSError:
         return []
+    events: List[dict[str, Any]] = []
+    for raw in lines:
+        try:
+            events.append(json.loads(raw))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            continue
     if since_seconds is not None:
         cutoff = (time.monotonic() - _start_monotonic) - since_seconds
         events = [e for e in events if e.get("t", 0) >= cutoff]
-    if limit > 0:
-        events = events[-limit:]
     return events
+
+
+def _tail_lines(path: Path, count: int) -> List[bytes]:
+    """The last `count` non-empty lines of `path`, reading backwards in blocks."""
+    with open(path, "rb") as handle:
+        pos = handle.seek(0, os.SEEK_END)
+        buf = b""
+        while pos > 0 and buf.count(b"\n") <= count:
+            step = min(_TAIL_BLOCK, pos)
+            pos -= step
+            handle.seek(pos)
+            buf = handle.read(step) + buf
+    lines = buf.split(b"\n")
+    if pos > 0:
+        lines = lines[1:]  # first line is cut off mid-record
+    return [line for line in lines if line.strip()][-count:]
 
 
 def current_path() -> Optional[str]:

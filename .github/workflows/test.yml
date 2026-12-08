@@ -12,7 +12,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
-      max-parallel: 2
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
@@ -49,4 +48,9 @@ jobs:
     - name: Check vendored skills match their pin
       if: matrix.python-version == '3.13'
       run: make vendor-skills-check
+    # The reference image does not depend on the Python matrix, so build and
+    # check it once. The runner ships Docker.
+    - name: Check the container image
+      if: matrix.python-version == '3.13'
+      run: make image-check
     # === pyproject-tmpl: end "post-test" ===

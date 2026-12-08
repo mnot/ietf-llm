@@ -5,10 +5,6 @@ Content-aware chunking, dispatched by filename:
   *-thread-*.md             → one chunk per message section
   *-issue-*.md              → one chunk per comment section
   everything else (.txt/.md) → fixed-size character windows with overlap
-
-The legacy `<wg>-mail-archive-YYYY.txt` and `<wg>-github-<repo>.txt`
-year-dumps duplicate the same content in less structured form; they
-are excluded from indexing entirely in `_eligible_files`.
 """
 
 from __future__ import annotations
@@ -21,9 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from ..gather.sources.documents_manifest import skip_embed_draft_names
-from ..gather.sources.drafts import normalize_draft_name
-from ..gather.sources.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.documents_manifest import skip_embed_draft_names
+from ..formats.drafts import normalize_draft_name
+from ..formats.mail_threads import THREAD_MSG_HEADER_RE
 
 # Character budget per embedded chunk. The embedding model only embeds the
 # first ~512 tokens of whatever text it's given; anything past that is silently
@@ -41,7 +37,6 @@ from ..gather.sources.mail_threads import THREAD_MSG_HEADER_RE
 # — bump CHUNKER_VERSION so existing indices are re-chunked.
 EMBED_CHAR_BUDGET = 1200
 EMBED_CHAR_OVERLAP = 150
-MAX_CHUNK_CHARS = 8000  # hard cap for the legacy year-dump chunkers (dead path)
 
 # Identifies the chunking contract that produced an index. Stored in the
 # index `meta` table and compared at build time like the model id: a
@@ -124,7 +119,7 @@ def _normalize_to_utc_iso(date_text: str) -> Optional[str]:
     comparison gives correct chronological order regardless of the
     source timezone. Tolerates the three real formats we see:
       - RFC 5322 from .eml headers ("Mon, 01 Jan 2025 10:00:00 +0000")
-      - github.py's `format_date` output ("2025-01-01 10:00:00 UTC")
+      - "2025-01-01 10:00:00 UTC" (seconds and a zone suffix)
       - Per-thread file section headers ("2025-01-01 10:00", no seconds)
     """
     date_text = date_text.strip()
@@ -194,12 +189,6 @@ def _window_text(text: str, budget: int, overlap: int) -> List[tuple[str, int, i
         pos += step
     return out
 
-
-_RECORD_SEP = re.compile(r"\n=+\n+", re.MULTILINE)
-_SUBJECT_RE = re.compile(r"^Subject:\s*(.+)$", re.MULTILINE)
-_FROM_RE = re.compile(r"^From:\s*(.+)$", re.MULTILINE)
-_DATE_RE = re.compile(r"^Date:\s*(.+)$", re.MULTILINE)
-_ISSUE_RE = re.compile(r"^Issue #(\d+):\s*(.+)$", re.MULTILINE)
 
 # Per-issue file labels line (issue_files._render_issue):
 #   "**Labels:** vocabulary, top-level, ready to close  "
@@ -343,85 +332,6 @@ def _extract_issue_state(text: str) -> Optional[str]:
     if not match:
         return None
     return match.group(1).strip().lower() or None
-
-
-def _record_spans(text: str) -> List[tuple[int, int]]:
-    """Return (start, end) byte offsets for each record between separators.
-
-    Mirrors `_RECORD_SEP.split(text)` but preserves positions in the
-    original text so chunks can carry line numbers back to the source.
-    """
-    spans: List[tuple[int, int]] = []
-    cursor = 0
-    for match in _RECORD_SEP.finditer(text):
-        if match.start() > cursor:
-            spans.append((cursor, match.start()))
-        cursor = match.end()
-    if cursor < len(text):
-        spans.append((cursor, len(text)))
-    return spans
-
-
-def _chunk_message_file(text: str, filename: str) -> List[Chunk]:
-    """Split a mailing-list-YYYY.txt file into one chunk per message."""
-    line_starts = _build_line_index(text)
-    chunks: List[Chunk] = []
-    for idx, (start_off, end_off) in enumerate(_record_spans(text)):
-        part = text[start_off:end_off].strip()
-        if not part:
-            continue
-        subj_m = _SUBJECT_RE.search(part)
-        from_m = _FROM_RE.search(part)
-        date_m = _DATE_RE.search(part)
-        title_bits = []
-        if subj_m:
-            title_bits.append(subj_m.group(1).strip())
-        if from_m:
-            title_bits.append(f"from {from_m.group(1).strip()}")
-        if date_m:
-            title_bits.append(date_m.group(1).strip()[:25])
-        title = " · ".join(title_bits) or f"message {idx}"
-        chunks.append(
-            Chunk(
-                file=filename,
-                chunk_idx=idx,
-                title=title,
-                text=part[:MAX_CHUNK_CHARS],
-                start_line=_line_at(line_starts, start_off),
-                # max(end_off - 1, 0): byte at end_off is past the part
-                end_line=_line_at(line_starts, max(end_off - 1, 0)),
-                chunk_date=(_normalize_to_utc_iso(date_m.group(1)) if date_m else None),
-            )
-        )
-    return chunks
-
-
-def _chunk_issues_file(text: str, filename: str) -> List[Chunk]:
-    """Split a github-<repo>.txt file into one chunk per issue."""
-    line_starts = _build_line_index(text)
-    chunks: List[Chunk] = []
-    for idx, (start_off, end_off) in enumerate(_record_spans(text)):
-        part = text[start_off:end_off].strip()
-        if not part:
-            continue
-        iss_m = _ISSUE_RE.search(part)
-        if iss_m:
-            title = f"#{iss_m.group(1)}: {iss_m.group(2).strip()}"
-        else:
-            title = f"record {idx}"
-        date_m = _DATE_RE.search(part)
-        chunks.append(
-            Chunk(
-                file=filename,
-                chunk_idx=idx,
-                title=title,
-                text=part[:MAX_CHUNK_CHARS],
-                start_line=_line_at(line_starts, start_off),
-                end_line=_line_at(line_starts, max(end_off - 1, 0)),
-                chunk_date=(_normalize_to_utc_iso(date_m.group(1)) if date_m else None),
-            )
-        )
-    return chunks
 
 
 def _chunk_windowed(text: str, filename: str) -> List[Chunk]:
@@ -701,11 +611,10 @@ def _eligible_files(cache_dir: str, wg: str) -> List[str]:
     Walks the WG cache recursively. Skips:
       - `digests/` (those are the catalogue surface, not indexed)
       - `github/` (raw archive JSON)
-      - `raw/` (legacy text dumps kept for NotebookLM; `grep_corpus` skips
-        them too by default, since `threads/` holds the same messages —
-        see `mcp/grep.py`)
+      - `raw/` (text dumps an older gather left; they duplicate `threads/`
+        and `issues/`)
       - `pulls/` (per-PR files). Written, catalogued in `digests/pulls.md`,
-        readable, greppable, exported — but not embedded. Measured on
+        readable, greppable — but not embedded. Measured on
         httpwg/http-extensions, indexing them costs +31% chunks (29,062 →
         38,215, ~131 MB → ~172 MB) and no content filter separates that
         cost from the value: filtering to PRs that declare `closes #N`

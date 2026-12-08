@@ -1,16 +1,17 @@
 """Human-readable summary of an effective gather plan.
 
 Split out of `cli/main.py` so the entry-point module stays under the
-line-count cap; the logic is self-contained (it only reads attributes off
-the parsed/merged argparse namespace)."""
+line-count cap; the logic is self-contained (it only reads the merged
+`GatherOptions`)."""
 
 from __future__ import annotations
 
-import argparse
 from typing import Iterable, List
 
+from .options import GatherOptions
 
-def _gather_plan_summary(args: argparse.Namespace) -> str:
+
+def _gather_plan_summary(args: GatherOptions) -> str:
     """One-line summary of the effective (saved + CLI) gather config, so a
     re-run shows what it is about to do — the persisted sources and scope,
     not just the corpus name."""
@@ -21,7 +22,7 @@ def _gather_plan_summary(args: argparse.Namespace) -> str:
             return ", ".join(items)
         return ", ".join(items[:limit]) + f" (+{len(items) - limit} more)"
 
-    sources = getattr(args, "_global_sources", {})
+    sources = args.global_sources or {}
 
     def _src(name: str) -> str:
         # Flag where a global setting was resolved from, so a surprising
@@ -45,10 +46,6 @@ def _gather_plan_summary(args: argparse.Namespace) -> str:
         parts.append("add-mentioned-drafts")
     if args.include_related_drafts:
         parts.append("include-related-drafts")
-    if args.github_label:
-        parts.append(f"labels: {_brief(args.github_label)}")
-    if args.exclude_github_label:
-        parts.append(f"exclude-labels: {_brief(args.exclude_github_label)}")
     parts.append(("embed=off" if args.no_embed else "embed=on") + _src("no_embed"))
     if args.summarize:
         parts.append("summarize" + _src("summarize"))

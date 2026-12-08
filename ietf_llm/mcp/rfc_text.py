@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..embeddings.storage import (
     META_SOURCE_BUILD,
@@ -37,9 +38,15 @@ from ..embeddings.storage import (
     section_outline,
     section_rows,
 )
+from ..log import Verbosity
 from ..singletons.rfc_rank import rank_documents
 from ..singletons.rfcs import rfc_num_to_name
-from .common import LooseStr, _offload, float_section_note, loose_str
+from ..store.corpus import store_capabilities
+from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
+from .annotations import offline_read
+from .common import LooseParam, LooseStr, float_section_note, loose_str
+from .offload import offload_tool
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -94,7 +101,7 @@ def normalise_section(ask: str) -> Optional[str]:
 _NUMBER_RE = re.compile(r"^\s*(?:rfc[\s-]*)?(\d+)([a-z])?\s*$", re.IGNORECASE)
 
 
-def _rfc_file(number: str) -> Optional[str]:
+def rfc_file(number: str) -> Optional[str]:
     """The corpus filename for an RFC number.
 
     The suffix is preserved rather than parsed away. `format.py` and the
@@ -149,6 +156,40 @@ def _number_of(file: str) -> str:
     return file[3:-4] if file.startswith("rfc") and file.endswith(".txt") else file
 
 
+def model_unavailable(model_id: str) -> str:
+    """The reply when the index exists but the query could not be embedded for
+    it: an outage of the semantic search, not an empty result."""
+    return (
+        "`search_rfc_text` is unavailable, so no search was run "
+        '(this is not a "no hits" result). The RFC full-text index was built '
+        f"with the embedding model `{model_id}`, and the query could not be "
+        "embedded with it: this server cannot load the model, or the embedding "
+        "request failed (see the server log). "
+        '`grep_corpus(corpus="rfcs")` (exact phrases) and `get_rfc_section` '
+        "do not embed and still work, as does `search_rfc_index`."
+    )
+
+
+def not_available(what: str) -> str:
+    """The reply when the RFC full-text corpus is absent altogether, as distinct
+    from a query it has no answer to. Says how it gets here on this backend."""
+    if store_capabilities().publishes_remotely:
+        how = (
+            "it has not been published to this deployment's store; whoever "
+            "runs the gathers publishes it with `ietf-llm --init` "
+            "(about a 285 MB download)"
+        )
+    else:
+        how = (
+            "it is not installed on this server; `ietf-llm --init` installs it "
+            "(about a 285 MB download)"
+        )
+    return (
+        f"The RFC full-text corpus is not available, so {what} cannot run: {how}. "
+        "`search_rfc_index` searches titles and keywords either way."
+    )
+
+
 def provenance_line() -> str:
     """One line naming the snapshot this text came from.
 
@@ -182,7 +223,7 @@ def section_text(number: str, section: Optional[str]) -> Optional[str]:
     reproduces the section as published — which is why this exists rather
     than a caller reading a single chunk.
     """
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if file is None:
         return None
     rows = section_rows(RFC_CORPUS, file, section)
@@ -199,7 +240,7 @@ def matched_passage(
     What the search matched is one chunk, not the section's opening. A leading
     `…` marks a passage that starts partway through its section.
     """
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if file is None:
         return None
     rows = section_rows(RFC_CORPUS, file, section)
@@ -212,7 +253,7 @@ def matched_passage(
 
 def _outline(number: str) -> List[Tuple[str, str, int]]:
     """`(section, title, characters)` for every indexed section of an RFC."""
-    file = _rfc_file(number)
+    file = rfc_file(number)
     if file is None:
         return []
     return section_outline(RFC_CORPUS, file)
@@ -314,13 +355,62 @@ def _render_results(
     return out, shown, skipped
 
 
+@pins_singletons(RFC_TEXT, RFC_META)
 def tool_search_rfc_text(
     query: str,
-    rfc: Optional[str] = None,
+    rfc: Optional[LooseParam] = None,
     limit: int = 10,
     sections_per_rfc: int = _SECTIONS_PER_RFC,
     snippet_chars: int = _SNIPPET_CHARS,
 ) -> str:
+    """Search **what RFCs say**, semantically, over the full text of the
+    whole series — returning the RFCs that answer the query, each with
+    the sections that matched.
+
+    Distinct from its two neighbours, and the difference matters:
+
+      - `search_rfc_index` searches **titles and keywords** only. Reach
+        for it to find *which* document something is ("which RFC is
+        HTTP caching", "RFCs from the TLS WG"), and to filter by status
+        / stream / level / group.
+      - `search_corpus` searches **one gathered Working Group's own
+        discussion** — mail, issues, drafts. Reach for it for what a
+        group said about a topic.
+      - This tool searches the **published text of every RFC**. Reach
+        for it when the question is what the specifications actually
+        say: "when must a cache not store a response", "how does QUIC
+        do key update".
+
+    **This is semantic, not literal.** It ranks passages by embedding
+    similarity and never matches a string, so it cannot answer "which
+    RFCs contain this exact sentence" or support a claim that some
+    wording appears nowhere in the series. For either of those use
+    `grep_corpus(corpus="rfcs", pattern=…)`, which scans the same text
+    literally, matches across the 72-column wrap, and reports the number
+    of RFCs it scanned so a zero means something.
+
+    `rfc` narrows to a single document, which turns this into
+    search-within-this-RFC — useful when the document is large.
+
+    A reply that says this search is **unavailable** (the query could not
+    be embedded with the index's model) ran no search: it is not "no
+    hits", and `grep_corpus` and `get_rfc_section` still work.
+
+    Result size is clamped: `limit` to 50 RFCs, `sections_per_rfc` to 10
+    and `snippet_chars` to 2000; the reply says when one was clamped.
+    The reply as a whole stops at about 40,000 characters, and says how
+    many sections it left out.
+
+    Results are **sections**, ranked by document. Each snippet is the
+    passage that matched (from the matching chunk onward, up to
+    `snippet_chars`), so most hits need no follow-up read; use
+    `get_rfc_section` for the rest of a section or before quoting at
+    length.
+
+    Obsoleted RFCs are included and **marked**; the series is the whole
+    historical record, so check the marker before citing anything as
+    current.
+    """
     notes: List[str] = []
     limit = _clamp("limit", limit, _MAX_LIMIT, 10, notes)
     sections_per_rfc = _clamp(
@@ -333,24 +423,26 @@ def tool_search_rfc_text(
     snippet_chars = _clamp(
         "snippet_chars", snippet_chars, _MAX_SNIPPET_CHARS, _SNIPPET_CHARS, notes
     )
-    file_pattern = _rfc_file(rfc) if rfc else None
+    file_pattern = rfc_file(rfc) if rfc else None
     if rfc and file_pattern is None:
         return f"'{rfc}' is not an RFC number."
+    model = index_model(RFC_CORPUS)
+    if model is None:
+        return not_available("semantic search over RFC text")
+    q_vec = embed_query(model, query, Verbosity.QUIET)
+    if q_vec is None:
+        return model_unavailable(model)
     hits = _search(
         RFC_CORPUS,
         query,
         k=_RETRIEVE_CHUNKS,
         file_pattern=file_pattern,
         diversify=False,
+        q_vec=q_vec,
+        q_model=model,
     )
     if not hits:
-        return (
-            f"No hits for {query!r} in the RFC series text.\n\n"
-            "If the RFC full-text corpus is not installed on this server, "
-            "semantic search over RFC text is unavailable here — run "
-            "`ietf-llm --init` to install it. `search_rfc_index` searches "
-            "titles and keywords either way."
-        )
+        return f"No hits for {query!r} in the RFC series text."
 
     ranked = rank_documents(
         query,
@@ -392,14 +484,16 @@ def tool_search_rfc_text(
     return "\n".join(out)
 
 
+@pins_singletons(RFC_TEXT, RFC_META)
 def tool_get_rfc_section(number: str, section: Optional[str] = None) -> str:
     rows = _outline(number)
     if not rows:
+        if index_model(RFC_CORPUS) is None:
+            return not_available("reading RFC sections")
         return (
-            f"No indexed text for RFC {number}. Either the RFC-series text "
-            "corpus is not installed on this server — `ietf-llm --init` "
-            "installs it — or that RFC is not in it (a very old RFC may "
-            "carry no section headings at all)."
+            f"No indexed text for RFC {number}: that RFC is not in the "
+            "RFC-series text corpus (a very old RFC may carry no section "
+            "headings at all)."
         )
     if not section:
         return _render_outline(number, rows)
@@ -431,68 +525,11 @@ def tool_get_rfc_section(number: str, section: Optional[str] = None) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def search_rfc_text(
-        query: str,
-        rfc: Optional[LooseStr] = None,
-        limit: int = 10,
-        sections_per_rfc: int = _SECTIONS_PER_RFC,
-        snippet_chars: int = _SNIPPET_CHARS,
-    ) -> str:
-        """Search **what RFCs say**, semantically, over the full text of the
-        whole series — returning the RFCs that answer the query, each with
-        the sections that matched.
+    register_tool(
+        server, "search_rfc_text", tool_search_rfc_text, offline_read("Search RFC text")
+    )
 
-        Distinct from its two neighbours, and the difference matters:
-
-          - `search_rfc_index` searches **titles and keywords** only. Reach
-            for it to find *which* document something is ("which RFC is
-            HTTP caching", "RFCs from the TLS WG"), and to filter by status
-            / stream / level / group.
-          - `search_corpus` searches **one gathered Working Group's own
-            discussion** — mail, issues, drafts. Reach for it for what a
-            group said about a topic.
-          - This tool searches the **published text of every RFC**. Reach
-            for it when the question is what the specifications actually
-            say: "when must a cache not store a response", "how does QUIC
-            do key update".
-
-        **This is semantic, not literal.** It ranks passages by embedding
-        similarity and never matches a string, so it cannot answer "which
-        RFCs contain this exact sentence" or support a claim that some
-        wording appears nowhere in the series. For either of those use
-        `grep_corpus(corpus="rfcs", pattern=…)`, which scans the same text
-        literally, matches across the 72-column wrap, and reports the number
-        of RFCs it scanned so a zero means something.
-
-        `rfc` narrows to a single document, which turns this into
-        search-within-this-RFC — useful when the document is large.
-
-        Result size is clamped: `limit` to 50 RFCs, `sections_per_rfc` to 10
-        and `snippet_chars` to 2000; the reply says when one was clamped.
-        The reply as a whole stops at about 40,000 characters, and says how
-        many sections it left out.
-
-        Results are **sections**, ranked by document. Each snippet is the
-        passage that matched (from the matching chunk onward, up to
-        `snippet_chars`), so most hits need no follow-up read; use
-        `get_rfc_section` for the rest of a section or before quoting at
-        length.
-
-        Obsoleted RFCs are included and **marked**; the series is the whole
-        historical record, so check the marker before citing anything as
-        current.
-        """
-        return await _offload(
-            tool_search_rfc_text,
-            query,
-            loose_str(rfc),
-            limit,
-            sections_per_rfc,
-            snippet_chars,
-        )
-
-    @server.tool()
+    @server.tool(**offline_read("Read RFC section"))
     async def get_rfc_section(rfc: LooseStr, section: Optional[LooseStr] = None) -> str:
         """Read one section of an RFC from the local text corpus, offline.
 
@@ -519,6 +556,6 @@ def register(server: "MCPServer") -> None:
         This is the document text, so it *is* quotable — unlike `get_rfc_info`,
         which returns catalogue metadata only.
         """
-        return float_section_note(section) + await _offload(
+        return float_section_note(section) + await offload_tool(
             tool_get_rfc_section, loose_str(rfc), loose_str(section)
         )

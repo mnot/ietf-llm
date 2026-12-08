@@ -7,12 +7,11 @@ plane (`S3KvStore`) for the compare-and-swap pointer / lease / slot / status
 keys. Sharing the connection is the point — one client, one endpoint, one
 credential set. Addressed by an `s3://<bucket>/<prefix>` locator; for a non-AWS
 endpoint (R2, MinIO) set `IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the
-standard AWS environment / instance-role chain. See `docs/storage.md`.
+standard AWS environment / instance-role chain. See `docs/cloud.md`.
 """
 
 from __future__ import annotations
 
-import os
 from typing import Callable, Optional, Tuple, TypeVar
 
 import boto3
@@ -22,6 +21,7 @@ from botocore.exceptions import (
     NoCredentialsError,
 )
 
+from ..config.registry import env_get
 from .blobs import _safe_key, blob_concurrency
 
 _T = TypeVar("_T")
@@ -79,11 +79,12 @@ class S3Bucket:
 
     def __init__(self, locator: str, endpoint_url: Optional[str] = None) -> None:
         self.bucket, self.prefix = parse_locator(locator)
-        endpoint = endpoint_url or os.environ.get("IETF_LLM_STORE_ENDPOINT_URL") or None
+        endpoint = endpoint_url or env_get("IETF_LLM_STORE_ENDPOINT_URL") or None
         # Pool sized to the publish / materialise worker count (floored at the
         # boto3 default of 10) so a fan-out of object ops doesn't queue behind a
-        # too-small connection pool. `standard` retries cover throttling / 5xx;
-        # a 412 from a CAS conditional put is a 4xx and is never auto-retried.
+        # too-small connection pool. `standard` retries cover throttling / 5xx
+        # and timeouts, conditional puts included: a retry of a write that
+        # landed but whose reply was lost fails its own precondition (412).
         self.client = boto3.client(
             "s3",
             endpoint_url=endpoint,

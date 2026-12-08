@@ -37,7 +37,7 @@ from ..paths import (
 )
 
 if TYPE_CHECKING:
-    from . import Person, Registry
+    from .registry import Person, Registry
 
 # `**Label:**` at line start = a transcript speaker cue.
 _SPEAKER_RE = re.compile(r"^\*\*(?P<name>[^*\n:]+):\*\*", re.MULTILINE)

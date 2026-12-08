@@ -168,29 +168,24 @@ def test_transient_error_exhausts_retries(monkeypatch, capsys):
     assert len(notes) == 1 and "no mail gathered this run" in notes[0]
 
 
-def test_no_list_configured_is_noted(monkeypatch, tmp_path):
+def test_no_list_configured_is_noted(monkeypatch):
     # Auto-discovery ran for a group-backed corpus and found nothing, and no
     # --mailing-list was given: a real outcome the caller should learn about
     # rather than infer from absence.
     monkeypatch.setattr(mbox, "get_mailing_list_name", lambda _wg: None)
     notes: list[str] = []
-    assert mbox.sync_mailing_list("netconf", str(tmp_path), note_fn=notes.append) == []
+    mbox.sync_mailing_list("netconf", note_fn=notes.append)
     assert len(notes) == 1
     assert "No mailing list configured for netconf" in notes[0]
 
 
-def test_synthetic_corpus_with_no_list_is_not_noted(tmp_path):
+def test_synthetic_corpus_with_no_list_is_not_noted():
     # auto_discover=False is a synthetic / custom / drafts-only corpus: there was
     # never a mailing-list source to succeed or fail at. Noting "auto-discovery
     # failed" here hands every such corpus a phantom failure to relay, and the
     # routing brain tells clients to act on these notes.
     notes: list[str] = []
-    assert (
-        mbox.sync_mailing_list(
-            "x-quic-perf", str(tmp_path), auto_discover=False, note_fn=notes.append
-        )
-        == []
-    )
+    mbox.sync_mailing_list("x-quic-perf", auto_discover=False, note_fn=notes.append)
     assert notes == []
 
 

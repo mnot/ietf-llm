@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from ietf_llm.paths import cached_wg_names
-from ietf_llm.cli import export as export_cli
 from ietf_llm.cli import search as search_cli
 from ietf_llm.cli.completion import maybe_autocomplete, wg_completer
 from ietf_llm.gather import cli as gather_cli
@@ -66,14 +65,13 @@ def test_print_completion_emits_registration_for_all_commands(
     capsys: object,
 ) -> None:
     # `ietf-llm --completion zsh` must print a snippet that registers
-    # all three commands — driven through ietf-llm so it works under
+    # every command — driven through ietf-llm so it works under
     # pipx (which doesn't expose argcomplete's own scripts).
     from ietf_llm.cli.completion import print_completion_snippet
     rc = print_completion_snippet("zsh")
     assert rc == 0
     out = capsys.readouterr().out  # type: ignore[attr-defined]
     assert "ietf-llm" in out
-    assert "ietf-llm-export" in out
     assert "ietf-llm-search" in out
 
 
@@ -127,5 +125,4 @@ def test_every_cli_attaches_the_wg_completer(
     # argcomplete reads `.completer` off the action; if one command drops the
     # hookup, nothing else fails and its tab completion silently stops.
     assert _wg_completer_of(gather_cli.build_parser()) is wg_completer
-    assert _wg_completer_of(_parser_from_main(export_cli, monkeypatch)) is wg_completer
     assert _wg_completer_of(_parser_from_main(search_cli, monkeypatch)) is wg_completer

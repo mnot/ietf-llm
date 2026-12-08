@@ -5,7 +5,8 @@ Specifically covers the cases the contract promises:
 - Datatracker/mailman relay addresses ignored in favour of display name
 - Display-name suffix stripping (" via Datatracker", "(IETF)")
 - Multi-email same display name → one Person with both emails
-- GitHub login matching an email local-part → linked to the same Person
+- GitHub login matching an email local-part → linked to the same Person,
+  but only when exactly one Person matches
 - Each digest output looks structurally right
 """
 
@@ -17,13 +18,13 @@ from typing import Any, Optional
 
 import pytest
 
-from ietf_llm.people import (
-    Registry,
+from ietf_llm.people import Registry
+from ietf_llm.people.build import build_registry
+from ietf_llm.people.digest import write_people_digest
+from ietf_llm.people.registry import (
     _normalise_email,
     _normalise_name,
-    build_registry,
     parse_from_header,
-    write_people_digest,
 )
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
@@ -129,6 +130,32 @@ def test_github_login_links_via_email_local_part(isolated_home: Path) -> None:
     assert person.github_logins == {"mnot"}
 
 
+def test_github_login_with_ambiguous_local_part_stays_unlinked(
+    isolated_home: Path,
+) -> None:
+    r = Registry()
+    r.add_email_message("Jim Smith <jim@a.example>", None)
+    r.add_email_message("Jimmy Jones <jim@b.example>", None)
+    person = r.add_github_author("jim")
+    assert person is not None
+    assert person.canonical_name == "jim"
+    assert person.github_logins == {"jim"}
+    assert len(r.persons) == 3
+    assert all(not p.github_logins for p in r.persons[:2])
+
+
+def test_github_login_local_part_on_two_emails_of_one_person_links(
+    isolated_home: Path,
+) -> None:
+    r = Registry()
+    r.add_email_message("Jim Smith <jim@a.example>", None)
+    r.add_email_message("Jim Smith <jim@b.example>", None)
+    assert len(r.persons) == 1
+    r.add_github_author("jim")
+    assert len(r.persons) == 1
+    assert r.persons[0].github_logins == {"jim"}
+
+
 def test_github_only_actor_stays_separate(isolated_home: Path) -> None:
     r = Registry()
     r.add_github_author("randomuser")
@@ -159,6 +186,21 @@ def test_link_github_identity_merges_by_email(isolated_home: Path) -> None:
     assert person.message_count == 1
     assert person.issue_count == 1
     assert r.canonical_for_github("ioggstream") == "Roberto Polli"
+
+
+def test_link_github_identity_resolves_ambiguous_local_part(
+    isolated_home: Path,
+) -> None:
+    r = Registry()
+    r.add_email_message("Jim Smith <jim@a.example>", None)
+    r.add_email_message("Jimmy Jones <jim@b.example>", None)
+    r.add_github_author("jim")
+    outcome = r.link_github_identity("jim", "Jimmy Jones", ["jim@b.example"])
+    assert outcome == "linked"
+    assert len(r.persons) == 2
+    by_name = {p.canonical_name: p for p in r.persons}
+    assert by_name["Jimmy Jones"].github_logins == {"jim"}
+    assert not by_name["Jim Smith"].github_logins
 
 
 def test_link_github_identity_merges_by_name(isolated_home: Path) -> None:
@@ -339,7 +381,7 @@ def test_build_registry_links_github_via_datatracker(
                 "meta": {"next": None},
             }
         if "/email/" in path_or_url:
-            return {"objects": [{"address": "robipolli@gmail.com"}]}
+            return {"objects": [{"address": "robipolli@gmail.com"}], "meta": {}}
         if "/person/person/1/" in path_or_url:
             return {"name": "Roberto Polli"}
         return None
@@ -383,7 +425,7 @@ def test_build_registry_reconciles_mail_via_datatracker_person(
             {"address": unquote(raw).lower(), "person": "/api/v1/person/person/1/"}
             for raw in joined.split(",")
         ]
-        return {"objects": objects}
+        return {"objects": objects, "meta": {}}
 
     monkeypatch.setattr(dtp, "_get_json", fake_get_json)
     registry = build_registry("wg", verbose=Verbosity.QUIET)
@@ -712,7 +754,7 @@ def test_format_affiliations_shows_source_provenance(
         "draft:draft-foo": "Cloudflare",
     }
     # _format_affiliations is the digest-rendering helper.
-    from ietf_llm.people import _format_affiliations
+    from ietf_llm.people.digest import _format_affiliations
     rendered = _format_affiliations(person)
     # Both sources agreed → Cloudflare appears once with both source tags.
     assert "Cloudflare" in rendered
@@ -734,7 +776,7 @@ def test_format_affiliations_shows_disagreement(isolated_home: Path) -> None:
     )
     person = r.person_for_name("Mark Nottingham")
     assert person is not None
-    from ietf_llm.people import _format_affiliations
+    from ietf_llm.people.digest import _format_affiliations
     rendered = _format_affiliations(person)
     # Both orgs present, each with its own source tag.
     assert "Cloudflare (draft)" in rendered

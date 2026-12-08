@@ -13,12 +13,12 @@ import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..gather.sources.meetings import _uri_id
-from ..meeting_registration import MeetingRegistration, Registrant
+from ..formats.meeting_registration import MeetingRegistration, Registrant
 from ..people.names import name_key
-from ..plenary_attendance import PLENARY_GROUP, PlenarySession
-from ..plenary_attendance import find_people as match_people
-from .cache import _API_BASE, _DT_BASE, _cached_json, _now_utc, unreachable_note
+from ..formats.plenary_attendance import PLENARY_GROUP, PlenarySession
+from ..formats.plenary_attendance import find_people as match_people
+from ..net.datatracker import API_BASE, _uri_id
+from .cache import _cached_json, _now_utc, listing, unreachable_note
 
 #: Ids per `id__in` request, and a ceiling on `attended` pages followed.
 _CHUNK = 50
@@ -42,6 +42,16 @@ def _get(url: str) -> Tuple[Optional[Dict[str, Any]], datetime.datetime]:
     return body, fetched
 
 
+def _list(url: str) -> Tuple[List[Dict[str, Any]], datetime.datetime]:
+    """Every object of a paged listing, up to `_MAX_PAGES` pages. Raises
+    `_Unavailable` unless every page arrived: a partial list would read as a
+    shorter history."""
+    objects, fetched, answered = listing(url, max_pages=_MAX_PAGES)
+    if not answered:
+        raise _Unavailable(fetched)
+    return objects, fetched
+
+
 def find_people(query: str) -> Tuple[List[Tuple[str, str]], datetime.datetime, str]:
     """`(candidates, fetched_at, error)`: `(person id, name)` pairs matching a
     person id or a name, by the same rules as the stored record (case, accents
@@ -52,7 +62,7 @@ def find_people(query: str) -> Tuple[List[Tuple[str, str]], datetime.datetime, s
     rows: List[Dict[str, Any]] = []
     try:
         if query.isdigit():
-            body, fetched = _get(f"{_API_BASE}/person/person/{query}/?format=json")
+            body, fetched = _get(f"{API_BASE}/person/person/{query}/?format=json")
             rows = [body] if body else []
         else:
             words = name_key(query).split()
@@ -61,7 +71,7 @@ def find_people(query: str) -> Tuple[List[Tuple[str, str]], datetime.datetime, s
             word = quote(max(words, key=len))
             for field in ("name", "ascii"):
                 body, fetched = _get(
-                    f"{_API_BASE}/person/person/?{field}__icontains={word}"
+                    f"{API_BASE}/person/person/?{field}__icontains={word}"
                     f"&limit={PAGE}&format=json"
                 )
                 rows.extend((body or {}).get("objects") or [])
@@ -80,7 +90,7 @@ def _batched(urls_for: str, ids: List[str], extra: str = "") -> List[Dict[str, A
     for start in range(0, len(ids), _CHUNK):
         chunk = ",".join(ids[start : start + _CHUNK])
         body, _ = _get(
-            f"{_API_BASE}/{urls_for}/?id__in={chunk}&limit=100{extra}&format=json"
+            f"{API_BASE}/{urls_for}/?id__in={chunk}&limit=100{extra}&format=json"
         )
         out.extend((body or {}).get("objects") or [])
     return out
@@ -93,21 +103,14 @@ def fetch_person_plenaries(
     recorded at, oldest first. `error` is non-empty on an outage."""
     fetched = _now_utc()
     try:
-        session_ids: List[str] = []
-        path: Optional[str] = (
-            f"{_API_BASE}/meeting/attended/?person={quote(person_id)}"
+        attended, fetched = _list(
+            f"{API_BASE}/meeting/attended/?person={quote(person_id)}"
             f"&session__group__acronym={PLENARY_GROUP}&limit=100&format=json"
         )
-        for _ in range(_MAX_PAGES):
-            if not path:
-                break
-            body, fetched = _get(path)
-            for row in (body or {}).get("objects") or []:
-                if row.get("session"):
-                    session_ids.append(_uri_id(str(row["session"])))
-            nxt = ((body or {}).get("meta") or {}).get("next")
-            path = f"{_DT_BASE}{nxt}" if nxt else None
-        ids = sorted(set(session_ids), key=int)
+        ids = sorted(
+            {_uri_id(str(r["session"])) for r in attended if r.get("session")},
+            key=int,
+        )
         sess_rows = _batched("meeting/session", ids, "&type=plenary")
         meeting_ids = sorted(
             {_uri_id(str(s["meeting"])) for s in sess_rows if s.get("meeting")},
@@ -144,17 +147,10 @@ def fetch_person_registrations(
     fetched = _now_utc()
     rows: List[Dict[str, Any]] = []
     try:
-        path: Optional[str] = (
-            f"{_API_BASE}/meeting/registration/?person={quote(person_id)}"
+        rows, fetched = _list(
+            f"{API_BASE}/meeting/registration/?person={quote(person_id)}"
             "&limit=100&format=json"
         )
-        for _ in range(_MAX_PAGES):
-            if not path:
-                break
-            body, fetched = _get(path)
-            rows.extend((body or {}).get("objects") or [])
-            nxt = ((body or {}).get("meta") or {}).get("next")
-            path = f"{_DT_BASE}{nxt}" if nxt else None
         meeting_ids = sorted(
             {_uri_id(str(r["meeting"])) for r in rows if r.get("meeting")}, key=int
         )

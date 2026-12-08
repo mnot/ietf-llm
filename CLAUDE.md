@@ -67,12 +67,10 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   network/write code belongs only on the gather path (or the gather tools
   `start_gather` / `gather_status`, registered only when gather is enabled).
   Don't materialise a cache from a read tool.
-- **NotebookLM / export use case.** `ietf_llm/export.py` mirrors the `.txt`/
-  `.md` files under a corpus's `files/` (bundled by year/repo) for NotebookLM.
-  Changing what gather writes there changes the export — it's write-side. And
-  the serve path must stay **torch-free** (`tests/test_serve_torch_free.py`):
-  remote `openai-embed/` embeddings (`embeddings/models.py`) and HTTP transport
-  must keep working without importing torch.
+- **Torch-free serve path.** The serve path must stay **torch-free**
+  (`tests/test_serve_torch_free.py`): remote `openai-embed/` embeddings
+  (`embeddings/models.py`) and HTTP transport must keep working without
+  importing torch.
 - **Operability.** New failure mode that needs to be diagnosable in the cloud
   deployment? Wire it into what exists — no external logging/metrics libs, all
   hand-rolled: structured logs (`IETF_LLM_LOG_FORMAT=json`, `log.log`),
@@ -138,7 +136,7 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   the only writer. Keep that boundary. (`get_wg_file_cache_dir` *creates*
   the dir — use a read-only existence check at the tool boundary so a
   mistyped corpus name doesn't materialise a junk cache.)
-  - **The exceptions, all behind one gate.** `freshness.gather_enabled` is
+  - **The exceptions, all behind one gate.** `config.service.gather_enabled` is
     the project's sanctioned networked-read gate: a networked *read* belongs
     on the same side of the line as the networked *writer*, so both default on
     for stdio and off for the HTTP replica, which keeps that deployment
@@ -159,7 +157,7 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
     boundary intact.
 - **The cache is reached through a `CorpusStore` seam** (`ietf_llm/store/`):
   read tools resolve a corpus's files dir via `get_corpus_store().local_cache_dir`
-  (the `_files_dir` / `_corpus_exists` boundary in `mcp`, which also keeps
+  (the `corpus_files_dir` / `corpus_exists` boundary in `mcp`, which also keeps
   the read-only existence check above), and a gather publishes via
   `store.publish`. The default `local` backend is today's filesystem — no
   behaviour change. The opt-in `cloud` backend (`IETF_LLM_STORE_BACKEND=cloud`,
@@ -169,15 +167,15 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   conditional `put`; no SQL, no transaction). `S3KvStore` and `S3BlobStore` share
   one `S3Bucket`. Per-corpus control lives under `corpora/<name>/{pointer,lease,
   status}`, content (and its manifest) under `corpora/<name>/versions/<version>/`,
-  and the one cross-corpora key — the gather-slot semaphore — at `fleet/slots`.
-  The same bucket also holds the **gather accelerator caches** (`gather/sources/cache_sync.py`),
+  and the cross-corpora keys at `fleet/slots` (the gather-slot semaphore) and
+  `fleet/last-run` (the latest `--all` sweep, CAS so the later finisher wins).
+  The same bucket also holds the **gather accelerator caches** (`store/cache_sync.py`),
   hydrated before a gather and persisted after so an ephemeral host doesn't re-hit
   rate-limited upstreams: the ETag store (a directory of per-URL gzip bodies plus
   an index, `http_cache.py`) sharded per corpus as one tar at
   `corpora/<name>/gather-cache/http-cache.tar` (lease-serialised, plain RMW), the shared
   GitHub/datatracker identity maps at `fleet/gather-cache/` (CAS-merge), and the
-  effort catalog (`_catalog/`) at `fleet/catalog/` (a shared fleet singleton, one
-  key per file, last-writer-wins), and the per-list IMAP `.eml` cache at
+  per-list IMAP `.eml` cache at
   `corpora/<name>/gather-cache/imap/<list>/` (lease-serialised; gzip-tar chunks of
   512 UIDs + an `index.json` carrying the UIDVALIDITY epoch — persist never
   replaces a chunk with fewer messages, since mail outside the window lives only
@@ -193,4 +191,4 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   and the gather lease is cross-host. So on the cloud backend the reader-side vs
   write-side line above is mediated by *publish*: a re-gather is not visible to
   readers until it publishes a new version. See `docs/architecture.md` ("The
-  storage seam").
+  storage layer").

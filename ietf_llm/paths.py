@@ -37,9 +37,6 @@ WG's cache directory.
       <repo-slug>.json             (raw archive)
     ballots/
       <draft-name>.md              (IESG ballot positions per draft)
-    raw/                           (NOT indexed; grep / NotebookLM only)
-      mail-archive-<YYYY>.txt      (was <wg>-mail-archive-<YYYY>.txt)
-      github-<repo-slug>.txt       (was <wg>-github-<repo-slug>.txt)
 
 Embeddings DB and the `last-gathered` sentinel live at <wg>/ (one
 level above files/) — they're machinery, not corpus.
@@ -56,6 +53,8 @@ import hashlib
 import os
 import re
 from typing import Any, Iterator, List, Optional, Tuple
+
+from .config.registry import env_get
 
 #: Filenames that live at `<wg>/` (beside `files/`, one level up) and are
 #: index machinery, not corpus content: the embeddings DB (`embeddings/
@@ -74,6 +73,11 @@ INDEX_FILE_NAMES = frozenset(
     {"embeddings.db", "embeddings.db-wal", "embeddings.db-shm", "topics.json"}
 )
 
+#: A gather's status record, at the root of `<cache>/<corpus>/`. It describes
+#: one host's gather, not the corpus, so neither a published cloud version nor
+#: a seed bundle carries it, and seeding a workspace keeps the host's own.
+GATHER_STATUS_NAME = "gather-status.json"
+
 
 def get_config_dir() -> str:
     """Return the configuration directory, creating it if necessary.
@@ -82,7 +86,7 @@ def get_config_dir() -> str:
     point per-WG config at a mounted location; defaults to
     ``~/.config/ietf-llm`` for the local CLI.
     """
-    config_dir = os.environ.get("IETF_LLM_CONFIG_DIR", "").strip()
+    config_dir = env_get("IETF_LLM_CONFIG_DIR", "").strip()
     if not config_dir:
         config_dir = os.path.expanduser("~/.config/ietf-llm")
     if not os.path.exists(config_dir):
@@ -99,7 +103,7 @@ def get_cache_dir() -> str:
     (chunk paths are relative to the cache root), so an absolute override
     here moves the whole corpus.
     """
-    cache_dir = os.environ.get("IETF_LLM_CACHE_DIR", "").strip()
+    cache_dir = env_get("IETF_LLM_CACHE_DIR", "").strip()
     if not cache_dir:
         cache_dir = os.path.expanduser("~/.cache/ietf-llm")
     if not os.path.exists(cache_dir):
@@ -116,7 +120,7 @@ def get_index_dir() -> str:
     to the cache root, so the local layout
     (``<cache>/<wg>/embeddings.db``) is unchanged.
     """
-    index_dir = os.environ.get("IETF_LLM_INDEX_DIR", "").strip()
+    index_dir = env_get("IETF_LLM_INDEX_DIR", "").strip()
     if not index_dir:
         index_dir = get_cache_dir()
     if not os.path.exists(index_dir):
@@ -136,8 +140,8 @@ def seed_index_cache_path() -> str:
 def get_wg_file_cache_dir(wg_name: str) -> str:
     """Get the local file cache directory for a Working Group, creating it.
 
-    For the gather path only, which builds the corpus. A reader (MCP tools,
-    export) must resolve through `CorpusStore.local_cache_dir`, which never
+    For the gather path only, which builds the corpus. A reader (MCP tools)
+    must resolve through `CorpusStore.local_cache_dir`, which never
     creates: here a mistyped corpus name becomes a junk corpus."""
     cache_dir = os.path.join(get_cache_dir(), wg_name, "files")
     if not os.path.exists(cache_dir):
@@ -248,6 +252,9 @@ DIR_THREADS = "threads"
 DIR_ISSUES = "issues"
 DIR_PULLS = "pulls"
 DIR_GITHUB = "github"
+#: Text dumps older gathers wrote. A gather now deletes it; until every cache
+#: has been re-gathered, readers skip it so a leftover copy is never indexed,
+#: bundled into a seed or grepped twice.
 DIR_RAW = "raw"
 DIR_BALLOTS = "ballots"
 DIR_ATTENDANCE = "attendance"
@@ -272,6 +279,13 @@ def charter_path(cache_dir: str) -> str:
 def group_path(cache_dir: str) -> str:
     """WG-level metadata (status, area, Additional Resources)."""
     return os.path.join(cache_dir, "group.md")
+
+
+def roles_data_path(wg_name: str) -> str:
+    """The WG's Datatracker roles from the last good fetch, reused when a
+    later fetch fails. At the corpus root beside `materials.json`, outside
+    `files/`, so it is published and seeded but the read tools never see it."""
+    return os.path.join(get_cache_dir(), wg_name, "roles.json")
 
 
 def digest_path(cache_dir: str, kind: str) -> str:
@@ -448,18 +462,6 @@ def github_dir(cache_dir: str) -> str:
 
 def github_archive_path(cache_dir: str, repo: str) -> str:
     return os.path.join(github_dir(cache_dir), f"{_repo_slug(repo)}.json")
-
-
-def raw_dir(cache_dir: str) -> str:
-    return os.path.join(cache_dir, DIR_RAW)
-
-
-def raw_mail_archive_path(cache_dir: str, year: int) -> str:
-    return os.path.join(raw_dir(cache_dir), f"mail-archive-{year}.txt")
-
-
-def raw_github_text_path(cache_dir: str, repo: str) -> str:
-    return os.path.join(raw_dir(cache_dir), f"github-{_repo_slug(repo)}.txt")
 
 
 # --- Predicates -----------------------------------------------------------

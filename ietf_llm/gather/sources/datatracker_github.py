@@ -44,21 +44,26 @@ users client has.
 
 from __future__ import annotations
 
-import os
 import re
-import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from ...log import LogLevel, Verbosity, log
-from ...paths import get_cache_dir
+from ...net.datatracker import (
+    API_PATH,
+    DatatrackerUnavailable,
+    iter_objects,
+    listing_page,
+)
 from . import identity_cache
 from .datatracker import _get_json
 
 _CACHE_FILENAME = "_datatracker-github.json"
 _INDEX_KEY = "_index"
 _INDEX_STAMP_KEY = "_index_fetched_at"
-_EXTRESOURCE_PATH = "/api/v1/person/personextresource/?name=github_username&limit=100"
+_EXTRESOURCE_PATH = (
+    f"{API_PATH}/person/personextresource/?name=github_username&limit=100"
+)
 _PERSON_ID_RE = re.compile(r"/person/(\d+)/?$")
 #: Expired per-login entries refreshed per call (two requests each); the rest
 #: keep their old value until a later call. Not a process-wide budget: the
@@ -97,7 +102,7 @@ def resolve_via_datatracker(
     if not wanted:
         return {}
 
-    cache = _load_cache()
+    cache = CACHE.load()
     index = _ensure_index(cache, verbose)
     if index is None:
         # Index build failed (network); nothing we can do this run.
@@ -165,7 +170,7 @@ def resolve_via_datatracker(
             out[login] = resolved
 
     if dirty:
-        _merge_save(cache)
+        CACHE.merge_save(cache)
     if n_requested:
         log(
             f"Datatracker github_username lookups: {n_requested} resolved",
@@ -186,10 +191,11 @@ def _ensure_index(
     than `INDEX_TTL_SECONDS`.
 
     A stale index is kept when the rebuild fails, in full or part way: it is
-    still better than none, or than a truncated one. Returns None only when
-    there is no index at all AND the build fails, so the caller can abort
-    cleanly. A successfully built index is written back into `cache` under
-    `_INDEX_KEY`."""
+    still better than none, or than a truncated one. Only a complete,
+    non-empty walk is saved: the cache merges fleet-wide with the newer index
+    winning, so a partial or empty one saved with a fresh stamp would replace
+    every host's index for the TTL. Returns None when there is no usable
+    index, so the caller can abort cleanly."""
     existing = cache.get(_INDEX_KEY)
     if isinstance(existing, dict):
         if not identity_cache.is_expired(
@@ -200,33 +206,31 @@ def _ensure_index(
         existing = None
 
     index: Dict[str, str] = {}
-    path: Optional[str] = _EXTRESOURCE_PATH
-    pages = 0
-    while path:
-        body = _get_json(path)
-        if not body:
-            # First page failing means no index at all; bail. A later
-            # page failing leaves a partial index, which is still useful.
-            if existing is not None:
-                return existing
-            if pages == 0:
-                return None
-            break
-        for obj in body.get("objects") or []:
+    try:
+        for obj in iter_objects(_EXTRESOURCE_PATH, _get_json):
             value = obj.get("value")
             person = obj.get("person")
             if isinstance(value, str) and isinstance(person, str) and value.strip():
                 index[value.strip().lower()] = person
-        pages += 1
-        path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        # A partial index still answers this run, but is not saved.
+        if existing is not None:
+            return existing
+        return index or None
 
-    if existing is not None and len(index) * 2 < len(existing):
-        # An empty or near-empty walk of a healthy index is a bad response,
-        # not a mass un-claiming; keep the old one and try again next run.
+    if not index or (existing is not None and len(index) * 2 < len(existing)):
+        # An empty or near-empty walk is far likelier a bad response than a
+        # mass un-claiming.
+        log(
+            f"Datatracker github_username index walk found only {len(index)} "
+            "logins; not saving it",
+            verbose,
+            level=LogLevel.WARN,
+        )
         return existing
     cache[_INDEX_KEY] = index
     cache[_INDEX_STAMP_KEY] = identity_cache.now_iso()
-    _merge_save(cache)
+    CACHE.merge_save(cache)
     log(
         f"Built Datatracker github_username index: {len(index)} logins",
         verbose,
@@ -244,16 +248,20 @@ def _resolve_one(person_uri: str) -> Optional[DTResolved]:
     person_id = match.group(1)
 
     person_body = _get_json(person_uri)
-    if person_body is None:
+    # A reply without either name field is an error body, not a nameless
+    # person: reading it as one would overwrite the stored name on refresh.
+    if person_body is None or not {"name", "ascii"} & person_body.keys():
         return None
     name = person_body.get("name") or person_body.get("ascii") or None
     cleaned_name = name.strip() if isinstance(name, str) else None
 
-    emails_body = _get_json(f"/api/v1/person/email/?person={person_id}&limit=100")
-    if emails_body is None:
+    page = listing_page(
+        _get_json(f"{API_PATH}/person/email/?person={person_id}&limit=100")
+    )
+    if page is None:
         return None
     emails: List[str] = []
-    for obj in emails_body.get("objects") or []:
+    for obj in page[0]:
         addr = obj.get("address")
         if isinstance(addr, str) and addr.strip():
             emails.append(addr.strip())
@@ -264,17 +272,6 @@ def _resolve_one(person_uri: str) -> Optional[DTResolved]:
 # --- Cache file -----------------------------------------------------------
 
 
-def _cache_path() -> str:
-    return os.path.join(get_cache_dir(), _CACHE_FILENAME)
-
-
-def cache_path() -> str:
-    """Public alias of the cache-file path, for the cloud gather-cache sync
-    (`gather.cache_sync`), which round-trips this shared identity map to durable
-    storage across a scale-to-zero wipe (issue #82)."""
-    return _cache_path()
-
-
 def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]:
     """Merge two caches losslessly. The map holds the global `github_username`
     index (`_index` + `_index_fetched_at`) plus per-login entries (`{name,
@@ -283,12 +280,15 @@ def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]
     Keep the index with the newer stamp (it is rebuilt wholesale, so last-built
     wins rather than merged). The per-login entries fold in via the shared
     stamp-wins union: on a login both hold, the newer `fetched_at` wins, so a
-    real resolution beats a bare `None` miss."""
+    real resolution beats a bare `None` miss. An empty index never replaces a
+    non-empty one, whatever its stamp."""
     merged: Dict[str, Any] = {}
     if str(remote.get(_INDEX_STAMP_KEY, "")) >= str(local.get(_INDEX_STAMP_KEY, "")):
-        index_src = remote
+        index_src, other = remote, local
     else:
-        index_src = local
+        index_src, other = local, remote
+    if not index_src.get(_INDEX_KEY) and other.get(_INDEX_KEY):
+        index_src = other
     if _INDEX_KEY in index_src:
         merged[_INDEX_KEY] = index_src[_INDEX_KEY]
     if _INDEX_STAMP_KEY in index_src:
@@ -298,20 +298,6 @@ def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]
     )
 
 
-def _load_cache() -> Dict[str, Any]:
-    return identity_cache.load(_cache_path())
-
-
-def _save_cache(cache: Dict[str, Any]) -> None:
-    identity_cache.save(_cache_path(), cache)
-
-
-#: Serialises the reload-merge-save so the runner's concurrent same-process
-#: gathers don't clobber each other's local additions (index or per-login).
-_CACHE_LOCK = threading.Lock()
-
-
-def _merge_save(cache: Dict[str, Any]) -> None:
-    identity_cache.merge_save(
-        _CACHE_LOCK, _cache_path(), _load_cache, merge_cache, cache
-    )
+#: The shared identity map; `store.cache_sync` round-trips it to durable storage
+#: across a scale-to-zero wipe (issue #82).
+CACHE = identity_cache.IdentityCache(_CACHE_FILENAME, merge_cache)

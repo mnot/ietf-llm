@@ -17,14 +17,11 @@ from ..paths import (
     transcripts_dir,
     valid_corpus_name,
 )
-from .common import (
-    LooseStr,
-    _files_dir,
-    _offload,
-    _requires_corpus,
-    _with_freshness,
-    loose_str,
-)
+from .annotations import live_read, offline_read
+from .banners import with_freshness
+from .common import LooseParam
+from .guards import corpus_files_dir, requires_corpus
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -149,9 +146,14 @@ def _sessions_listing(wg: str, cache: str) -> str:
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_list_meetings(wg: str) -> str:
-    return _with_freshness(wg, _sessions_listing(wg, _files_dir(wg)))
+    """List a corpus's gathered meetings — each meeting code with its date
+    and which artifacts are present (minutes, agenda, transcripts, polls).
+    Offline, from the cache. Use it to find the `meeting` code to pass to
+    `read_minutes`, or to see which meetings were captured.
+    """
+    return with_freshness(wg, _sessions_listing(wg, corpus_files_dir(wg)))
 
 
 def _read_polls(cache: str, code: str) -> str:
@@ -170,11 +172,22 @@ def _read_polls(cache: str, code: str) -> str:
     return "\n\n".join(chunks)
 
 
-@_requires_corpus
-def tool_read_minutes(wg: str, meeting: str = "") -> str:
-    cache = _files_dir(wg)
+@requires_corpus
+def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
+    """Read the gathered minutes for one meeting, plus any recorded poll
+    tallies. Offline, from the cache; the authoritative record of what a
+    meeting discussed and decided.
+
+    Requires the `meeting` code (e.g. `ietf125`, `interim20260401`) — call
+    `list_meetings` first to find it. The appended polls are raw
+    sense-of-the-room tallies, NOT decisions — the chair declares consensus
+    (see `read_ietf_interpretation_norms`). When an attendance record
+    exists, a count and a pointer to the full roster are appended;
+    attendance is presence, not a position.
+    """
+    cache = corpus_files_dir(wg)
     if not meeting:
-        return _with_freshness(
+        return with_freshness(
             wg,
             "Pass a `meeting` code (e.g. `ietf125`). Call "
             f'`list_meetings("{wg}")` to see the gathered meetings and their '
@@ -184,7 +197,7 @@ def tool_read_minutes(wg: str, meeting: str = "") -> str:
     # cannot be one we gathered.
     path = minutes_path(cache, meeting) if _MEETING_RE.fullmatch(meeting) else ""
     if not os.path.isfile(path):
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No minutes gathered for meeting '{meeting}' in {wg}. Call "
             f'`list_meetings("{wg}")` to see which meetings were gathered.',
@@ -207,7 +220,7 @@ def tool_read_minutes(wg: str, meeting: str = "") -> str:
             "the room, NOT a position on any question. Read the full roster "
             f'with `read_file_section(file="{roster}")`._\n'
         )
-    return _with_freshness(wg, body)
+    return with_freshness(wg, body)
 
 
 def _render_upcoming_meetings(corpus: str) -> str:
@@ -236,15 +249,38 @@ def _render_upcoming_meetings(corpus: str) -> str:
     return "\n".join(lines)
 
 
-def tool_meeting_schedule(corpus: str, meeting: str = "") -> str:
-    """Render a group's live session logistics at a numbered or interim meeting.
+def tool_meeting_schedule(corpus: str, meeting: LooseParam = "") -> str:
+    """A group's **live** meeting schedule from Datatracker — its session
+    logistics at an IETF meeting (building an agenda is the obvious
+    case). The live counterpart to the offline gathered record
+    (`list_meetings` / `read_minutes`).
 
-    With no `meeting`, lists the group's upcoming meetings (discovery, since
-    an interim id isn't guessable). Lazily imports `live_lookup` (the one
-    read-path network module) so the default offline read path never pulls it
-    in; registered only behind the gather gate. Times are venue-local,
-    converted from the agenda's UTC.
+    Handles both **numbered** meetings (e.g. `126`) and **interim**
+    meetings (e.g. `interim-2026-aipref-05`). Returns every session the
+    group has at that meeting (a WG can have two), each with the
+    venue-**local** weekday/date and start–end time (converted from the
+    agenda's UTC, DST-correct), the room, the Datatracker session id,
+    and the agenda/minutes links. Numbered meetings add both Meetecho
+    URLs (remote + onsite); interims have no onsite room, so they carry
+    the agenda's free-text remote instructions (a Meetecho URL, a Teams
+    note, …) instead.
+
+    Cancelled sessions and the vacated slot of a rescheduled one are
+    omitted. **Omit `meeting`** to list the group's upcoming meetings
+    (numbered + interim) — the way to discover an interim id, which isn't
+    guessable; a meeting stays listed until its last day has passed, even if
+    the group's only session there was cancelled.
+
+    Live (short TTL + freshness stamp; it reaches the network). Times
+    are venue-local — never quote the UTC start as the local time.
+
+    Args:
+        corpus: The Working Group shortname (e.g. `httpbis`).
+        meeting: A numbered meeting (`126`) or interim id
+            (`interim-2026-aipref-05`); omit to list upcoming meetings.
     """
+    # Imports `live_lookup`, the one read-path network module, lazily so the
+    # offline read path never loads it; registered only behind the gather gate.
     from .. import live_lookup  # noqa: PLC0415
 
     corpus = (corpus or "").strip()
@@ -306,61 +342,15 @@ def _render_meeting_sessions(corpus: str, meeting: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def list_meetings(corpus: str) -> str:
-        """List a corpus's gathered meetings — each meeting code with its date
-        and which artifacts are present (minutes, agenda, transcripts, polls).
-        Offline, from the cache. Use it to find the `meeting` code to pass to
-        `read_minutes`, or to see which meetings were captured.
-        """
-        return await _offload(tool_list_meetings, corpus)
-
-    @server.tool()
-    async def read_minutes(corpus: str, meeting: LooseStr = "") -> str:
-        """Read the gathered minutes for one meeting, plus any recorded poll
-        tallies. Offline, from the cache; the authoritative record of what a
-        meeting discussed and decided.
-
-        Requires the `meeting` code (e.g. `ietf125`, `interim20260401`) — call
-        `list_meetings` first to find it. The appended polls are raw
-        sense-of-the-room tallies, NOT decisions — the chair declares consensus
-        (see `read_ietf_interpretation_norms`). When an attendance record
-        exists, a count and a pointer to the full roster are appended;
-        attendance is presence, not a position.
-        """
-        return await _offload(tool_read_minutes, corpus, loose_str(meeting))
+    register_tool(
+        server, "list_meetings", tool_list_meetings, offline_read("List meetings")
+    )
+    register_tool(
+        server, "read_minutes", tool_read_minutes, offline_read("Read meeting minutes")
+    )
 
 
 def register_live(server: "MCPServer") -> None:
-    @server.tool()
-    async def meeting_schedule(corpus: str, meeting: LooseStr = "") -> str:
-        """A group's **live** meeting schedule from Datatracker — its session
-        logistics at an IETF meeting (building an agenda is the obvious
-        case). The live counterpart to the offline gathered record
-        (`list_meetings` / `read_minutes`).
-
-        Handles both **numbered** meetings (e.g. `126`) and **interim**
-        meetings (e.g. `interim-2026-aipref-05`). Returns every session the
-        group has at that meeting (a WG can have two), each with the
-        venue-**local** weekday/date and start–end time (converted from the
-        agenda's UTC, DST-correct), the room, the Datatracker session id,
-        and the agenda/minutes links. Numbered meetings add both Meetecho
-        URLs (remote + onsite); interims have no onsite room, so they carry
-        the agenda's free-text remote instructions (a Meetecho URL, a Teams
-        note, …) instead.
-
-        Cancelled sessions and the vacated slot of a rescheduled one are
-        omitted. **Omit `meeting`** to list the group's upcoming meetings
-        (numbered + interim) — the way to discover an interim id, which isn't
-        guessable; a meeting stays listed until its last day has passed, even if
-        the group's only session there was cancelled.
-
-        Live (short TTL + freshness stamp; it reaches the network). Times
-        are venue-local — never quote the UTC start as the local time.
-
-        Args:
-            corpus: The Working Group shortname (e.g. `httpbis`).
-            meeting: A numbered meeting (`126`) or interim id
-                (`interim-2026-aipref-05`); omit to list upcoming meetings.
-        """
-        return await _offload(tool_meeting_schedule, corpus, loose_str(meeting))
+    register_tool(
+        server, "meeting_schedule", tool_meeting_schedule, live_read("Meeting schedule")
+    )

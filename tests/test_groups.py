@@ -10,6 +10,7 @@ writer->reader round trip is what catches format drift.
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
@@ -20,8 +21,10 @@ from ietf_llm import embeddings
 from ietf_llm.embeddings import chunking
 from ietf_llm.gather.sources import groups as writer
 from ietf_llm.gather.sources.charter import approved_rev
+from ietf_llm.gather.sources.groups import _fetch_all as real_fetch_all
 from ietf_llm.gather.sources.groups import _fetch_charter as real_fetch_charter
 from ietf_llm.log import Verbosity
+from ietf_llm.net import datatracker as dt_client
 from ietf_llm.mcp import groups as tools
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.singletons import catalog
@@ -306,6 +309,42 @@ def test_failed_refresh_keeps_the_mirror(mirror: _Datatracker) -> None:
     assert reader.render_group("httpbis") == before
 
 
+class _JsonResponse:
+    def __init__(self, body: Any) -> None:
+        self._body = body
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> Any:
+        return self._body
+
+
+@pytest.mark.parametrize(
+    "bad", [{"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}, ["x"]]
+)
+def test_malformed_later_group_page_keeps_every_charter_file(
+    mirror: _Datatracker, monkeypatch: pytest.MonkeyPatch, bad: Any
+) -> None:
+    before = sorted(os.listdir(reader.charters_dir()))
+    assert len(before) == len(_GROUPS)
+
+    def fake_get(url: str, **_kw: Any) -> _JsonResponse:
+        if "type__in=wg,rg" in url and "/group/group/" in url:
+            if "offset=1" in url:
+                return _JsonResponse(bad)
+            nxt = "/api/v1/group/group/?type__in=wg,rg&offset=1"
+            return _JsonResponse({"objects": _GROUPS[:1], "meta": {"next": nxt}})
+        return _JsonResponse({"objects": mirror(url, Verbosity.QUIET), "meta": {"next": None}})
+
+    monkeypatch.setattr(dt_client, "governed_get", fake_get)
+    writer.ensure_groups_index(
+        Verbosity.QUIET, fetch=real_fetch_all, charter_fetch=_charter_fetch,
+        force=True, embed=False,
+    )
+    assert sorted(os.listdir(reader.charters_dir())) == before
+
+
 def test_ttl_skips_the_network(mirror: _Datatracker) -> None:
     mirror.urls.clear()
     _refresh(mirror, force=False)
@@ -467,6 +506,41 @@ def test_unmirrored_cache_reports_not_gathered(isolated_home: Path) -> None:  # 
     assert reader.render_timeline("httpbis") == reader.NOT_GATHERED
 
 
+def test_memo_holds_one_entry_per_file_across_published_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader._CACHE.clear()  # noqa: SLF001
+    current: List[Optional[str]] = [None]
+    monkeypatch.setattr(reader, "_path", lambda name: current[0] and f"{current[0]}/{name}")
+    for version in ("v1", "v2", "v3"):
+        directory = tmp_path / version
+        directory.mkdir()
+        file = directory / reader.GROUPS_FILE
+        file.write_text(json.dumps([{"acronym": version}]))
+        os.utime(file, (1_000_000, 1_000_000))  # only the path tells versions apart
+        current[0] = str(directory)
+        assert reader.load_groups() == [{"acronym": version}]
+        assert len(reader._CACHE) == 1  # noqa: SLF001
+    (tmp_path / "v3" / reader.GROUPS_FILE).unlink()
+    assert reader.load_groups() is None
+    assert reader._CACHE == {}  # noqa: SLF001
+
+
+def test_retired_version_does_not_evict_the_current_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reader._CACHE.clear()  # noqa: SLF001
+    current: List[str] = [str(tmp_path / "old")]
+    monkeypatch.setattr(reader, "_path", lambda name: f"{current[0]}/{name}")
+    (tmp_path / "new").mkdir()
+    (tmp_path / "new" / reader.GROUPS_FILE).write_text(json.dumps([{"acronym": "new"}]))
+    current[0] = str(tmp_path / "new")
+    assert reader.load_groups() == [{"acronym": "new"}]
+    current[0] = str(tmp_path / "old")  # a request pinned to a deleted version
+    assert reader.load_groups() is None
+    assert len(reader._CACHE) == 1  # noqa: SLF001
+
+
 # --- chunker -----------------------------------------------------------------
 
 
@@ -520,6 +594,20 @@ def test_semantic_ranking_scopes_by_area(indexed: _Datatracker) -> None:  # noqa
     assert set(tools.semantic_ranking("anything", area="Web and Internet Transport")) == {"httpbis"}
     assert set(tools.semantic_ranking("anything", kind="rg")) == {"iccrg"}
     assert set(tools.semantic_ranking("anything", state="concluded")) == {"l3vpn"}
+
+
+class _FailingModel(_AreaModel):
+    def embed(self, _text: str) -> Iterable[float]:
+        raise RuntimeError("embedding endpoint down")
+
+
+def test_a_failed_query_embed_says_the_keyword_match_stood_in(indexed: _Datatracker) -> None:  # noqa: ARG001
+    embeddings._MODEL_CACHE["stub"] = _FailingModel()
+    out = tools.tool_search_groups("congestion control")
+    assert "iccrg" in out
+    assert "Keyword match only" in out and "`stub`" in out
+    assert "close semantic match" not in out
+    assert "Keyword match only" in tools.tool_find_efforts("congestion control")
 
 
 def test_search_groups_filters_and_labels(indexed: _Datatracker) -> None:  # noqa: ARG001
@@ -688,13 +776,6 @@ def test_seed_members_are_not_offered_as_corpora_to_gather(
     assert "_groups" not in corpus_tools._available_to_seed([])
 
 
-def test_cloud_backend_skips_the_refresh(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
-    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
-    dt = _Datatracker()
-    _refresh(dt)
-    assert dt.urls == [] and reader.load_groups() is None
-
-
 def test_embed_settings_resolve_like_a_gather(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
     from ietf_llm.gather.sequencer import embed_settings
 
@@ -828,21 +909,20 @@ def test_approved_state_keeps_a_dashed_revision(mirror: _Datatracker) -> None:
 
 def test_not_gathered_message_is_honest_on_cloud(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
-    assert "cloud backend" in reader.render_group("httpbis")
-    assert "next time you run" not in reader.render_group("httpbis")
+    assert reader.not_gathered() == reader.NOT_PUBLISHED
+    assert "next time you run" not in reader.not_gathered()
 
 
 def test_resolved_args_are_not_merged_twice(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
-    import argparse
-
     from ietf_llm import config
+    from ietf_llm.gather.options import GatherOptions
     from ietf_llm.gather.sequencer import embed_settings
 
     def boom(*_a: Any, **_k: Any) -> None:
         raise AssertionError("merged again")
 
     monkeypatch.setattr(config, "merge_global", boom)
-    args = argparse.Namespace(embed_model="m", no_embed=False, _global_sources={})
+    args = GatherOptions(wg="", embed_model="m", no_embed=False, global_sources={})
     assert embed_settings(args) == ("m", True)
 
 

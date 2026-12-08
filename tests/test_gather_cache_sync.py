@@ -1,4 +1,4 @@
-"""Tests for the cloud gather-cache sync (ietf_llm.gather.sources.cache_sync) and the
+"""Tests for the cloud gather-cache sync (ietf_llm.store.cache_sync) and the
 CorpusStore hydrate/persist seam (issue #82).
 
 The sync round-trips the gather accelerator caches to the KvStore so an
@@ -22,12 +22,11 @@ from typing import List, Optional
 
 import pytest
 
-from ietf_llm.singletons.catalog import catalog_index_dir
 from ietf_llm.store.corpus import GatherCacheRestoreError, LocalCorpusStore
 from ietf_llm.store.cloud import CloudCorpusStore
 from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store import cache_sync
 from ietf_llm.gather.sources import (
-    cache_sync,
     datatracker,
     datatracker_github,
     datatracker_people,
@@ -53,7 +52,7 @@ def _gather_stores(corpus: str, url: str, etag: str, body: str = "{}") -> None:
     """Stand in for a gather that fetched `url`: the gather-time ETag binding,
     flushed to the per-corpus file when it ends."""
     with datatracker.gather_http_cache(corpus):
-        datatracker._active_http_cache().store(url, etag, body)
+        datatracker.active_http_cache().store(url, etag, body)
 
 
 def _cache_dir(monkeypatch, path: Path) -> Path:
@@ -67,7 +66,6 @@ def _cache_dir(monkeypatch, path: Path) -> Path:
 # --- http cache: per-corpus round-trip ------------------------------------
 
 _HTTP_KEY = "corpora/{}/gather-cache/http-cache.tar"
-_LEGACY_HTTP_KEY = "corpora/{}/gather-cache/http-cache.json"
 
 
 def _stored_http_cache(kv: KvStore, corpus: str) -> dict:
@@ -109,9 +107,9 @@ def test_http_cache_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
     cache_sync.hydrate(kv, "tls")  # restores the per-corpus file; binds nothing
 
     assert os.path.exists(datatracker.http_cache_path("tls"))
-    assert datatracker._active_http_cache() is datatracker._default_http_cache()
+    assert datatracker.active_http_cache() is datatracker._default_http_cache()
     with datatracker.gather_http_cache("tls"):
-        restored = datatracker._active_http_cache().get(url)
+        restored = datatracker.active_http_cache().get(url)
     assert restored is not None and restored["etag"] == "etag-1"
 
 
@@ -140,7 +138,7 @@ def test_concurrent_threads_get_isolated_http_caches(monkeypatch, tmp_path):
 
     def run(corpus, mine, theirs):
         datatracker.bind_gather_corpus(corpus)
-        cache = datatracker._active_http_cache()
+        cache = datatracker.active_http_cache()
         cache.store(mine, "e", "{}")
         started.wait()  # both have stored before either inspects
         seen[corpus] = (cache.get(mine) is not None, cache.get(theirs) is not None)
@@ -166,8 +164,8 @@ def test_the_stored_bodies_survive_the_round_trip(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "cold")
     cache_sync.hydrate(kv, "tls")
     with datatracker.gather_http_cache("tls"):
-        assert datatracker._active_http_cache().body(url) == '{"hit": true}'
-        datatracker._active_http_cache().get(url)  # a revalidation touches it
+        assert datatracker.active_http_cache().body(url) == '{"hit": true}'
+        datatracker.active_http_cache().get(url)  # a revalidation touches it
     cache_sync.persist(kv, "tls")
     # The same body files; only the index (last_used) differs.
     second = _stored_http_cache(kv, "tls")
@@ -187,36 +185,6 @@ def test_persist_with_no_local_store_leaves_the_stored_one(monkeypatch, tmp_path
     _cache_dir(monkeypatch, tmp_path / "cold")  # a gather that never fetched
     cache_sync.persist(kv, "tls")
     assert kv.get(_HTTP_KEY.format("tls"))[0] == stored[0]
-
-
-def test_a_blob_stored_before_the_directory_layout_is_migrated(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    url = "https://datatracker.ietf.org/api/v1/group/?format=json"
-    legacy = {url: {"etag": "old", "body": '{"was": "blob"}', "last_used": 1.0e9}}
-    kv.put(_LEGACY_HTTP_KEY.format("tls"), json.dumps(legacy).encode())
-    _cache_dir(monkeypatch, tmp_path / "cold")
-
-    cache_sync.hydrate(kv, "tls")
-    with datatracker.gather_http_cache("tls"):
-        cache = datatracker._active_http_cache()
-        assert cache.get(url)["etag"] == "old"
-        assert cache.body(url) == '{"was": "blob"}'
-    cache_sync.persist(kv, "tls")
-
-    assert _stored_urls(kv, "tls") == {url}
-    assert kv.get(_LEGACY_HTTP_KEY.format("tls")) is None  # superseded
-
-
-@pytest.mark.parametrize("blob", [b"", b"{truncated", b"[1, 2]", b'{"u": 5}'])
-def test_a_corrupt_stored_blob_does_not_fail_the_gather(monkeypatch, tmp_path, blob):
-    kv = InMemoryKvStore()
-    kv.put(_LEGACY_HTTP_KEY.format("tls"), blob)
-    _cache_dir(monkeypatch, tmp_path / "cold")
-
-    assert cache_sync.hydrate(kv, "tls") == []
-    _gather_stores("tls", "u", "e")  # the gather starts from nothing
-    cache_sync.persist(kv, "tls")
-    assert _stored_urls(kv, "tls") == {"u"}
 
 
 def test_a_corrupt_stored_archive_does_not_fail_the_gather(monkeypatch, tmp_path):
@@ -323,20 +291,6 @@ def test_a_truncated_archive_leaves_the_local_index_alone(monkeypatch, tmp_path)
     assert index is not None and set(index) == {"other-url"}
 
 
-def test_hydrate_keeps_a_local_store_over_a_stored_blob(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    kv.put(
-        _LEGACY_HTTP_KEY.format("tls"),
-        json.dumps({"stored": {"etag": "e", "body": "{}"}}).encode(),
-    )
-    _cache_dir(monkeypatch, tmp_path / "warm")
-    _gather_stores("tls", "local", "e")  # this host already has a store
-    cache_sync.hydrate(kv, "tls")
-    index = http_cache.read_index(datatracker.http_cache_path("tls"))
-    assert index is not None and set(index) == {"local"}
-    assert not os.path.exists(datatracker.legacy_http_cache_path("tls"))
-
-
 class _PutLog(InMemoryKvStore):
     """An in-memory store that remembers which keys were written."""
 
@@ -364,7 +318,7 @@ def _revalidate_on_a_cold_host(kv, monkeypatch, tmp_path, name, url, action):
     cache_sync.hydrate(kv, "tls")
     before = len(kv.puts)
     with datatracker.gather_http_cache("tls"):
-        action(datatracker._active_http_cache())
+        action(datatracker.active_http_cache())
     cache_sync.persist(kv, "tls")
     return kv.get(_HTTP_KEY.format("tls"))[0], kv.puts[before:]
 
@@ -461,9 +415,9 @@ def test_identity_map_merge_is_lossless_under_concurrent_writes(monkeypatch, tmp
     _cache_dir(monkeypatch, tmp_path / "host")
     cache_sync.hydrate(kv, "tls")  # local now has alice
     # This gather resolves bob (append to the local file via the real saver).
-    local = github_users._load_cache()
+    local = github_users.CACHE.load()
     local["bob"] = {"name": "Bob", "fetched_at": "2026-02-02"}
-    github_users._save_cache(local)
+    github_users.CACHE.save(local)
     # Meanwhile a concurrent host adds carol to the shared key.
     kv.put(
         key,
@@ -483,26 +437,26 @@ def test_identity_map_merge_is_lossless_under_concurrent_writes(monkeypatch, tmp
 
 def test_local_merge_save_reloads_before_writing(monkeypatch, tmp_path):
     # #3: a concurrent same-process gather's local additions must not be clobbered
-    # by another gather's load-modify-save. _merge_save reloads the current file
+    # by another gather's load-modify-save. merge_save reloads the current file
     # and merges, rather than overwriting with a stale in-memory snapshot.
     _cache_dir(monkeypatch, tmp_path / "host")
     # Gather A landed alice on disk after gather B took its empty start-snapshot.
-    github_users._save_cache({"alice": {"name": "A", "fetched_at": "2026-01-01"}})
+    github_users.CACHE.save({"alice": {"name": "A", "fetched_at": "2026-01-01"}})
     # Gather B persists only its own learned bob.
-    github_users._merge_save({"bob": {"name": "B", "fetched_at": "2026-02-02"}})
-    assert set(github_users._load_cache()) == {"alice", "bob"}
+    github_users.CACHE.merge_save({"bob": {"name": "B", "fetched_at": "2026-02-02"}})
+    assert set(github_users.CACHE.load()) == {"alice", "bob"}
 
 
 def test_datatracker_github_merge_save_preserves_concurrent_index(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "host")
-    datatracker_github._save_cache(
+    datatracker_github.CACHE.save(
         {"_index": {"a": "/p/1"}, "_index_fetched_at": "2026-05-05", "a": None}
     )
     # An older in-memory snapshot must not overwrite the newer on-disk index.
-    datatracker_github._merge_save(
+    datatracker_github.CACHE.merge_save(
         {"_index": {}, "_index_fetched_at": "2026-01-01", "b": None}
     )
-    on_disk = datatracker_github._load_cache()
+    on_disk = datatracker_github.CACHE.load()
     assert on_disk["_index"] == {"a": "/p/1"}  # newer index kept
     assert "a" in on_disk and "b" in on_disk  # both per-login misses retained
 
@@ -527,13 +481,13 @@ def test_datatracker_people_merge_prefers_hit_over_none_miss():
 def test_datatracker_people_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
     kv = InMemoryKvStore()
     _cache_dir(monkeypatch, tmp_path / "warm")
-    datatracker_people._save_cache({"mnot@mnot.net": {"person": "/p/1", "fetched_at": "x"}})
+    datatracker_people.CACHE.save({"mnot@mnot.net": {"person": "/p/1", "fetched_at": "x"}})
     cache_sync.persist(kv, "tls")
     # Cold host: fresh cache dir, then hydrate restores the shared map.
     _cache_dir(monkeypatch, tmp_path / "cold")
-    assert datatracker_people._load_cache() == {}
+    assert datatracker_people.CACHE.load() == {}
     cache_sync.hydrate(kv, "tls")
-    assert datatracker_people._load_cache()["mnot@mnot.net"]["person"] == "/p/1"
+    assert datatracker_people.CACHE.load()["mnot@mnot.net"]["person"] == "/p/1"
 
 
 def test_datatracker_github_merge_keeps_index_and_none_misses():
@@ -552,31 +506,6 @@ def test_datatracker_github_merge_keeps_index_and_none_misses():
     assert merged["_index"] == {"a": "/p/1", "b": "/p/2"}
     assert merged["a"]["name"] == "A"  # remote-only per-login survives
     assert merged["b"] is None  # None miss preserved
-
-
-# --- catalog: shared fleet directory singleton ----------------------------
-
-
-def test_catalog_dir_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
-    kv = InMemoryKvStore()
-    _cache_dir(monkeypatch, tmp_path / "warm")
-    cat = catalog_index_dir()  # <warm>/_catalog
-    os.makedirs(cat, exist_ok=True)
-    (Path(cat) / "catalog.json").write_text('[{"acronym": "tls"}]')
-    (Path(cat) / "raw-active.json").write_text('{"objects": []}')
-    (Path(cat) / "raw-active.json.etag").write_text('"abc"')
-    cache_sync.persist(kv, "tls")
-
-    # Every catalog file landed under the shared fleet prefix (last-writer-wins).
-    assert kv.get("fleet/catalog/catalog.json") is not None
-    assert kv.get("fleet/catalog/raw-active.json.etag") is not None
-
-    # Cold host: empty cache dir, no _catalog -> hydrate restores the tree.
-    _cache_dir(monkeypatch, tmp_path / "cold")
-    cache_sync.hydrate(kv, "tls")
-    restored = Path(catalog_index_dir())
-    assert (restored / "catalog.json").read_text() == '[{"acronym": "tls"}]'
-    assert (restored / "raw-active.json.etag").read_text() == '"abc"'
 
 
 # --- best-effort: failures never propagate --------------------------------
@@ -648,22 +577,21 @@ def test_cloud_seam_without_kv_is_noop(tmp_path):
 def _run_gather_one(monkeypatch, corpus: str, backend: str, seen: dict):
     """Drive the real `_gather_one` wrapper with a stage body that records which
     ETag store is active and fetches one URL through it."""
-    from argparse import Namespace
-
     from ietf_llm.gather import sequencer
+    from ietf_llm.gather.options import GatherOptions
     from ietf_llm.log import Verbosity
 
     def stages(args, verbosity, progress, note_fn, pre):
-        seen["store"] = datatracker._active_http_cache()
+        seen["store"] = datatracker.active_http_cache()
         seen["store"].store("u", "etag-1", "{}")
         return sequencer.GatherOutcome.GATHERED
 
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", backend)
     monkeypatch.setattr(
-        sequencer, "preflight", lambda *a, **k: sequencer.Preflight(None, {}, False, False)
+        sequencer, "preflight", lambda a, *r, **k: sequencer.Preflight(None, {}, False, False, a)
     )
     monkeypatch.setattr(sequencer, "_gather_stages", stages)
-    return sequencer._gather_one(Namespace(wg=corpus), Verbosity.QUIET)
+    return sequencer._gather_one(GatherOptions(wg=corpus), Verbosity.QUIET)
 
 
 def test_a_cloud_gather_binds_and_flushes_the_corpus_etag_file(monkeypatch, tmp_path):
@@ -675,7 +603,7 @@ def test_a_cloud_gather_binds_and_flushes_the_corpus_etag_file(monkeypatch, tmp_
     on_disk = http_cache.read_index(datatracker.http_cache_path("tls"))
     assert on_disk is not None and on_disk["u"]["etag"] == "etag-1"
     # Unbound again, so the next gather on this reused thread starts clean.
-    assert datatracker._active_http_cache() is datatracker._default_http_cache()
+    assert datatracker.active_http_cache() is datatracker._default_http_cache()
 
 
 def test_a_local_gather_leaves_the_default_etag_store_alone(monkeypatch, tmp_path):
@@ -691,7 +619,7 @@ def test_the_etag_file_is_flushed_when_the_stages_raise(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "host")
     with pytest.raises(RuntimeError):
         with datatracker.gather_http_cache("tls"):
-            datatracker._active_http_cache().store("u", "etag-1", "{}")
+            datatracker.active_http_cache().store("u", "etag-1", "{}")
             raise RuntimeError("stage blew up")
     assert "u" in (http_cache.read_index(datatracker.http_cache_path("tls")) or {})
-    assert datatracker._active_http_cache() is datatracker._default_http_cache()
+    assert datatracker.active_http_cache() is datatracker._default_http_cache()

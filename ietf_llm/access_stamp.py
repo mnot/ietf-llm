@@ -5,9 +5,9 @@ corpus was used, so a refresh cron (`ietf-llm --all --used-within N`) can
 re-gather only corpora that are actually being read and let unused ones go
 stale — keeping a deployment fresh without perpetuating zombie corpora.
 
-The durable write goes through the corpus store (`record_access`): a
-`last-accessed` sentinel on the local backend, the `access` control-plane key on
-the cloud backend. This module sits in front of it with two jobs:
+The durable write goes through the corpus store (`record_access`): the
+corpus's `access` config scope on the local backend, the `access` control-plane
+key on the cloud backend. This module sits in front of it with two jobs:
 
   - **Coarsening.** Downstream granularity is days, so we stamp a corpus at
     most once per `STAMP_MIN_INTERVAL_SECONDS` *per process*, tracked in memory.
@@ -21,20 +21,19 @@ the cloud backend. This module sits in front of it with two jobs:
     out entirely, for a deployment that wants the read path to make zero writes.
 
 This is the only write the read path makes, and it touches no version, blob, or
-pointer — see `docs/storage.md`.
+pointer — see `docs/cloud.md`.
 """
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from typing import Dict
 
+from .config.values import switch
 from .store.corpus import get_corpus_store
 
 _RECORD_ACCESS_ENV = "IETF_LLM_RECORD_ACCESS"
-_FALSY = ("0", "false", "no", "off")
 
 #: Per-process debounce window: stamp a corpus at most once per this many
 #: seconds. Coarse on purpose — the only consumer filters by whole days.
@@ -46,9 +45,9 @@ _lock = threading.Lock()
 
 
 def record_access_enabled() -> bool:
-    """False only when `IETF_LLM_RECORD_ACCESS` is explicitly falsy; default
-    on. The opt-out for a deployment that wants a zero-write read path."""
-    return os.environ.get(_RECORD_ACCESS_ENV, "").strip().lower() not in _FALSY
+    """`IETF_LLM_RECORD_ACCESS`, default on. The opt-out for a deployment
+    that wants a zero-write read path."""
+    return switch(_RECORD_ACCESS_ENV, True)
 
 
 def note_access(corpus: str) -> None:

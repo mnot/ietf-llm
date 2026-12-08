@@ -1,10 +1,6 @@
 """Tests for the chunking strategies in ietf_llm.embeddings.
 
 No network, no model: just verifies that:
-- Mailing-list files split one chunk per message (===... separator),
-  with subject/from/date captured in the title.
-- GitHub issue files split one chunk per record (=== separator), with
-  '#N: title' as the title when the record matches the issue header.
 - Windowed chunking respects CHUNK_SIZE / overlap and produces sensible
   titles.
 - _eligible_files includes .txt/.md and excludes internal/digest files.
@@ -19,56 +15,11 @@ from ietf_llm.embeddings import (
     EMBED_CHAR_BUDGET,
     EMBED_CHAR_OVERLAP,
     _chunk_file,
-    _chunk_issues_file,
-    _chunk_message_file,
     _chunk_windowed,
     _eligible_files,
     _window_text,
 )
 from ietf_llm.embeddings.chunking import _chunk_thread_file
-
-
-# --- per-message chunking --------------------------------------------------
-
-
-def _ml_text(messages: list[tuple[str, str, str, str]]) -> str:
-    """Build a synthetic mailing-list-YYYY.txt with === separators."""
-    parts = []
-    for date, frm, subj, body in messages:
-        parts.append(
-            f"Date: {date}\nFrom: {frm}\nSubject: {subj}\n\n{body}\n"
-        )
-    return ("\n" + "=" * 80 + "\n\n").join(parts) + "\n" + "=" * 80 + "\n"
-
-
-def test_message_chunking_yields_one_chunk_per_message() -> None:
-    text = _ml_text([
-        ("Mon, 01 Jan 2025 10:00:00 +0000", "Alice <a@x>", "Topic A", "B1"),
-        ("Tue, 02 Jan 2025 10:00:00 +0000", "Bob <b@x>", "Re: Topic A", "B2"),
-        ("Wed, 03 Jan 2025 10:00:00 +0000", "Carol <c@x>", "Re: Topic A", "B3"),
-    ])
-    chunks = _chunk_message_file(text, "wg-mailing-list-2025.txt")
-    assert len(chunks) == 3
-    assert "Topic A" in chunks[0].title
-    assert "Alice" in chunks[0].title
-    # chunk index is positional within the file
-    assert [c.chunk_idx for c in chunks] == [0, 1, 2]
-
-
-def test_message_chunking_tracks_line_numbers() -> None:
-    text = _ml_text([
-        ("Mon, 01 Jan 2025 10:00:00 +0000", "Alice <a@x>", "Topic A", "B1"),
-        ("Tue, 02 Jan 2025 10:00:00 +0000", "Bob <b@x>", "Topic B", "B2"),
-    ])
-    chunks = _chunk_message_file(text, "wg-mailing-list-2025.txt")
-    # All chunks have populated, monotone, plausible line ranges.
-    assert all(c.start_line is not None and c.end_line is not None for c in chunks)
-    assert chunks[0].start_line == 1
-    # The second message starts strictly after the first one ends.
-    assert chunks[1].start_line > chunks[0].end_line  # type: ignore[operator]
-    # And the reported end_line of the last chunk doesn't exceed the file.
-    file_lines = text.count("\n") + 1
-    assert chunks[-1].end_line <= file_lines  # type: ignore[operator]
 
 
 def test_windowed_chunking_tracks_line_numbers() -> None:
@@ -82,46 +33,6 @@ def test_windowed_chunking_tracks_line_numbers() -> None:
     for prev, nxt in zip(chunks, chunks[1:]):
         assert nxt.start_line is not None and prev.start_line is not None
         assert nxt.start_line > prev.start_line
-
-
-def test_issue_chunking_tracks_line_numbers() -> None:
-    text = (
-        "Repository: org/repo\n" + "=" * 80 + "\n\n"
-        + "Issue #42: First\nState: open\n\nbody\n\n" + "=" * 80 + "\n\n"
-        + "Issue #43: Second\nState: closed\n\nbody2\n\n" + "=" * 80 + "\n"
-    )
-    chunks = _chunk_issues_file(text, "wg-github-org-repo.txt")
-    assert all(c.start_line is not None for c in chunks)
-    # Header record starts at line 1.
-    assert chunks[0].start_line == 1
-    # Issue #42 record comes after the first separator.
-    assert chunks[1].start_line > chunks[0].end_line  # type: ignore[operator]
-
-
-def test_message_chunking_handles_missing_headers() -> None:
-    text = "Subject: only this\n\nbody\n\n" + "=" * 80 + "\n"
-    chunks = _chunk_message_file(text, "wg-mailing-list-2025.txt")
-    assert len(chunks) == 1
-    assert "only this" in chunks[0].title
-
-
-# --- per-issue chunking ----------------------------------------------------
-
-
-def test_issue_chunking_extracts_number_and_title() -> None:
-    text = (
-        "Repository: org/repo\n" + "=" * 80 + "\n\n"
-        + "Issue #42: Cookie partitioning\nState: open\n\nbody\n\n"
-        + "=" * 80 + "\n\n"
-        + "Issue #43: Editorial nit\nState: closed\n\nbody2\n\n"
-        + "=" * 80 + "\n"
-    )
-    chunks = _chunk_issues_file(text, "wg-github-org-repo.txt")
-    # Three records: header + two issues.
-    assert len(chunks) == 3
-    assert chunks[0].title.startswith("record")  # repo header doesn't match
-    assert "#42: Cookie partitioning" in chunks[1].title
-    assert "#43: Editorial nit" in chunks[2].title
 
 
 # --- windowed chunking -----------------------------------------------------
@@ -289,7 +200,7 @@ def test_eligible_files_skips_rfc_and_replaced_draft_revisions(
 ) -> None:
     """Revisions of a draft in state rfc / repl are excluded; active /
     expired / unknown-state drafts and RFC .txt files stay eligible."""
-    from ietf_llm.gather.sources.documents_manifest import save_documents_manifest
+    from ietf_llm.formats.documents_manifest import save_documents_manifest
 
     save_documents_manifest(
         "wg",

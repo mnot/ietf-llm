@@ -20,14 +20,15 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta
-from typing import Iterable, List, Optional
+from typing import Iterable, List
 
 from ...log import LogLevel, Verbosity, log
+from ...net.datatracker import API_BASE, iter_objects
 from ...paths import drafts_dir
 from .datatracker import _get_json
-from .drafts import normalize_draft_name
+from ...formats.drafts import normalize_draft_name
 
-_SUBMIT_API = "https://datatracker.ietf.org/api/v1/submit/submission/"
+_SUBMIT_API = f"{API_BASE}/submit/submission/"
 
 
 def fetch_new_draft_names(
@@ -36,7 +37,9 @@ def fetch_new_draft_names(
     """Names of drafts whose `-00` was submitted in the last `months`.
 
     Paginated by descending id (the submission endpoint only orders by
-    id). De-duplicated, preserving newest-first order.
+    id). De-duplicated, preserving newest-first order. Raises
+    `DatatrackerUnavailable` if any page cannot be read: a short list would
+    read as drafts that left the window.
     """
     cutoff = (datetime.now() - timedelta(days=30 * months)).strftime("%Y-%m-%d")
     log(
@@ -46,22 +49,17 @@ def fetch_new_draft_names(
     )
     # `state=posted` excludes cancelled / pending submissions — those
     # aren't published documents and would 404 (noisily) when fetched.
-    path: Optional[str] = (
-        f"{_SUBMIT_API}?rev=00&state=posted&submission_date__gte={cutoff}"
-        "&order_by=-id&limit=200"
-    )
     seen: set[str] = set()
     names: List[str] = []
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for obj in body.get("objects") or []:
-            name = obj.get("name")
-            if name and name not in seen:
-                seen.add(name)
-                names.append(str(name))
-        path = (body.get("meta") or {}).get("next") or None
+    for obj in iter_objects(
+        f"{_SUBMIT_API}?rev=00&state=posted&submission_date__gte={cutoff}"
+        "&order_by=-id&limit=200",
+        _get_json,
+    ):
+        name = obj.get("name")
+        if name and name not in seen:
+            seen.add(name)
+            names.append(str(name))
     log(
         f"  {len(names)} new draft(s) in the window.",
         verbose,

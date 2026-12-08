@@ -16,11 +16,12 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 
 from ...log import LogLevel, Verbosity, log
+from ...net.datatracker import API_BASE, iter_objects
 from .datatracker import _get_json
 
-_PERSON_API = "https://datatracker.ietf.org/api/v1/person/person/"
-_EMAIL_API = "https://datatracker.ietf.org/api/v1/person/email/"
-_DOCAUTHOR_API = "https://datatracker.ietf.org/api/v1/doc/documentauthor/"
+_PERSON_API = f"{API_BASE}/person/person/"
+_EMAIL_API = f"{API_BASE}/person/email/"
+_DOCAUTHOR_API = f"{API_BASE}/doc/documentauthor/"
 
 
 def resolve_person(
@@ -115,21 +116,18 @@ def _resolve_name(name: str, verbose: Verbosity) -> Optional[Tuple[int, str]]:
 def fetch_author_draft_names(
     person_id: int, verbose: Verbosity = Verbosity.STATUS
 ) -> List[str]:
-    """Names of every Internet-Draft authored by `person_id`."""
-    path: Optional[str] = f"{_DOCAUTHOR_API}?person={person_id}&limit=200"
+    """Names of every Internet-Draft authored by `person_id`. Raises
+    `DatatrackerUnavailable` if any page cannot be read."""
     seen: set[str] = set()
     names: List[str] = []
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for obj in body.get("objects") or []:
-            doc = str(obj.get("document") or "").rstrip("/")
-            name = doc.rsplit("/", 1)[-1] if doc else ""
-            if name.startswith("draft-") and name not in seen:
-                seen.add(name)
-                names.append(name)
-        path = (body.get("meta") or {}).get("next") or None
+    for obj in iter_objects(
+        f"{_DOCAUTHOR_API}?person={person_id}&limit=200", _get_json
+    ):
+        doc = str(obj.get("document") or "").rstrip("/")
+        name = doc.rsplit("/", 1)[-1] if doc else ""
+        if name.startswith("draft-") and name not in seen:
+            seen.add(name)
+            names.append(name)
     log(
         f"  {len(names)} authored draft(s).",
         verbose,

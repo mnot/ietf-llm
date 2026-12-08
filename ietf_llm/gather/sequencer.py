@@ -9,40 +9,64 @@ stages in order (charter → sources → digests → embed), populating
 
 from __future__ import annotations
 
-import argparse
-import copy
 import os
+import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .. import config, paths
-from ..atomicio import sweep_stale_tmp
+from ..atomicio import sweep_abandoned_dirs, sweep_stale_tmp
+from ..config.registry import env_get
 from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
-from ..datatracker_api import fetch_group_object
-from ..digest import generate_digests
-from ..digest.timeline import write_timeline_digest
+from .digest import generate_digests
+from .digest.timeline import write_timeline_digest
 from ..embeddings import (
     DEFAULT_EMBED_MODEL,
     build_index,
     generate_topics,
     has_topics,
     index_reads_from_workspace,
+    probe_index,
     topics_stale,
 )
-from ..freshness import GatheredAt, local_last_gathered, parse_iso, record_gather
+from ..freshness import (
+    local_last_gathered,
+    local_seed_source,
+    parse_iso,
+    record_created,
+    record_gather,
+)
 from ..log import LogLevel, Verbosity, log
 from ..months import DEFAULT_MONTHS, NEW_DRAFTS_UNBOUNDED, resolve_months
-from ..paths import get_cache_dir, get_wg_file_cache_dir, is_synthetic_wg
-from ..people import build_registry, write_people_digest
+from ..paths import (
+    DIR_RAW,
+    INDEX_FILE_NAMES,
+    get_cache_dir,
+    get_index_dir,
+    get_wg_file_cache_dir,
+    is_synthetic_wg,
+)
+from ..people.build import build_registry
+from ..people.digest import write_people_digest
+from ..people.registry import Registry
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
-from .cli import build_parser
+from ..store.corpus import store_capabilities
+from .cli import parse_gather_argv
+from .debounce import (
+    GatheredAt,
+    cli_debounce_skip,
+    degraded_window_hours,
+    gather_min_interval_hours,
+    record_degraded,
+)
 from .lifecycle import GatherOutcome, clear_local_state
+from .options import GatherOptions
 from .plan import _gather_plan_summary
 from .sources import datatracker
 from .sources.author import fetch_author_draft_names, resolve_person
@@ -52,15 +76,17 @@ from .sources.citations import (
     scan_citations,
     write_citations_digest,
 )
+from ..net.datatracker import DatatrackerUnavailable, lookup_group
+from ..formats.drafts import normalize_draft_name
 from .sources.drafts import (
-    normalize_draft_name,
+    confirm_draft_names,
+    fetch_current_revs,
     process_documents,
     process_extra_drafts,
     validate_draft_names,
 )
 from .sources.github import (
     download_github_archives,
-    process_github_issues,
     validate_github_repos,
 )
 from .sources.group_info import write_group_info
@@ -77,7 +103,7 @@ from .sources.recent_drafts import fetch_new_draft_names, prune_drafts
 from .sources.repo_discovery import autotrack_github
 from .sources.transcript_context import enrich_transcripts
 from .sources.transcripts import process_transcripts
-from .stages import ProgressFn, StageTracker, stage_plan
+from .stages import ProgressFn, StageTracker
 
 SCOPE = "gather"
 
@@ -91,24 +117,62 @@ GLOBAL_SCALARS = (
     ("summarize", "IETF_LLM_SUMMARIZE", False),
     ("summarize_model", "IETF_LLM_SUMMARIZE_MODEL", None),
 )
-_GLOBAL_KEYS = tuple(name for name, _env, _default in GLOBAL_SCALARS)
+
+
+def resolve_global_settings(
+    args: GatherOptions, *, save: bool = False
+) -> GatherOptions:
+    """`args` with the global settings resolved (env > CLI > global config >
+    default). A CLI value, `--seed` / `--no-seed` included, applies to this
+    run only, unless `save` (`--init`) writes it to the global config. Options
+    already resolved are returned as they are, so the CLI can resolve once and
+    a gather won't repeat it."""
+    if args.global_sources is not None:
+        return args
+    resolved, sources = config.merge_global(
+        asdict(args), GLOBAL_SCALARS, save=save, quiet=args.quiet
+    )
+    _seed_toggle(args.seed, save, args.quiet)
+    return replace(args, **resolved, global_sources=sources)
+
+
+def _seed_toggle(seed: Optional[bool], save: bool, quiet: bool = False) -> None:
+    """Save a `--seed` / `--no-seed` under `save`; otherwise say how it
+    relates to the saved setting, since it applies to this run only. `quiet`
+    (`-q`) hides that."""
+    if seed is None:
+        return
+    if save:
+        service_config.set_seeding_enabled(seed)
+        return
+    flag = config.flag_for("seed", seed)
+    verbosity = Verbosity.QUIET if quiet else Verbosity.STATUS
+    if service_config.seeding_enabled(seed) != seed:
+        log(
+            f"Ignoring {flag}; IETF_LLM_SEED_ENABLED is set in the environment "
+            "and takes precedence.",
+            verbosity,
+            level=LogLevel.STATUS,
+        )
+    elif service_config.seeding_enabled() != seed:
+        log(
+            config.run_only_note(flag, service_config.SEED_ENABLED[1], seed),
+            verbosity,
+            level=LogLevel.STATUS,
+        )
 
 
 def embed_settings(
-    args: Optional[argparse.Namespace] = None,
+    args: Optional[GatherOptions] = None, *, save: bool = False
 ) -> "tuple[Optional[str], bool]":
-    """`(embedding model, whether to embed)` resolved the way a gather does
-    (env > CLI > global config > default), for work that builds an index
-    outside any one gather. `args` carries the CLI's values, if any."""
-    # A gather resolves `args` in place (and marks it); do not merge twice.
-    if args is not None and getattr(args, "_global_sources", None) is not None:
-        return args.embed_model, not args.no_embed
-    resolved = copy.copy(args) if args is not None else argparse.Namespace()
-    for name, _env, _default in GLOBAL_SCALARS:
-        if not hasattr(resolved, name):
-            setattr(resolved, name, None)
-    config.merge_global(resolved, GLOBAL_SCALARS)
-    return resolved.embed_model, not resolved.no_embed
+    """`(embedding model, whether to embed)` resolved the way a gather does,
+    for work that builds an index outside any one gather. `args` carries the
+    CLI's values, if any; `save` as for `resolve_global_settings`."""
+    if args is None:
+        resolved, _sources = config.merge_global({}, GLOBAL_SCALARS)
+        return resolved["embed_model"], not resolved["no_embed"]
+    args = resolve_global_settings(args, save=save)
+    return args.embed_model, not args.no_embed
 
 
 def _default_llm_model(verbose: Verbosity) -> str:
@@ -131,13 +195,38 @@ def _default_llm_model(verbose: Verbosity) -> str:
         return "claude-haiku-4-5"
 
 
+class GroupLookupUnavailable(Exception):
+    """Datatracker could not say whether the corpus name is a group."""
+
+
+def _is_gathered_custom_corpus(wg: str, persisted: Dict[str, Any]) -> bool:
+    """Whether a gathered corpus is known to be custom without asking Datatracker.
+
+    gather.json cannot tell a custom corpus from a WG (both persist sources), but
+    every group-backed gather writes `group.md`, so a corpus that has been gathered,
+    has persisted sources and has no `group.md` was never a group. Reads the local
+    workspace: on the cloud backend the CLI classifies before it hydrates one, so
+    this is False there and an outage fails the gather.
+    """
+    if local_last_gathered(wg) is None:
+        return False
+    if os.path.exists(paths.group_path(os.path.join(get_cache_dir(), wg, "files"))):
+        return False
+    return bool(
+        persisted.get("mailing_list")
+        or persisted.get("draft")
+        or persisted.get("github")
+    )
+
+
 def _resolve_corpus_shape(
-    args: argparse.Namespace,
+    args: GatherOptions,
     persisted: Dict[str, Any],
     verbosity: Verbosity,
-) -> "Optional[tuple[bool, bool]]":
-    """Classify the corpus and return `(synth, group_backed)`, or None
-    if the name is unusable (logged).
+) -> "Optional[tuple[bool, bool, GatherOptions]]":
+    """Classify the corpus and return `(synth, group_backed, args)`, or None
+    if the name is unusable (logged). The returned `args` names the list for
+    a bare list corpus.
 
     A name backed by a Datatracker group (WG / RG / edwg / BoF) is
     `group_backed` and gets the full auto-sourced pipeline. Synthetic
@@ -148,9 +237,13 @@ def _resolve_corpus_shape(
     group, a known list, nor configured with sources is almost
     certainly a typo'd WG name, so we reject it rather than silently
     produce an empty corpus.
+
+    Raises `GroupLookupUnavailable` when the group lookup fails rather than
+    answers: guessing "custom" would skip every group stage, persist the name
+    as a mailing list, and stamp the corpus fresh.
     """
     if is_synthetic_wg(args.wg):
-        return (True, False)
+        return (True, False, args)
 
     # Generative-source flags (--new-drafts, --author) make this a
     # custom subscription corpus — the name is a label, no group lookup.
@@ -160,10 +253,15 @@ def _resolve_corpus_shape(
         or args.author
         or persisted.get("author")
     ):
-        return (False, False)
+        return (False, False, args)
 
-    if fetch_group_object(args.wg) is not None:
-        return (False, True)
+    lookup = lookup_group(args.wg)
+    if lookup.unavailable:
+        if _is_gathered_custom_corpus(args.wg, persisted):
+            return (False, False, args)
+        raise GroupLookupUnavailable(args.wg)
+    if lookup.group is not None:
+        return (False, True, args)
 
     has_sources = bool(
         args.mailing_list
@@ -175,7 +273,7 @@ def _resolve_corpus_shape(
     )
     if not has_sources:
         if validate_list_names([args.wg], verbosity):
-            args.mailing_list = [args.wg]
+            args = replace(args, mailing_list=[args.wg])
         else:
             log(
                 f"'{args.wg}' is not a Working Group / Research Group, a "
@@ -186,7 +284,7 @@ def _resolve_corpus_shape(
                 level=LogLevel.ERROR,
             )
             return None
-    return (False, False)  # custom / list corpus
+    return (False, False, args)  # custom / list corpus
 
 
 def _present_draft_names(cache_dir: str) -> "set[str]":
@@ -201,10 +299,11 @@ def _present_draft_names(cache_dir: str) -> "set[str]":
 
 
 def _gather_dynamic_drafts(
-    args: argparse.Namespace,
+    args: GatherOptions,
     cache_dir: str,
     persisted: Dict[str, Any],
     verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]] = None,
 ) -> None:
     """Materialise the generative draft sources (--author, --new-drafts).
 
@@ -212,13 +311,30 @@ def _gather_dynamic_drafts(
     aging out are pruned, but everything else we intend to keep
     (explicit --draft, authored drafts, and previously-added mentioned
     drafts) is retained.
+
+    A lookup that cannot be read in full leaves the corpus as it is: its
+    result is unknown, not empty, so nothing is fetched from it and nothing
+    is pruned on the strength of it.
     """
     author_names: List[str] = []
+    author_unknown = False
     if args.author:
         resolved = resolve_person(args.author, verbose=verbosity)
-        if resolved is not None:
-            author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
-            process_extra_drafts(author_names, cache_dir, verbose=verbosity)
+        if resolved is None:
+            # Not found and request failed look the same here, and either way
+            # the author's drafts are unknown, so they must not be pruned.
+            author_unknown = True
+            _note_discovery_failure(args.wg, "author resolution", verbosity, note_fn)
+        else:
+            try:
+                author_names = fetch_author_draft_names(resolved[0], verbose=verbosity)
+            except DatatrackerUnavailable:
+                author_unknown = True
+                _note_discovery_failure(
+                    args.wg, "author draft lookup", verbosity, note_fn
+                )
+            else:
+                process_extra_drafts(author_names, cache_dir, verbose=verbosity)
             _persist_author_name(args.wg, resolved[1])
 
     if args.new_drafts and not args.months:
@@ -231,15 +347,63 @@ def _gather_dynamic_drafts(
             level=LogLevel.WARN,
         )
     elif args.new_drafts:
-        new_names = fetch_new_draft_names(args.months, verbose=verbosity)
-        process_extra_drafts(new_names, cache_dir, verbose=verbosity)
-        keep = (
-            new_names
-            + (args.draft or [])
-            + author_names
-            + list(persisted.get("mentioned_drafts") or [])
-        )
-        prune_drafts(cache_dir, keep, verbose=verbosity)
+        try:
+            new_names = fetch_new_draft_names(args.months, verbose=verbosity)
+        except DatatrackerUnavailable:
+            _note_discovery_failure(args.wg, "new-draft discovery", verbosity, note_fn)
+        else:
+            process_extra_drafts(new_names, cache_dir, verbose=verbosity)
+            # With the author's drafts unknown, `keep` would lack them and the
+            # prune would delete them.
+            if not author_unknown:
+                keep = (
+                    new_names
+                    + (args.draft or [])
+                    + author_names
+                    + list(persisted.get("mentioned_drafts") or [])
+                )
+                prune_drafts(cache_dir, keep, verbose=verbosity)
+
+
+def _note_discovery_failure(
+    wg: str,
+    what: str,
+    verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]],
+) -> None:
+    message = f"{what} failed; leaving the corpus's drafts as they are."
+    log(f"{wg}: {message}", verbosity, level=LogLevel.WARN)
+    if note_fn is not None:
+        note_fn(message)
+
+
+def _stamp_gathered(
+    wg: str,
+    verbosity: Verbosity,
+    note_fn: Optional[Callable[[str], None]] = None,
+) -> None:
+    """Stamp a finished gather fresh (best-effort; never fatal). A gather that
+    saw an upstream outage still publishes what it got, but is stamped with a
+    shorter debounce window so what it missed is retried soon."""
+    record_created(wg)  # before record_gather, which overwrites what it reads
+    record_gather(wg)
+    failed = http_metrics.current().corpus_outages()
+    count = record_degraded(wg, failed > 0)
+    if not failed:
+        return
+    normal = gather_min_interval_hours()
+    hours = degraded_window_hours(count, normal)
+    message = (
+        f"{failed} request(s) to IETF hosts or GitHub failed "
+        "(server error, rate limit, unreachable or cooling down), so this "
+        "gather may be incomplete"
+    )
+    if hours < normal:
+        message += f"; it can be re-gathered after {hours:g}h, not {normal:g}h"
+    message += "."
+    log(f"{wg}: {message}", verbosity, level=LogLevel.WARN)
+    if note_fn is not None:
+        note_fn(message)
 
 
 def _persist_author_name(wg: str, name: str) -> None:
@@ -253,7 +417,7 @@ def _persist_author_name(wg: str, name: str) -> None:
 
 
 def _gather_mentioned_drafts(
-    args: argparse.Namespace,
+    args: GatherOptions,
     cache_dir: str,
     mentioned: "Iterable[str]",
     persisted: Dict[str, Any],
@@ -272,9 +436,14 @@ def _gather_mentioned_drafts(
     present = _present_draft_names(cache_dir)
     already = set(persisted.get("mentioned_drafts") or [])
     candidates = sorted(set(mentioned) - present - already)
-    valid = set(validate_draft_names(candidates, verbosity)) if candidates else set()
+    valid: "set[str]" = set()
+    revs: Dict[str, Optional[int]] = {}
+    if candidates:
+        # One lookup serves both the check and the download.
+        revs = fetch_current_revs([normalize_draft_name(c) for c in candidates])
+        valid = set(confirm_draft_names(candidates, verbosity, revs=revs))
     if valid:
-        process_extra_drafts(sorted(valid), cache_dir, verbose=verbosity)
+        process_extra_drafts(sorted(valid), cache_dir, verbose=verbosity, revs=revs)
         log(
             f"Mentioned drafts: added {len(valid)} of {len(candidates)} "
             "new candidate(s).",
@@ -288,40 +457,13 @@ def _gather_mentioned_drafts(
         config.save(args.wg, SCOPE, cfg)
 
 
-def _migrate_global_keys(
-    wg: str, persisted: Dict[str, Any], verbosity: Verbosity
-) -> None:
-    """One-time migration for the 0.8.0 global-settings move.
-
-    The embed / summarise settings moved from per-WG gather.json to the
-    global config. Warn about any legacy per-WG values and strip them, so
-    the notice does not repeat and the stale values stop shadowing the
-    global ones. We do NOT auto-migrate the value (different corpora may
-    disagree); the user sets it once globally instead.
-    """
-    moved = sorted(k for k in _GLOBAL_KEYS if k in persisted)
-    if not moved:
-        return
-    log(
-        f"Note: {', '.join(moved)} are now global settings (0.8.0); the "
-        f"per-corpus values in {wg}'s gather.json are ignored and being removed. "
-        f"Set them once with `ietf-llm --embed-model ...` / `--summarize` etc. "
-        f"or the matching IETF_LLM_* environment variables.",
-        verbosity,
-        level=LogLevel.STATUS,
-    )
-    for key in moved:
-        persisted.pop(key, None)
-    config.save(wg, SCOPE, persisted)
-
-
 def _validate_new_sources(
-    args: argparse.Namespace,
+    args: GatherOptions,
     persisted: Dict[str, Any],
     key: str,
     validator: "Callable[[List[str], Verbosity], List[str]]",
     verbosity: Verbosity,
-) -> None:
+) -> GatherOptions:
     """Drop CLI `--<key>` values that `validator` rejects, BEFORE
     `config.merge` persists them — so a typo'd name doesn't stick in
     gather.json and log the same skip line every subsequent run.
@@ -330,18 +472,19 @@ def _validate_new_sources(
     (they passed once), so a transient Datatracker / mailarchive / GitHub
     outage can't trash working config.
     """
-    current = getattr(args, key, None)
+    current = getattr(args, key)
     if not current:
-        return
+        return args
     known = set(persisted.get(key, []))
     new = [v for v in current if v not in known]
     if not new:
-        return
+        return args
     ok = set(validator(new, verbosity))
-    setattr(args, key, [v for v in current if v in known or v in ok] or None)
+    kept: Dict[str, Any] = {key: [v for v in current if v in known or v in ok] or None}
+    return replace(args, **kept)
 
 
-def _client_compat(args: argparse.Namespace) -> Any:
+def _client_compat(args: GatherOptions) -> Any:
     """The vector-compatibility tuple this client would build, for the seed gate:
     the configured embedding model plus this build's schema/chunker versions.
     vector_dim is left unknown (not known until embedding; the gate treats unknown
@@ -372,7 +515,7 @@ def _seed_stale_jump_margin() -> timedelta:
     IETF_LLM_SEED_STALE_DAYS (a non-negative number of days); falls back to the
     default on an unset or invalid value."""
     days = _SEED_STALE_JUMP_DAYS
-    raw = os.environ.get("IETF_LLM_SEED_STALE_DAYS")
+    raw = env_get("IETF_LLM_SEED_STALE_DAYS")
     if raw:
         try:
             parsed = float(raw)
@@ -383,14 +526,7 @@ def _seed_stale_jump_margin() -> timedelta:
     return timedelta(days=days)
 
 
-def _persist_seed_toggle(args: argparse.Namespace) -> None:
-    """Persist a supplied `--no-seed` / `--seed` toggle to the global config so it
-    sticks across gathers. `args.seed` is None when neither flag was passed."""
-    if args.seed is not None:
-        service_config.set_seeding_enabled(args.seed)
-
-
-def _seed_covers_config(args: argparse.Namespace, entry: Any) -> bool:
+def _seed_covers_config(args: GatherOptions, entry: Any) -> bool:
     """True when the snapshot is a full stand-in for this corpus's config, so a
     stale-jump is cheaper than an incremental: the window must not narrow, and the
     corpus must not carry extra sources the group snapshot omits (generative
@@ -407,14 +543,25 @@ def _seed_covers_config(args: argparse.Namespace, entry: Any) -> bool:
     return not (args.draft or args.mailing_list)
 
 
-def _seed_decision(
-    args: argparse.Namespace, entry: Any, prior: Optional[Any]
+def _seed_decision(  # noqa: PLR0911
+    args: GatherOptions,
+    entry: Any,
+    prior: Optional[Any],
+    *,
+    with_index: bool = True,
 ) -> Optional[str]:
     """Which base to use: 'cold' (no local copy), 'refresh' (--refresh-base),
     'stale' (local older than a compatible snapshot), or None (keep local and
-    gather incrementally)."""
+    gather incrementally).
+
+    Without the snapshot's index (`with_index` False) only 'cold' applies. A
+    re-seed replaces the corpus tree wholesale, which would discard the index
+    this host built, and the stale-jump's saving is re-embedding many periods
+    at once (issue #187), which a snapshot with no usable index cannot give."""
     if prior is None:
         return "cold"
+    if not with_index:
+        return None
     if args.refresh_base:
         return "refresh"
     seed_time = parse_iso(entry.gathered)
@@ -438,6 +585,7 @@ def _log_seeded(
     prior: Optional[Any],
     reason: str,
     verbosity: Verbosity,
+    files_only: str = "",
 ) -> None:
     if reason == "cold":
         msg = f"{wg}: seeding from {url} (snapshot {entry.gathered})"
@@ -447,11 +595,65 @@ def _log_seeded(
             f"{wg}: re-seeding from {url} (snapshot {entry.gathered}, "
             f"replacing base gathered {prev})"
         )
+    if files_only:
+        msg += f" without its index ({files_only}); the index is built here"
     log(msg, verbosity, level=LogLevel.STATUS)
 
 
+def _has_published_version(wg: str) -> bool:
+    """Whether the configured store already has a published version of `wg`.
+    A store that can't answer counts as yes: the seed store is used only when
+    we know there is nothing published to start from, so a transient error
+    makes that gather run cold (and publish, after which the corpus never
+    seeds). The lookup goes through the store's short resolve cache, so a
+    version published in the last few seconds can be missed; the gather lease
+    keeps that to one redundant seed."""
+    from ..store.corpus import get_corpus_store  # noqa: PLC0415
+
+    try:
+        return get_corpus_store().resolve_current(wg) is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _local_index_present(wg: str) -> bool:
+    """Whether this host already holds any index file for `wg`, in the corpus
+    dir or the index dir. A first gather stopped by a rate limit leaves a
+    partial index and no `last-gathered`, so "no local copy" has to look at the
+    index itself."""
+    dirs = {
+        os.path.join(get_cache_dir(), wg),
+        os.path.join(get_index_dir(), wg),
+    }
+    return any(
+        os.path.exists(os.path.join(directory, name))
+        for directory in dirs
+        for name in INDEX_FILE_NAMES
+    )
+
+
+def _require_seeded_index(wg: str) -> None:
+    """Fail the gather if a corpus seeded without its index has none after the
+    embed stage. `build_index` returns quietly when the model can't be loaded
+    (a remote endpoint with no `IETF_LLM_EMBED_BASE_URL`, say), and the gather
+    would otherwise finish, and on the cloud backend publish, a version with
+    text and no index."""
+    src = local_seed_source(wg)
+    if not src or src.get("index_seeded", True):
+        return
+    with index_reads_from_workspace():
+        if probe_index(wg):
+            return
+    raise RuntimeError(
+        f"{wg}: the corpus was seeded without its index and the embedding "
+        "stage did not build one (see the embedding errors above); not "
+        "finishing the gather without it. Check the embedding model "
+        "configuration, or use --no-embed to skip the index."
+    )
+
+
 def _maybe_seed(  # noqa: PLR0911
-    args: argparse.Namespace,
+    args: GatherOptions,
     on_cloud: bool,
     verbosity: Verbosity,
     note_fn: Optional[Callable[[str], None]] = None,
@@ -460,12 +662,18 @@ def _maybe_seed(  # noqa: PLR0911
     when the store offers a fresher, compatible base than what is local
     (issue #182).
 
+    A snapshot whose embedding model or chunker differs from this client's is
+    still used for its text and incremental-gather manifests; only the index
+    is left out and built here. Only the schema version rules a snapshot out.
+
     Opt-out and best-effort: a no-op unless a seed store is configured
-    (IETF_LLM_SEED_URL) and enabled (`seeding_enabled` — the persistent
-    --no-seed/--seed toggle; also off for --clear-cache and the cloud backend,
-    which has its own seeding). Any failure logs and falls through to a normal
-    gather, so the seed store only ever accelerates."""
-    if on_cloud or not service_config.seeding_enabled() or args.clear_cache:
+    (IETF_LLM_SEED_URL) and enabled (`seeding_enabled` — this run's
+    --no-seed/--seed, else the saved toggle; also off for --clear-cache). On the
+    cloud backend it applies only to a corpus with no published version, which
+    has nothing else to start from; a gather of a published one starts from that
+    version (`lifecycle.prepare_workspace`). Any failure logs and falls through
+    to a normal gather, so the seed store only ever accelerates."""
+    if not service_config.seeding_enabled(args.seed) or args.clear_cache:
         return
     # Lazy for the same reason as the block below: the seed consumer is
     # gather-path only.
@@ -473,6 +681,8 @@ def _maybe_seed(  # noqa: PLR0911
 
     seed_url = seed_generation.store_url()
     if not seed_url:
+        return
+    if on_cloud and _has_published_version(args.wg):
         return
     # Lazy: the seed consumer is gather-path only.
     from ..seed import fetch as seed_fetch  # noqa: PLC0415
@@ -485,7 +695,7 @@ def _maybe_seed(  # noqa: PLR0911
     if entry is None:
         return  # not covered — stay quiet and gather cold
     client_compat = _client_compat(args)
-    if not index.compat.matches(client_compat):
+    if not index.compat.files_usable_by(client_compat):
         log(
             f"{args.wg}: seed store is a different embedding generation "
             f"({index.compat.describe_mismatch(client_compat)}); "
@@ -494,15 +704,33 @@ def _maybe_seed(  # noqa: PLR0911
             level=LogLevel.STATUS,
         )
         return
+    with_index = index.compat.matches(client_compat)
+    mismatch = "" if with_index else index.compat.describe_mismatch(client_compat)
     # local_last_gathered, not last_gathered: this decides whether to seed
     # the local gather workspace this run is about to write, so it must read
     # what's actually there regardless of the ambient IETF_LLM_STORE_BACKEND.
     prior = local_last_gathered(args.wg)
-    reason = _seed_decision(args, entry, prior)
-    if reason is None:
+    reason = _seed_decision(args, entry, prior, with_index=with_index)
+    held_index = not with_index and _local_index_present(args.wg)
+    if reason is None or (on_cloud and reason != "cold") or held_index:
+        if held_index and reason == "cold":
+            log(
+                f"{args.wg}: not seeding: this host already has index files for "
+                "it, which a seed without its index would discard.",
+                verbosity,
+                level=LogLevel.STATUS,
+            )
+        if args.refresh_base and not with_index and prior is not None:
+            log(
+                f"{args.wg}: not re-seeding: the snapshot's index uses a "
+                f"different embedding model ({mismatch}), and a re-seed would "
+                "discard this host's index.",
+                verbosity,
+                level=LogLevel.STATUS,
+            )
         return
     try:
-        seed_fetch.install(seed_url, entry)
+        seed_fetch.install(seed_url, entry, with_index=with_index)
     except (seed_fetch.SeedFetchError, seed_fmt.SeedFormatError) as err:
         log(
             f"{args.wg}: seed failed ({err}); gathering without a seed.",
@@ -510,13 +738,60 @@ def _maybe_seed(  # noqa: PLR0911
             level=LogLevel.STATUS,
         )
         return
-    _log_seeded(args.wg, seed_url, entry, prior, reason, verbosity)
+    _log_seeded(args.wg, seed_url, entry, prior, reason, verbosity, mismatch)
     if note_fn is not None:
         verb = "seeded" if reason == "cold" else "re-seeded"
-        note_fn(
-            f"{verb} from the seed store {seed_url} (snapshot {entry.gathered}); "
+        scope = "" if with_index else " without its index"
+        tail = (
             "the stages below only freshen the delta"
+            if with_index
+            else "the stages below freshen the delta and build the index"
         )
+        note_fn(
+            f"{verb} from the seed store {seed_url} (snapshot "
+            f"{entry.gathered}){scope}; {tail}"
+        )
+
+
+#: Per-corpus settings that no longer do anything. A saved value is dropped with
+#: a warning rather than refused, so the corpus keeps gathering.
+_RETIRED_SETTINGS = ("github_label", "exclude_github_label")
+
+
+def _drop_retired_settings(args: GatherOptions, verbosity: Verbosity) -> None:
+    stored = config.load(args.wg, SCOPE)
+    saved = [key for key in _RETIRED_SETTINGS if key in stored]
+    for key in saved:
+        del stored[key]
+    if saved:
+        config.save(args.wg, SCOPE, stored)
+    if saved or any(getattr(args, key, None) for key in _RETIRED_SETTINGS):
+        log(
+            f"{args.wg}: --github-label / --exclude-github-label no longer have "
+            "any effect; ignoring them.",
+            verbosity,
+            level=LogLevel.WARN,
+        )
+
+
+def _remove_raw_dumps(cache_dir: str, verbosity: Verbosity) -> None:
+    """Delete the `raw/` text dumps an older gather wrote. Nothing writes or
+    refreshes them now, so left in place they go stale while `list_files` and
+    `read_file_section` still serve them, and a first cloud publish would
+    upload them. Best-effort."""
+    raw = os.path.join(cache_dir, DIR_RAW)
+    if not os.path.isdir(raw):
+        return
+    shutil.rmtree(raw, ignore_errors=True)
+    if os.path.lexists(raw):
+        log(
+            f"Could not fully remove {raw}; gather no longer writes it, so it is "
+            "safe to delete by hand.",
+            verbosity,
+            level=LogLevel.WARN,
+        )
+        return
+    log(f"Removed {raw}: gather no longer writes it.", verbosity, level=LogLevel.STATUS)
 
 
 def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
@@ -524,8 +799,10 @@ def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
     `atomicio.sweep_stale_tmp`): across this corpus and its IMAP `.eml` cache,
     and in the shared dirs a gather also writes through `atomic_open` (the
     cache root's identity caches, the `_rfc` / `_catalog` mirrors, the `_groups`
-    singleton). Gather path only, so a read tool never deletes anything;
-    best-effort, never fatal."""
+    singleton). Also the staging dirs a killed seed or install left beside the
+    corpus dirs, in the cache root and the index dir (`atomicio.sweep_abandoned_dirs`,
+    which leaves any that a live process holds). Gather path only, so a read
+    tool never deletes anything; best-effort, never fatal."""
     root = get_cache_dir()
     targets = (
         (os.path.join(root, wg), True),
@@ -542,6 +819,18 @@ def _sweep_leaked_temps(wg: str, verbosity: Verbosity) -> None:
                 log(f"Removed leaked temp file {path}", verbosity, LogLevel.PROGRESS)
             for message in errors:
                 log(f"Temp sweep: {message}", verbosity, LogLevel.PROGRESS)
+        for directory in dict.fromkeys(
+            os.path.realpath(d) for d in (root, get_index_dir())
+        ):
+            removed, errors = sweep_abandoned_dirs(directory)
+            for path in removed:
+                log(
+                    f"Removed abandoned staging dir {path}",
+                    verbosity,
+                    LogLevel.PROGRESS,
+                )
+            for message in errors:
+                log(f"Staging sweep: {message}", verbosity, LogLevel.PROGRESS)
     except Exception as err:  # noqa: BLE001
         log(f"Temp sweep failed: {err}", verbosity, LogLevel.PROGRESS)
 
@@ -555,15 +844,16 @@ def run_gather(
     """Programmatic gather entry point: gather one corpus from a CLI-style
     `argv` (`[corpus, "--mailing-list", "foo", ...]`).
 
-    Parses through `build_parser()` so defaults and validation match the
+    Parses through the CLI parser so defaults and validation match the
     CLI exactly, then runs the pipeline. Returns what it did: `GATHERED`,
     `SKIPPED` (fresh, or a reuse hint -- nothing worth publishing), or
     `UNUSABLE` (a typo'd WG that is neither a group, a known list, nor
-    configured with sources). Used by the MCP gather runner; not wired to
+    configured with sources), or `UNAVAILABLE` (Datatracker could not say
+    whether the name is a group). Used by the MCP gather runner; not wired to
     any console script. `note_fn` forwards one-line outcome notes (e.g.
     auto-tracked GitHub repos) to the caller's status.
     """
-    args = build_parser().parse_args(argv)
+    args = parse_gather_argv(argv)
     return _gather_one(args, verbosity, progress=progress, note_fn=note_fn)
 
 
@@ -571,17 +861,18 @@ def run_gather(
 class Preflight:
     """What `preflight` decided about one corpus before any gather work.
 
-    `outcome` is `UNUSABLE` or `SKIPPED` when the run should stop there, and
-    None to proceed with the classification below."""
+    `outcome` is `UNUSABLE`, `UNAVAILABLE` or `SKIPPED` when the run should stop
+    there, and None to proceed with the classification below and `args`."""
 
     outcome: Optional[GatherOutcome]
     persisted: Dict[str, Any]
     synth: bool
     group_backed: bool
+    args: GatherOptions
 
 
 def preflight(
-    args: argparse.Namespace,
+    args: GatherOptions,
     verbosity: Verbosity,
     *,
     gathered_at: Optional[GatheredAt] = None,
@@ -593,9 +884,9 @@ def preflight(
     seeded workspace, so a mistyped name or a corpus that is not due costs none
     of them. `gathered_at` is where the debounce reads the last-gathered time
     (the store's, since nothing is seeded yet); the default is the local
-    sentinel. Mutates `args` the way `_gather_one` always has (`--clear-config`,
-    a bare list name folded into `mailing_list`). `--force` bypasses the skips,
-    not the classification.
+    sentinel. Applies `--clear-config`; the returned `args` has a bare list
+    name folded into `mailing_list`. `--force` bypasses the skips, not the
+    classification.
     """
     http_metrics.reset()  # fresh per-corpus egress accounting; see `http_metrics`
 
@@ -604,18 +895,27 @@ def preflight(
             print(f"Cleared configuration for {args.wg}.", file=sys.stderr)
 
     persisted = config.load(args.wg, SCOPE)
-    _migrate_global_keys(args.wg, persisted, verbosity)
 
-    shape = _resolve_corpus_shape(args, persisted, verbosity)
+    try:
+        shape = _resolve_corpus_shape(args, persisted, verbosity)
+    except GroupLookupUnavailable:
+        # Not knowing what the corpus is only matters if it is due: a fresh one
+        # skips, as it would with Datatracker up.
+        skip = cli_debounce_skip(args, gathered_at=gathered_at)
+        if skip is not None:
+            log(skip, verbosity, level=LogLevel.STATUS)
+            return Preflight(GatherOutcome.SKIPPED, persisted, False, False, args)
+        log(
+            f"Datatracker could not be reached to look up '{args.wg}'; not "
+            "gathering it, since it may be a Working Group. Try again later.",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        return Preflight(GatherOutcome.UNAVAILABLE, persisted, False, False, args)
     if shape is None:
         # Unusable name (typo); _resolve_corpus_shape logged why.
-        return Preflight(GatherOutcome.UNUSABLE, persisted, False, False)
-    synth, group_backed = shape
-
-    # Persist a --no-seed / --seed toggle before anything can short-circuit (a
-    # freshness debounce below returns early), so the flip sticks for future
-    # gathers even on a run that does no work.
-    _persist_seed_toggle(args)
+        return Preflight(GatherOutcome.UNUSABLE, persisted, False, False, args)
+    synth, group_backed, args = shape
 
     # Skip an unnecessary gather (checked on raw CLI args, before merge folds
     # in persisted sources): a reuse hint when a new custom/synthetic corpus
@@ -626,12 +926,12 @@ def preflight(
     )
     if skip is not None:
         log(skip, verbosity, level=LogLevel.STATUS)
-        return Preflight(GatherOutcome.SKIPPED, persisted, synth, group_backed)
-    return Preflight(None, persisted, synth, group_backed)
+        return Preflight(GatherOutcome.SKIPPED, persisted, synth, group_backed, args)
+    return Preflight(None, persisted, synth, group_backed, args)
 
 
 def _gather_one(
-    args: argparse.Namespace,
+    args: GatherOptions,
     verbosity: Verbosity,
     progress: Optional[ProgressFn] = None,
     note_fn: Optional[Callable[[str], None]] = None,
@@ -641,13 +941,14 @@ def _gather_one(
 
     Runs `preflight` first unless the caller already did (the CLI does, ahead
     of its lease), then merges the WG's persisted config (so per-WG --github
-    lists etc. apply) and walks the gather stages in order. Mutates args in
-    place via config.merge; safe to call repeatedly with different args.wg
-    values for --all. Returns `GATHERED` when the stages ran, `SKIPPED`
+    lists etc. apply) and walks the gather stages in order. Leaves `args` as
+    it was, so one value can seed every corpus of an --all sweep. Returns
+    `GATHERED` when the stages ran, `SKIPPED`
     when the freshness debounce or a reuse hint left the cache as it was
-    (success, but nothing new to publish), or `UNUSABLE` if the corpus
-    name resolved to nothing (logged). `progress`, when given, is called
-    as each stage begins (see `_stage_plan`).
+    (success, but nothing new to publish), `UNUSABLE` if the corpus
+    name resolved to nothing, or `UNAVAILABLE` if Datatracker could not say
+    whether it is a group (both logged). `progress`, when given, is called
+    as each stage begins (see `STAGES`).
 
     On the cloud backend the stages run against the corpus's own ETag file,
     flushed when they end: the sync that restores and uploads it runs in the
@@ -658,43 +959,44 @@ def _gather_one(
         pre = preflight(args, verbosity)
     if pre.outcome is not None:
         return pre.outcome
-    on_cloud = service_config.store_backend() == "cloud"
-    with datatracker.gather_http_cache(args.wg if on_cloud else None):
-        return _gather_stages(args, verbosity, progress, note_fn, pre)
+    synced = store_capabilities().syncs_gather_caches
+    with datatracker.gather_http_cache(pre.args.wg if synced else None):
+        return _gather_stages(pre.args, verbosity, progress, note_fn, pre)
 
 
-def _gather_stages(  # noqa: PLR0915
-    args: argparse.Namespace,
+def _resolve_options(
+    args: GatherOptions,
+    persisted: Dict[str, Any],
+    group_backed: bool,
     verbosity: Verbosity,
-    progress: Optional[ProgressFn],
     note_fn: Optional[Callable[[str], None]],
-    pre: Preflight,
-) -> GatherOutcome:
-    """The stages of `_gather_one`, once `preflight` has said to proceed."""
-    # Suppress regenerable / non-served bulk when the CLI flag (always set by
-    # an MCP gather via to_argv) OR a cloud backend asks for it (a cloud-served
-    # version is never grepped locally). Computed once, threaded as a boolean.
-    on_cloud = service_config.store_backend() == "cloud"
-    suppress_pdf = bool(args.no_pdf) or on_cloud
-    suppress_raw = bool(args.no_raw) or on_cloud
-
-    persisted, synth, group_backed = pre.persisted, pre.synth, pre.group_backed
-
+) -> GatherOptions:
+    """`args` with the corpus's persisted config and the global settings
+    folded in, persisting what this run's CLI values change. Returns a new
+    value; `args` is left as it was."""
     # Validate the *new* CLI-provided --draft / --mailing-list / --github
     # values against their authoritative sources before config.merge
     # persists them (see _validate_new_sources for the rationale).
-    _validate_new_sources(args, persisted, "draft", validate_draft_names, verbosity)
-    _validate_new_sources(
+    args = _validate_new_sources(
+        args, persisted, "draft", validate_draft_names, verbosity
+    )
+    args = _validate_new_sources(
         args, persisted, "mailing_list", validate_list_names, verbosity
     )
-    _validate_new_sources(args, persisted, "github", validate_github_repos, verbosity)
+    args = _validate_new_sources(
+        args, persisted, "github", validate_github_repos, verbosity
+    )
+
+    _drop_retired_settings(args, verbosity)
 
     # First gather, no --github: auto-track the group's discovered draft repos
     # (before config.merge folds args.github into the persisted set).
-    autotrack_github(args, persisted, group_backed, SCOPE, verbosity, note_fn=note_fn)
+    args = autotrack_github(
+        args, persisted, group_backed, SCOPE, verbosity, note_fn=note_fn
+    )
 
-    config.merge(
-        args,
+    merged = config.merge(
+        asdict(args),
         wg=args.wg,
         scope=SCOPE,
         scalars=(
@@ -706,26 +1008,44 @@ def _gather_stages(  # noqa: PLR0915
         ),
         lists=(
             "github",
-            "github_label",
-            "exclude_github_label",
             "draft",
             "mailing_list",
         ),
         defaults={
             "months": DEFAULT_MONTHS,
             "new_drafts": False,
+            "add_mentioned_drafts": False,
             "include_related_drafts": False,
         },
     )
     # Embed / summarise settings are resolved globally (env > CLI > global
-    # config > default), not per-WG.
-    config.merge_global(args, GLOBAL_SCALARS)
+    # config > default), not per-WG; the CLI resolves them before the gather.
+    args = resolve_global_settings(args)
 
     # Degrade a stored months=0 (all history) to the default on an unforced run
     # so a past forced `--months 0` does not make every refresh unbounded.
-    args.months, months_note = resolve_months(args.months, args.force)
+    merged["months"], months_note = resolve_months(merged["months"], args.force)
     if months_note:
         log(f"{args.wg}: {months_note}.", verbosity, level=LogLevel.STATUS)
+    return replace(args, **merged)
+
+
+def _gather_stages(
+    args: GatherOptions,
+    verbosity: Verbosity,
+    progress: Optional[ProgressFn],
+    note_fn: Optional[Callable[[str], None]],
+    pre: Preflight,
+) -> GatherOutcome:
+    """The stages of `_gather_one`, once `preflight` has said to proceed."""
+    # Suppress regenerable / non-served bulk when the CLI flag (always set by
+    # an MCP gather via to_argv) OR a cloud backend asks for it (a cloud-served
+    # version is never grepped locally). Computed once, threaded as a boolean.
+    on_cloud = store_capabilities().publishes_remotely
+    suppress_pdf = bool(args.no_pdf) or on_cloud
+
+    persisted, synth, group_backed = pre.persisted, pre.synth, pre.group_backed
+    args = _resolve_options(args, persisted, group_backed, verbosity, note_fn)
 
     wg_cache_dir = os.path.join(get_cache_dir(), args.wg)
     cache_dir = get_wg_file_cache_dir(args.wg)
@@ -739,6 +1059,7 @@ def _gather_stages(  # noqa: PLR0915
     # opt-out; a no-op unless IETF_LLM_SEED_URL is configured.
     _maybe_seed(args, on_cloud, verbosity, note_fn)
     _sweep_leaked_temps(args.wg, verbosity)
+    _remove_raw_dumps(cache_dir, verbosity)
 
     # `synth` (x-) and `group_backed` were resolved above. A corpus
     # that's neither is "custom" (list/draft/github sources only).
@@ -762,248 +1083,359 @@ def _gather_stages(  # noqa: PLR0915
             print("Clear cache: re-downloading all materials.", file=sys.stderr)
         print("-" * 40, file=sys.stderr)
 
-    tracker = StageTracker(stage_plan(args, group_backed), progress)
-
-    # Charter / meetings / WG document list / transcripts — all
-    # Datatracker-sourced. Skipped for corpora with no backing group
-    # (synthetic and custom): there's no charter, no WG meetings,
-    # no auto-discoverable document set.
-    meeting_clusters: List[Any] = []
-    if group_backed:
-        tracker.begin("charter")
-        charter_file = paths.charter_path(cache_dir)
-        os.makedirs(os.path.dirname(charter_file) or cache_dir, exist_ok=True)
-        process_charter(args.wg, charter_file, verbose=verbosity)
-        # WG-level metadata (status / area / Additional Resources).
-        write_group_info(args.wg, cache_dir, verbose=verbosity)
-        # Returns the meeting clusters (date-spans → canonical codes)
-        # so transcripts can match interim transcripts to the right
-        # clustered meeting rather than orphaning them.
-        tracker.begin("meetings")
-        meeting_clusters = process_meetings(
-            args.wg,
-            cache_dir,
-            verbose=verbosity,
-            months=args.months,
-        )
-        # Per-meeting attendance rosters (Datatracker `attended` API). Writes
-        # attendance.md / attendance.json beside each meeting's minutes; the
-        # registry reads the sidecars back to link attendees by person id.
-        process_attendance(args.wg, cache_dir, meeting_clusters, verbose=verbosity)
-        # IETF-wide plenary attendance and meeting registration, carried by the
-        # `ietf` corpus only (no-ops for any other), so a published version serves
-        # a replica.
-        process_plenary_attendance(args.wg, cache_dir, verbose=verbosity)
-        process_meeting_registration(args.wg, cache_dir, verbose=verbosity)
-
-    # Mailing list. Auto-discovery (Datatracker → list name) skipped
-    # for synthetic corpora; --mailing-list extras still work.
-    tracker.begin("mailing list")
-
-    def _mail_progress(list_name: str, done: int, total: int) -> None:
-        # Surface the IMAP download as mid-stage detail so a poller sees this
-        # long stage moving (one stage covering tens of thousands of messages).
-        tracker.detail(f"{list_name}: {done}/{total} messages downloaded")
-
-    sync_mailing_list(
-        args.wg,
+    applicable = _applicable(args, group_backed)
+    tracker = StageTracker(sum(ok for _, ok in applicable), progress)
+    run = _Run(
+        args,
+        group_backed,
+        persisted,
         cache_dir,
-        months=args.months,
-        extra_lists=args.mailing_list,
-        auto_discover=group_backed,
-        verbose=verbosity,
-        on_progress=_mail_progress,
-        suppress_raw=suppress_raw,
-        note_fn=note_fn,
+        verbosity,
+        note_fn,
+        suppress_pdf,
+        tracker,
     )
+    for stage, ok in applicable:
+        if ok:
+            tracker.begin(stage.name)
+            stage.run(run)
+        elif stage.prune_when_skipped is not None:
+            stage.prune_when_skipped(run)
+    tracker.finish_stage()  # a host that cooled down mid-stage fails the gather
 
-    if group_backed:
-        # Transcripts: download, then prepend a meeting-context header
-        # to each so chunks deep in a 200KB transcript carry attribution.
-        # Interim transcripts (no meeting number) are matched to a
-        # meeting cluster by date span; only truly unmatched ones orphan.
-        tracker.begin("transcripts")
-        process_transcripts(
-            args.wg,
-            cache_dir,
-            verbose=verbosity,
-            months=args.months,
-            meeting_clusters=meeting_clusters,
-        )
-        enrich_transcripts(cache_dir, verbose=verbosity, wg=args.wg)
-
-        # Documents (drafts & RFCs) — only auto-discoverable for real WGs.
-        tracker.begin("documents")
-        process_documents(
-            args.wg,
-            cache_dir,
-            verbose=verbosity,
-            include_related=bool(args.include_related_drafts),
-            include_rfc_bodies=bool(args.rfcs),
-        )
-    # Extra drafts added via --draft. These aren't attributed to the WG
-    # in the document API (often individual / author submissions the WG
-    # is tracking but doesn't own), so they need explicit naming. For
-    # synthetic corpora, this is the ONLY draft source. Paired with the
-    # generative draft sources (--author / --new-drafts) as one stage.
-    if args.draft or args.author or args.new_drafts:
-        tracker.begin("drafts")
-    if args.draft:
-        process_extra_drafts(args.draft, cache_dir, verbose=verbosity)
-
-    _gather_dynamic_drafts(args, cache_dir, persisted, verbosity)
-
-    # Extract text from any PDFs in the cache (slide decks, whiteboards,
-    # etc.). Writes a sibling .pdf.txt for each so the chunker picks
-    # them up — slides become searchable content rather than invisible
-    # binaries.
-    tracker.begin("pdf text")
-    extract_all_pdfs(cache_dir, verbose=verbosity, suppress_pdf=suppress_pdf)
-
-    # GitHub issues — download the raw JSON archives first, but defer
-    # rendering the .txt files until after the registry is built so the
-    # Author / Comment-by lines can use canonical names.
-    if args.github:
-        tracker.begin("github archives")
-    gh_pending = download_github_archives(
-        args.github, cache_dir, verbosity, suppress_raw=suppress_raw
-    )
-
-    # Identity registry — consolidates mail/GitHub/Datatracker/draft
-    # surface forms into canonical actors. Built BEFORE the github .txt
-    # files are rendered so author lines come out canonical.
-    tracker.begin("identity registry")
-    registry = build_registry(
-        args.wg,
-        verbose=verbosity,
-        with_datatracker_roles=group_backed,
-    )
-
-    if args.github:
-        tracker.begin("github issues")
-    for gh_json, gh_txt in gh_pending:
-        process_github_issues(
-            gh_json,
-            gh_txt,
-            include_labels=args.github_label,
-            exclude_labels=args.exclude_github_label,
-            verbose=verbosity,
-            registry=registry,
-        )
-
-    # Per-issue and per-PR .md files — symmetric with per-thread mail
-    # files; gives each GitHub issue and pull request a structured reading
-    # view with full comment history attributed to canonical names. Both
-    # read the same `github/<repo>.json` archives, so they share a stage.
-    tracker.begin("issue + PR files")
-    write_issue_files(args.wg, cache_dir, registry=registry, verbose=verbosity)
-    write_pull_files(cache_dir, registry=registry, verbose=verbosity)
-
-    # Per-thread reconstructions (depends on the registry so sender
-    # names are already canonical when threads are written).
-    tracker.begin("thread files")
-    write_thread_files(args.wg, cache_dir, registry=registry, verbose=verbosity)
-
-    # Cross-link drafts to threads / issues that cite them. Scans the
-    # per-thread and per-issue .md files we just wrote and emits
-    # digests/citations.md plus a citation count per draft that
-    # overview can surface inline. Has to run AFTER write_thread_files
-    # and write_issue_files; runs BEFORE generate_digests so the
-    # overview's documents section can pick up the counts.
-    tracker.begin("citations")
-    citations_map = scan_citations(cache_dir, verbose=verbosity)
-    write_citations_digest(cache_dir, citations_map, verbose=verbosity)
-    # --add-mentioned-drafts: pull drafts the corpus cites but doesn't
-    # have (reuses the citation scan we just ran).
-    _gather_mentioned_drafts(
-        args, cache_dir, citations_map.keys(), persisted, verbosity
-    )
-    # citation_counts() is used by overview at tool-call time; nothing
-    # consumes the in-memory map further in the gather pipeline. Kept
-    # imported so a future caller can compute it without re-scanning.
-    _ = citation_counts
-    # Message-level analogue: resolve archive-permalink URLs in bodies to
-    # the gathered message → message_citations.md (same prerequisites).
-    tracker.begin("message citations")
-    build_message_citations(cache_dir, verbose=verbosity)
-
-    # People digest
-    tracker.begin("people")
-    write_people_digest(args.wg, cache_dir, registry, verbose=verbosity)
-
-    # Timeline digest
-    tracker.begin("timeline")
-    write_timeline_digest(
-        args.wg,
-        cache_dir,
-        registry,
-        months=args.months,
-        verbose=verbosity,
-        group_backed=group_backed,
-    )
-
-    # Digests
-    tracker.begin("digests")
-    summarize_model: Any = None
-    if args.summarize or args.summarize_model:
-        summarize_model = args.summarize_model or _default_llm_model(verbosity)
-    generate_digests(
-        args.wg,
-        cache_dir,
-        summarize_model=summarize_model,
-        verbose=verbosity,
-        registry=registry,
-    )
-
-    # Embedding index. Default-on now; opt out with --no-embed for
-    # the rare case (long-running first gather where the user wants
-    # to defer the embed cost).
-    if not args.no_embed:
-        tracker.begin("embedding index")
-        index_changed = build_index(
-            args.wg,
-            cache_dir,
-            model_name=args.embed_model or DEFAULT_EMBED_MODEL,
-            rebuild=args.rebuild_embeddings,
-            verbose=verbosity,
-            detail=tracker.detail,
-        )
-        # Topic map: cluster the index into themes for `overview` (and centroid
-        # routing). Write-side (a `topics.json` sidecar beside the index that
-        # rides publish), and best-effort — a failure here must not fail an
-        # otherwise good gather. Recomputing is O(corpus) k-means, so skip it when
-        # the index didn't change and a sidecar already exists — the recompute is
-        # dead CPU on a no-op re-gather or a seeded corpus whose delta was zero
-        # (issue #190) — unless the sidecar was derived from an earlier build
-        # (a crash after the index was promoted but before the map was written).
-        tracker.begin("topic map")
-        try:
-            # The skip decision and the clustering both read the index; they
-            # must see the one just built, not the published version a cloud
-            # store would otherwise stage for reads. Keep any index-reading
-            # check (e.g. a staleness test) inside this block.
-            with index_reads_from_workspace():
-                if index_changed or not has_topics(args.wg) or topics_stale(args.wg):
-                    generate_topics(args.wg, verbose=verbosity)
-        except Exception as err:  # noqa: BLE001
-            log(
-                f"Topic map skipped ({type(err).__name__}: {err}).",
-                verbosity,
-                level=LogLevel.PROGRESS,
-            )
-
-    # Record successful gather so freshness checks (export warning,
-    # MCP staleness banner) know when to nag. Best-effort; never fatal.
-    record_gather(args.wg)
+    _stamp_gathered(args.wg, verbosity, note_fn)
     http_metrics.persist(wg_cache_dir)  # baseline for cross-run comparison
 
     if verbosity != Verbosity.QUIET:
         print("-" * 40, file=sys.stderr)
         print(http_metrics.current().summary_line(), file=sys.stderr)
         print(f"Cache populated at {cache_dir}.", file=sys.stderr)
-        print(
-            f"To export: `ietf-llm-export {args.wg} --destination <dir>` "
-            "(or --create <GCP_PROJECT>).",
-            file=sys.stderr,
-        )
     return GatherOutcome.GATHERED
+
+
+# --- the stage table ------------------------------------------------------
+
+
+@dataclass
+class _Run:
+    """What the stages of one gather share: their inputs, and what an earlier
+    stage hands a later one (meeting clusters, the registry, whether the index
+    changed)."""
+
+    args: GatherOptions
+    group_backed: bool
+    persisted: Dict[str, Any]
+    cache_dir: str
+    verbosity: Verbosity
+    note_fn: Optional[Callable[[str], None]]
+    suppress_pdf: bool
+    tracker: StageTracker
+    meeting_clusters: List[Any] = field(default_factory=list)
+    _registry: Optional[Registry] = None
+    index_changed: bool = False
+
+    @property
+    def registry(self) -> Registry:
+        if self._registry is None:
+            raise RuntimeError("a stage read the registry before it was built")
+        return self._registry
+
+    @registry.setter
+    def registry(self, registry: Registry) -> None:
+        self._registry = registry
+
+
+def _charter(run: _Run) -> None:
+    charter_file = paths.charter_path(run.cache_dir)
+    os.makedirs(os.path.dirname(charter_file) or run.cache_dir, exist_ok=True)
+    process_charter(run.args.wg, charter_file, verbose=run.verbosity)
+    # WG-level metadata (status / area / Additional Resources).
+    write_group_info(run.args.wg, run.cache_dir, verbose=run.verbosity)
+
+
+def _meetings(run: _Run) -> None:
+    # The meeting clusters (date-spans → canonical codes) let transcripts match
+    # interim transcripts to the right clustered meeting rather than orphaning
+    # them.
+    run.meeting_clusters = process_meetings(
+        run.args.wg, run.cache_dir, verbose=run.verbosity, months=run.args.months
+    )
+    # Per-meeting attendance rosters (Datatracker `attended` API). Writes
+    # attendance.md / attendance.json beside each meeting's minutes; the
+    # registry reads the sidecars back to link attendees by person id.
+    process_attendance(
+        run.args.wg, run.cache_dir, run.meeting_clusters, verbose=run.verbosity
+    )
+    # IETF-wide plenary attendance and meeting registration, carried by the
+    # `ietf` corpus only (no-ops for any other), so a published version serves
+    # a replica.
+    process_plenary_attendance(run.args.wg, run.cache_dir, verbose=run.verbosity)
+    process_meeting_registration(run.args.wg, run.cache_dir, verbose=run.verbosity)
+
+
+def _mailing_list(run: _Run) -> None:
+    # Auto-discovery (Datatracker → list name) only for a group; --mailing-list
+    # extras work for every corpus.
+    def _mail_progress(list_name: str, done: int, total: int) -> None:
+        # Surface the IMAP download as mid-stage detail so a poller sees this
+        # long stage moving (one stage covering tens of thousands of messages).
+        run.tracker.detail(f"{list_name}: {done}/{total} messages downloaded")
+
+    sync_mailing_list(
+        run.args.wg,
+        months=run.args.months,
+        extra_lists=run.args.mailing_list,
+        auto_discover=run.group_backed,
+        verbose=run.verbosity,
+        on_progress=_mail_progress,
+        note_fn=run.note_fn,
+    )
+
+
+def _transcripts(run: _Run) -> None:
+    # Download, then prepend a meeting-context header to each so chunks deep in
+    # a 200KB transcript carry attribution. Interim transcripts (no meeting
+    # number) are matched to a meeting cluster by date span; only truly
+    # unmatched ones orphan.
+    process_transcripts(
+        run.args.wg,
+        run.cache_dir,
+        verbose=run.verbosity,
+        months=run.args.months,
+        meeting_clusters=run.meeting_clusters,
+    )
+    enrich_transcripts(run.cache_dir, verbose=run.verbosity, wg=run.args.wg)
+
+
+def _documents(run: _Run) -> None:
+    # Drafts and RFCs: only auto-discoverable for a group.
+    process_documents(
+        run.args.wg,
+        run.cache_dir,
+        verbose=run.verbosity,
+        include_related=bool(run.args.include_related_drafts),
+        include_rfc_bodies=bool(run.args.rfcs),
+        note_fn=run.note_fn,
+    )
+
+
+def _drafts(run: _Run) -> None:
+    # Extra drafts named with --draft aren't attributed to the WG in the
+    # document API (often individual submissions the WG tracks but doesn't
+    # own), and for a synthetic corpus they are the only draft source. The
+    # generative sources (--author / --new-drafts) share the stage.
+    if run.args.draft:
+        process_extra_drafts(run.args.draft, run.cache_dir, verbose=run.verbosity)
+    _gather_dynamic_drafts(
+        run.args, run.cache_dir, run.persisted, run.verbosity, note_fn=run.note_fn
+    )
+
+
+def _pdf_text(run: _Run) -> None:
+    # A sibling .pdf.txt for each PDF (slide decks, whiteboards), so the
+    # chunker indexes slides rather than skipping binaries.
+    extract_all_pdfs(
+        run.cache_dir, verbose=run.verbosity, suppress_pdf=run.suppress_pdf
+    )
+
+
+def _github_archives(run: _Run) -> None:
+    # The JSON archives; the per-issue and per-PR files are rendered from them
+    # once the registry is built. Also prunes archives of repos no longer
+    # tracked.
+    download_github_archives(
+        run.args.github, run.cache_dir, run.verbosity, note_fn=run.note_fn
+    )
+
+
+def _prune_untracked_repos(run: _Run) -> None:
+    # A corpus with no repos still sheds the archives of any it used to track.
+    download_github_archives([], run.cache_dir, run.verbosity, note_fn=run.note_fn)
+
+
+def _identity_registry(run: _Run) -> None:
+    # Consolidates mail / GitHub / Datatracker / draft surface forms into
+    # canonical actors, before the files that name them are written.
+    run.registry = build_registry(
+        run.args.wg, verbose=run.verbosity, with_datatracker_roles=run.group_backed
+    )
+
+
+def _issue_and_pr_files(run: _Run) -> None:
+    # A reading view of each GitHub issue and pull request with its comment
+    # history under canonical names. Both read the same archives.
+    write_issue_files(
+        run.args.wg, run.cache_dir, registry=run.registry, verbose=run.verbosity
+    )
+    write_pull_files(run.cache_dir, registry=run.registry, verbose=run.verbosity)
+
+
+def _thread_files(run: _Run) -> None:
+    write_thread_files(
+        run.args.wg, run.cache_dir, registry=run.registry, verbose=run.verbosity
+    )
+
+
+def _citations(run: _Run) -> None:
+    # Cross-links drafts to the thread and issue files that cite them, so it
+    # follows those stages; the digests read its counts, so it precedes them.
+    citations_map = scan_citations(run.cache_dir, verbose=run.verbosity)
+    write_citations_digest(run.cache_dir, citations_map, verbose=run.verbosity)
+    # --add-mentioned-drafts reuses the scan to add drafts the corpus cites
+    # but doesn't have.
+    _gather_mentioned_drafts(
+        run.args, run.cache_dir, citations_map.keys(), run.persisted, run.verbosity
+    )
+    # citation_counts() is used by overview at tool-call time; nothing
+    # consumes the in-memory map further in the gather pipeline. Kept
+    # imported so a future caller can compute it without re-scanning.
+    _ = citation_counts
+
+
+def _message_citations(run: _Run) -> None:
+    # Archive-permalink URLs in message bodies resolved to the gathered
+    # message → message_citations.md.
+    build_message_citations(run.cache_dir, verbose=run.verbosity)
+
+
+def _people(run: _Run) -> None:
+    write_people_digest(run.args.wg, run.cache_dir, run.registry, verbose=run.verbosity)
+
+
+def _timeline(run: _Run) -> None:
+    write_timeline_digest(
+        run.args.wg,
+        run.cache_dir,
+        run.registry,
+        months=run.args.months,
+        verbose=run.verbosity,
+        group_backed=run.group_backed,
+    )
+
+
+def _digests(run: _Run) -> None:
+    summarize_model: Any = None
+    if run.args.summarize or run.args.summarize_model:
+        summarize_model = run.args.summarize_model or _default_llm_model(run.verbosity)
+    generate_digests(
+        run.args.wg,
+        run.cache_dir,
+        summarize_model=summarize_model,
+        verbose=run.verbosity,
+        registry=run.registry,
+    )
+
+
+def _embedding_index(run: _Run) -> None:
+    run.index_changed = build_index(
+        run.args.wg,
+        run.cache_dir,
+        model_name=run.args.embed_model or DEFAULT_EMBED_MODEL,
+        rebuild=run.args.rebuild_embeddings,
+        verbose=run.verbosity,
+        detail=run.tracker.detail,
+    )
+    _require_seeded_index(run.args.wg)
+
+
+def _topic_map(run: _Run) -> None:
+    # Clusters the index into themes for `overview` (and centroid routing): a
+    # `topics.json` sidecar beside the index that rides publish. Best-effort,
+    # so a failure here must not fail an otherwise good gather. Recomputing is
+    # O(corpus) k-means, so skip it when the index didn't change and a sidecar
+    # already exists (issue #190), unless the sidecar was derived from an
+    # earlier build (a crash after the index was promoted but before the map
+    # was written).
+    try:
+        # The skip decision and the clustering both read the index; they must
+        # see the one just built, not the published version a cloud store
+        # would otherwise stage for reads. Keep any index-reading check (e.g. a
+        # staleness test) inside this block.
+        with index_reads_from_workspace():
+            if (
+                run.index_changed
+                or not has_topics(run.args.wg)
+                or topics_stale(run.args.wg)
+            ):
+                generate_topics(run.args.wg, verbose=run.verbosity)
+    except Exception as err:  # noqa: BLE001
+        log(
+            f"Topic map skipped ({type(err).__name__}: {err}).",
+            run.verbosity,
+            level=LogLevel.PROGRESS,
+        )
+
+
+def _always(_args: GatherOptions, _group_backed: bool) -> bool:
+    return True
+
+
+def _group(_args: GatherOptions, group_backed: bool) -> bool:
+    # Charter, meetings, transcripts and the document list come from the
+    # group's Datatracker record; a synthetic or custom corpus has none.
+    return group_backed
+
+
+def _has_drafts(args: GatherOptions, _group_backed: bool) -> bool:
+    return bool(args.draft or args.author or args.new_drafts)
+
+
+def _has_github(args: GatherOptions, _group_backed: bool) -> bool:
+    return bool(args.github)
+
+
+def _embeds(args: GatherOptions, _group_backed: bool) -> bool:
+    # --no-embed defers the index (and so the topic map built from it).
+    return not args.no_embed
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One gather stage: its name, whether it applies to a corpus (given its
+    options and whether it is group-backed), and its work.
+    `prune_when_skipped`, when set, runs in the stage's place when it doesn't
+    apply, and reports no progress."""
+
+    name: str
+    applies: Callable[[GatherOptions, bool], bool]
+    run: Callable[[_Run], None]
+    prune_when_skipped: Optional[Callable[[_Run], None]] = None
+
+
+#: The gather stages, in the order they run. `stage_plan` and `_gather_stages`
+#: both read this, so the progress a client sees and the work done can't
+#: disagree.
+STAGES: List[Stage] = [
+    Stage("charter", _group, _charter),
+    Stage("meetings", _group, _meetings),
+    Stage("mailing list", _always, _mailing_list),
+    Stage("transcripts", _group, _transcripts),
+    Stage("documents", _group, _documents),
+    Stage("drafts", _has_drafts, _drafts),
+    Stage("pdf text", _always, _pdf_text),
+    Stage(
+        "github archives",
+        _has_github,
+        _github_archives,
+        prune_when_skipped=_prune_untracked_repos,
+    ),
+    Stage("identity registry", _always, _identity_registry),
+    Stage("issue + PR files", _always, _issue_and_pr_files),
+    Stage("thread files", _always, _thread_files),
+    Stage("citations", _always, _citations),
+    Stage("message citations", _always, _message_citations),
+    Stage("people", _always, _people),
+    Stage("timeline", _always, _timeline),
+    Stage("digests", _always, _digests),
+    Stage("embedding index", _embeds, _embedding_index),
+    Stage("topic map", _embeds, _topic_map),
+]
+
+
+def _applicable(args: GatherOptions, group_backed: bool) -> List[tuple[Stage, bool]]:
+    return [(stage, stage.applies(args, group_backed)) for stage in STAGES]
+
+
+def stage_plan(args: GatherOptions, group_backed: bool) -> List[str]:
+    """The names of the stages a gather of this corpus will run, in order."""
+    return [stage.name for stage, ok in _applicable(args, group_backed) if ok]

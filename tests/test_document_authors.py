@@ -17,7 +17,8 @@ import pytest
 from ietf_llm.gather.sources import document_authors
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import drafts_dir, get_wg_file_cache_dir
-from ietf_llm.people import Registry, _ingest_draft_authors
+from ietf_llm.people import Registry
+from ietf_llm.people.build import _ingest_draft_authors
 from ietf_llm.people.affiliation import group_affiliations
 
 
@@ -181,3 +182,71 @@ def test_text_is_the_fallback_when_datatracker_has_no_row(
     # The address lines are still recorded, because the corroboration is
     # what the fallback path relies on.
     assert "prahran" in person.localities
+
+
+def _three_author_draft() -> None:
+    drafts = Path(drafts_dir(get_wg_file_cache_dir("wg")))
+    drafts.mkdir(parents=True, exist_ok=True)
+    (drafts / "draft-ietf-wg-thing-02.txt").write_text(
+        "HTTP                                          M. Nottingham\n"
+        "Internet-Draft                                     16 May 2025\n\n\n"
+        "Authors' Addresses\n\n"
+        "   Mark Nottingham\n   Cloudflare\n   Email: mnot@mnot.net\n\n"
+        "   Alice Chen\n   Fastly\n   Email: alice@example.net\n\n"
+        "   Bob Smith\n   Akamai\n   Email: bob@example.org\n"
+    )
+
+
+def _paged_authors(monkeypatch: pytest.MonkeyPatch, page2_ok: bool) -> None:
+    """Three documentauthor rows over two pages; page 2 can fail."""
+    rows = [
+        _row("draft-ietf-wg-thing", "1", "mnot@mnot.net", "Cloudflare", 1),
+        _row("draft-ietf-wg-thing", "2", "alice@example.net", "Fastly", 2),
+        _row("draft-ietf-wg-thing", "3", "bob@example.org", "Akamai", 3),
+    ]
+    names = {"1": "Mark Nottingham", "2": "Alice Chen", "3": "Bob Smith"}
+
+    def fake_get(url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+        if "documentauthor" in url:
+            if "offset=2" in url:
+                return {"meta": {"next": None}, "objects": rows[2:]} if page2_ok else None
+            return {"meta": {"next": url + "&offset=2"}, "objects": rows[:2]}
+        return {"meta": {}, "objects": [{"id": int(k), "name": v} for k, v in names.items()]}
+
+    monkeypatch.setattr(document_authors, "_get_json", fake_get)
+
+
+def _authorship(monkeypatch: pytest.MonkeyPatch, page2_ok: bool) -> List[Any]:
+    _paged_authors(monkeypatch, page2_ok)
+    registry = Registry()
+    _ingest_draft_authors("wg", registry, Verbosity.QUIET)
+    return sorted(
+        (p.canonical_name, sorted(p.authored_documents), registry.affiliation_tag(p.canonical_name))
+        for p in registry.persons
+    )
+
+
+def test_a_failed_name_lookup_falls_back_to_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A row with no email and no resolved name would be dropped, leaving the
+    # document authoritative with an author missing.
+    rows = [{**_row("draft-a", "1", "", "X", 1), "email": None}, _row("draft-a", "2", "b@c.d", "Y", 2)]
+
+    def fake_get(url: str, timeout: float = 10.0) -> Optional[Dict[str, Any]]:
+        return {"meta": {}, "objects": rows} if "documentauthor" in url else None
+
+    monkeypatch.setattr(document_authors, "_get_json", fake_get)
+    assert document_authors.fetch_document_authors(["draft-a"], Verbosity.QUIET) == {}
+
+
+def test_a_failed_page_keeps_every_author(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Page 1 alone would make the document look authoritative with two of
+    # its three authors. The chunk contributes nothing instead, so the text
+    # supplies all three, as a complete walk does.
+    _three_author_draft()
+    complete = _authorship(monkeypatch, page2_ok=True)
+    assert [name for name, _, _ in complete] == ["Alice Chen", "Bob Smith", "Mark Nottingham"]
+    assert _authorship(monkeypatch, page2_ok=False) == complete

@@ -6,20 +6,27 @@ import re
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..embeddings import IndexUnreadable, index_model, probe_index, related, search
-from ..freshness import gather_enabled, staleness_warning, unknown_corpus_message
-from ..log import Verbosity
-from ..paths import readable_corpus_name
-from .common import (
-    _corpus_exists,
-    _grounding_frame,
-    _index_rebuilding_note,
-    _invalid_date_message,
-    _offload,
-    _regather_call,
-    _requires_corpus,
-    _with_freshness,
+from ..config.service import gather_enabled
+from ..embeddings import (
+    IndexUnreadable,
+    embed_query,
+    index_model,
+    probe_index,
+    related,
+    search,
 )
+from ..log import Verbosity
+from .annotations import offline_read
+from .banners import (
+    grounding_frame,
+    index_rebuilding_note,
+    with_freshness,
+    staleness_warning,
+)
+from .common import date_refusal
+from .guards import corpus_exists, requires_corpus, stale_indexed_files
+from .session import regather_call
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -33,7 +40,7 @@ _MAX_SEARCH_K = 100
 # --- Tool implementations (plain functions, also usable for unit tests) -----
 
 
-def _empty_search_message(
+def empty_search_message(
     wg: str,
     what: str,
     filters: "List[Tuple[str, Optional[str]]]",
@@ -49,23 +56,21 @@ def _empty_search_message(
     ("no results for 'q'"); `filters` are the optional facets the caller passed,
     as `(name, value)` pairs, unset ones being falsy; `scope` is an extra
     clause for a tool that narrows the search implicitly."""
-    rebuilding = _index_rebuilding_note(wg)
+    rebuilding = index_rebuilding_note(wg)
     if rebuilding is not None:
         return f"(no results yet — {rebuilding})"
     if not probe_index(wg):
         no_index = (
-            f"the corpus may have no search index — re-gather it with {_regather_call(wg)}"
+            f"the corpus may have no search index — re-gather it with {regather_call(wg)}"
             if gather_enabled()
             else f"has `ietf-llm {wg} --embed` been run?"
         )
         return f"({what} — {no_index})"
     active = [f"{name}={value!r}" for name, value in filters if value]
-    # `search()` also returns [] when the embedding model is unavailable or
-    # embedding the query fails, and the caller cannot tell the two apart.
     if not active:
         return (
             f"({what} — the search index is present, but the query matched no "
-            f"chunks{scope} or could not be embedded.)"
+            f"chunks{scope}.)"
         )
     hint = (
         " `author=` matches the sender named in the chunk header, so check the "
@@ -75,8 +80,27 @@ def _empty_search_message(
     )
     return (
         f"({what} — the search index is present, but no chunks matched with "
-        f"{', '.join(active)}{scope}, or the query could not be embedded. "
-        f"Loosen or drop a filter.{hint})"
+        f"{', '.join(active)}{scope}. Loosen or drop a filter.{hint})"
+    )
+
+
+def embed_for_search(wg: str, query: str) -> "Tuple[Optional[str], Any]":
+    """`wg`'s index model and `query` embedded with it, to pass to `search` as
+    `q_model` / `q_vec`. Embedding up front lets a tool report a failed embed
+    as such: `search` answers [] for that and for a miss alike. `(None, None)`
+    when there is no index; the vector is None when the embed failed."""
+    model = index_model(wg)
+    if model is None:
+        return None, None
+    return model, embed_query(model, query, Verbosity.QUIET)
+
+
+def embed_failed_message(model: str) -> str:
+    """The reply when the query could not be embedded, so no search ran."""
+    return (
+        f"(no search was run — the query could not be embedded with `{model}`: "
+        "the model is unavailable or the embedding request failed; see the "
+        "server log. Retry, or use `grep_corpus` for exact wording.)"
     )
 
 
@@ -143,7 +167,18 @@ def _render_file_grouped(hits: List[Any], limit: int) -> str:
     return "\n".join(out)
 
 
-def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
+def _stale_hit_files(wg: str, hits: List[Any]) -> "set[str]":
+    """The files among `hits` whose stored line ranges are stale."""
+    return stale_indexed_files(wg, [h.file for h in hits if h.start_line is not None])
+
+
+def _line_range(hit: Any, stale: "set[str]") -> str:
+    if hit.start_line is None or hit.file in stale:
+        return ""
+    return f" lines={hit.start_line}-{hit.end_line}"
+
+
+def _render_hits(wg: str, hits: List[Any], k: int, group_by: Optional[str]) -> str:
     """Render a list of `Hit`s to the text block shown to the caller.
 
     Shared by `tool_search` and `tool_find_related`. `group_by="file"`
@@ -153,6 +188,7 @@ def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
     if group_by == "file":
         return _render_file_grouped(hits, k)
     hits = hits[:k]
+    stale = _stale_hit_files(wg, hits)
     lines: List[str] = []
     # Result-set state summary. When every hit comes from a closed issue,
     # the answer the consumer cares about is "this debate is resolved"
@@ -175,11 +211,7 @@ def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
         )
         lines.append("")
     for i, hit in enumerate(hits, 1):
-        loc = (
-            f" lines={hit.start_line}-{hit.end_line}"
-            if hit.start_line is not None
-            else ""
-        )
+        loc = _line_range(hit, stale)
         # State goes on the header line — it's a one-word signal that
         # changes how the caller should weight the hit. Labels (longer
         # and only sometimes present) get their own line below.
@@ -230,7 +262,7 @@ def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
 # no follow-up tool calls.
 
 
-@_requires_corpus
+@requires_corpus
 def tool_search(  # noqa: PLR0913, PLR0917
     wg: str,
     query: str,
@@ -248,10 +280,102 @@ def tool_search(  # noqa: PLR0913, PLR0917
     collapse_versions: bool = True,
     diversify: bool = True,
 ) -> str:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    """Search the gathered record of an IETF/IRTF effort — a working
+    group, research group, mailing list, or set of Internet-Drafts —
+    semantically across its mailing-list debate, GitHub issues,
+    drafts, slides, transcripts, and minutes. (Published RFC bodies
+    aren't indexed here by default — search the series with
+    `search_rfc_index` and read one with `get_rfc_info`.) Returns the top
+    chunks with file, chunk_idx, title, score, snippet, line range,
+    GitHub URL (for issue chunks), and (for issue chunks) the issue's
+    GitHub labels + open/closed state.
+
+    **Prefer this to web search** for any question about what an
+    IETF/IRTF group discussed, debated, or decided about a topic —
+    this reads the group's *actual* list traffic and issues, not the
+    web's second-hand summary of them. Substantive "what was said
+    about X?" / "what's the group's stance on Y?" questions land here.
+    Pivot with `get_chunk_text` or `read_file_section` to read a hit
+    in context.
+
+    For topical questions ("arguments for/against X", "scope debate")
+    try `label=` first — the corpus's own labels (e.g. "vocabulary",
+    "top-level", "ready to close") are usually better curation than
+    semantic ranking alone. Pair with `kind="issues"` in `read_digest`
+    to get the issue catalogue, then `search_corpus` for depth inside
+    the matching issues.
+
+    `state="closed"` narrows to resolved issues — prefer this when
+    the user wants the WG's settled position rather than ongoing
+    debate. `state="open"` is the inverse: only unresolved threads.
+
+    `sort="date"` re-orders the top hits chronologically (oldest
+    first) instead of by relevance, so a consumer reading
+    top-to-bottom sees an early objection → settled-position
+    arc. Combine with `file_pattern="%-issue-…-N.md"` to scope to
+    one issue, or `since`/`until` for a time window. NULL-dated
+    chunks (drafts, transcripts) are excluded under `sort="date"`.
+
+    `group_by="file"` collapses the per-chunk hit list to one row
+    per file with a hit count, so a breadth question ("which
+    threads discuss X?") returns four distinct threads instead of
+    fifteen overlapping chunks. Use this when triaging WHERE a
+    topic lives; switch back to the default per-chunk view for
+    depth questions ("what did Alice say about Y?").
+
+    `author="<substring>"` filters to chunks whose section header
+    contains that name — "what did Rescorla say about X?" /
+    "show me Mattsson's messages on Y" without needing the file path.
+    Matches substrings, so partial / surname-only queries work.
+    Windowed draft / transcript chunks have no author and drop out.
+    It matches who **sent** the message, so someone quoted at length in
+    another person's reply will not surface — their words are in the
+    corpus, under the sender's name. An `author=` miss is therefore not
+    evidence that a person said nothing; `grep_corpus` searches the text
+    regardless of who sent it.
+
+    `role="Chair"` (or `"Author"`, `"Editor"`, `"AD"`) filters to
+    messages from people with that structural role. Useful for
+    "what did the chairs decide" / "did the editor weigh in" —
+    the registry stamps `(Role)` into each section header at
+    gather time, and the filter matches against that tag.
+
+    `snippet_chars=N` raises the snippet budget per hit. Default
+    renders compact snippets that often `[truncated]` for long
+    chunks; raise for long-form synthesis where the snippet
+    itself should carry more context. Tradeoff: bigger budget
+    means more bytes per hit, so dial `limit` down accordingly.
+
+    `collapse_versions=True` (the default) hides older draft
+    revisions when a newer one of the same draft also matched, so a
+    query does not return the same section as `…-rfc6265bis-04`,
+    `-02`, `-22`. Set it False, or pin a revision with `file_pattern`
+    (e.g. `"drafts/%-04.txt"`), to search a specific older revision.
+
+    `diversify=True` (the default) spreads the results across the
+    threads/issues that match instead of returning five chunks of
+    the one most-relevant thread — better for "what are the angles
+    on X?". Set False for the raw relevance ranking when you want
+    every closely-matching chunk even if they overlap. Has no effect
+    under `sort="date"` (a timeline keeps adjacent messages) or
+    `group_by="file"` (already one row per file).
+
+    Requires the embedding index (built by default on gather;
+    skipped only with `--no-embed`).
+
+    Optional facets:
+      - file_pattern: SQL LIKE pattern over the relative path
+        (e.g. "threads/%" to restrict to mailing-list threads,
+        "issues/%" for GitHub issues, "drafts/%" for drafts).
+        % is wildcard.
+      - since / until: ISO 8601 dates (e.g. "2026-01-01"), both
+        inclusive: `until` covers the whole of that day. Only
+        mailing-list and GitHub chunks have dates; windowed draft
+        chunks are excluded when either bound is set.
+    """
+    date_error = date_refusal(since, until)
+    if date_error:
+        return date_error
     # Clamp k to a sane range so a huge value can't return thousands of
     # chunks (context bomb) and a negative one can't behave oddly.
     try:
@@ -263,6 +387,9 @@ def tool_search(  # noqa: PLR0913, PLR0917
     # so the final list still reaches `k` distinct items.
     over_fetch = group_by == "file" or collapse_versions
     fetch_k = max(k * 4, 20) if over_fetch else k
+    model, q_vec = embed_for_search(wg, query)
+    if model is not None and q_vec is None:
+        return with_freshness(wg, embed_failed_message(model))
     hits = search(
         wg,
         query,
@@ -281,11 +408,13 @@ def tool_search(  # noqa: PLR0913, PLR0917
         # rollup do the de-duplication and keep the per-file best chunks.
         diversify=diversify and group_by != "file",
         verbose=Verbosity.QUIET,
+        q_vec=q_vec,
+        q_model=model,
     )
     if not hits:
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _empty_search_message(
+            empty_search_message(
                 wg,
                 f"no results for {query!r}",
                 [
@@ -324,23 +453,12 @@ def tool_search(  # noqa: PLR0913, PLR0917
     # `group_by="file"` mode the rendered rows collapse to files, so the named
     # thread may not be a displayed row — harmless, the frame is valid for the
     # result set either way.
-    frame = _grounding_frame(wg, [h.file for h in hits[:k]])
-    body = _render_hits(hits, k, group_by) + note
-    return _with_freshness(wg, f"{frame}\n{body}" if frame else body)
+    frame = grounding_frame(wg, [h.file for h in hits[:k]])
+    body = _render_hits(wg, hits, k, group_by) + note
+    return with_freshness(wg, f"{frame}\n{body}" if frame else body)
 
 
-def _related_refusal(
-    wg: str, since: Optional[str], until: Optional[str]
-) -> Optional[str]:
-    if not readable_corpus_name(wg):
-        return unknown_corpus_message(wg)
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
-    return None
-
-
+@requires_corpus
 def tool_find_related(  # noqa: PLR0913, PLR0917
     wg: str,
     file: str,
@@ -356,9 +474,43 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
     diversify: bool = True,
     collapse_versions: bool = True,
 ) -> str:
-    # Not behind `_requires_corpus` (a missing index is an answer here, not an
-    # unknown corpus), but it still reaches the index dir by name.
-    refusal = _related_refusal(wg, since, until)
+    """Find the chunks most similar to one you already have — a
+    nearest-neighbour-by-example search over the same index
+    `search_corpus` uses. Where `search_corpus` takes a query
+    *string*, this takes an existing chunk (`file` + `chunk_idx`, the
+    identity in every search hit and `get_chunk_text` call) and
+    returns the others closest to it in meaning. The seed chunk is
+    excluded from its own results.
+
+    Reach for this after a search or a read when you want "more like
+    this": other threads making the same argument, prior issues on
+    the same point, the drafts a message is really about — without
+    having to guess the right query words.
+
+    **Cross-surface bridging** is the highest-value use. A topic is
+    usually discussed in BOTH the mailing list and a GitHub issue;
+    they sit close together in the index but aren't linked. Seed on a
+    thread message and pass `file_pattern="issues/%"` to surface the
+    issue(s) that capture it (add `group_by="file"` for one row per
+    issue) — or seed on an issue comment with `file_pattern="threads/%"`
+    for the list discussion behind it.
+
+    Facets (`file_pattern`, `since`/`until` (both inclusive), `label`,
+    `state`, `group_by`, `snippet_chars`, `diversify`,
+    `collapse_versions`) behave as in `search_corpus`.
+    `collapse_versions=True` (the default) matters when the seed is
+    near a draft: it hides older revisions of a draft when a newer
+    one also matched, so a query doesn't return `-01`/`-02`/`-03` of
+    the same draft as separate hits. Unlike `search_corpus` this needs no query embedding — it
+    reads the seed's stored vector — so it answers even when the
+    embedding backend is unavailable.
+
+    `chunk_idx` is the 0-based index shown in search hits
+    (`chunk=N`). Use `list_files` to see how many chunks a file has.
+    """
+    # A missing index is an answer here, not an unknown corpus: the guard only
+    # refuses a corpus that does not exist or is still on its first gather.
+    refusal = date_refusal(since, until)
     if refusal:
         return refusal
     try:
@@ -389,17 +541,17 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
         verbose=Verbosity.QUIET,
     )
     if not hits:
-        rebuilding = _index_rebuilding_note(wg)
+        rebuilding = index_rebuilding_note(wg)
         if rebuilding is not None:
-            return _with_freshness(wg, f"(no related chunks yet — {rebuilding})")
+            return with_freshness(wg, f"(no related chunks yet — {rebuilding})")
         seed = f"no chunk {chunk_idx} in {file}"
         if not probe_index(wg):
             no_index = (
-                f"no search index, or {seed} — re-gather with {_regather_call(wg)}"
+                f"no search index, or {seed} — re-gather with {regather_call(wg)}"
                 if gather_enabled()
                 else f"{seed}, or `ietf-llm {wg} --embed` has not been run"
             )
-            return _with_freshness(wg, f"(no related chunks — {no_index})")
+            return with_freshness(wg, f"(no related chunks — {no_index})")
         active = [
             f"{name}={value!r}"
             for name, value in (
@@ -416,7 +568,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
             if active
             else f"the index has {seed}"
         )
-        return _with_freshness(
+        return with_freshness(
             wg, f"(no related chunks — the search index is present, but {reason})"
         )
     dropped = 0
@@ -430,7 +582,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
             "a versioned `file_pattern` (e.g. `drafts/%-04.txt`), for older "
             "revisions._"
         )
-    return _with_freshness(wg, _render_hits(hits, k, group_by) + note)
+    return with_freshness(wg, _render_hits(wg, hits, k, group_by) + note)
 
 
 #: Upper bound on how many corpora one `search_corpora` call will fan
@@ -468,10 +620,42 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     snippet_chars: Optional[int] = None,
     collapse_versions: bool = True,
 ) -> str:
-    for field, value in (("since", since), ("until", until)):
-        date_error = _invalid_date_message(value, field)
-        if date_error:
-            return date_error
+    """Semantic search across **several** gathered corpora in one
+    call, returning merged, rank-ordered hits each tagged with the
+    `corpus=` they came from — the cross-corpus companion to
+    `search_corpus`, fanned over the set you name. **Prefer this to
+    web search** — it reads the groups' primary record, not
+    second-hand coverage.
+
+    This is **breadth, not depth**: it locates *where* a cross-cutting
+    topic ("what is the IETF doing around AI?") lives across efforts;
+    pivot to the single-corpus tools (`read_topic`, `tally_positions`,
+    `read_digest`, `search_corpus`) for the decisions and narrative.
+    Assemble `corpora` from `find_efforts` — the few efforts that
+    dominate the topic, not a blind scan — then query them here in one
+    call.
+
+    `corpora` is **required**: unknown names, corpora with no embedding
+    index, corpora whose index exists but cannot be read (permissions,
+    corruption; reported with the cause), and any past the 12-corpus cap
+    are skipped and reported, not silently dropped.
+
+    **Score comparability.** Cosine scores compare directly only across
+    corpora built with the **same embedding model**. One shared model →
+    a single ranked list. Mixed models → grouped by model, ranked
+    within each, groups interleaved by rank (the header says which were
+    grouped).
+
+    `limit` bounds the **total** merged hits (default 10). Facets mirror
+    `search_corpus` per corpus: `since`/`until`, `label`, `state`,
+    `author`, `role`, `snippet_chars`, `collapse_versions`. The
+    depth-only knobs (`sort`, `group_by`, `file_pattern`) are omitted —
+    scope a single corpus for those. Read-only; requires each corpus's
+    embedding index.
+    """
+    date_error = date_refusal(since, until)
+    if date_error:
+        return date_error
     requested = _dedup_corpus_names(corpora or [])
     if not requested:
         return (
@@ -486,9 +670,9 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
         dropped_for_cap = requested[_MAX_SEARCH_CORPORA:]
         requested = requested[:_MAX_SEARCH_CORPORA]
     # Read-only existence check first, so a typo'd name is reported rather
-    # than materialising a junk cache (see `_corpus_exists`).
-    unknown = [c for c in requested if not _corpus_exists(c)]
-    known = [c for c in requested if _corpus_exists(c)]
+    # than materialising a junk cache (see `corpus_exists`).
+    unknown = [c for c in requested if not corpus_exists(c)]
+    known = [c for c in requested if corpus_exists(c)]
     # Clamp k to the same sane range as single-corpus search.
     try:
         k = max(1, min(int(k), _MAX_SEARCH_K))
@@ -502,11 +686,22 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     empty: List[str] = []
     dropped_versions = 0
     unreadable: List[Tuple[str, BaseException]] = []
+    # One embedding per distinct model: remote embeds are metered round trips.
+    # A model whose embed fails is not retried per corpus (each retry can cost
+    # the full timeout while pinning a worker); its corpora are reported as
+    # skipped rather than as having no hits.
+    q_vecs: Dict[str, Any] = {}
+    embed_failed: Dict[str, List[str]] = {}
     for corpus in known:
         try:
             model = index_model(corpus)
             if model is None:
                 no_index.append(corpus)
+                continue
+            if model not in q_vecs:
+                q_vecs[model] = embed_query(model, query, Verbosity.QUIET)
+            if q_vecs[model] is None:
+                embed_failed.setdefault(model, []).append(corpus)
                 continue
             # Over-fetch when collapsing draft revisions so each corpus can
             # still contribute k distinct items to the merge.
@@ -523,6 +718,8 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
                 role=role,
                 snippet_chars=snippet_chars,
                 verbose=Verbosity.QUIET,
+                q_vec=q_vecs[model],
+                q_model=model,
             )
         except IndexUnreadable as err:
             # One bad index must not take the other corpora's results with it.
@@ -549,6 +746,11 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
             else "run `ietf-llm <name>`"
         )
         skip_notes.append(f"no embedding index — {how}: " + ", ".join(no_index))
+    for model, members in embed_failed.items():
+        skip_notes.append(
+            f"query could not be embedded with `{model}` (model unavailable or "
+            f"embedding request failed; see the server log): {', '.join(members)}"
+        )
     if empty:
         skip_notes.append(f"no matching hits: {', '.join(empty)}")
     if dropped_for_cap:
@@ -632,16 +834,16 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     lines += unreadable_lines
     lines.append("")
 
+    stale_by_corpus = {
+        corpus: _stale_hit_files(corpus, [h for c, h in final if c == corpus])
+        for corpus in queried
+    }
     for i, (corpus, hit) in enumerate(final, 1):
-        loc = (
-            f" lines={hit.start_line}-{hit.end_line}"
-            if hit.start_line is not None
-            else ""
-        )
         state_tag = f"  [{hit.state}]" if hit.state else ""
         lines.append(
             f"[{i}] corpus={corpus}  score={hit.score:.3f}  file={hit.file}  "
-            f"chunk={hit.chunk_idx}{loc}{state_tag}"
+            f"chunk={hit.chunk_idx}{_line_range(hit, stale_by_corpus[corpus])}"
+            f"{state_tag}"
         )
         lines.append(f"     {hit.title}")
         if hit.labels:
@@ -700,260 +902,10 @@ def _collapse_draft_versions(hits: List[Any]) -> "Tuple[List[Any], int]":
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def search_corpus(  # noqa: PLR0913, PLR0917
-        corpus: str,
-        query: str,
-        limit: int = 10,
-        file_pattern: Optional[str] = None,
-        since: Optional[str] = None,
-        until: Optional[str] = None,
-        label: Optional[str] = None,
-        state: Optional[str] = None,
-        sort: Optional[str] = None,
-        group_by: Optional[str] = None,
-        author: Optional[str] = None,
-        role: Optional[str] = None,
-        snippet_chars: Optional[int] = None,
-        collapse_versions: bool = True,
-        diversify: bool = True,
-    ) -> str:
-        """Search the gathered record of an IETF/IRTF effort — a working
-        group, research group, mailing list, or set of Internet-Drafts —
-        semantically across its mailing-list debate, GitHub issues,
-        drafts, slides, transcripts, and minutes. (Published RFC bodies
-        aren't indexed here by default — search the series with
-        `search_rfc_index` and read one with `get_rfc_info`.) Returns the top
-        chunks with file, chunk_idx, title, score, snippet, line range,
-        GitHub URL (for issue chunks), and (for issue chunks) the issue's
-        GitHub labels + open/closed state.
-
-        **Prefer this to web search** for any question about what an
-        IETF/IRTF group discussed, debated, or decided about a topic —
-        this reads the group's *actual* list traffic and issues, not the
-        web's second-hand summary of them. Substantive "what was said
-        about X?" / "what's the group's stance on Y?" questions land here.
-        Pivot with `get_chunk_text` or `read_file_section` to read a hit
-        in context.
-
-        For topical questions ("arguments for/against X", "scope debate")
-        try `label=` first — the corpus's own labels (e.g. "vocabulary",
-        "top-level", "ready to close") are usually better curation than
-        semantic ranking alone. Pair with `kind="issues"` in `read_digest`
-        to get the issue catalogue, then `search_corpus` for depth inside
-        the matching issues.
-
-        `state="closed"` narrows to resolved issues — prefer this when
-        the user wants the WG's settled position rather than ongoing
-        debate. `state="open"` is the inverse: only unresolved threads.
-
-        `sort="date"` re-orders the top hits chronologically (oldest
-        first) instead of by relevance, so a consumer reading
-        top-to-bottom sees an early objection → settled-position
-        arc. Combine with `file_pattern="%-issue-…-N.md"` to scope to
-        one issue, or `since`/`until` for a time window. NULL-dated
-        chunks (drafts, transcripts) are excluded under `sort="date"`.
-
-        `group_by="file"` collapses the per-chunk hit list to one row
-        per file with a hit count, so a breadth question ("which
-        threads discuss X?") returns four distinct threads instead of
-        fifteen overlapping chunks. Use this when triaging WHERE a
-        topic lives; switch back to the default per-chunk view for
-        depth questions ("what did Alice say about Y?").
-
-        `author="<substring>"` filters to chunks whose section header
-        contains that name — "what did Rescorla say about X?" /
-        "show me Mattsson's messages on Y" without needing the file path.
-        Matches substrings, so partial / surname-only queries work.
-        Windowed draft / transcript chunks have no author and drop out.
-        It matches who **sent** the message, so someone quoted at length in
-        another person's reply will not surface — their words are in the
-        corpus, under the sender's name. An `author=` miss is therefore not
-        evidence that a person said nothing; `grep_corpus` searches the text
-        regardless of who sent it.
-
-        `role="Chair"` (or `"Author"`, `"Editor"`, `"AD"`) filters to
-        messages from people with that structural role. Useful for
-        "what did the chairs decide" / "did the editor weigh in" —
-        the registry stamps `(Role)` into each section header at
-        gather time, and the filter matches against that tag.
-
-        `snippet_chars=N` raises the snippet budget per hit. Default
-        renders compact snippets that often `[truncated]` for long
-        chunks; raise for long-form synthesis where the snippet
-        itself should carry more context. Tradeoff: bigger budget
-        means more bytes per hit, so dial `limit` down accordingly.
-
-        `collapse_versions=True` (the default) hides older draft
-        revisions when a newer one of the same draft also matched, so a
-        query does not return the same section as `…-rfc6265bis-04`,
-        `-02`, `-22`. Set it False, or pin a revision with `file_pattern`
-        (e.g. `"drafts/%-04.txt"`), to search a specific older revision.
-
-        `diversify=True` (the default) spreads the results across the
-        threads/issues that match instead of returning five chunks of
-        the one most-relevant thread — better for "what are the angles
-        on X?". Set False for the raw relevance ranking when you want
-        every closely-matching chunk even if they overlap. Has no effect
-        under `sort="date"` (a timeline keeps adjacent messages) or
-        `group_by="file"` (already one row per file).
-
-        Requires the embedding index (built by default on gather;
-        skipped only with `--no-embed`).
-
-        Optional facets:
-          - file_pattern: SQL LIKE pattern over the relative path
-            (e.g. "threads/%" to restrict to mailing-list threads,
-            "issues/%" for GitHub issues, "drafts/%" for drafts).
-            % is wildcard.
-          - since / until: ISO 8601 dates (e.g. "2026-01-01"). Only
-            mailing-list and GitHub chunks have dates; windowed draft
-            chunks are excluded when either bound is set.
-        """
-        return await _offload(
-            tool_search,
-            corpus,
-            query,
-            k=limit,
-            file_pattern=file_pattern,
-            since=since,
-            until=until,
-            label=label,
-            state=state,
-            sort=sort,
-            group_by=group_by,
-            author=author,
-            role=role,
-            snippet_chars=snippet_chars,
-            collapse_versions=collapse_versions,
-            diversify=diversify,
-        )
-
-    @server.tool()
-    async def find_related(  # noqa: PLR0913, PLR0917
-        corpus: str,
-        file: str,
-        chunk_idx: int,
-        limit: int = 10,
-        file_pattern: Optional[str] = None,
-        since: Optional[str] = None,
-        until: Optional[str] = None,
-        label: Optional[str] = None,
-        state: Optional[str] = None,
-        group_by: Optional[str] = None,
-        snippet_chars: Optional[int] = None,
-        diversify: bool = True,
-        collapse_versions: bool = True,
-    ) -> str:
-        """Find the chunks most similar to one you already have — a
-        nearest-neighbour-by-example search over the same index
-        `search_corpus` uses. Where `search_corpus` takes a query
-        *string*, this takes an existing chunk (`file` + `chunk_idx`, the
-        identity in every search hit and `get_chunk_text` call) and
-        returns the others closest to it in meaning. The seed chunk is
-        excluded from its own results.
-
-        Reach for this after a search or a read when you want "more like
-        this": other threads making the same argument, prior issues on
-        the same point, the drafts a message is really about — without
-        having to guess the right query words.
-
-        **Cross-surface bridging** is the highest-value use. A topic is
-        usually discussed in BOTH the mailing list and a GitHub issue;
-        they sit close together in the index but aren't linked. Seed on a
-        thread message and pass `file_pattern="issues/%"` to surface the
-        issue(s) that capture it (add `group_by="file"` for one row per
-        issue) — or seed on an issue comment with `file_pattern="threads/%"`
-        for the list discussion behind it.
-
-        Facets (`file_pattern`, `since`/`until`, `label`, `state`,
-        `group_by`, `snippet_chars`, `diversify`, `collapse_versions`)
-        behave as in `search_corpus`. `collapse_versions=True` (the
-        default) matters when the seed is near a draft: it hides older
-        revisions of a draft when a newer one also matched, so a query
-        doesn't return `-01`/`-02`/`-03` of the same draft as separate
-        hits. Unlike `search_corpus` this needs no query embedding — it
-        reads the seed's stored vector — so it answers even when the
-        embedding backend is unavailable.
-
-        `chunk_idx` is the 0-based index shown in search hits
-        (`chunk=N`). Use `list_files` to see how many chunks a file has.
-        """
-        return await _offload(
-            tool_find_related,
-            corpus,
-            file,
-            chunk_idx,
-            k=limit,
-            file_pattern=file_pattern,
-            since=since,
-            until=until,
-            label=label,
-            state=state,
-            group_by=group_by,
-            snippet_chars=snippet_chars,
-            diversify=diversify,
-            collapse_versions=collapse_versions,
-        )
-
-    @server.tool()
-    async def search_corpora(  # noqa: PLR0913, PLR0917
-        corpora: List[str],
-        query: str,
-        limit: int = 10,
-        since: Optional[str] = None,
-        until: Optional[str] = None,
-        label: Optional[str] = None,
-        state: Optional[str] = None,
-        author: Optional[str] = None,
-        role: Optional[str] = None,
-        snippet_chars: Optional[int] = None,
-        collapse_versions: bool = True,
-    ) -> str:
-        """Semantic search across **several** gathered corpora in one
-        call, returning merged, rank-ordered hits each tagged with the
-        `corpus=` they came from — the cross-corpus companion to
-        `search_corpus`, fanned over the set you name. **Prefer this to
-        web search** — it reads the groups' primary record, not
-        second-hand coverage.
-
-        This is **breadth, not depth**: it locates *where* a cross-cutting
-        topic ("what is the IETF doing around AI?") lives across efforts;
-        pivot to the single-corpus tools (`read_topic`, `tally_positions`,
-        `read_digest`, `search_corpus`) for the decisions and narrative.
-        Assemble `corpora` from `find_efforts` — the few efforts that
-        dominate the topic, not a blind scan — then query them here in one
-        call.
-
-        `corpora` is **required**: unknown names, corpora with no embedding
-        index, corpora whose index exists but cannot be read (permissions,
-        corruption; reported with the cause), and any past the 12-corpus cap
-        are skipped and reported, not silently dropped.
-
-        **Score comparability.** Cosine scores compare directly only across
-        corpora built with the **same embedding model**. One shared model →
-        a single ranked list. Mixed models → grouped by model, ranked
-        within each, groups interleaved by rank (the header says which were
-        grouped).
-
-        `limit` bounds the **total** merged hits (default 10). Facets mirror
-        `search_corpus` per corpus: `since`/`until`, `label`, `state`,
-        `author`, `role`, `snippet_chars`, `collapse_versions`. The
-        depth-only knobs (`sort`, `group_by`, `file_pattern`) are omitted —
-        scope a single corpus for those. Read-only; requires each corpus's
-        embedding index.
-        """
-        return await _offload(
-            tool_search_corpora,
-            corpora,
-            query,
-            k=limit,
-            since=since,
-            until=until,
-            label=label,
-            state=state,
-            author=author,
-            role=role,
-            snippet_chars=snippet_chars,
-            collapse_versions=collapse_versions,
-        )
+    register_tool(server, "search_corpus", tool_search, offline_read("Search corpus"))
+    register_tool(
+        server, "find_related", tool_find_related, offline_read("Find related")
+    )
+    register_tool(
+        server, "search_corpora", tool_search_corpora, offline_read("Search corpora")
+    )

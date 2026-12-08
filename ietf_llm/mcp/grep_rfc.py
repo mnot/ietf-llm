@@ -1,7 +1,7 @@
 """The RFC-series backend of `grep_corpus` (`corpus="rfcs"`).
 
 `grep.tool_grep_corpus` dispatches here; the differences a caller sees from
-the gathered-corpus scan are set out above `_grep_rfc_corpus`.
+the gathered-corpus scan are set out above `grep_rfc_corpus`.
 """
 
 from __future__ import annotations
@@ -20,13 +20,14 @@ from ..regexscan import (
     scan_sections,
 )
 from .grep_common import (
-    _MAX_GREP_LIMIT,
-    _SCAN_FAILED_REPLY,
-    _incomplete_scan_head,
-    _mode_phrase,
-    _note_scan_stop,
+    MAX_GREP_LIMIT,
+    SCAN_FAILED_REPLY,
+    incomplete_scan_head,
+    mode_phrase,
+    note_scan_stop,
 )
-from .rfc_text import RFC_CORPUS, provenance_line, status_note
+from ..store.singleton import RFC_META, RFC_TEXT, pins_singletons
+from .rfc_text import RFC_CORPUS, not_available, provenance_line, status_note
 
 # --- the RFC series ----------------------------------------------------------
 #
@@ -199,7 +200,7 @@ def _render_rfc_hits(
             f"_Showing {shown} of {matching_sections} matching section(s), at "
             f"most {_RFC_SECTIONS_PER_DOC} per RFC — the totals above are the "
             "complete scan, only this listing is capped. Raise `limit` "
-            f"(max {_MAX_GREP_LIMIT}), narrow with `file_pattern`, or pass "
+            f"(max {MAX_GREP_LIMIT}), narrow with `file_pattern`, or pass "
             "`files_only=True` for one row per RFC._"
         )
     out.append(_rfc_footer())
@@ -212,11 +213,7 @@ def _rfc_scan_scope(
     """The RFCs a scan will cover, or a message saying why it will not run."""
     files = indexed_files(RFC_CORPUS)
     if not files:
-        return [], (
-            "The RFC full-text corpus is not installed on this server, so "
-            "there is nothing to scan — `ietf-llm --init` installs it. "
-            "`search_rfc_index` searches titles and keywords either way."
-        )
+        return [], not_available("`grep_corpus` over RFC text")
     if not file_pattern:
         return files, None
     narrowed = [f for f in files if fnmatch.fnmatch(f, file_pattern)]
@@ -286,12 +283,13 @@ def _run_scan(
 
 def _incomplete_reply(pattern: str, mode: str, found_note: str, read_note: str) -> str:
     return (
-        _incomplete_scan_head(pattern, mode, _RFC_SCAN_BUDGET_S, found_note, read_note)
+        incomplete_scan_head(pattern, mode, _RFC_SCAN_BUDGET_S, found_note, read_note)
         + f"\n\n_{provenance_line()}_"
     )
 
 
-def _grep_rfc_corpus(  # noqa: PLR0911
+@pins_singletons(RFC_TEXT, RFC_META)
+def grep_rfc_corpus(  # noqa: PLR0911
     pattern: str,
     file_pattern: Optional[str],
     regex: bool,
@@ -319,21 +317,21 @@ def _grep_rfc_corpus(  # noqa: PLR0911
     # distribution Pythons still ship. That is exactly where a swallowed error
     # would have turned into a confident claim of absence.
     scoped = files if file_pattern else None
-    keep = 0 if files_only else _MAX_GREP_LIMIT
-    mode = _mode_phrase(regex, case_sensitive) + (
+    keep = 0 if files_only else MAX_GREP_LIMIT
+    mode = mode_phrase(regex, case_sensitive) + (
         "" if regex else ", across line breaks"
     )
     try:
         scan = _run_scan(matcher, regex, scoped, keep, context)
     except ScanTimedOut:
-        _note_scan_stop("timeout")
+        note_scan_stop("timeout")
         # The kill leaves no counts to report; same rule as a stopped scan.
         return _incomplete_reply(
             pattern, mode, "no result was recovered", "an unknown number of sections"
         )
     except ScanFailed as exc:
-        _note_scan_stop("failed", exc)
-        return _SCAN_FAILED_REPLY
+        note_scan_stop("failed", exc)
+        return SCAN_FAILED_REPLY
     sections = scan["sections"]
     if scan["error"] is not None:
         # An incomplete scan must never render as absence. Whatever was found

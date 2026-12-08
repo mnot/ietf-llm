@@ -23,12 +23,12 @@ Reader-side and offline apart from embedding the query (the same dependency
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 import numpy as np
 
+from ..config.registry import env_get
 from ..embeddings.storage import decode_centroid
 from ..log import Verbosity
 from ..store.kv import ABSENT, KvStore
@@ -47,7 +47,7 @@ _BUILTIN_MIN_SCORE = 0.30
 
 
 def _env_min_score() -> float:
-    raw = os.environ.get("IETF_LLM_ROUTING_MIN_SCORE", "").strip()
+    raw = env_get("IETF_LLM_ROUTING_MIN_SCORE", "").strip()
     if raw:
         try:
             return float(raw)
@@ -63,7 +63,7 @@ DEFAULT_MIN_SCORE = _env_min_score()
 #: so a reader routes the whole fleet with a single GET instead of materialising
 #: each corpus's version to read its sidecar. Each gather merges *its own* entry
 #: under compare-and-swap (concurrent publishers of different corpora must not
-#: clobber), mirroring the shared identity maps in `gather/sources/cache_sync.py`.
+#: clobber), mirroring the shared identity maps in `store/cache_sync.py`.
 FLEET_ROUTING_KEY = "fleet/routing/centroids.json"
 
 #: Bounded retries for the fleet-key compare-and-swap (mirrors `store.control`).
@@ -370,3 +370,23 @@ def persist_corpus_entry(kv: KvStore, corpus: str, entry: Dict[str, Any]) -> Non
                 return
     except Exception:  # noqa: BLE001
         pass
+
+
+def drop_corpus_entry(kv: KvStore, corpus: str) -> None:
+    """Remove `corpus` from the fleet key under compare-and-swap, so
+    `which_corpus` stops routing to a removed corpus. Raises if the key cannot
+    be read or rewritten."""
+    for _ in range(_CAS_RETRIES):
+        record = kv.get(FLEET_ROUTING_KEY)
+        if record is None:
+            return
+        parsed = json.loads(record[0])
+        if not isinstance(parsed, dict) or corpus not in parsed:
+            return
+        del parsed[corpus]
+        payload = json.dumps(parsed, sort_keys=True).encode("utf-8")
+        if kv.put(FLEET_ROUTING_KEY, payload, expect=record[1]) is not None:
+            return
+    raise RuntimeError(
+        f"{_CAS_RETRIES} write conflicts in a row on {FLEET_ROUTING_KEY}"
+    )

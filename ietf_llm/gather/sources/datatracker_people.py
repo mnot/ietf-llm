@@ -36,13 +36,11 @@ needs no token, so there is no 403 back-off path.
 
 from __future__ import annotations
 
-import os
-import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 from ...log import LogLevel, Verbosity, log
-from ...paths import get_cache_dir
+from ...net.datatracker import API_PATH, listing_page
 from . import identity_cache
 from .datatracker import _get_json
 
@@ -72,7 +70,7 @@ def resolve_addresses(
     if not wanted:
         return {}
 
-    cache = _load_cache()
+    cache = CACHE.load()
     out: Dict[str, str] = {}
     to_query: List[str] = []
     for addr in wanted:
@@ -110,7 +108,7 @@ def resolve_addresses(
             dirty = True
 
     if dirty:
-        _merge_save(cache)
+        CACHE.merge_save(cache)
     if n_resolved:
         log(
             f"Datatracker address lookups: {n_resolved} resolved to a person",
@@ -123,16 +121,18 @@ def resolve_addresses(
 def _resolve_chunk(addresses: List[str]) -> Optional[Dict[str, str]]:
     """Resolve one chunk of addresses to `{address: person_uri}`.
 
-    Returns None on a transient failure (so the caller leaves the chunk
-    uncached and retries next run). An empty dict means the request
-    succeeded but Datatracker matched none of them.
+    Returns None on a transient failure or a reply that is not a listing
+    (so the caller leaves the chunk uncached and retries next run). An empty
+    dict means the request succeeded but Datatracker matched none of them.
     """
     joined = ",".join(quote(addr, safe="") for addr in addresses)
-    body = _get_json(f"/api/v1/person/email/?address__in={joined}&limit=100")
-    if body is None:
+    page = listing_page(
+        _get_json(f"{API_PATH}/person/email/?address__in={joined}&limit=100")
+    )
+    if page is None:
         return None
     out: Dict[str, str] = {}
-    for obj in body.get("objects") or []:
+    for obj in page[0]:
         addr = obj.get("address")
         person = obj.get("person")
         if isinstance(addr, str) and isinstance(person, str) and addr.strip():
@@ -141,17 +141,6 @@ def _resolve_chunk(addresses: List[str]) -> Optional[Dict[str, str]]:
 
 
 # --- Cache file -----------------------------------------------------------
-
-
-def _cache_path() -> str:
-    return os.path.join(get_cache_dir(), _CACHE_FILENAME)
-
-
-def cache_path() -> str:
-    """Public alias of the cache-file path, for the cloud gather-cache sync
-    (`gather.cache_sync`), which round-trips this shared identity map to durable
-    storage across a scale-to-zero wipe (issue #82)."""
-    return _cache_path()
 
 
 def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]:
@@ -181,20 +170,6 @@ def _person_of(entry: Any) -> Optional[str]:
     return uri if isinstance(uri, str) else None
 
 
-def _load_cache() -> Dict[str, Any]:
-    return identity_cache.load(_cache_path())
-
-
-def _save_cache(cache: Dict[str, Any]) -> None:
-    identity_cache.save(_cache_path(), cache)
-
-
-#: Serialises the reload-merge-save so the runner's concurrent same-process
-#: gathers don't clobber each other's local additions.
-_CACHE_LOCK = threading.Lock()
-
-
-def _merge_save(cache: Dict[str, Any]) -> None:
-    identity_cache.merge_save(
-        _CACHE_LOCK, _cache_path(), _load_cache, merge_cache, cache
-    )
+#: The shared identity map; `store.cache_sync` round-trips it to durable storage
+#: across a scale-to-zero wipe (issue #82).
+CACHE = identity_cache.IdentityCache(_CACHE_FILENAME, merge_cache)

@@ -32,11 +32,11 @@ def _clear_serve_env(monkeypatch):
 
 
 def _errors(host: str = "127.0.0.1") -> list[str]:
-    return mcp.serve._serve_config_problems(host)[0]
+    return mcp.http_app._serve_config_problems(host)[0]
 
 
 def _warnings(host: str = "127.0.0.1") -> list[str]:
-    return mcp.serve._serve_config_problems(host)[1]
+    return mcp.http_app._serve_config_problems(host)[1]
 
 
 # --- the clean baseline -----------------------------------------------------
@@ -44,11 +44,11 @@ def _warnings(host: str = "127.0.0.1") -> list[str]:
 
 def test_default_loopback_config_is_clean(isolated_home):
     # Defaults: gather off, local default model, bound to loopback.
-    errors, warnings = mcp.serve._serve_config_problems("127.0.0.1")
+    errors, warnings = mcp.http_app._serve_config_problems("127.0.0.1")
     assert errors == []
     assert warnings == []
     # And validation does not raise.
-    mcp.serve._validate_serve_config("127.0.0.1", 8000)
+    mcp.http_app._validate_serve_config("127.0.0.1", 8000)
 
 
 # --- 1a. gather + immutable contradiction -----------------------------------
@@ -58,12 +58,12 @@ def test_gather_plus_immutable_refuses(isolated_home, monkeypatch):
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
     monkeypatch.setenv("IETF_LLM_INDEX_IMMUTABLE", "1")
     # Stub torch present so only the 1a contradiction is in play here.
-    monkeypatch.setattr(mcp.serve, "_torch_importable", lambda: True)
+    monkeypatch.setattr(mcp.http_app, "_torch_importable", lambda: True)
     errs = _errors()
     assert len(errs) == 1
     assert "ENABLE_GATHER" in errs[0] and "INDEX_IMMUTABLE" in errs[0]
     with pytest.raises(SystemExit):
-        mcp.serve._validate_serve_config("127.0.0.1", 8000)
+        mcp.http_app._validate_serve_config("127.0.0.1", 8000)
 
 
 def test_immutable_alone_is_fine(isolated_home, monkeypatch):
@@ -77,14 +77,14 @@ def test_immutable_alone_is_fine(isolated_home, monkeypatch):
 
 def test_gather_local_model_without_torch_refuses(isolated_home, monkeypatch):
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
-    monkeypatch.setattr(mcp.serve, "_torch_importable", lambda: False)
+    monkeypatch.setattr(mcp.http_app, "_torch_importable", lambda: False)
     errs = _errors()
     assert any("torch is not importable" in e for e in errs)
 
 
 def test_gather_local_model_with_torch_ok(isolated_home, monkeypatch):
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
-    monkeypatch.setattr(mcp.serve, "_torch_importable", lambda: True)
+    monkeypatch.setattr(mcp.http_app, "_torch_importable", lambda: True)
     assert _errors() == []
 
 
@@ -92,7 +92,7 @@ def test_gather_no_embed_skips_torch_check(isolated_home, monkeypatch):
     # --no-embed gather never reaches the embed step, so torch is moot.
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
     monkeypatch.setenv("IETF_LLM_NO_EMBED", "1")
-    monkeypatch.setattr(mcp.serve, "_torch_importable", lambda: False)
+    monkeypatch.setattr(mcp.http_app, "_torch_importable", lambda: False)
     assert _errors() == []
 
 
@@ -101,7 +101,7 @@ def test_gather_remote_model_skips_torch_check(isolated_home, monkeypatch):
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
     monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/bge")
     monkeypatch.setenv("IETF_LLM_EMBED_BASE_URL", "https://host/v1")
-    monkeypatch.setattr(mcp.serve, "_torch_importable", lambda: False)
+    monkeypatch.setattr(mcp.http_app, "_torch_importable", lambda: False)
     assert _errors() == []
 
 
@@ -130,17 +130,17 @@ def test_remote_endpoint_check_is_independent_of_gather(isolated_home, monkeypat
 
 
 def test_nonloopback_warns_but_does_not_block(isolated_home):
-    errors, warnings = mcp.serve._serve_config_problems("0.0.0.0")
+    errors, warnings = mcp.http_app._serve_config_problems("0.0.0.0")
     assert errors == []
     assert len(warnings) == 1
     assert "authentication" in warnings[0]
     # A warning alone must not raise.
-    mcp.serve._validate_serve_config("0.0.0.0", 8000)
+    mcp.http_app._validate_serve_config("0.0.0.0", 8000)
 
 
 def test_nonloopback_warning_mentions_gather_egress(isolated_home, monkeypatch):
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
-    monkeypatch.setattr(mcp.serve, "_torch_importable", lambda: True)
+    monkeypatch.setattr(mcp.http_app, "_torch_importable", lambda: True)
     warnings = _warnings("0.0.0.0")
     assert any("egress" in w for w in warnings)
 
@@ -159,7 +159,7 @@ def test_nonloopback_warning_mentions_gather_egress(isolated_home, monkeypatch):
     ],
 )
 def test_loopback_heuristic(host, loopback):
-    assert mcp.serve._is_loopback_host(host) is loopback
+    assert mcp.http_app._is_loopback_host(host) is loopback
 
 
 # --- 3. posture banner ------------------------------------------------------
@@ -168,7 +168,7 @@ def test_loopback_heuristic(host, loopback):
 def test_posture_reports_the_knobs(isolated_home, monkeypatch):
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
     monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/bge")
-    posture = mcp.serve._serve_posture("0.0.0.0", 9000)
+    posture = mcp.http_app._serve_posture("0.0.0.0", 9000)
     assert posture["transport"] == "http"
     assert posture["bind"] == "0.0.0.0:9000"
     assert posture["gather"] == "on"
@@ -179,6 +179,14 @@ def test_posture_reports_the_knobs(isolated_home, monkeypatch):
 
 def test_effective_embed_model_precedence(isolated_home, monkeypatch):
     # Env wins; default applies when unset.
-    assert mcp.serve._effective_embed_model() == mcp.serve.DEFAULT_EMBED_MODEL
+    assert mcp.http_app._effective_embed_model() == mcp.http_app.DEFAULT_EMBED_MODEL
     monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/x")
-    assert mcp.serve._effective_embed_model() == "openai-embed/x"
+    assert mcp.http_app._effective_embed_model() == "openai-embed/x"
+
+
+def test_debug_log_warns_on_http(isolated_home, monkeypatch):
+    monkeypatch.setenv("IETF_LLM_DEBUG_LOG", "1")
+    warnings = _warnings()
+    assert len(warnings) == 1
+    assert "IETF_LLM_DEBUG_LOG" in warnings[0]
+    mcp.http_app._validate_serve_config("127.0.0.1", 8000)

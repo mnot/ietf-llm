@@ -13,9 +13,12 @@ import email.message
 import email.policy
 from pathlib import Path
 
+import pytest
+
 from ietf_llm.gather.sources.mail_threads import (
     build_threads,
     elide_quotes,
+    parse_eml,
     thread_slug,
     write_thread_files,
 )
@@ -189,6 +192,95 @@ def test_elide_quotes_collapses_outlook_header_block() -> None:
     assert "From: John Mattsson" not in result
 
 
+def test_elide_quotes_collapses_localized_header_blocks() -> None:
+    # Outlook and webmail clients localize the From/Sent/Subject labels; some
+    # use the full-width colon, pad labels with spaces, or put blank lines
+    # between the fields.
+    blocks = {
+        "chinese-outlook": (
+            "-----邮件原件-----\n"
+            "发件人: Pat <pat@example.org>\n"
+            "发送时间: 2026年4月21日 6:45\n"
+            "收件人: tls@ietf.org\n"
+            "主题: [TLS] Re: call\n"
+        ),
+        "chinese-fullwidth-spaced": (
+            "发件人：Pat <pat@example.org>\n"
+            "日　期：2026年10月28日 20:40:50\n"
+            "收件人：tls@ietf.org\n"
+            "主　题：Re: call\n"
+        ),
+        "french": (
+            "De : Pat <pat@example.org>\n"
+            "Envoyé : mercredi 14 janvier 2026 19:48\n"
+            "À : tls@ietf.org\n"
+            "Objet : Re: call\n"
+        ),
+        "spanish": (
+            "De: Pat <pat@example.org>\n"
+            "Enviado el: martes, 20 de enero de 2026 16:29\n"
+            "Para: tls@ietf.org\n"
+            "Asunto: Re: call\n"
+        ),
+        "german": (
+            "Von: Pat <pat@example.org>\n"
+            "Gesendet: Montag, 11. Mai 2026 15:50\n"
+            "An: tls@ietf.org\n"
+            "Betreff: Re: call\n"
+        ),
+        "no-space-after-colon": (
+            "From:Pat <pat@example.org>\n"
+            "Send Time:Tue, Aug 4, 2026, 00:41\n"
+            "To:tls@ietf.org\n"
+            "Subject:Re: call\n"
+        ),
+        "blank-lines-between-fields": (
+            "Original\n\n"
+            "From: Pat <pat@example.org>\n  \n"
+            "To: tls@ietf.org\n  \n"
+            "Cc: last-call@ietf.org\n  \n"
+            "Date: 2026年10月08日 05:54\n  \n"
+            "Subject: Re: call\n  \n"
+        ),
+    }
+    for label, block in blocks.items():
+        text = f"My reply.\n\n{block}\nthe earlier message\nmore of it\n"
+        result = elide_quotes(text)
+        assert "My reply." in result, label
+        assert "quoted reply trail elided" in result, label
+        assert "the earlier message" not in result, label
+        assert "Pat <pat@example.org>" not in result, label
+
+
+def test_elide_quotes_collapses_run_on_original_message_divider() -> None:
+    # Android clients run the header fields on after the divider, on one line.
+    text = (
+        "Sounds good.\n\n"
+        "-------- Original message --------From: Pat <pat@example.org> "
+        "Date: 8/2/26 11:01 AM To: tls@ietf.org Subject: Re: call\n"
+        "the earlier message\n"
+    )
+    result = elide_quotes(text)
+    assert "Sounds good." in result
+    assert "quoted reply trail elided" in result
+    assert "the earlier message" not in result
+
+
+def test_elide_quotes_keeps_header_like_lines_without_a_full_block() -> None:
+    # A From: line needs both a sent/date field and a subject field; a
+    # forwarded-mail summary or prose that mentions one is not a trail.
+    text = (
+        "Forwarding for context.\n\n"
+        "From: Pat <pat@example.org>\n"
+        "To: tls@ietf.org\n"
+        "Date: Monday\n\n"
+        "My own analysis of that follows.\n"
+    )
+    result = elide_quotes(text)
+    assert "quoted reply trail elided" not in result
+    assert "My own analysis of that follows." in result
+
+
 def test_elide_quotes_collapses_on_wrote_attribution() -> None:
     text = (
         "My objection stands.\n\n"
@@ -199,6 +291,21 @@ def test_elide_quotes_collapses_on_wrote_attribution() -> None:
     assert "My objection stands." in result
     assert "quoted reply trail elided" in result
     assert "big quoted table" not in result
+
+
+def test_elide_quotes_collapses_wrapped_attribution_from_its_first_line() -> None:
+    # The attribution wraps (`On <date>, <name> <addr>` then `wrote:`); the cut
+    # starts at the opener so it is not left dangling above the marker.
+    text = (
+        "Fine by me.\n\n"
+        "On Thu, 2 Jul 2026 at 10:55, Michael Richardson <mcr@example.org>\n"
+        "wrote:\n\n"
+        "the earlier message\nmore of it\n"
+    )
+    result = elide_quotes(text)
+    assert "Fine by me." in result
+    assert "On Thu, 2 Jul 2026" not in result
+    assert "quoted reply trail elided" in result
 
 
 def test_elide_quotes_keeps_prose_ending_in_wrote() -> None:
@@ -305,6 +412,64 @@ def test_elide_quotes_trims_signature_at_delimiter() -> None:
     assert "> [3 quoted lines elided]" in result
 
 
+def test_elide_quotes_signature_above_quote_keeps_inline_replies() -> None:
+    # Some clients put the signature above the quoted thread. The signature
+    # ends where the attribution begins, so the inline replies below survive.
+    text = (
+        "Hi Med, see inline.\n\n"
+        "--\n"
+        "Aron Wussler\n"
+        "Sent with ProtonMail\n\n"
+        "On Monday, 15 December 2025 at 15:32, Med <med@example.org> wrote:\n\n"
+        "> Hi Aron,\n> Thanks for the follow-up.\n> Please see inline.\n\n"
+        "[Aron] We split the normative sections from the rest.\n\n"
+        "> Cheers,\n> Med\n> Bye\n\n"
+        "[Aron] Done\n"
+    )
+    result = elide_quotes(text)
+    assert "Hi Med, see inline." in result
+    assert "Aron Wussler" not in result
+    assert "Sent with ProtonMail" not in result
+    assert "[Aron] We split the normative sections" in result
+    assert "[Aron] Done" in result
+    assert "quoted reply trail elided" not in result
+
+
+def test_elide_quotes_signature_with_nothing_of_the_authors_after_it_is_cut() -> None:
+    # Where only a quote or trail follows the signature there is no prose to
+    # rescue, so everything from the delimiter on is dropped as before.
+    text = (
+        "Agreed.\n\n"
+        "-- \n"
+        "Jane Doe\nExample Corp\n\n"
+        "On Tue, 10 Jun 2026, Pat <pat@example.org> wrote:\n"
+        "> the earlier message\n> more of it\n> and more\n"
+        "\u200b\u200b\u200b\n"
+    )
+    result = elide_quotes(text)
+    assert "Agreed." in result
+    assert "Jane Doe" not in result
+    assert "On Tue, 10 Jun 2026" not in result
+    assert "quoted lines elided" not in result
+
+
+def test_elide_quotes_signature_quote_then_list_footer_is_cut() -> None:
+    # A list footer or a URL wrapped onto its own line below the quote is not
+    # the author's prose, so it does not rescue the text after the signature.
+    footer = (
+        "_______________________________________________\n"
+        "TLS mailing list -- tls@ietf.org\n"
+        "To unsubscribe send an email to tls-leave@ietf.org\n"
+    )
+    for tail in (footer, "https://example.org/a/very/long/wrapped/url?x=1\n\n" + footer):
+        text = (
+            "Hi,\n\n--\nAron\n\n"
+            "On Mon, 15 Dec 2025, Med <med@example.org> wrote:\n\n"
+            "> a\n> b\n> c\n\n" + tail
+        )
+        assert elide_quotes(text).strip() == "Hi,"
+
+
 def test_elide_quotes_top_post_with_marked_quote_keeps_attribution() -> None:
     # A `>`-prefixed top-post: the reply is above, the attribution introduces
     # the quoted original. Run-collapse handles the quote; nothing is trail-cut,
@@ -319,6 +484,136 @@ def test_elide_quotes_top_post_with_marked_quote_keeps_attribution() -> None:
     assert "On Tue, 10 Jun 2026" in result
     assert "quoted reply trail elided" not in result
     assert "> [3 quoted lines elided]" in result
+
+
+def test_elide_quotes_keeps_inline_reply_after_attribution_and_snip_line() -> None:
+    # An attribution, a short non-quote line (a snip marker or a note), then
+    # `>` quoting with the author's replies between: still an inline reply,
+    # so nothing is trail-cut and the replies survive.
+    for filler in ("...", "[ removed dance@ from the thread ]"):
+        text = (
+            "On Fri, 21 Nov 2025, Petr Smith wrote:\n\n"
+            f"{filler}\n\n"
+            "> Oh, okay. What I had on mind is to display the key id.\n"
+            "> I think that is always SHA256 now.\n"
+            "> And a third quoted line.\n\n"
+            "I clearly misunderstood your idea.\n\n"
+            "> My primary motivation was an easy check.\n"
+            "> Whether that user has changed key.\n"
+            "> And another quoted line.\n\n"
+            "If they migrated keys, you have to fetch the new one.\n"
+        )
+        result = elide_quotes(text)
+        assert "quoted reply trail elided" not in result, filler
+        assert "I clearly misunderstood your idea." in result, filler
+        assert "If they migrated keys" in result, filler
+
+
+def test_elide_quotes_keeps_inline_reply_with_pipe_quoting() -> None:
+    # Pine/Alpine quote with `| `, nesting older quotes as `| >`. The shape of
+    # v6ops 42014, abridged: the replies between the pipe runs must survive.
+    text = (
+        "Nick- thx for the followup.  See inline:\n\n"
+        "On Sat, 8 Aug 2026, Nick Hilliard wrote:\n\n"
+        "| Leonard Giuliano wrote on 07/08/2026 22:27:\n"
+        "| > details, but thanks to RFC8815, it has been greatly simplified\n"
+        "| > enabling PIM-SSM plus an extra NLRI for the BGP session.\n"
+        "| \n"
+        "| yep, SSM is a huge improvement over ASM.\n"
+        "| My concern as a current IXP operator is igmp exposure.\n\n"
+        "Strictly speaking, you probably don't need IGMP on the IXP fabric.\n\n"
+        "| > Well, I suspect the viewers of the fight may have disagreed.\n"
+        "| \n"
+        "| yep, multicast certainly works in controlled environments.\n"
+        "| Once you get past this, the picture involves broken CPE.\n\n"
+        "AMT certainly helps with this.\n"
+    )
+    result = elide_quotes(text)
+    assert "quoted reply trail elided" not in result
+    assert "Strictly speaking, you probably don't need IGMP" in result
+    assert "AMT certainly helps with this." in result
+    assert "On Sat, 8 Aug 2026, Nick Hilliard wrote:" in result
+    assert "> [6 quoted lines elided]" in result
+    assert "> [4 quoted lines elided]" in result
+    assert "yep, SSM" not in result
+
+
+def test_elide_quotes_leaves_pipe_lines_alone_without_pipe_attribution() -> None:
+    # `|` also prefixes spec excerpts and markdown tables. With no attribution
+    # introducing `|` quoting, those lines are the author's and stay put --
+    # even beside an ordinary `>`-quoted reply.
+    excerpt = (
+        "|   Given an ASCII string input_string that represents the chosen\n"
+        "|   header's field-value, return the parsed header value.\n"
+        "|   Parsers MUST combine all instances of the field.\n"
+    )
+    table = "| Identifier | Full Name |\n| --- | --- |\n| LEI | Legal Entity Identifier |\n"
+    for body in (excerpt, table):
+        text = (
+            "On Tue, 10 Jun 2026, Pat <pat@example.org> wrote:\n"
+            "> a\n> b\n> c\n\n"
+            "Section 4 says:\n\n" + body + "\nI think that is wrong.\n"
+        )
+        result = elide_quotes(text)
+        assert body.rstrip("\n") in result
+        assert "I think that is wrong." in result
+        assert "> [3 quoted lines elided]" in result
+
+
+def test_elide_quotes_keeps_authors_pipe_lines_above_pipe_quoting() -> None:
+    # `|` quoting starts at the attribution that introduces it: the author's
+    # own table and ABNF above it are not quotes, nor are table rows below it.
+    table = "| Field | Value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n"
+    abnf = "|   string = DQUOTE *char DQUOTE\n|   char   = unescaped / escape\n|   escape = \"\\\"\n"
+    text = (
+        "Here is the table:\n\n" + table + "\nand the grammar:\n\n" + abnf + "\n"
+        "On Sat, 8 Aug 2026, Nick Hilliard wrote:\n\n"
+        "| the original, line one\n| line two\n| line three\n\n"
+        "| x | y |\n| - | - |\n| 1 | 2 |\n"
+    )
+    result = elide_quotes(text)
+    assert table.rstrip("\n") in result
+    assert abnf.rstrip("\n") in result
+    assert "> [3 quoted lines elided]" in result
+    assert "| x | y |\n| - | - |\n| 1 | 2 |" in result
+
+
+def test_elide_quotes_cuts_unmarked_trail_that_has_nested_quotes_later() -> None:
+    # A top-post whose pasted original has no `>` markers but itself contains
+    # older `>` quoting further down. The attribution is followed by a long
+    # unmarked stretch, so it is still a trail, not an inline reply.
+    text = (
+        "Agreed.\n\n"
+        "On Tue, 10 Jun 2026, Someone <x@example.org> wrote:\n\n"
+        "Hi all,\n"
+        "first paragraph of the original message,\n"
+        "second paragraph of the original message,\n"
+        "third paragraph of the original message.\n\n"
+        "> an older quoted line\n> another older line\n> and another\n"
+    )
+    result = elide_quotes(text)
+    assert "Agreed." in result
+    assert "quoted reply trail elided" in result
+    assert "first paragraph of the original" not in result
+
+
+def test_elide_quotes_cuts_unmarked_original_with_short_opening_lines() -> None:
+    # Outlook's plain-text copy of the original: a greeting and a sentence,
+    # then a `>` quote nested inside it. Only snip lines may precede the `>`
+    # quote for the attribution to count as inline, so this is still a trail.
+    text = (
+        "Fine by me.\n\n"
+        'On 12/18/25, 2:32 PM, "Pat" <pat@example.org> wrote:\n\n'
+        "Hi Tim -\n\n"
+        "Your PR might explain this, but I have a question.\n\n"
+        "> an older quoted line\n> another\n> and another\n\n"
+        "If I understand this you mean something else.\n"
+    )
+    result = elide_quotes(text)
+    assert "Fine by me." in result
+    assert "quoted reply trail elided" in result
+    assert "Your PR might explain this" not in result
+    assert "If I understand this" not in result
 
 
 # --- build_threads ---------------------------------------------------------
@@ -1288,3 +1583,43 @@ def test_build_threads_memoises_per_registry(isolated_home: Path) -> None:
     assert build_threads("wg", registry=reg) is first  # same registry: memo hit
     assert build_threads("wg", registry=Registry()) is not first  # fresh: recomputed
     assert build_threads("wg") is not first  # no registry: never memoised
+
+
+@pytest.mark.parametrize(
+    "from_lines",
+    [
+        b"From: =?utf-8?b?YQpi?= <x@example.org>\n",  # LF
+        b"From: =?utf-8?b?YQ1i?= <x@example.org>\n",  # CR
+        b"From: =?utf-8?b?YQ0KYg==?= <x@example.org>\n",  # CRLF
+        b"From: =?utf-8?q?a=0Ab?= <x@example.org>\n",  # quoted-printable
+        b"From: =?bogus?q?a=0Ab?= <x@example.org>\n",  # unknown charset
+        b"From: =?utf-8?b?YQrDKGI=?= <x@example.org>\n",  # invalid UTF-8
+        b"From: (@<=0A):\\>\n",  # the address parser raises IndexError
+        b"From: =?utf-8?b?YQpi?= <x@example.org>\nFrom: Bob <b@x>\n",  # two
+        b"From: \n",  # empty
+    ],
+)
+def test_odd_from_header_does_not_abort_threads(
+    isolated_home: Path, from_lines: bytes
+) -> None:
+    # The default policy raises on some From values. The message must still be
+    # kept, with a one-line sender, and must not stop the others building.
+    imap_dir = isolated_home / ".cache" / "ietf-llm" / "imap-cache" / "wg" / "list"
+    imap_dir.mkdir(parents=True, exist_ok=True)
+    (imap_dir / "1.eml").write_bytes(
+        from_lines
+        + b"Subject: Odd sender\n"
+        b"Date: Mon, 01 Jan 2025 10:00:00 +0000\n"
+        b"Message-Id: <odd@x>\n"
+        b"\nbody\n"
+    )
+    _write_eml(
+        isolated_home, "wg", 2,
+        subject="Other", sender="Alice <a@x>",
+        date="Mon, 01 Jan 2025 11:00:00 +0000", message_id="<other@x>",
+    )
+    msg = parse_eml(str(imap_dir / "1.eml"))
+    assert msg is not None
+    assert msg.sender and not set(msg.sender) & {"\r", "\n"}
+    threads = build_threads("wg")
+    assert {t.root.message_id for t in threads} == {"<odd@x>", "<other@x>"}

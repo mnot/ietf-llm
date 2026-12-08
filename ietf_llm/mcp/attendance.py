@@ -11,17 +11,17 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
 from ..access_stamp import note_access
-from ..freshness import freshness_line, gather_enabled, gather_suggestion
-from ..meeting_registration import (
+from ..config.service import gather_enabled, gather_suggestion
+from ..formats.meeting_registration import (
     MeetingRegistration,
     Registrant,
     RegistrationRecord,
     first_registered_meeting,
     registrations_for,
 )
-from ..meeting_registration import load as load_registration
+from ..formats.meeting_registration import load as load_registration
 from ..paths import plenary_attendance_path, registration_path
-from ..plenary_attendance import (
+from ..formats.plenary_attendance import (
     FIRST_RECORDED_MEETING,
     PLENARY_GROUP,
     PlenaryAttendance,
@@ -30,9 +30,12 @@ from ..plenary_attendance import (
     recorded_sessions,
     sessions_attended,
 )
-from ..plenary_attendance import load as load_plenary
-from ..store.corpus import VersionVanished, get_corpus_store, pin_corpus_version
-from .common import _files_dir, _first_gather_guard, _offload
+from ..formats.plenary_attendance import load as load_plenary
+from ..store.corpus import VersionVanished, pin_corpus_version
+from .annotations import gated_read
+from .banners import freshness_line
+from .guards import _first_gather_guard, corpus_files_dir, resolve_current
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -74,7 +77,7 @@ def _stored() -> (
     `(None, None, None)` when that corpus is not gathered here (or predates the
     records). `busy` is the refusal message while the corpus's first gather is
     still running, when the records may be half written."""
-    version = get_corpus_store().resolve_current(PLENARY_GROUP)
+    version = resolve_current(PLENARY_GROUP)
     if version is None:
         return None, None, None
     for _attempt in range(2):
@@ -84,7 +87,7 @@ def _stored() -> (
                 busy = _first_gather_guard(PLENARY_GROUP)
                 if busy is not None:
                     return None, None, busy
-                files = _files_dir(PLENARY_GROUP)
+                files = corpus_files_dir(PLENARY_GROUP)
                 return (
                     load_plenary(plenary_attendance_path(files)),
                     load_registration(registration_path(files)),
@@ -250,6 +253,27 @@ def _answer_live(query: str) -> str:
 
 
 def tool_person_attendance(person: str) -> str:
+    """Which IETF **plenary** sessions a person was recorded as attending,
+    and which IETF meetings they **registered** for (onsite, remote or
+    hackathon, and whether they checked in), from the Datatracker's own
+    records. Use it for "has X attended IETF plenaries" / "which IETF
+    meetings did X go to".
+
+    `person` is a name (case, accents and `Last, First` order are folded;
+    every word must match) or a Datatracker person id. If several people
+    match you get a candidate list with person ids — call again with the id;
+    never guess between them.
+
+    Offline when the `ietf` corpus is gathered (it carries the records, so
+    this works on a read-only server). Otherwise, if live lookups are
+    enabled, it answers directly from the Datatracker with no gather.
+
+    Plenary attendance only starts at **IETF 108 (July 2020)**, and
+    registration at the meeting the answer names: for earlier meetings
+    there is no data, so absence says nothing. Registering is not
+    attending, and neither record is a position; do not state that someone
+    did not attend from them.
+    """
     person = (person or "").strip()
     if not person:
         return (
@@ -271,27 +295,9 @@ def tool_person_attendance(person: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def person_attendance(person: str) -> str:
-        """Which IETF **plenary** sessions a person was recorded as attending,
-        and which IETF meetings they **registered** for (onsite, remote or
-        hackathon, and whether they checked in), from the Datatracker's own
-        records. Use it for "has X attended IETF plenaries" / "which IETF
-        meetings did X go to".
-
-        `person` is a name (case, accents and `Last, First` order are folded;
-        every word must match) or a Datatracker person id. If several people
-        match you get a candidate list with person ids — call again with the id;
-        never guess between them.
-
-        Offline when the `ietf` corpus is gathered (it carries the records, so
-        this works on a read-only server). Otherwise, if live lookups are
-        enabled, it answers directly from the Datatracker with no gather.
-
-        Plenary attendance only starts at **IETF 108 (July 2020)**, and
-        registration at the meeting the answer names: for earlier meetings
-        there is no data, so absence says nothing. Registering is not
-        attending, and neither record is a position; do not state that someone
-        did not attend from them.
-        """
-        return await _offload(tool_person_attendance, person)
+    register_tool(
+        server,
+        "person_attendance",
+        tool_person_attendance,
+        gated_read("Person attendance"),
+    )

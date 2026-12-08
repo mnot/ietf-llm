@@ -3,7 +3,10 @@
 A cross-corpus singleton, not a gathered Working Group. It lives at
 `~/.cache/ietf-llm/_groups/` (the leading underscore keeps it out of
 `list_corpora` / `ietf-llm --list`) and is laid out like a corpus so the
-embedding and seed machinery apply unchanged:
+embedding and seed machinery apply unchanged. On the cloud backend it is a
+published fleet singleton (`store.singleton`): a reader gets the current
+version's directory from the store, and the paths below name the writer's
+workspace:
 
   _groups/files/groups.json            one record per group
   _groups/files/milestones.json        {acronym: [milestone, ...]}
@@ -25,12 +28,14 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..config import service as service_config
 from ..paths import get_cache_dir
+from ..store import singleton
+from ..store.corpus import store_capabilities
+from ..store.singleton import GROUPS
 
 #: Cache subdirectory, and the corpus name the charter index is built under.
-GROUPS_DIR = "_groups"
-GROUPS_CORPUS = "_groups"
+GROUPS_DIR = GROUPS
+GROUPS_CORPUS = GROUPS
 
 GROUPS_FILE = "groups.json"
 MILESTONES_FILE = "milestones.json"
@@ -63,27 +68,32 @@ _STATE_LABELS = {
 }
 
 NOT_GATHERED = (
-    "The chartered-group mirror has not been gathered yet. It populates "
-    "automatically the next time you run `ietf-llm <corpus>` (any corpus), or "
-    "with `ietf-llm --init`; run one and retry."
+    "The chartered-group mirror has not been gathered yet. Run "
+    "`ietf-llm --init` (about a 285 MB download) in a terminal to fetch it, "
+    "then retry."
 )
 
 _CLEAN_RE = re.compile(r"""[\]().,?:;"'/]""")
 
 
+NOT_PUBLISHED = (
+    "The chartered-group mirror is not available: it has not been published "
+    "to this deployment's store yet. Whoever runs the gathers publishes it "
+    "with `ietf-llm --init` (about a 285 MB download). `find_efforts` still "
+    "ranks the active efforts if the effort catalog has been published."
+)
+
+
 def not_gathered() -> str:
-    """The not-gathered message, honest about the cloud backend, where the
-    mirror is not refreshed at all."""
-    if service_config.store_backend() == "cloud":
-        return (
-            "The chartered-group mirror is not available on the cloud backend "
-            "yet. `find_efforts` still ranks the active efforts."
-        )
-    return NOT_GATHERED
+    """The not-gathered message, in terms of the backend: a local cache is
+    gathered, a deployment's store is published to."""
+    return NOT_PUBLISHED if store_capabilities().publishes_remotely else NOT_GATHERED
 
 
 def groups_dir() -> str:
-    """Path to the mirror (not created here: readers never materialise cache)."""
+    """The writer's workspace for the mirror (not created here: readers never
+    materialise cache). Readers go through `_path`, which on the cloud backend is
+    the published version."""
     return os.path.join(get_cache_dir(), GROUPS_DIR)
 
 
@@ -103,31 +113,39 @@ def state_dir() -> str:
     return os.path.join(groups_files_dir(), STATE_SUBDIR)
 
 
-def _path(name: str) -> str:
-    return os.path.join(groups_files_dir(), name)
+def _path(name: str) -> Optional[str]:
+    """`name` in the current mirror, or None when none is published."""
+    return singleton.join(GROUPS, f"files/{name}")
 
 
-# --- Memoised loads (mtime-keyed so a refresh is picked up live) -----------
+# --- Memoised loads (path+mtime-checked so a refresh is picked up live) ----
 
-_CACHE: Dict[str, Tuple[float, Any]] = {}
+# Keyed by file name, not path: each cloud version stages into its own
+# directory, so a path key would keep every published version.
+_CACHE: Dict[str, Tuple[str, float, Any]] = {}
 
 
 def _load(name: str) -> Any:
     path = _path(name)
+    if path is None:
+        return None
     try:
         mtime = os.path.getmtime(path)
     except OSError:
-        _CACHE.pop(path, None)
+        # A call pinned to a retired version must not evict the current one.
+        hit = _CACHE.get(name)
+        if hit is not None and hit[0] == path:
+            del _CACHE[name]
         return None
-    hit = _CACHE.get(path)
-    if hit is not None and hit[0] == mtime:
-        return hit[1]
+    hit = _CACHE.get(name)
+    if hit is not None and hit[0] == path and hit[1] == mtime:
+        return hit[2]
     try:
         with open(path, "r", encoding="utf-8") as handle:
             loaded = json.load(handle)
     except (OSError, ValueError):
         return None
-    _CACHE[path] = (mtime, loaded)
+    _CACHE[name] = (path, mtime, loaded)
     return loaded
 
 
@@ -171,8 +189,20 @@ def type_label(group: Dict[str, Any]) -> str:
 def charter_text(acronym: str) -> Optional[str]:
     """The charter body from the rendered file, or None when the group has
     no charter text (the file then carries only the Datatracker description)."""
+    return _charter_body(_path(f"{CHARTERS_SUBDIR}/{acronym}.md"))
+
+
+def workspace_charter_text(acronym: str) -> Optional[str]:
+    """`charter_text` from the writer's workspace, which is what a refresh
+    builds on."""
+    return _charter_body(charter_file(acronym))
+
+
+def _charter_body(path: Optional[str]) -> Optional[str]:
+    if path is None:
+        return None
     try:
-        with open(charter_file(acronym), "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8") as handle:
             body = handle.read()
     except OSError:
         return None
@@ -188,7 +218,7 @@ def _clean(value: str) -> str:
 
 
 def _is_cached(acronym: str) -> bool:
-    return os.path.isdir(os.path.join(get_cache_dir(), acronym, "files"))
+    return singleton.corpus_published(acronym)
 
 
 def _truncate(text: str, limit: int) -> str:

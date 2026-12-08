@@ -1,6 +1,6 @@
 """Tests for the MCP gather tools and their opt-in gate
 (ietf_llm.mcp.gather.tool_start_gather / tool_gather_status /
-_gather_enabled / status formatting). The runner itself is stubbed.
+gather_enabled / status formatting). The runner itself is stubbed.
 """
 
 from __future__ import annotations
@@ -10,17 +10,17 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from ietf_llm import freshness
+from ietf_llm.config import service as service_config
 from ietf_llm.gather import runner as gather_runner
 
 
-# --- _gather_enabled ------------------------------------------------------
+# --- gather_enabled ------------------------------------------------------
 
 
 @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes", "on"])
 def test_gather_enabled_truthy(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", value)
-    assert mcp.common._gather_enabled() is True
+    assert service_config.gather_enabled() is True
 
 
 @pytest.mark.parametrize("value", ["0", "false", "no", "off"])
@@ -28,35 +28,35 @@ def test_gather_enabled_explicit_falsy(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     # An explicit falsy value forces gather off regardless of the default.
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", True)
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", True)
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", value)
-    assert mcp.common._gather_enabled() is False
+    assert service_config.gather_enabled() is False
 
 
 def test_gather_enabled_unset_follows_default(monkeypatch: pytest.MonkeyPatch) -> None:
     # With the env unset, the result is whatever default was last resolved
     # (the MCP server sets it from the transport at startup).
     monkeypatch.delenv("IETF_LLM_ENABLE_GATHER", raising=False)
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", True)
-    assert mcp.common._gather_enabled() is True
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", False)
-    assert mcp.common._gather_enabled() is False
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", True)
+    assert service_config.gather_enabled() is True
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", False)
+    assert service_config.gather_enabled() is False
 
 
 def test_gather_enabled_unrecognised_follows_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A value that is neither truthy nor falsy is treated as unset.
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", True)
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", True)
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "maybe")
-    assert mcp.common._gather_enabled() is True
+    assert service_config.gather_enabled() is True
 
 
 def test_explicit_truthy_overrides_off_default(monkeypatch: pytest.MonkeyPatch) -> None:
     # The env is an override in both directions: on, even when default is off.
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", False)
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", False)
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
-    assert mcp.common._gather_enabled() is True
+    assert service_config.gather_enabled() is True
 
 
 def test_set_gather_default_flows_to_gather_enabled(
@@ -65,32 +65,32 @@ def test_set_gather_default_flows_to_gather_enabled(
     # With the env unset, the resolved default set at startup is what
     # gather_enabled() reports.
     monkeypatch.delenv("IETF_LLM_ENABLE_GATHER", raising=False)
-    saved = freshness._GATHER_DEFAULT
+    saved = service_config._GATHER_DEFAULT
     try:
-        freshness.set_gather_default(True)
-        assert freshness.gather_enabled() is True
-        freshness.set_gather_default(False)
-        assert freshness.gather_enabled() is False
+        service_config.set_gather_default(True)
+        assert service_config.gather_enabled() is True
+        service_config.set_gather_default(False)
+        assert service_config.gather_enabled() is False
     finally:
-        freshness.set_gather_default(saved)
+        service_config.set_gather_default(saved)
 
 
 def test_import_default_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     # Baseline for the CLI / import contexts that never call set_gather_default:
     # gather stays off until the MCP server resolves a transport.
     monkeypatch.delenv("IETF_LLM_ENABLE_GATHER", raising=False)
-    assert freshness._GATHER_DEFAULT is False
-    assert mcp.common._gather_enabled() is False
+    assert service_config._GATHER_DEFAULT is False
+    assert service_config.gather_enabled() is False
 
 
 def test_gather_hint_phrasing_follows_default(monkeypatch: pytest.MonkeyPatch) -> None:
     # Drift guard: the "go gather" hint and the registration gate read the
     # same resolved flag, so the hint names start_gather iff gather is enabled.
     monkeypatch.delenv("IETF_LLM_ENABLE_GATHER", raising=False)
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", True)
-    assert "start_gather" in freshness.gather_suggestion("tls")
-    monkeypatch.setattr(freshness, "_GATHER_DEFAULT", False)
-    assert "ietf-llm tls" in freshness.gather_suggestion("tls")
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", True)
+    assert "start_gather" in service_config.gather_suggestion("tls")
+    monkeypatch.setattr(service_config, "_GATHER_DEFAULT", False)
+    assert "ietf-llm tls" in service_config.gather_suggestion("tls")
 
 
 # --- tool_start_gather ----------------------------------------------------
@@ -231,6 +231,15 @@ def test_stop_gather_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     out = mcp.gather.tool_stop_gather("tls", "tok")
     assert "nothing to stop" in out and "done" in out
+
+
+def test_stop_gather_contended(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gather_runner, "request_stop",
+        lambda corpus, token: {"stopped": False, "reason": "contended", "corpus": corpus},
+    )
+    out = mcp.gather.tool_stop_gather("tls", "tok")
+    assert "not recorded" in out and "stop_gather" in out
 
 
 def test_stop_gather_rejects_unsafe_name(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -452,7 +461,7 @@ def test_format_failed_includes_error() -> None:
 
 
 def test_elapsed_handles_missing_timestamps() -> None:
-    assert mcp.common._gather_elapsed({}) == ""
+    assert mcp.session.gather_elapsed({}) == ""
 
 
 def test_format_done_renders_pipeline_notes() -> None:
@@ -520,7 +529,7 @@ def test_suggest_github_repos_renders_discovery(
 def test_gather_wait_budget_defaults_and_clamps(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_TOOL_TIMEOUT", "120")
     monkeypatch.delenv("IETF_LLM_GATHER_MAX_WAIT", raising=False)
-    cap = mcp.common._GATHER_WAIT_MAX_DEFAULT
+    cap = mcp.env._GATHER_WAIT_MAX_DEFAULT
     # None -> the default budget (block up to the cap); 0/negative -> no wait.
     assert mcp.gather._gather_wait_budget(None) == cap
     assert mcp.gather._gather_wait_budget(0) == 0.0
@@ -550,20 +559,20 @@ def test_gather_wait_budget_clamps_against_elapsed(
 def test_gather_max_wait_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # One knob for both tools, from IETF_LLM_GATHER_MAX_WAIT.
     monkeypatch.setenv("IETF_LLM_TOOL_TIMEOUT", "120")
-    default = mcp.common._GATHER_WAIT_MAX_DEFAULT
+    default = mcp.env._GATHER_WAIT_MAX_DEFAULT
     # Unset -> the built-in default; unparseable -> the default too.
     monkeypatch.delenv("IETF_LLM_GATHER_MAX_WAIT", raising=False)
-    assert mcp.common._gather_max_wait() == default
+    assert mcp.env.gather_max_wait() == default
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "not-a-number")
-    assert mcp.common._gather_max_wait() == default
+    assert mcp.env.gather_max_wait() == default
     # A positive value re-caps both tools (request clamped; default block == cap).
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "5")
-    assert mcp.common._gather_max_wait() == 5.0
+    assert mcp.env.gather_max_wait() == 5.0
     assert mcp.gather._gather_wait_budget(30) == 5
     assert mcp.gather._gather_wait_budget(None) == 5
     # Negative clamps to 0.
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "-3")
-    assert mcp.common._gather_max_wait() == 0.0
+    assert mcp.env.gather_max_wait() == 0.0
 
 
 def test_gather_max_wait_zero_disables_blocking(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,15 +587,15 @@ def test_gather_max_wait_zero_disables_blocking(monkeypatch: pytest.MonkeyPatch)
 def test_gather_status_call_hint_respects_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     # The poll hint carries wait= at the cap, and drops it entirely when 0.
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "10")
-    assert "wait=10" in mcp.common._gather_status_call("tls")
+    assert "wait=10" in mcp.session.gather_status_call("tls")
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "0")
-    hint = mcp.common._gather_status_call("tls")
+    hint = mcp.session.gather_status_call("tls")
     assert "wait" not in hint
     assert 'gather_status(corpus="tls")' in hint
     # A sub-second (but non-zero) cap still blocks, so the hint shows wait>=1
     # rather than a contradictory "wait=0".
     monkeypatch.setenv("IETF_LLM_GATHER_MAX_WAIT", "0.5")
-    assert "wait=1" in mcp.common._gather_status_call("tls")
+    assert "wait=1" in mcp.session.gather_status_call("tls")
 
 
 def test_start_gather_wait_returns_done(monkeypatch: pytest.MonkeyPatch) -> None:

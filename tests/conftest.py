@@ -16,7 +16,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import pytest
 
@@ -85,12 +85,50 @@ def _reset_seed_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _isolated_etag_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each test its own process-default ETag store, so a fetch that
+    revalidates through it neither reads nor writes the real `~/.cache` one."""
+    from ietf_llm.gather.sources import datatracker
+    from ietf_llm.gather.sources.http_cache import HttpCache
+
+    store = HttpCache(str(tmp_path / ".etag-store"), persist_at_exit=False)
+    monkeypatch.setattr(datatracker, "_DEFAULT_CACHE", store)
+
+
+@pytest.fixture(autouse=True)
+def _reset_host_cooldowns() -> Iterable[None]:
+    """Clear the per-host cool-downs, which are process-global: a test that
+    drives a host to 429 must not leave the next test's requests refused."""
+    from ietf_llm.net import http_governor
+
+    http_governor.reset()
+    yield
+    http_governor.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_health_sweep() -> None:
     """Drop the /health freshness-sweep cache before each test — it is
     process-global and would otherwise serve one test's corpora to the next."""
-    from ietf_llm.mcp import serve
+    from ietf_llm.mcp import http_app
 
-    serve._reset_sweep_cache()
+    http_app._reset_sweep_cache()
+
+
+@pytest.fixture(autouse=True)
+def _empty_model_cache() -> Iterable[None]:
+    """Start and end each test with an empty embedding-model cache.
+
+    `_MODEL_CACHE` is process-global and a test installs its stub by assigning
+    `_MODEL_CACHE["stub"]` directly, which nothing undoes. Under another test
+    order a later test that expects no model (or its own, differently sized,
+    stub) would find the leftover one."""
+    from ietf_llm.embeddings import models
+
+    cache = models._MODEL_CACHE  # noqa: SLF001
+    cache.clear()
+    yield
+    cache.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -112,6 +150,20 @@ def _drain_gather_worker() -> Iterable[None]:
         time.sleep(0.005)
 
 
+@pytest.fixture(autouse=True)
+def _clear_gather_runner_stop() -> Iterable[None]:
+    """`gather.runner.shutdown` is one-way for a process, and a test that runs the
+    HTTP app's lifespan with gather on calls it, which left every later gather in
+    the process refused. Clear it after each test. Autouse fixtures are set up in
+    name order, so this one is torn down after `_drain_gather_worker` has let the
+    worker finish."""
+    yield
+    from ietf_llm.gather import runner as gather_runner
+
+    gather_runner._shutdown.clear()
+    gather_runner._shutdown_ran.clear()
+
+
 @pytest.fixture
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Sandbox $HOME for the duration of one test.
@@ -128,6 +180,129 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("IETF_LLM_CONFIG_DIR", raising=False)
     monkeypatch.delenv("IETF_LLM_INDEX_DIR", raising=False)
     return tmp_path
+
+
+def _reset_cloud_store_state() -> None:
+    """Drop the process's stores and the resolve cache, so one test's store (and
+    its cached pointers) is never served to the next."""
+    from ietf_llm.store.cloud import _clear_resolve_cache
+    from ietf_llm.store.corpus import install_stores
+
+    install_stores(None)
+    _clear_resolve_cache()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_process_stores() -> Iterable[None]:
+    """Each test builds its stores from its own environment, as a fresh process
+    would."""
+    from ietf_llm.store.corpus import install_stores
+
+    install_stores(None)
+    yield
+    install_stores(None)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _serialised_moto() -> Iterable[None]:
+    """Handle one moto request at a time, in-process (`mock_aws`) or served
+    (`ThreadedMotoServer`).
+
+    moto is not thread-safe: a conditional put checks its precondition and then
+    writes with nothing stopping another thread between the two, and replacing a
+    key closes the buffer a concurrent read of it is still using. S3 makes each
+    request atomic, so serialising moto's handling matches it, while the code
+    under test still issues its requests concurrently.
+
+    A no-op without moto, so an install without the test extras (the Windows
+    job) can still run the tests that do not use it."""
+    import threading
+
+    try:
+        from moto.core.botocore_stubber import BotocoreStubber
+        from moto.core.utils import convert_to_flask_response
+    except ImportError:
+        yield
+        return
+
+    lock = threading.RLock()
+    in_process = BotocoreStubber.process_request
+    served = convert_to_flask_response.__call__
+
+    def _in_process(self: BotocoreStubber, request: Any) -> Any:
+        with lock:
+            return in_process(self, request)
+
+    def _served(self: convert_to_flask_response, args: Any = None, **kwargs: Any) -> Any:
+        with lock:
+            return served(self, args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(BotocoreStubber, "process_request", _in_process)
+        patch.setattr(convert_to_flask_response, "__call__", _served)
+        yield
+
+
+@pytest.fixture
+def cloud_replica(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterable[Path]:
+    """Select the cloud backend through the real environment, over an in-process
+    moto S3 bucket holding both the version content and the control-plane keys.
+
+    Every module reaches the store through `get_corpus_store`, so nothing is
+    patched by name and a module that binds that name cannot bypass it. Yields
+    the scratch directory the store stages versions onto."""
+    import boto3
+    from moto import mock_aws
+
+    scratch = isolated_home / "store" / "scratch"
+    monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket")
+    monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(scratch))
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+    _reset_cloud_store_state()
+    with mock_aws():
+        boto3.client("s3").create_bucket(Bucket="test-bucket")
+        yield scratch
+    _reset_cloud_store_state()
+
+
+@pytest.fixture
+def inject_cloud_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterable[Callable[[Any], None]]:
+    """Install a hand-built cloud store (an in-memory control plane, a store
+    sharing a bucket with a second writer) as the one `get_corpus_store` returns.
+
+    The store becomes the process's own, with a cloud config store over its
+    control plane, and the backend is selected through the environment, so
+    every module that binds `get_corpus_store` reaches it; patching the name in
+    a few modules leaves the rest on the local store."""
+    import boto3
+    from moto import mock_aws
+
+    from ietf_llm.config.store import CloudConfigStore
+    from ietf_llm.store.corpus import ProcessStores, install_stores
+
+    def inject(store: Any) -> None:
+        monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
+        monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://injected")
+        monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(store._scratch))
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
+        _reset_cloud_store_state()
+        install_stores(ProcessStores(store, CloudConfigStore(store._control)))
+        boto3.client("s3").create_bucket(Bucket="injected")
+
+    with mock_aws():
+        yield inject
+    _reset_cloud_store_state()
 
 
 @pytest.fixture(autouse=True)
@@ -156,7 +331,7 @@ def _no_datatracker(monkeypatch: pytest.MonkeyPatch) -> None:
     the relevant Registry method (for roles) or stub `_get_json` in
     `datatracker_history` (for governance events).
     """
-    from ietf_llm import people
+    from ietf_llm.people import build as people
     from ietf_llm.gather.sources import (
         ballots,
         datatracker,
@@ -164,6 +339,7 @@ def _no_datatracker(monkeypatch: pytest.MonkeyPatch) -> None:
         datatracker_history,
         datatracker_people,
         document_authors,
+        drafts,
         github_users,
     )
 
@@ -223,6 +399,12 @@ def _no_datatracker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         document_authors, "_get_json",
         lambda path_or_url, timeout=10.0: None,  # noqa: ARG005
+    )
+    # `drafts` also binds `_get_json` by name (the draft revision lookup).
+    monkeypatch.setattr(
+        drafts, "_get_json",
+        lambda path_or_url, timeout=10.0, **_kw: None,  # noqa: ARG005
+        raising=False,
     )
     # Block GitHub user lookups too — tests that want to exercise the
     # name-resolution path stub `_fetch_one` (or `resolve_logins`)

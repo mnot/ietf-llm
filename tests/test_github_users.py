@@ -21,7 +21,7 @@ import pytest
 from ietf_llm.gather.sources import github_users
 from ietf_llm.gather.sources.github_users import (
     _Outcome,
-    _cache_path,
+    CACHE,
     resolve_logins,
 )
 from ietf_llm.log import Verbosity
@@ -53,7 +53,7 @@ def test_cache_hit_skips_http(
 ) -> None:
     # Pre-seed the cache with a known name.
     import json
-    cache_file = Path(_cache_path())
+    cache_file = Path(CACHE.path())
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(json.dumps({
         "alice": {"name": "Alice Wonderland", "fetched_at": "2026-01-01T00:00:00Z"},
@@ -80,7 +80,7 @@ def test_resolved_names_persisted_to_cache(
     assert out["bob"].name == "Bob Builder"
     # Re-read by a *fresh* resolve call to prove persistence.
     import json
-    saved = json.loads(Path(_cache_path()).read_text())
+    saved = json.loads(Path(CACHE.path()).read_text())
     assert saved["bob"]["name"] == "Bob Builder"
     assert "fetched_at" in saved["bob"]
 
@@ -189,7 +189,7 @@ def test_corrupt_cache_file_is_ignored(
 ) -> None:
     # A cache file we can't parse is treated as empty rather than
     # crashing the gather. The next run will refetch and overwrite.
-    cache_file = Path(_cache_path())
+    cache_file = Path(CACHE.path())
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text("{not json")
     _stub_fetch(monkeypatch, {
@@ -209,7 +209,7 @@ def test_build_registry_upgrades_login_to_real_name(
     email gets their canonical_name upgraded from `kmadhavan-msft` to
     a real name after build_registry runs."""
     from conftest import write_github_archive
-    from ietf_llm.people import build_registry
+    from ietf_llm.people.build import build_registry
 
     write_github_archive(
         isolated_home, "wg", "org/repo",
@@ -242,7 +242,7 @@ def test_build_registry_leaves_login_when_no_name(
     """If the GitHub user has no `name` set, we leave the canonical
     name as the login rather than emitting a placeholder."""
     from conftest import write_github_archive
-    from ietf_llm.people import build_registry
+    from ietf_llm.people.build import build_registry
 
     write_github_archive(
         isolated_home, "wg", "org/repo",
@@ -274,7 +274,7 @@ def test_build_registry_skips_users_with_email_match(
     found a canonical name don't need a GitHub API lookup. Avoid the
     wasted request."""
     from conftest import write_eml, write_github_archive
-    from ietf_llm.people import build_registry
+    from ietf_llm.people.build import build_registry
 
     # Mail-list message gives us "Mark Nottingham <mnot@mnot.net>".
     write_eml(

@@ -2,7 +2,7 @@
 
 The Datatracker registration API lists who registered for each numbered
 meeting and how (onsite, remote, hackathon). This writes the per-person rows to
-`files/attendance/registration.json` (format: `ietf_llm.meeting_registration`),
+`files/attendance/registration.json` (format: `ietf_llm.formats.meeting_registration`),
 keeping only person id, attendance type and checked-in flag, plus a display name
 for lookup. It rides in the `ietf` corpus so a published version, and a seed
 bundle, carry it.
@@ -25,12 +25,16 @@ import os
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-import requests
-
 from ...atomicio import write_if_changed
 from ...log import LogLevel, Verbosity, log
-from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
-from ...meeting_registration import (
+from ...net.datatracker import (
+    DatatrackerUnavailable,
+    _uri_id,
+    get_json,
+    iter_objects,
+    json_url,
+)
+from ...formats.meeting_registration import (
     MeetingRegistration,
     Registrant,
     RegistrationRecord,
@@ -38,9 +42,8 @@ from ...meeting_registration import (
     load,
 )
 from ...paths import registration_path
-from ...plenary_attendance import PLENARY_GROUP
+from ...formats.plenary_attendance import PLENARY_GROUP
 from .datatracker import _get_json
-from .meetings import _uri_id
 
 _DT = "https://datatracker.ietf.org"
 _MEETING_API = f"{_DT}/api/v1/meeting/meeting/?type=ietf&limit=100"
@@ -55,16 +58,12 @@ _GIVE_UP_AFTER = timedelta(days=730)
 def _list_meetings() -> Dict[str, str]:
     """`{number: date}` for every numbered IETF meeting."""
     out: Dict[str, str] = {}
-    path: Optional[str] = _MEETING_API
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for mtg in body.get("objects") or []:
+    try:
+        for mtg in iter_objects(_MEETING_API, _get_json):
             if mtg.get("number") is not None and mtg.get("date"):
                 out[str(mtg["number"])] = str(mtg["date"])
-        nxt = (body.get("meta") or {}).get("next")
-        path = f"{_DT}{nxt}" if nxt else None
+    except DatatrackerUnavailable:
+        pass  # a short listing: stored meetings are carried forward
     return out
 
 
@@ -72,19 +71,9 @@ def _get_page(url: str) -> Optional[Dict[str, Any]]:
     """GET one registration page straight from the Datatracker, bypassing the
     ETag store (see the module docstring). None on any failure."""
     try:
-        if "format=" not in url:
-            url += "&format=json"
-        response = governed_get(url, headers=dict(DEFAULT_HEADERS), timeout=30.0)
-        response.raise_for_status()
-        body = response.json()
-    except (requests.RequestException, ValueError) as err:
-        log(
-            f"Registration fetch failed: {http_error_detail(err)}",
-            Verbosity.STATUS,
-            level=LogLevel.PROGRESS,
-        )
+        return get_json(json_url(url), store=None, timeout=30.0)
+    except DatatrackerUnavailable:
         return None
-    return body if isinstance(body, dict) else None
 
 
 def _fetch_meeting(
@@ -94,36 +83,33 @@ def _fetch_meeting(
     failed (a partial list must not replace a stored one)."""
     rows: Dict[str, Registrant] = {}
     names: Dict[str, str] = {}
-    path: Optional[str] = f"{_REG_API}{number}"
-    while path:
-        body = _get_page(path)
-        if body is None:
-            return None
-        for reg in body.get("objects") or []:
-            person = reg.get("person")
-            if not person:
-                continue
-            pid = _uri_id(str(person))
-            types = sorted(
-                {
-                    _uri_id(str(t["attendance_type"]))
-                    for t in reg.get("tickets") or []
-                    if isinstance(t, dict) and t.get("attendance_type")
-                }
-            )
-            prior = rows.get(pid)
-            if prior:  # one person, several registration rows: merge them
-                types = sorted(set(types) | set(prior.types))
-            rows[pid] = Registrant(
-                pid,
-                types,
-                bool(reg.get("checkedin")) or (prior is not None and prior.checked_in),
-            )
-            name = f"{reg.get('first_name') or ''} {reg.get('last_name') or ''}".strip()
-            if name:
-                names[pid] = name
-        nxt = (body.get("meta") or {}).get("next")
-        path = f"{_DT}{nxt}" if nxt else None
+    try:
+        regs = list(iter_objects(f"{_REG_API}{number}", _get_page))
+    except DatatrackerUnavailable:
+        return None
+    for reg in regs:
+        person = reg.get("person")
+        if not person:
+            continue
+        pid = _uri_id(str(person))
+        types = sorted(
+            {
+                _uri_id(str(t["attendance_type"]))
+                for t in reg.get("tickets") or []
+                if isinstance(t, dict) and t.get("attendance_type")
+            }
+        )
+        prior = rows.get(pid)
+        if prior:  # one person, several registration rows: merge them
+            types = sorted(set(types) | set(prior.types))
+        rows[pid] = Registrant(
+            pid,
+            types,
+            bool(reg.get("checkedin")) or (prior is not None and prior.checked_in),
+        )
+        name = f"{reg.get('first_name') or ''} {reg.get('last_name') or ''}".strip()
+        if name:
+            names[pid] = name
     return list(rows.values()), names
 
 

@@ -34,10 +34,10 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set
 
-from ..gather.sources.postal import locality_key, names_an_organisation
+from ..formats.postal import locality_key, names_an_organisation
 
 if TYPE_CHECKING:
-    from . import Person
+    from .registry import Person
 
 #: Inline renderings (the thread Participants line) show this many
 #: organisations before summarising the rest.

@@ -21,7 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ietf_llm.mcp.drafts import (
-    _MAX_WINDOW_CHARS,
+    MAX_WINDOW_CHARS,
     _draft_headings,
     _section_span,
     tool_get_draft,
@@ -147,7 +147,7 @@ def test_a_read_stays_under_the_character_bound(isolated_home: Path) -> None:
     big = "".join(f"1.  Section {i}\n\n" + ("   filler line\n" * 400) for i in range(30))
     write_cache_file(isolated_home, "wg", "drafts/draft-ietf-wg-big-00.txt", big)
     out = tool_get_draft("draft-ietf-wg-big", start_line=1)
-    assert len(out) < _MAX_WINDOW_CHARS + 2000  # body bound plus the banners
+    assert len(out) < MAX_WINDOW_CHARS + 2000  # body bound plus the banners
 
 
 def test_draft_without_headings_falls_back_to_reading_from_the_top(
@@ -252,8 +252,8 @@ def test_a_running_footer_initial_is_not_an_appendix(isolated_home: Path) -> Non
 def test_one_overlong_line_is_cut_not_emitted_whole(isolated_home: Path) -> None:
     """A single line longer than the whole budget — a pasted blob, which
     get_issue does see — must not escape the character bound."""
-    blob = "x" * (_MAX_WINDOW_CHARS * 3)
+    blob = "x" * (MAX_WINDOW_CHARS * 3)
     write_cache_file(isolated_home, "wg", "drafts/draft-ietf-wg-blob-00.txt", blob + "\n")
     out = tool_get_draft("draft-ietf-wg-blob", start_line=1)
-    assert len(out) < _MAX_WINDOW_CHARS + 2000
+    assert len(out) < MAX_WINDOW_CHARS + 2000
     assert "line truncated" in out

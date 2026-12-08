@@ -11,7 +11,7 @@ from typing import Callable, List, Optional
 import pytest
 
 from ietf_llm.store.control import KvControlPlane, LeaseConflict
-from ietf_llm.store.kv import ANY, InMemoryKvStore
+from ietf_llm.store.kv import ABSENT, ANY, InMemoryKvStore
 
 
 def _race(n: int, attempt: Callable[[int], bool]) -> int:
@@ -156,13 +156,13 @@ def test_config_round_trips_per_scope() -> None:
     cp = _cp()
     assert cp.get_config("tls", "gather") is None
     cp.set_config("tls", "gather", '{"mailing_list": ["tls"]}')
-    cp.set_config("tls", "export", '{"dest": "nblm"}')
+    cp.set_config("tls", "export", '{"dest": "x"}')
     assert cp.get_config("tls", "gather") == '{"mailing_list": ["tls"]}'
-    assert cp.get_config("tls", "export") == '{"dest": "nblm"}'
+    assert cp.get_config("tls", "export") == '{"dest": "x"}'
     # Scopes are independent keys.
     cp.set_config("tls", "gather", "{}")
     assert cp.get_config("tls", "gather") == "{}"
-    assert cp.get_config("tls", "export") == '{"dest": "nblm"}'
+    assert cp.get_config("tls", "export") == '{"dest": "x"}'
 
 
 def test_clear_config_removes_all_scopes() -> None:
@@ -187,19 +187,21 @@ def test_config_is_per_corpus() -> None:
 
 def test_set_current_expect_absent_then_token() -> None:
     cp = _cp()
-    first = cp.pointer_token("tls")
+    first = ABSENT
     assert cp.set_current("tls", "v1", expect=first) is True
     # The token read before the flip is now stale: a second publisher that read
     # it too loses.
     assert cp.set_current("tls", "v2", expect=first) is False
     assert cp.resolve_current("tls") == "v1"
-    assert cp.set_current("tls", "v2", expect=cp.pointer_token("tls")) is True
+    record = cp.pointer_record("tls")
+    assert record is not None and record[0] == "v1"
+    assert cp.set_current("tls", "v2", expect=record[1]) is True
     assert cp.resolve_current("tls") == "v2"
 
 
 def test_set_current_race_has_one_winner() -> None:
     cp = _cp()
-    token = cp.pointer_token("tls")
+    token = ABSENT
     wins = _race(8, lambda i: cp.set_current("tls", f"v{i}", expect=token))
     assert wins == 1
 
@@ -409,3 +411,129 @@ def test_exhausted_lease_cas_is_a_conflict_not_a_lost_lease() -> None:
             call()
     # The record still names us: nothing here said the lease was lost.
     assert cp.lease_holder("tls") == "a"
+
+
+# --- gather-slot error paths ------------------------------------------------
+
+_SLOTS = "fleet/slots"
+
+
+class _SlotsLosing(InMemoryKvStore):
+    """Every conditional write to the slots record loses, as under contention
+    that never clears."""
+
+    losing = False
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        if self.losing and key == _SLOTS:
+            return None
+        return super().put(key, value, expect=expect)
+
+
+def test_renew_slot_with_no_slots_record_is_refused() -> None:
+    assert _cp().renew_gather_slot("A", 100.0, now=0.0) is False
+
+
+def test_renew_slot_retries_a_lost_cas_and_keeps_the_competing_write() -> None:
+    kv = _InterposedKv()
+    cp = KvControlPlane(kv)
+    cp.acquire_gather_slot("A", "tls", 10.0, 2, now=0.0)
+    fired: List[str] = []
+
+    def b_acquires_first(key: str) -> None:
+        if key == _SLOTS and not fired:
+            fired.append(key)
+            cp.acquire_gather_slot("B", "quic", 10.0, 2, now=0.0)
+
+    kv.before_put = b_acquires_first
+    assert cp.renew_gather_slot("A", 100.0, now=5.0) is True
+    assert fired
+    # A's expiry moved; B's slot survived the retry rather than being overwritten.
+    slots = json.loads(kv.get(_SLOTS)[0])  # type: ignore[index]
+    assert slots["A"]["expires_at"] == 105.0
+    assert "B" in slots
+
+
+def test_renew_slot_gives_up_when_every_write_loses() -> None:
+    kv = _SlotsLosing()
+    cp = KvControlPlane(kv)
+    cp.acquire_gather_slot("A", "tls", 10.0, 1, now=0.0)
+    kv.losing = True
+    assert cp.renew_gather_slot("A", 100.0, now=5.0) is False
+    kv.losing = False
+    # The failed renewal changed nothing: A's original expiry stands.
+    assert cp.acquire_gather_slot("B", "quic", 10.0, 1, now=9.0) is False
+    assert cp.acquire_gather_slot("B", "quic", 10.0, 1, now=11.0) is True
+
+
+def test_release_slot_with_no_record_or_an_absent_owner_is_a_noop() -> None:
+    kv = InMemoryKvStore()
+    cp = KvControlPlane(kv)
+    cp.release_gather_slot("A")
+    assert kv.get(_SLOTS) is None
+    cp.acquire_gather_slot("B", "quic", 100.0, 2, now=0.0)
+    before = kv.get(_SLOTS)
+    cp.release_gather_slot("A")
+    assert kv.get(_SLOTS) == before
+
+
+def test_release_slot_retries_a_lost_cas() -> None:
+    kv = _InterposedKv()
+    cp = KvControlPlane(kv)
+    cp.acquire_gather_slot("A", "tls", 100.0, 2, now=0.0)
+    fired: List[str] = []
+
+    def b_acquires_first(key: str) -> None:
+        if key == _SLOTS and not fired:
+            fired.append(key)
+            cp.acquire_gather_slot("B", "quic", 100.0, 2, now=0.0)
+
+    kv.before_put = b_acquires_first
+    cp.release_gather_slot("A")
+    assert fired
+    slots = json.loads(kv.get(_SLOTS)[0])  # type: ignore[index]
+    assert list(slots) == ["B"]
+
+
+def test_release_slot_that_cannot_win_a_write_leaves_it_to_expire(capsys: pytest.CaptureFixture[str]) -> None:
+    kv = _SlotsLosing()
+    cp = KvControlPlane(kv)
+    cp.acquire_gather_slot("A", "tls", 10.0, 1, now=0.0)
+    kv.losing = True
+    cp.release_gather_slot("A")  # does not raise
+    err = capsys.readouterr().err
+    assert "[WARN]" in err and "could not release fleet slot A" in err and "write conflicts" in err
+    kv.losing = False
+    assert cp.acquire_gather_slot("B", "quic", 10.0, 1, now=5.0) is False
+    assert cp.acquire_gather_slot("B", "quic", 10.0, 1, now=11.0) is True
+
+
+def test_acquire_slot_refused_when_every_write_loses() -> None:
+    kv = _SlotsLosing()
+    cp = KvControlPlane(kv)
+    kv.losing = True
+    assert cp.acquire_gather_slot("A", "tls", 100.0, 1, now=0.0) is False
+    kv.losing = False
+    # Nothing was recorded, so the cap of one is still free.
+    assert cp.acquire_gather_slot("B", "quic", 100.0, 1, now=0.0) is True
+
+
+def test_status_write_is_conditional_on_the_token_read() -> None:
+    cp = _cp()
+    assert cp.status_record("tls") is None
+    cp.set_gather_status("tls", "running")
+    record = cp.status_record("tls")
+    assert record is not None and record[0] == "running"
+    assert cp.set_gather_status("tls", "done") is True  # the owner's plain put
+    assert cp.set_gather_status("tls", "stale-copy", expect=record[1]) is False
+    assert cp.get_gather_status("tls") == "done"
+    fresh = cp.status_record("tls")
+    assert fresh is not None
+    assert cp.set_gather_status("tls", "flagged", expect=fresh[1]) is True
+    assert cp.get_gather_status("tls") == "flagged"
+
+
+def test_release_lease_with_no_record_is_a_noop() -> None:
+    cp = _cp()
+    cp.release_lease("tls", "a")
+    assert cp.lease_holder("tls", expired_ok=True) is None

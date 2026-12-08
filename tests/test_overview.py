@@ -560,5 +560,5 @@ def test_overview_omits_charter_line_when_file_missing(tmp_path: Path) -> None:
 
 
 # Freshness is no longer self-reported by build_overview; it is
-# prepended by the MCP layer's _with_freshness on every top-level
+# prepended by the MCP layer's with_freshness on every top-level
 # response. See test_freshness.py (freshness_line) and test_mcp_server.py.

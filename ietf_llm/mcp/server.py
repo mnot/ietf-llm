@@ -13,10 +13,11 @@ from typing import Any, Optional
 import anyio
 
 from .. import __version__
+from ..config import check as config_check
+from ..config.service import gather_enabled, set_deployment_mode, set_gather_default
 from ..embeddings import _get_embed_model, is_remote_embed_model
 from ..embeddings.storage import _open_ro
-from ..freshness import set_deployment_mode, set_gather_default
-from ..log import Verbosity, graceful_keyboard_interrupt
+from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
 from ..paths import get_index_dir
 from . import (
     attendance,
@@ -34,16 +35,14 @@ from . import (
     rfc_text,
     rfcs,
     search,
+    shutdown,
     stdio,
     topic,
 )
-from .common import (
-    _gather_enabled,
-    _resolve_transport,
-    _session_section,
-    _strip_frontmatter,
-)
-from .serve import _index_immutable_enabled, _run_http
+from .common import strip_frontmatter
+from .env import resolve_transport
+from .http_app import index_immutable_enabled, run_http
+from .session import session_section
 
 
 def _prewarm_one(model_name: str) -> None:
@@ -182,7 +181,7 @@ def _load_server_instructions() -> str:
     """
     try:
         path = resources.files("ietf_llm").joinpath("data/mcp-instructions.md")
-        text = _strip_frontmatter(path.read_text(encoding="utf-8"))
+        text = strip_frontmatter(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError):
         return ""
     # The mode-specific session facts must reach every client. Substitute at the
@@ -190,7 +189,7 @@ def _load_server_instructions() -> str:
     # the block silently vanish. The marker path is covered by
     # test_load_server_instructions_states_session_mode, the prepend fallback by
     # test_load_server_instructions_prepends_session_when_marker_missing.
-    section = _session_section()
+    section = session_section()
     if "{{SESSION}}" in text:
         return text.replace("{{SESSION}}", section)
     return f"{section}\n\n{text}"
@@ -257,7 +256,7 @@ def _startup_gather_default() -> bool:
     that would fail at index-write time). `IETF_LLM_ENABLE_GATHER` is still
     an explicit override on top of this default, in either direction.
     """
-    return _resolve_transport() == "stdio" and not _index_immutable_enabled()
+    return resolve_transport() == "stdio" and not index_immutable_enabled()
 
 
 def _installed_mcp_version() -> Optional[str]:
@@ -270,8 +269,8 @@ def _installed_mcp_version() -> Optional[str]:
 
 #: Extras, keyed by a distribution only that extra installs. `--force` drops
 #: extras, so a hint omitting them downgrades the install it means to repair.
-#: Only unambiguous markers: `google-auth` / `boto3` (notebooklm, s3) are
-#: common transitive deps, so their presence would not imply the extra.
+#: Only unambiguous markers: `boto3` (s3) is a common
+#: transitive dep, so its presence would not imply the extra.
 _EXTRA_MARKERS = (("local-embeddings", "llm-sentence-transformers"),)
 
 
@@ -334,57 +333,11 @@ def _mcpserver_import_error(exc: ImportError) -> str:
     return "\n".join(lines)
 
 
-@graceful_keyboard_interrupt
-def main() -> None:
-    try:
-        from mcp.server.mcpserver import (  # noqa: PLC0415
-            MCPServer,
-        )
-    except ImportError as exc:
-        print(_mcpserver_import_error(exc), file=sys.stderr)
-        sys.exit(1)
+def _register_tools(server: Any) -> None:
+    """Register every tool the running configuration exposes.
 
-    # Diagnostic facility for investigating client-side stalls/timeouts.
-    # Off by default; opt in per session by setting IETF_LLM_DEBUG_LOG=1
-    # in the MCP server's launch env. When on, writes JSONL per-request
-    # timing to a per-pid file under ~/.cache/ietf-llm/_debug/, and the
-    # `get_session_log` tool returns its tail to the client.
-    debug_log.init()
-
-    # Resolve the in-session gather default up front (see
-    # `_startup_gather_default`: stdio on, http off, immutable mount off). It
-    # must be established *before* the gather tools' registration gate below
-    # so the gate and the user-facing "go gather" hints read the same resolved
-    # value; IETF_LLM_ENABLE_GATHER still overrides either way.
-    transport = _resolve_transport()
-    set_gather_default(_startup_gather_default())
-    # Record the transport so tool output can state the deployment topology
-    # (local single-user vs possibly-shared) authoritatively — otherwise a
-    # client infers it from transport-flavoured wording and hedges wrongly.
-    set_deployment_mode(transport)
-
-    # `instructions` is the MCP-spec mechanism for server-level guidance:
-    # clients SHOULD surface it as system-prompt context. This carries the
-    # full routing brain + the norms gate (from data/mcp-instructions.md) to
-    # every client — Claude / Codex / Gemini / Cursor / Zed / opencode — so
-    # routing needs no separately-installed skill. The version/feature footer
-    # is appended so a client can feature-gate from the prompt.
-    server_instructions = _load_server_instructions() + _capability_footer()
-    # `version` is what the `initialize` handshake and 2026-07-28 `server/discover`
-    # report as `serverInfo.version` (what `claude mcp`, Cursor, etc. display);
-    # left unset it would be the `mcp` SDK's. The HTTP knobs (stateless
-    # sessions, Host/Origin allow-list) are applied in `serve._http_app`.
-    # `subscriptions=False`: the tool list is static and there are no
-    # resources, so there is nothing to push; left on, 2026-07-28 clients are
-    # offered `subscriptions/listen`, whose open stream stops uvicorn from
-    # shutting down on SIGTERM.
-    server = MCPServer(
-        "ietf-llm",
-        instructions=server_instructions,
-        version=__version__,
-        subscriptions=False,
-    )
-
+    Split out of `main()` so a test can build the real tool set, with the
+    same gates, without starting a transport."""
     # --- register the read-only, always-on tools ---
     corpus.register(server)
     rfcs.register(server)
@@ -404,8 +357,10 @@ def main() -> None:
     # `get_session_log` is only registered when telemetry is enabled
     # (IETF_LLM_DEBUG_LOG=1). With logging off the tool wouldn't have
     # anything useful to return, so we leave it out of the advertised
-    # tool list entirely rather than ship a no-op tool.
-    if debug_log.is_enabled():
+    # tool list entirely rather than ship a no-op tool. It is stdio-only:
+    # the log holds unredacted exception text, argv and paths, which must
+    # not reach arbitrary HTTP callers. On HTTP the operator reads the file.
+    if debug_log.is_enabled() and resolve_transport() == "stdio":
         gather.register_session_log(server)
 
     # `start_gather` / `gather_status` write to the cache and reach the
@@ -415,16 +370,99 @@ def main() -> None:
     # IETF_LLM_ENABLE_GATHER overrides either way. `meeting_schedule` and
     # `draft_status` / `review_record` reach Datatracker live, so they ride
     # the same gate.
-    if _gather_enabled():
+    if gather_enabled():
         gather.register(server)
         meetings.register_live(server)
         drafts.register_live(server)
+
+
+_USAGE = """usage: ietf-llm-mcp [-h | --help] [--version]
+
+Serve the ietf-llm MCP tools over stdio, or over HTTP with
+IETF_LLM_MCP_TRANSPORT=http. Configured by IETF_LLM_* environment variables;
+see docs/reference.md.
+"""
+
+
+def _parse_args() -> None:
+    """Handle `--help` and `--version`, matched exactly. The server is configured
+    by environment variables only. Any other argument is ignored with a warning
+    rather than refused, because a client shows a server that exits at launch as
+    a dead tool with no error, and client configs may pass stray arguments."""
+    args = sys.argv[1:]
+    if "-h" in args or "--help" in args:
+        print(_USAGE, end="")
+        sys.exit(0)
+    if "--version" in args:
+        print(__version__)
+        sys.exit(0)
+    if args:
+        log(f"Ignoring arguments: {' '.join(args)}", level=LogLevel.WARN)
+
+
+@graceful_keyboard_interrupt
+def main() -> None:
+    _parse_args()
+    if resolve_transport() != "http":
+        # `run_http` runs the same check with its serve-only additions.
+        config_check.enforce(config_check.check())
+    try:
+        from mcp.server.mcpserver import (  # noqa: PLC0415
+            MCPServer,
+        )
+    except ImportError as exc:
+        print(_mcpserver_import_error(exc), file=sys.stderr)
+        sys.exit(1)
+
+    # Diagnostic facility for investigating client-side stalls/timeouts.
+    # Off by default; opt in per session by setting IETF_LLM_DEBUG_LOG=1
+    # in the MCP server's launch env. When on, writes JSONL per-request
+    # timing to a per-pid file under ~/.cache/ietf-llm/_debug/. On stdio the
+    # `get_session_log` tool also returns its tail to the client; on HTTP
+    # only the file is written.
+    debug_log.init()
+
+    # Resolve the in-session gather default up front (see
+    # `_startup_gather_default`: stdio on, http off, immutable mount off). It
+    # must be established *before* the gather tools' registration gate below
+    # so the gate and the user-facing "go gather" hints read the same resolved
+    # value; IETF_LLM_ENABLE_GATHER still overrides either way.
+    transport = resolve_transport()
+    set_gather_default(_startup_gather_default())
+    # Record the transport so tool output can state the deployment topology
+    # (local single-user vs possibly-shared) authoritatively — otherwise a
+    # client infers it from transport-flavoured wording and hedges wrongly.
+    set_deployment_mode(transport)
+
+    # `instructions` is the MCP-spec mechanism for server-level guidance:
+    # clients SHOULD surface it as system-prompt context. This carries the
+    # full routing brain + the norms gate (from data/mcp-instructions.md) to
+    # every client — Claude / Codex / Gemini / Cursor / Zed / opencode — so
+    # routing needs no separately-installed skill. The version/feature footer
+    # is appended so a client can feature-gate from the prompt.
+    server_instructions = _load_server_instructions() + _capability_footer()
+    # `version` is what the `initialize` handshake and 2026-07-28 `server/discover`
+    # report as `serverInfo.version` (what `claude mcp`, Cursor, etc. display);
+    # left unset it would be the `mcp` SDK's. The HTTP settings (stateless
+    # sessions, Host/Origin allow-list) are applied in `serve._http_app`.
+    # `subscriptions=False`: the tool list is static and there are no
+    # resources, so there is nothing to push; left on, 2026-07-28 clients are
+    # offered `subscriptions/listen`, whose open stream stops uvicorn from
+    # shutting down on SIGTERM.
+    server = MCPServer(
+        "ietf-llm",
+        instructions=server_instructions,
+        version=__version__,
+        subscriptions=False,
+    )
+
+    _register_tools(server)
 
     _prewarm_embedding_model_async()
     if transport == "http":
         # Shared-server deployment: standard MCP Streamable HTTP. The
         # threaded-writer transport below is stdio-specific.
-        _run_http(server)
+        run_http(server)
         return
     # Replace MCPServer.run() with our own stdio transport. The default
     # upstream transport writes outbound responses on the asyncio loop
@@ -433,4 +471,7 @@ def main() -> None:
     # queued response invisibly. Our transport hands serialized bytes
     # to a daemon thread via a bounded in-process queue, so the loop
     # never awaits a kernel write. See ietf_llm/mcp/stdio.py.
+    if gather_enabled():
+        shutdown.serve_stdio(lambda: _run_with_threaded_writer(server))
+        return
     anyio.run(_run_with_threaded_writer, server)

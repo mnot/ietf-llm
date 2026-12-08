@@ -24,7 +24,8 @@ from ietf_llm.paths import (
     get_wg_file_cache_dir,
     transcripts_dir,
 )
-from ietf_llm.people import Person, Registry, ingest_meeting_participation
+from ietf_llm.people import Person, Registry
+from ietf_llm.people.meetings import ingest_meeting_participation
 
 WG = "httpbis"
 _PERSON1 = "https://datatracker.ietf.org/api/v1/person/person/1"
@@ -46,6 +47,7 @@ def _fake_get_json(url: str) -> Optional[Dict[str, Any]]:
         }
     if "/meeting/meeting/" in url:
         return {
+            "meta": {"next": None},
             "objects": [
                 {
                     "number": "125",
@@ -65,6 +67,7 @@ def _fake_get_json(url: str) -> Optional[Dict[str, Any]]:
         }
     if "/person/person/" in url:
         return {
+            "meta": {"next": None},
             "objects": [
                 {"resource_uri": _PERSON1 + "/", "name": "Mark Nottingham"},
                 {"resource_uri": _PERSON2 + "/", "name": "Jane Doe"},
@@ -108,6 +111,66 @@ def test_process_attendance_writes_roster(
     md = open(attendance_path(cache, "ietf125"), encoding="utf-8").read()
     assert "2 recorded attendees" in md
     assert "- Mark Nottingham" in md
+
+
+_PERSON3 = "https://datatracker.ietf.org/api/v1/person/person/3"
+
+
+def _paged_get_json(failing: str) -> Any:
+    """`_fake_get_json` plus a third attendee on a second page of every
+    listing; `failing` names the listing whose second page fails."""
+
+    def fake(url: str) -> Optional[Dict[str, Any]]:
+        kind = next(k for k in ("session", "attended", "person", "meeting") if f"/{k}/" in url)
+        if "offset=1" in url:
+            if kind == failing:
+                return None
+            extra = {
+                "session": {"resource_uri": "/api/v1/meeting/session/35133/",
+                            "meeting": "/api/v1/meeting/meeting/500/"},
+                "attended": {"session": "/api/v1/meeting/session/35133/",
+                             "person": _PERSON3 + "/"},
+            }.get(kind)
+            return {"objects": [extra] if extra else [], "meta": {"next": None}}
+        body = _fake_get_json(url)
+        assert body is not None
+        if kind in ("session", "attended"):
+            return {**body, "meta": {"next": url + "&offset=1"}}
+        if kind == "person":
+            objs = body["objects"] + [{"resource_uri": _PERSON3 + "/", "name": "Bob Smith"}]
+            if failing == "person":
+                return None
+            return {**body, "objects": objs}
+        return body
+
+    return fake
+
+
+@pytest.mark.parametrize("failing", ["session", "attended", "person"])
+def test_a_failed_page_leaves_the_saved_roster_untouched(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    cache = get_wg_file_cache_dir(WG)
+    os.makedirs(os.path.join(cache, "meetings", "ietf125"), exist_ok=True)
+    clusters = [_ietf125_cluster()]
+    monkeypatch.setattr(
+        "ietf_llm.gather.sources.meetings._get_json", _paged_get_json(failing="")
+    )
+    process_attendance(WG, cache, clusters, verbose=Verbosity.QUIET)
+    saved = [
+        open(p, encoding="utf-8").read()
+        for p in (attendance_data_path(cache, "ietf125"), attendance_path(cache, "ietf125"))
+    ]
+    assert "3 recorded attendees" in saved[1]
+
+    monkeypatch.setattr(
+        "ietf_llm.gather.sources.meetings._get_json", _paged_get_json(failing=failing)
+    )
+    process_attendance(WG, cache, clusters, verbose=Verbosity.QUIET)
+    assert [
+        open(p, encoding="utf-8").read()
+        for p in (attendance_data_path(cache, "ietf125"), attendance_path(cache, "ietf125"))
+    ] == saved
 
 
 # --- reader (link-only) -----------------------------------------------------

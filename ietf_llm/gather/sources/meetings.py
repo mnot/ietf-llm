@@ -1,3 +1,4 @@
+import filecmp
 import hashlib
 import json
 import os
@@ -5,7 +6,8 @@ import re
 import shutil
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
@@ -20,8 +22,15 @@ from ...net import (
     http_metrics,
     http_session,
 )
+from ...net.datatracker import (
+    API_BASE,
+    API_PATH,
+    DatatrackerUnavailable,
+    _uri_id,
+    iter_objects,
+)
 from ...net.http_governor import host_slot
-from ...net.transport import meter_stream
+from ...net.transport import meter_stream, await_cooldown
 from ...paths import (
     ORPHAN_MEETING_CODE,
     agenda_path,
@@ -124,6 +133,20 @@ class MeetingCluster:
         return self.start.date() <= when.date() <= self.end.date()
 
 
+#: Directory name of a clustered interim (`cluster_meetings`).
+_DATED_INTERIM_RE = re.compile(r"^interim\d{8}$")
+
+#: Subdirs and files `process_meetings` / `process_attendance` write into a
+#: meeting dir; a dir holding anything else is never removed as stale.
+_MEETING_SUBDIRS = ("slides", "polls", "transcripts")
+_MEETING_FILES = ("agenda.md", "minutes.md", "attendance.md", "attendance.json")
+
+#: The heading `_block_heading` writes: one or more `<date> (<numbers>)` groups.
+_SESSION_HEADING_RE = re.compile(
+    r"^## Sessions? \d{4}-\d{2}-\d{2} \([^()]*\)(; \d{4}-\d{2}-\d{2} \([^()]*\))*$"
+)
+
+
 def _safe_meeting_code(number: str) -> str:
     """Datatracker meeting number → filesystem-safe code.
     `IETF 125` → `ietf125`; `interim-2026-aipref-05` →
@@ -140,10 +163,7 @@ def _is_interim(number: str) -> bool:
 # gathered separately via the polls doctype (see session_polls).
 _MATERIAL_KINDS = ("minutes", "agenda", "slides")
 
-_SESSION_API = (
-    "https://datatracker.ietf.org/api/v1/meeting/session/"
-    "?group__acronym={wg}&limit=100"
-)
+_SESSION_API = API_BASE + "/meeting/session/?group__acronym={wg}&limit=100"
 
 
 def _material_kind(docname: str) -> Optional[str]:
@@ -164,15 +184,11 @@ def _material_url(meeting_number: str, docname: str) -> str:
     )
 
 
-def _uri_id(uri: str) -> str:
-    """Trailing numeric id of an API resource URI (`/…/meeting/4278/` → `4278`)."""
-    return uri.rstrip("/").rsplit("/", maxsplit=1)[-1]
-
-
 def _batch_fetch_meetings(
     meeting_ids: "set[str]",
-) -> Dict[str, Tuple[str, str, str]]:
-    """Resolve many meetings at once → `{id: (display, raw, date)}`.
+) -> Optional[Dict[str, Tuple[str, str, str]]]:
+    """Resolve many meetings at once → `{id: (display, raw, date)}`, or
+    None if any batch fails (its meetings would vanish from the result).
 
     Uses the `id__in` filter so a WG's ~dozens of meetings come back in
     a couple of requests instead of one GET per session's meeting URI.
@@ -184,13 +200,18 @@ def _batch_fetch_meetings(
     ordered = sorted(meeting_ids)
     for start in range(0, len(ordered), 100):
         chunk = ordered[start : start + 100]
-        body = _get_json(
-            "https://datatracker.ietf.org/api/v1/meeting/meeting/"
-            f"?id__in={','.join(chunk)}&limit=100"
-        )
-        if not body:
-            continue
-        for meeting in body.get("objects") or []:
+        try:
+            meetings = list(
+                iter_objects(
+                    f"{API_BASE}/meeting/meeting/"
+                    f"?id__in={','.join(chunk)}&limit=100",
+                    _get_json,
+                    max_pages=1,
+                )
+            )
+        except DatatrackerUnavailable:
+            return None
+        for meeting in meetings:
             number = meeting.get("number")
             if number is None:
                 continue
@@ -207,7 +228,7 @@ def _batch_fetch_meetings(
 
 def get_meeting_links(
     wg_name: str, verbose: Verbosity = Verbosity.STATUS
-) -> List[Dict[str, Any]]:
+) -> Optional[List[Dict[str, Any]]]:
     """List a WG's meetings and their materials via the Datatracker API.
 
     Walks `/api/v1/meeting/session/?group__acronym=<wg>`, batch-resolves
@@ -221,6 +242,10 @@ def get_meeting_links(
     Content URLs are built from the document name and resolve to the
     latest rendered file — no HTML scraping. Meetings are merged across
     their sessions so a multi-session meeting is one entry.
+
+    None if any page of the session or meeting walks fails: a meeting missing
+    some of its sessions would rewrite its minutes without them, and a missing
+    interim can move a cluster's start date and so its code.
     """
     log(
         f"Fetching meetings for {wg_name} via Datatracker API...",
@@ -230,22 +255,21 @@ def get_meeting_links(
     # Pass 1: page through sessions, collecting (meeting id, materials).
     sessions: List[Tuple[str, List[str]]] = []
     meeting_ids: set[str] = set()
-    path: Optional[str] = _SESSION_API.format(wg=wg_name)
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for sess in body.get("objects") or []:
+    try:
+        for sess in iter_objects(_SESSION_API.format(wg=wg_name), _get_json):
             meeting_uri = sess.get("meeting")
             if not meeting_uri:
                 continue
             mid = _uri_id(meeting_uri)
             meeting_ids.add(mid)
             sessions.append((mid, sess.get("materials") or []))
-        path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        return None
 
     # One batched lookup for every referenced meeting.
     meta = _batch_fetch_meetings(meeting_ids)
+    if meta is None:
+        return None
 
     # Pass 2: assemble per-meeting entries from the resolved metadata.
     meetings_by_num: Dict[str, Dict[str, Any]] = {}
@@ -276,14 +300,19 @@ def get_meeting_links(
 def _material_revs(wg_name: str) -> Dict[str, str]:
     """Map `<doc-name> → rev` for the rev-gated material kinds, read from
     the document API (a few paginated calls, ETag-cached). Used to decide
-    whether a cached minutes / agenda file needs re-fetching."""
+    whether a cached minutes / agenda file needs re-fetching. A kind whose listing
+    cannot be read in full contributes the revs read before the failure: a doc without one falls
+    back to the file-exists check (see `_needs_rebuild`)."""
     revs: Dict[str, str] = {}
     for kind in _REV_GATED_KINDS:
-        for doc in iter_group_documents(wg_name, kind):
-            name = doc.get("name")
-            rev = doc.get("rev")
-            if name and rev is not None:
-                revs[name] = str(rev)
+        try:
+            for doc in iter_group_documents(wg_name, kind):
+                name = doc.get("name")
+                rev = doc.get("rev")
+                if name and rev is not None:
+                    revs[name] = str(rev)
+        except DatatrackerUnavailable:
+            continue
     return revs
 
 
@@ -369,9 +398,13 @@ def _collision_free_path(path: str) -> str:
     return f"{root}-{idx}{ext}"
 
 
-def _absorb_meeting_dir(src_dir: str, dst_dir: str) -> None:
-    """Move slides / polls / transcripts from `src_dir` into `dst_dir`
-    (collision-renaming), then remove `src_dir`.
+def _absorb_meeting_dir(src_dir: str, dst_dir: str, remove_src: bool = True) -> None:
+    """Move slides / polls / transcripts from `src_dir` into `dst_dir`,
+    then remove `src_dir` (unless `remove_src` is False).
+
+    A file already in `dst_dir` with identical bytes is dropped from
+    `src_dir`. A differing one is renamed (`-2`, `-3`, ...) when `src_dir`
+    is being removed, and otherwise left in `src_dir`.
 
     Migration path: a prior gather wrote each interim session to its
     own dir (`interim…06/`, `…07/`); clustering now folds them into
@@ -389,12 +422,21 @@ def _absorb_meeting_dir(src_dir: str, dst_dir: str) -> None:
             continue
         dst_sub = os.path.join(dst_dir, sub)
         os.makedirs(dst_sub, exist_ok=True)
-        for name in os.listdir(src_sub):
-            shutil.move(
-                os.path.join(src_sub, name),
-                _collision_free_path(os.path.join(dst_sub, name)),
-            )
-    shutil.rmtree(src_dir, ignore_errors=True)
+        for name in sorted(os.listdir(src_sub)):
+            src_file = os.path.join(src_sub, name)
+            dst_file = os.path.join(dst_sub, name)
+            if (
+                os.path.isfile(src_file)
+                and os.path.isfile(dst_file)
+                and filecmp.cmp(src_file, dst_file, shallow=False)
+            ):
+                os.remove(src_file)
+            elif os.path.exists(dst_file) and not remove_src:
+                continue
+            else:
+                shutil.move(src_file, _collision_free_path(dst_file))
+    if remove_src:
+        shutil.rmtree(src_dir, ignore_errors=True)
 
 
 def process_meetings(
@@ -409,6 +451,14 @@ def process_meetings(
     to `process_transcripts` for matching interim transcripts).
     """
     meetings = get_meeting_links(wg_name, verbose)
+    if meetings is None:
+        log(
+            f"Could not read the meeting list for {wg_name} from Datatracker; "
+            "leaving the saved meetings as they are.",
+            verbose,
+            level=LogLevel.WARN,
+        )
+        return []
     if not meetings:
         log(
             f"No meeting materials found for {wg_name}.", verbose, level=LogLevel.STATUS
@@ -428,6 +478,12 @@ def process_meetings(
     clusters = cluster_meetings(meetings)
     canonical_codes = {c.code for c in clusters}
 
+    # Before any download, so decks already held under the old date are not
+    # fetched again.
+    rescheduled = _absorb_rescheduled_dirs(
+        destination, clusters, canonical_codes, verbose
+    )
+
     # Rev-gating: current revisions from the API vs. what we last wrote.
     revs = _material_revs(wg_name)
     manifest = load_manifest(wg_name)
@@ -444,6 +500,7 @@ def process_meetings(
     # gather whose code was absorbed into a canonical cluster is folded
     # in and removed. Numbered-meeting and orphan dirs are left alone.
     _cleanup_absorbed_dirs(destination, clusters, canonical_codes)
+    _remove_rescheduled_dirs(destination, rescheduled)
 
     log(
         f"Done! {len(clusters)} meeting(s) processed into {destination}.",
@@ -513,7 +570,7 @@ def _process_cluster(
     for session in cluster.sessions:
         for link in session["links"]:
             if link["type"] == "slides":
-                _download_slide(link["url"], slides_out, verbose)
+                _download_slide(link["url"], slides_out, verbose, manifest)
 
     span = (
         cluster.start.strftime("%Y-%m-%d")
@@ -640,10 +697,205 @@ def _cleanup_absorbed_dirs(
             shutil.rmtree(full, ignore_errors=True)
 
 
-def _download_slide(url: str, out_dir: str, verbose: Verbosity) -> bool:
+def _file_session_numbers(path: str) -> Optional[Tuple["set[str]", int]]:
+    """Session numbers named in one agenda / minutes file's headings, and the
+    `Sessions: N` count from its header. Only the headings `_block_heading`
+    emits count (each followed by a `URL:` line, which body text does not
+    imitate). Empty for a missing file; None for an unreadable one."""
+    if not os.path.isfile(path):
+        return set(), 0
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    numbers: "set[str]" = set()
+    expected = 0
+    for line, following in zip(lines, lines[1:] + [""], strict=True):
+        count = re.fullmatch(r"Sessions: (\d+)", line)
+        if count:
+            expected = int(count.group(1))
+        elif _SESSION_HEADING_RE.match(line) and following.startswith("URL: "):
+            for group in re.findall(r"\(([^()]*)\)", line):
+                numbers.update(n.strip() for n in group.split(","))
+    return numbers, expected
+
+
+def _dir_session_numbers(path: str) -> "set[str]":
+    """Session numbers a meeting dir's agenda / minutes were written for.
+    Empty unless every session the files' `Sessions: N` header counts is
+    accounted for, so a partly readable dir is never taken for a fully
+    known one."""
+    numbers: "set[str]" = set()
+    expected = 0
+    for name in ("agenda.md", "minutes.md"):
+        parsed = _file_session_numbers(os.path.join(path, name))
+        if parsed is None:
+            return set()
+        numbers |= parsed[0]
+        expected = max(expected, parsed[1])
+    return numbers if expected and len(numbers) >= expected else set()
+
+
+def _only_known_entries(path: str) -> bool:
+    """True if `path` holds just what the gather writes: the known files, and
+    the known subdirs containing plain files."""
+    for name in os.listdir(path):
+        full = os.path.join(path, name)
+        if name in _MEETING_SUBDIRS:
+            if not os.path.isdir(full) or not all(
+                os.path.isfile(os.path.join(full, f)) for f in os.listdir(full)
+            ):
+                return False
+        elif name not in _MEETING_FILES or not os.path.isfile(full):
+            return False
+    return True
+
+
+def _absorb_rescheduled_dirs(
+    destination: str,
+    clusters: List[MeetingCluster],
+    canonical_codes: "set[str]",
+    verbose: Verbosity,
+) -> List[Tuple[str, MeetingCluster]]:
+    """Find date-keyed interim dirs left by a rescheduled session and move
+    their slides / polls / transcripts into the new date's dir.
+
+    Returns the `(old dir, cluster)` pairs to remove once the new dir is
+    written (`_remove_rescheduled_dirs`). A dir qualifies only when every
+    session its files name is in the current listing, all in one cluster:
+    a session missing from a failed or short listing, a split across
+    clusters, an unreadable file or any unknown entry leaves it alone.
+    """
+    by_number = {s["number"]: c for c in clusters for s in c.sessions}
+    root = meetings_dir(destination)
+    if not os.path.isdir(root):
+        return []
+    found: List[Tuple[str, MeetingCluster]] = []
+    for name in sorted(os.listdir(root)):
+        full = os.path.join(root, name)
+        if (
+            not _DATED_INTERIM_RE.match(name)
+            or name in canonical_codes
+            or not os.path.isdir(full)
+        ):
+            continue
+        numbers = _dir_session_numbers(full)
+        targets = {by_number[n].code for n in numbers if n in by_number}
+        if not numbers or len(targets) != 1 or not numbers <= by_number.keys():
+            continue
+        if not _only_known_entries(full):
+            log(
+                f"Keeping {full}: it holds files the gather did not write.",
+                verbose,
+                level=LogLevel.STATUS,
+            )
+            continue
+        cluster = by_number[min(numbers)]
+        dst = meeting_dir(destination, cluster.code)
+        _absorb_meeting_dir(full, dst, remove_src=False)
+        for fname in ("attendance.md", "attendance.json"):
+            if os.path.isfile(os.path.join(full, fname)) and not os.path.exists(
+                os.path.join(dst, fname)
+            ):
+                os.makedirs(dst, exist_ok=True)
+                shutil.move(os.path.join(full, fname), os.path.join(dst, fname))
+        found.append((full, cluster))
+    return found
+
+
+def _remove_rescheduled_dirs(
+    destination: str, rescheduled: List[Tuple[str, MeetingCluster]]
+) -> None:
+    """Remove each old dir only when all of these hold: the new dir exists;
+    for each of agenda / minutes the old dir has, the new dir's file exists
+    and names every session the old one did; nothing is left in the old
+    dir's slides / polls / transcripts; and any attendance file both dirs
+    hold is identical (a differing roster keeps the old dir)."""
+    for old, cluster in rescheduled:
+        new = meeting_dir(destination, cluster.code)
+        if not os.path.isdir(new):
+            continue
+        # Per file: a first-write agenda or minutes missing a session's block
+        # must not stand in for the complete old one.
+        complete = True
+        for name in ("agenda.md", "minutes.md"):
+            if not os.path.isfile(os.path.join(old, name)):
+                continue
+            was = _file_session_numbers(os.path.join(old, name))
+            now = _file_session_numbers(os.path.join(new, name))
+            if (
+                was is None
+                or now is None
+                or not os.path.isfile(os.path.join(new, name))
+                or not was[0] <= now[0]
+            ):
+                complete = False
+        unmoved = any(
+            os.listdir(os.path.join(old, sub))
+            for sub in _MEETING_SUBDIRS
+            if os.path.isdir(os.path.join(old, sub))
+        )
+        stale_roster = any(
+            os.path.isfile(os.path.join(old, name))
+            and os.path.isfile(os.path.join(new, name))
+            and not filecmp.cmp(
+                os.path.join(old, name), os.path.join(new, name), shallow=False
+            )
+            for name in ("attendance.md", "attendance.json")
+        )
+        if complete and not unmoved and not stale_roster:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+#: How long a deck the server said it does not have as a PDF (a PPTX upload, a
+#: 404) is left unrequested. Bounded so a deck later re-uploaded as a PDF is
+#: still picked up.
+NEGATIVE_TTL_DAYS = 30
+
+#: Statuses that say the deck is not there, as opposed to the server being
+#: unwell (5xx, 429), which must be retried next gather.
+_GONE_STATUSES = (404, 410)
+
+
+class _Fetch(Enum):
+    WRITTEN = "written"
+    #: Definitive: the server answered and has no PDF at this URL.
+    ABSENT = "absent"
+    #: Transient, or past a size / time bound; ask again next gather.
+    FAILED = "failed"
+
+
+def _skip_key(pdf_name: str) -> str:
+    """Manifest key recording that a deck is not a downloadable PDF. The
+    colon keeps it clear of document names, which share the manifest."""
+    return f"skip:slides/{pdf_name}"
+
+
+def _skip_is_live(recorded: Optional[str]) -> bool:
+    """True if a recorded `YYYY-MM-DD` is no more than `NEGATIVE_TTL_DAYS`
+    old; an unreadable or future-dated value (a skewed clock on another
+    host) counts as expired."""
+    try:
+        when = date.fromisoformat(recorded or "")
+    except ValueError:
+        return False
+    return timedelta(0) <= date.today() - when < timedelta(days=NEGATIVE_TTL_DAYS)
+
+
+def _download_slide(
+    url: str,
+    out_dir: str,
+    verbose: Verbosity,
+    manifest: Optional[Dict[str, str]] = None,
+) -> bool:
     """Download one slide deck (a material content URL that resolves to
     a PDF) into the meeting's slides/ subdir. The doc name is the
-    filename; existing files are left alone so re-gathers are cheap."""
+    filename; existing files are left alone so re-gathers are cheap.
+
+    A deck the server has no PDF for is recorded in `manifest` and not asked
+    for again until `NEGATIVE_TTL_DAYS` pass. It goes in the manifest, not a
+    stub `.pdf.txt`, which the chunker would index as a document."""
     os.makedirs(out_dir, exist_ok=True)
     base = url.rstrip("/").rsplit("/", maxsplit=1)[-1]
     if not base.lower().endswith(".pdf"):
@@ -654,7 +906,16 @@ def _download_slide(url: str, out_dir: str, verbose: Verbosity) -> bool:
     # idempotency token — don't re-download a deck we've already extracted).
     if os.path.exists(pdf_dest) or os.path.exists(pdf_dest + ".txt"):
         return False
-    return _download_if_pdf(url, pdf_dest, verbose)
+    key = _skip_key(base)
+    if manifest is not None and _skip_is_live(manifest.get(key)):
+        return False
+    outcome = _download_if_pdf(url, pdf_dest, verbose)
+    if manifest is not None:
+        if outcome is _Fetch.ABSENT:
+            manifest[key] = date.today().isoformat()
+        else:
+            manifest.pop(key, None)
+    return outcome is _Fetch.WRITTEN
 
 
 #: Largest slide deck we will download. Decks are normally a few MB; this
@@ -675,9 +936,11 @@ class _Abandon(Exception):
         self.oversize = oversize
 
 
-def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
+def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> _Fetch:
     """Download `url` to `dest_path` if it serves a PDF within `MAX_PDF_BYTES`
-    and `MAX_PDF_SECONDS`; returns True if it was written.
+    and `MAX_PDF_SECONDS`. `ABSENT` means the server answered that there is no
+    PDF (a 200 with another Content-Type, a 404 or 410); anything else that
+    stops a write is `FAILED`.
 
     The body is streamed so it can be bounded, which means the per-host slot
     (normally held by `governed_get` only until it returns) is held here
@@ -686,19 +949,23 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
     deadline = time.monotonic() + MAX_PDF_SECONDS
     try:
         with host_slot(url):
+            await_cooldown(url)
             try:
                 res = http_session().get(
                     url, timeout=60, stream=True, headers=DEFAULT_HEADERS
                 )
             except requests.RequestException:
-                http_metrics.record(url, 0, 0, error=True)
+                http_metrics.record(url, 0, 0, error=True, unavailable=True)
                 raise
             meter_stream(url, res)
             try:
+                if res.status_code in _GONE_STATUSES:
+                    return _Fetch.ABSENT
                 res.raise_for_status()
                 c_type = res.headers.get("Content-Type", "").lower()
                 if "application/pdf" not in c_type:
-                    return False
+                    # A missing Content-Type says nothing about the deck.
+                    return _Fetch.ABSENT if c_type else _Fetch.FAILED
                 if _too_big(res.headers.get("Content-Length")):
                     raise _Abandon(oversize=True)
                 log(
@@ -707,7 +974,7 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
                     level=LogLevel.PROGRESS,
                 )
                 _write_bounded(res, dest_path, deadline)
-                return True
+                return _Fetch.WRITTEN
             finally:
                 res.close()
     except _Abandon as bound:
@@ -718,9 +985,9 @@ def _download_if_pdf(url: str, dest_path: str, verbose: Verbosity) -> bool:
         )
         if bound.oversize:
             _mark_oversize(dest_path, url)
-        return False
+        return _Fetch.FAILED
     except (requests.RequestException, OSError):
-        return False
+        return _Fetch.FAILED
 
 
 def _too_big(content_length: Optional[str]) -> bool:
@@ -816,62 +1083,66 @@ _ATTENDED_CHUNK = 40
 _PERSON_CHUNK = 100
 
 
-def _session_meeting_ids(wg_name: str) -> Dict[str, str]:
+def _session_meeting_ids(wg_name: str) -> Optional[Dict[str, str]]:
     """Walk the WG's sessions → `{session_id: meeting_id}` (all history).
 
     Mirrors `get_meeting_links`' pass 1 but keeps the *session* id (which
-    the attendance API keys on) rather than the materials."""
+    the attendance API keys on) rather than the materials. None if any page
+    fails: a partial session list would write short rosters."""
     out: Dict[str, str] = {}
-    path: Optional[str] = _SESSION_API.format(wg=wg_name)
-    while path:
-        body = _get_json(path)
-        if not body:
-            break
-        for sess in body.get("objects") or []:
+    try:
+        for sess in iter_objects(_SESSION_API.format(wg=wg_name), _get_json):
             meeting_uri = sess.get("meeting")
             sess_uri = sess.get("resource_uri")
             if meeting_uri and sess_uri:
                 out[_uri_id(str(sess_uri))] = _uri_id(str(meeting_uri))
-        path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        return None
     return out
 
 
-def _fetch_attendance(session_ids: List[str]) -> Dict[str, Set[str]]:
-    """`{session_id: {person_uri, …}}` from `/meeting/attended/`."""
+def _fetch_attendance(session_ids: List[str]) -> Optional[Dict[str, Set[str]]]:
+    """`{session_id: {person_uri, …}}` from `/meeting/attended/`, or None if
+    any page fails."""
     out: Dict[str, Set[str]] = {}
     ordered = sorted(session_ids)
-    for start in range(0, len(ordered), _ATTENDED_CHUNK):
-        chunk = ",".join(ordered[start : start + _ATTENDED_CHUNK])
-        path: Optional[str] = f"/api/v1/meeting/attended/?session__in={chunk}&limit=500"
-        while path:
-            body = _get_json(path)
-            if not body:
-                break
-            for att in body.get("objects") or []:
+    try:
+        for start in range(0, len(ordered), _ATTENDED_CHUNK):
+            chunk = ",".join(ordered[start : start + _ATTENDED_CHUNK])
+            for att in iter_objects(
+                f"{API_PATH}/meeting/attended/?session__in={chunk}&limit=500",
+                _get_json,
+            ):
                 sess = att.get("session")
                 person = att.get("person")
                 if sess and person:
                     out.setdefault(_uri_id(str(sess)), set()).add(
                         str(person).rstrip("/")
                     )
-            path = (body.get("meta") or {}).get("next") or None
+    except DatatrackerUnavailable:
+        return None
     return out
 
 
-def _resolve_person_names(person_uris: Set[str]) -> Dict[str, str]:
-    """`{person_uri: display_name}` via batched `/person/person/?id__in=`."""
+def _resolve_person_names(person_uris: Set[str]) -> Optional[Dict[str, str]]:
+    """`{person_uri: display_name}` via batched `/person/person/?id__in=`,
+    or None if any batch fails (a roster would lose names to bare URIs)."""
     out: Dict[str, str] = {}
     ids = sorted({_uri_id(u) for u in person_uris})
-    for start in range(0, len(ids), _PERSON_CHUNK):
-        chunk = ",".join(ids[start : start + _PERSON_CHUNK])
-        body = _get_json(f"/api/v1/person/person/?id__in={chunk}&limit=100")
-        if not body:
-            continue
-        for person in body.get("objects") or []:
-            uri = str(person.get("resource_uri") or "").rstrip("/")
-            name = person.get("name") or person.get("ascii") or ""
-            if uri and name:
-                out[uri] = str(name)
+    try:
+        for start in range(0, len(ids), _PERSON_CHUNK):
+            chunk = ",".join(ids[start : start + _PERSON_CHUNK])
+            for person in iter_objects(
+                f"{API_PATH}/person/person/?id__in={chunk}&limit=100",
+                _get_json,
+                max_pages=1,
+            ):
+                uri = str(person.get("resource_uri") or "").rstrip("/")
+                name = person.get("name") or person.get("ascii") or ""
+                if uri and name:
+                    out[uri] = str(name)
+    except DatatrackerUnavailable:
+        return None
     return out
 
 
@@ -921,8 +1192,9 @@ def process_attendance(
 
     `clusters` (from `process_meetings`) supplies the meeting→code mapping
     and bounds the work to the gathered window: attendance is written only
-    for meetings that already have a cache dir. Best-effort — a Datatracker
-    outage logs and returns, leaving existing rosters in place."""
+    for meetings that already have a cache dir. All or nothing: a failed
+    Datatracker page anywhere returns before writing, leaving every existing
+    roster in place."""
     if not clusters:
         return
     # meeting display ("IETF 125" / interim raw) → canonical cache code.
@@ -932,9 +1204,9 @@ def process_attendance(
         for sess in cluster.sessions
     }
     sessions = _session_meeting_ids(wg_name)
-    if not sessions:
+    meta = _batch_fetch_meetings(set(sessions.values())) if sessions else None
+    if not sessions or meta is None:
         return
-    meta = _batch_fetch_meetings(set(sessions.values()))
     # session id → code, dropping sessions outside the gathered window.
     session_code: Dict[str, str] = {}
     for sess_id, meeting_id in sessions.items():
@@ -948,6 +1220,8 @@ def process_attendance(
         return
 
     attendance = _fetch_attendance(list(session_code))
+    if attendance is None:
+        return
     by_code: Dict[str, Set[str]] = {}
     for sess_id, person_uris in attendance.items():
         code = session_code.get(sess_id)
@@ -958,6 +1232,8 @@ def process_attendance(
 
     all_uris: Set[str] = set().union(*by_code.values())
     names = _resolve_person_names(all_uris)
+    if names is None:
+        return
     code_when = {cluster.code: cluster.start for cluster in clusters}
     for code, person_uris in by_code.items():
         _write_roster(

@@ -10,6 +10,7 @@ opt-out disable semantics of seed_url().
 
 from __future__ import annotations
 
+import http.client
 import os
 import sqlite3
 import time
@@ -64,6 +65,112 @@ def test_load_index_best_effort(isolated_home, tmp_path):
     assert fetch.load_index(str(store)) is None
 
 
+class _Resp:
+    """A urlopen() response: serves `data`, or raises IncompleteRead mid-body."""
+
+    def __init__(self, data=None):
+        self._data, self._pos = data, 0
+
+    def read(self, n=-1):
+        if self._data is None:
+            raise http.client.IncompleteRead(b"abc", 100)
+        end = len(self._data) if n is None or n < 0 else self._pos + n
+        chunk, self._pos = self._data[self._pos:end], end
+        return chunk
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _serve(monkeypatch, store, truncate=()):
+    """Serve `store` over a stubbed https base; URLs ending in a `truncate`
+    suffix drop the connection mid-body."""
+    def urlopen(req, **kwargs):
+        url = req.full_url
+        if url.endswith(tuple(truncate)):
+            return _Resp()
+        with open(os.path.join(store, url.split("://seed.example/", 1)[1]), "rb") as fh:
+            return _Resp(fh.read())
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", urlopen)
+    return "https://seed.example/"
+
+
+def test_truncated_index_loads_as_none(isolated_home, monkeypatch, tmp_path):
+    base = _serve(monkeypatch, str(tmp_path), truncate=("index.json",))
+    assert fetch.load_index(base) is None
+
+
+def test_truncated_index_does_not_break_cold_refresh_mirror(
+        isolated_home, monkeypatch, tmp_path):
+    from ietf_llm.seed import catalog
+    base = _serve(monkeypatch, str(tmp_path), truncate=("index.json",))
+    monkeypatch.setenv("IETF_LLM_SEED_URL", base)
+    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
+    catalog.refresh_mirror()  # cold path; must not raise
+    assert catalog.cached_index() is None
+
+
+def test_truncated_manifest_raises_seed_fetch_error(
+        isolated_home, tmp_path, monkeypatch):
+    store = str(tmp_path / "store")
+    entry = _publish_store(store).entry("httpbis")
+    with pytest.raises(fetch.SeedFetchError):
+        fetch.install(_serve(monkeypatch, store, truncate=("manifest.json",)), entry)
+
+
+def test_truncated_bundle_raises_seed_fetch_error(
+        isolated_home, tmp_path, monkeypatch):
+    store = str(tmp_path / "store")
+    entry = _publish_store(store).entry("httpbis")
+    with pytest.raises(fetch.SeedFetchError):
+        fetch.install(_serve(monkeypatch, store, truncate=(".tar.gz",)), entry)
+
+
+def test_undecodable_manifest_is_a_format_error(isolated_home, tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "manifest.json").write_bytes(b"\xff\xfe not utf-8")
+    entry = fmt.IndexEntry("wg", "group", "", 12, "g", "v", "manifest.json", 1)
+    with pytest.raises(fmt.SeedFormatError):
+        fetch.load_manifest(str(store), entry)
+
+
+def test_undecodable_index_is_a_format_error(isolated_home, tmp_path):
+    (tmp_path / "index.json").write_bytes(b"\xff\xfe not utf-8")
+    with pytest.raises(fmt.SeedFormatError):
+        fetch.read_index(str(tmp_path))
+    assert fetch.load_index(str(tmp_path)) is None
+
+
+def test_install_non_tarball_with_matching_hash_is_a_format_error(
+        isolated_home, tmp_path, monkeypatch):
+    store = str(tmp_path / "store")
+    entry = _publish_store(store).entry("httpbis")
+    manifest = fetch.load_manifest(store, entry)
+    with open(os.path.join(store, manifest.bundle), "wb") as fh:
+        fh.write(b"not a tarball")
+    monkeypatch.setattr(fmt, "verify_sha256", lambda *a, **k: None)  # hash "matches"
+    with pytest.raises(fmt.SeedFormatError):
+        fetch.install(store, entry)
+
+
+def test_install_extract_oserror_is_a_fetch_error(
+        isolated_home, tmp_path, monkeypatch):
+    import errno
+    store = str(tmp_path / "store")
+    entry = _publish_store(store).entry("httpbis")
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(fmt, "extract_bundle", full_disk)
+    with pytest.raises(fetch.SeedFetchError):
+        fetch.install(store, entry)
+
+
 def test_roundtrip_install(isolated_home, tmp_path):
     store = str(tmp_path / "store")
     idx = _publish_store(store)
@@ -82,6 +189,28 @@ def test_roundtrip_install(isolated_home, tmp_path):
     assert freshness.last_gathered("httpbis") is not None
     src = fetch.seed_source("httpbis")
     assert src["version"] == entry.version and src["url"] == store
+
+
+def test_install_without_index(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    idx = _publish_store(store)
+    import shutil
+    shutil.rmtree(os.path.join(get_cache_dir(), "httpbis"))
+    fetch.install(store, idx.entry("httpbis"), with_index=False)
+    corpus = os.path.join(get_cache_dir(), "httpbis")
+    assert os.path.isfile(os.path.join(corpus, "files", "charter.txt"))
+    assert os.path.isfile(os.path.join(corpus, "documents.json"))
+    assert freshness.last_gathered("httpbis") is not None
+    for name in fmt.INDEX_FILES:
+        assert not os.path.exists(os.path.join(corpus, name))
+    assert fetch.seed_source("httpbis")["index_seeded"] is False
+
+
+def test_install_with_index_records_it(isolated_home, tmp_path):
+    store = str(tmp_path / "store")
+    idx = _publish_store(store)
+    fetch.install(store, idx.entry("httpbis"))
+    assert fetch.seed_source("httpbis")["index_seeded"] is True
 
 
 def test_install_via_file_url(isolated_home, tmp_path):
@@ -104,6 +233,27 @@ def test_install_replaces_existing(isolated_home, tmp_path):
     assert not os.path.exists(marker)
     assert os.path.isfile(
         os.path.join(get_cache_dir(), "httpbis", "files", "charter.txt"))
+
+
+@pytest.mark.parametrize("own", [None, '{"state": "queued"}'])
+def test_install_tree_keeps_the_hosts_own_status_record(isolated_home, tmp_path, own):
+    # An older bundle can carry its producer's status record (issue #344); the
+    # host keeps its own record, or none.
+    corpus_dir = os.path.join(get_cache_dir(), "httpbis")
+    os.makedirs(corpus_dir)
+    if own is not None:
+        with open(os.path.join(corpus_dir, "gather-status.json"), "w") as fh:
+            fh.write(own)
+    staging = str(tmp_path / "staging")
+    os.makedirs(staging)
+    with open(os.path.join(staging, "gather-status.json"), "w") as fh:
+        fh.write('{"state": "running", "pid": 1}')
+    fetch._install_tree("httpbis", staging)
+    path = os.path.join(corpus_dir, "gather-status.json")
+    if own is None:
+        assert not os.path.exists(path)
+    else:
+        assert open(path).read() == own
 
 
 def test_install_split_index_dir(isolated_home, tmp_path, monkeypatch):
@@ -154,6 +304,26 @@ def test_tamper_detected(isolated_home, tmp_path):
         fh.write(b"tampered")
     with pytest.raises((fetch.SeedFetchError, fmt.SeedFormatError)):
         fetch.install(store, entry)
+
+
+def test_install_holds_its_staging_dir_while_downloading(isolated_home, tmp_path, monkeypatch):
+    # A bundle download can outlast any age cutoff, so a sweeper must find the
+    # `.ietf-seed-` dir held rather than guess from its age.
+    from ietf_llm.atomicio import remove_if_abandoned
+
+    store = str(tmp_path / "store")
+    entry = _publish_store(store).entry("httpbis")
+    real_download = fetch._download
+    during = []
+
+    def probe(url, dest):
+        staging = os.path.dirname(dest)
+        during.append((os.path.basename(staging)[:11], remove_if_abandoned(staging, max_age=-1.0)))
+        return real_download(url, dest)
+
+    monkeypatch.setattr(fetch, "_download", probe)
+    fetch.install(store, entry)
+    assert during == [(".ietf-seed-", False)]
 
 
 def test_install_tree_restores_prior_corpus_on_failure(isolated_home, tmp_path, monkeypatch):

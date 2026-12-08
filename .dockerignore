@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!README.md
+!LICENSE.md
+!MANIFEST.in
+!ietf_llm/
+**/__pycache__
+**/*.pyc

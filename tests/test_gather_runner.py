@@ -1,5 +1,5 @@
 """Tests for the background gather runner (ietf_llm.gather.runner) and the
-writer-side guard that `_gather_one`'s inline stage sequence matches
+guard that the stages `_gather_one` runs, and the work each does, match
 `stage_plan` for each corpus shape.
 
 The runner spawns a daemon thread that calls `__main__.run_gather`; tests
@@ -22,10 +22,10 @@ import pytest
 
 from ietf_llm.gather import sequencer as main_mod
 from ietf_llm import config, freshness, months, serve_metrics
+from ietf_llm.gather import debounce
 from ietf_llm.gather import runner as gather_runner
 from ietf_llm.paths import valid_corpus_name
 from ietf_llm.gather.lifecycle import GatherOutcome
-from ietf_llm.gather.stages import stage_plan
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
 
@@ -36,88 +36,38 @@ pytestmark = pytest.mark.usefixtures("gather_in_process")
 # --- to_argv suppression flags --------------------------------------------
 
 
-def test_to_argv_always_suppresses_raw_and_pdf() -> None:
-    # An MCP gather is the only caller of to_argv; it never wants the local
-    # grep/NotebookLM dumps or the slide .pdf sources.
+def test_to_argv_always_suppresses_pdf() -> None:
+    # An MCP gather is the only caller of to_argv; it never wants the slide
+    # .pdf sources.
     argv = gather_runner.GatherSpec(corpus="httpbis").to_argv()
-    assert "--no-raw" in argv
     assert "--no-pdf" in argv
+    assert "--no-raw" not in argv
 
 
-# --- github raw/ suppression (#92) ----------------------------------------
+# --- github archives write no raw/ dump ----------------------------------
 
 
-def _stub_github_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stub download_github_issues to "write" the JSON archive and report
-    success, so download_github_archives reaches its raw/.txt decision."""
+def test_download_github_archives_writes_only_the_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm import paths
     from ietf_llm.gather.sources import github
 
-    def fake_download(repo: str, json_path: str, verbose: Any = None) -> bool:
+    def fake_download(
+        repo: str, json_path: str, verbose: Any = None, note_fn: Any = None
+    ) -> bool:
         with open(json_path, "w", encoding="utf-8") as handle:
             handle.write("{}")
         return True
 
     monkeypatch.setattr(github, "download_github_issues", fake_download)
-
-
-def test_download_github_archives_writes_raw_by_default(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ietf_llm import paths
-    from ietf_llm.gather.sources.github import download_github_archives
-
-    _stub_github_download(monkeypatch)
     cache = str(tmp_path)
-    pending = download_github_archives(["o/r"], cache, Verbosity.QUIET)
-    # The JSON archive is always written; the raw .txt is deferred (rendered
-    # later) so it appears in the pending list.
+    github.download_github_archives(["o/r"], cache, Verbosity.QUIET)
     assert os.path.exists(paths.github_archive_path(cache, "o/r"))
-    assert pending == [
-        (paths.github_archive_path(cache, "o/r"), paths.raw_github_text_path(cache, "o/r"))
-    ]
+    assert not os.path.exists(os.path.join(cache, "raw"))
 
 
-def test_download_github_archives_suppress_raw_keeps_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ietf_llm import paths
-    from ietf_llm.gather.sources.github import download_github_archives
-
-    _stub_github_download(monkeypatch)
-    cache = str(tmp_path)
-    pending = download_github_archives(
-        ["o/r"], cache, Verbosity.QUIET, suppress_raw=True
-    )
-    # github/<repo>.json (used by the issues digest) still written; the
-    # raw/ text dump is neither created nor queued for rendering.
-    assert os.path.exists(paths.github_archive_path(cache, "o/r"))
-    assert pending == []
-    assert not os.path.exists(paths.raw_dir(cache))
-
-
-def test_download_github_archives_suppress_raw_sweeps_preexisting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from ietf_llm import paths
-    from ietf_llm.gather.sources.github import download_github_archives
-
-    _stub_github_download(monkeypatch)
-    cache = str(tmp_path)
-    # A dump an earlier non-suppressed gather left behind.
-    stale = paths.raw_github_text_path(cache, "o/r")
-    os.makedirs(paths.raw_dir(cache), exist_ok=True)
-    with open(stale, "w", encoding="utf-8") as handle:
-        handle.write("old dump")
-    pending = download_github_archives(
-        ["o/r"], cache, Verbosity.QUIET, suppress_raw=True
-    )
-    # The stale dump is swept; the JSON archive is still written.
-    assert not os.path.exists(stale)
-    assert os.path.exists(paths.github_archive_path(cache, "o/r"))
-    assert pending == []
-
-
-# --- writer-side drift guard ----------------------------------------------
+# --- stage order guard ----------------------------------------------------
 
 
 def _stub_pipeline(
@@ -125,12 +75,12 @@ def _stub_pipeline(
 ) -> None:
     """No-op every gather worker so `_gather_one` runs its stage skeleton
     only, and force the resolved shape."""
-    monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, p, v: shape)
+    monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, p, v: (*shape, a))
     for name in (
         "process_charter", "write_group_info", "sync_mailing_list",
         "process_transcripts", "enrich_transcripts", "process_documents",
         "process_extra_drafts", "_gather_dynamic_drafts", "extract_all_pdfs",
-        "process_github_issues", "write_issue_files", "write_pull_files",
+        "write_issue_files", "write_pull_files",
         "write_thread_files",
         "write_citations_digest", "_gather_mentioned_drafts",
         "write_people_digest", "write_timeline_digest", "generate_digests",
@@ -139,7 +89,7 @@ def _stub_pipeline(
         monkeypatch.setattr(main_mod, name, lambda *a, **k: None)
     monkeypatch.setattr(main_mod, "process_meetings", lambda *a, **k: [])
     monkeypatch.setattr(main_mod, "download_github_archives", lambda *a, **k: [])
-    monkeypatch.setattr(main_mod, "build_registry", lambda *a, **k: None)
+    monkeypatch.setattr(main_mod, "build_registry", lambda *a, **k: object())
     monkeypatch.setattr(main_mod, "scan_citations", lambda *a, **k: {})
     monkeypatch.setattr(main_mod, "validate_draft_names", lambda names, v: list(names))
     monkeypatch.setattr(main_mod, "validate_list_names", lambda names, v: list(names))
@@ -156,6 +106,16 @@ def _emitted(args: Any) -> List[str]:
     return seen
 
 
+def _gathered_months(monkeypatch: pytest.MonkeyPatch, args: Any) -> Any:
+    """The month window the mailing-list stage was given."""
+    seen: dict = {}
+    monkeypatch.setattr(
+        main_mod, "sync_mailing_list", lambda *a, **k: seen.update(months=k["months"])
+    )
+    main_mod._gather_one(args, Verbosity.QUIET)
+    return seen["months"]
+
+
 def test_stored_zero_months_degrades_without_force(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -163,9 +123,8 @@ def test_stored_zero_months_degrades_without_force(
     # silently inherit all-history — it degrades to the default window.
     _stub_pipeline(monkeypatch, (False, True))
     config.save("myorg", main_mod.SCOPE, {"months": 0})
-    args = main_mod.build_parser().parse_args(["myorg"])
-    main_mod._gather_one(args, Verbosity.QUIET)
-    assert args.months == months.DEFAULT_MONTHS
+    args = main_mod.parse_gather_argv(["myorg"])
+    assert _gathered_months(monkeypatch, args) == months.DEFAULT_MONTHS
 
 
 def test_stored_zero_months_kept_with_force(
@@ -173,39 +132,187 @@ def test_stored_zero_months_kept_with_force(
 ) -> None:
     _stub_pipeline(monkeypatch, (False, True))
     config.save("myorg", main_mod.SCOPE, {"months": 0})
-    args = main_mod.build_parser().parse_args(["myorg", "--force"])
-    main_mod._gather_one(args, Verbosity.QUIET)
-    assert args.months == 0  # all-history honoured for this run
+    args = main_mod.parse_gather_argv(["myorg", "--force"])
+    assert _gathered_months(monkeypatch, args) == 0  # all-history honoured
 
 
 def test_emitted_stages_match_plan_group(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_pipeline(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg"])
-    assert _emitted(args) == stage_plan(args, group_backed=True)
+    args = main_mod.parse_gather_argv(["myorg"])
+    assert _emitted(args) == main_mod.stage_plan(args, group_backed=True)
 
 
 def test_emitted_stages_match_plan_custom(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_pipeline(monkeypatch, (False, False))
-    args = main_mod.build_parser().parse_args(["mylist"])
-    assert _emitted(args) == stage_plan(args, group_backed=False)
+    args = main_mod.parse_gather_argv(["mylist"])
+    assert _emitted(args) == main_mod.stage_plan(args, group_backed=False)
 
 
 def test_emitted_stages_match_plan_custom_with_sources(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _stub_pipeline(monkeypatch, (False, False))
-    args = main_mod.build_parser().parse_args(
+    args = main_mod.parse_gather_argv(
         ["myc", "--github", "o/r", "--draft", "draft-x", "--no-embed"]
     )
     emitted = _emitted(args)
-    assert emitted == stage_plan(args, group_backed=False)
-    assert "github archives" in emitted and "github issues" in emitted
+    assert emitted == main_mod.stage_plan(args, group_backed=False)
+    assert "github archives" in emitted and "github issues" not in emitted
     assert "drafts" in emitted
     assert "embedding index" not in emitted
+
+
+#: What each stage calls, in order.
+_STAGE_WORK = {
+    "charter": ["process_charter", "write_group_info"],
+    "meetings": ["process_meetings", "process_attendance"],
+    "mailing list": ["sync_mailing_list"],
+    "transcripts": ["process_transcripts", "enrich_transcripts"],
+    "documents": ["process_documents"],
+    "drafts": ["process_extra_drafts", "_gather_dynamic_drafts"],
+    "pdf text": ["extract_all_pdfs"],
+    "github archives": ["download_github_archives"],
+    "identity registry": ["build_registry"],
+    "issue + PR files": ["write_issue_files", "write_pull_files"],
+    "thread files": ["write_thread_files"],
+    "citations": ["scan_citations", "write_citations_digest", "_gather_mentioned_drafts"],
+    "message citations": ["build_message_citations"],
+    "people": ["write_people_digest"],
+    "timeline": ["write_timeline_digest"],
+    "digests": ["generate_digests"],
+    "embedding index": ["build_index", "_require_seeded_index"],
+    "topic map": ["generate_topics"],
+}
+
+_AFTER_PDF = [
+    "identity registry", "issue + PR files", "thread files", "citations",
+    "message citations", "people", "timeline", "digests",
+]
+_INDEX = ["embedding index", "topic map"]
+_GROUP = ["charter", "meetings", "mailing list", "transcripts", "documents"]
+
+
+#: What the stubbed workers hand to later stages. Neither equals its `_Run`
+#: field's default, so a stage that drops one is caught.
+_CLUSTERS = ["CLUSTERS"]
+_REGISTRY = object()
+
+
+class _Call:
+    def __init__(self, stage: str, name: str, a: Any, k: Any) -> None:
+        self.stage, self.name, self.args, self.kwargs = stage, name, a, k
+
+
+def _work_by_stage(
+    monkeypatch: pytest.MonkeyPatch, args: Any
+) -> Tuple[List[str], List[_Call]]:
+    """The stages `_gather_one` reported, and each worker it called with the
+    stage in progress at the time."""
+    current = ["(before any stage)"]
+    stages: List[str] = []
+    calls: List[_Call] = []
+    returns = {
+        "process_meetings": _CLUSTERS, "build_registry": _REGISTRY,
+        "scan_citations": {}, "build_index": True,
+    }
+
+    def recorder(name: str) -> Any:
+        def call(*a: Any, **k: Any) -> Any:
+            calls.append(_Call(current[0], name, a, k))
+            return returns.get(name)
+        return call
+
+    for workers in _STAGE_WORK.values():
+        for name in workers:
+            monkeypatch.setattr(main_mod, name, recorder(name))
+    # The topic map is then rebuilt only because the index changed.
+    monkeypatch.setattr(main_mod, "has_topics", lambda wg: True)
+    monkeypatch.setattr(main_mod, "topics_stale", lambda wg: False)
+
+    def progress(name: str, index: int, total: int, detail: Any) -> None:
+        if detail is None:
+            stages.append(name)
+        current[0] = name
+
+    main_mod._gather_one(args, Verbosity.QUIET, progress=progress)
+    return stages, calls
+
+
+def _received(calls: List[_Call], name: str, pos: int, kw: str) -> Any:
+    (call,) = [c for c in calls if c.name == name]
+    return call.args[pos] if len(call.args) > pos else call.kwargs[kw]
+
+
+@pytest.mark.parametrize(
+    "argv, group_backed, expected",
+    [
+        (["myorg"], True, _GROUP + ["pdf text"] + _AFTER_PDF + _INDEX),
+        (
+            ["myorg", "--github", "o/r"], True,
+            _GROUP + ["pdf text", "github archives"] + _AFTER_PDF + _INDEX,
+        ),
+        (["mylist"], False, ["mailing list", "pdf text"] + _AFTER_PDF + _INDEX),
+        (
+            ["myc", "--github", "o/r", "--draft", "draft-x", "--no-embed"], False,
+            ["mailing list", "drafts", "pdf text", "github archives"] + _AFTER_PDF,
+        ),
+        (
+            ["myc", "--author", "mnot@mnot.net"], False,
+            ["mailing list", "drafts", "pdf text"] + _AFTER_PDF + _INDEX,
+        ),
+        (
+            ["myc", "--new-drafts"], False,
+            ["mailing list", "drafts", "pdf text"] + _AFTER_PDF + _INDEX,
+        ),
+    ],
+)
+def test_stages_and_their_work_run_in_the_planned_order(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    argv: List[str], group_backed: bool, expected: List[str],
+) -> None:
+    _stub_pipeline(monkeypatch, (False, group_backed))
+    args = main_mod.parse_gather_argv(argv)
+    stages, calls = _work_by_stage(monkeypatch, args)
+    assert main_mod.stage_plan(args, group_backed) == expected
+    assert stages == expected
+    want: List[Tuple[str, str]] = []
+    for stage in expected:
+        for worker in _STAGE_WORK[stage]:
+            if worker == "process_extra_drafts" and not args.draft:
+                continue  # only --draft names extra drafts directly
+            want.append((stage, worker))
+        if stage == "pdf text" and "github archives" not in expected:
+            # With no repos the archive download still runs, to prune the
+            # archives of repos no longer tracked; it reports no stage.
+            want.append(("pdf text", "download_github_archives"))
+    assert [(c.stage, c.name) for c in calls] == want
+
+    # What one stage hands a later one arrives.
+    if group_backed:
+        assert _received(calls, "process_attendance", 2, "meeting_clusters") is _CLUSTERS
+        assert _received(calls, "process_transcripts", 2, "meeting_clusters") is _CLUSTERS
+    for name, pos in (
+        ("write_issue_files", 2), ("write_pull_files", 1),
+        ("write_thread_files", 2), ("write_people_digest", 2),
+        ("write_timeline_digest", 2), ("generate_digests", 2),
+    ):
+        assert _received(calls, name, pos, "registry") is _REGISTRY, name
+    repos = _received(calls, "download_github_archives", 0, "repos")
+    assert repos == (args.github or [])
+
+
+def test_reading_the_registry_before_it_is_built_fails(isolated_home: Path) -> None:
+    from ietf_llm.gather.stages import StageTracker
+    run = main_mod._Run(
+        main_mod.parse_gather_argv(["myorg"]), True, {}, "", Verbosity.QUIET,
+        None, False, StageTracker(0, None),
+    )
+    with pytest.raises(RuntimeError, match="before it was built"):
+        run.registry
 
 
 # --- suppression threading: flags + cloud auto-trip -----------------------
@@ -214,9 +321,8 @@ def test_emitted_stages_match_plan_custom_with_sources(
 def _capture_suppress(
     monkeypatch: pytest.MonkeyPatch, shape: Tuple[bool, bool]
 ) -> dict:
-    """Stub the pipeline and capture the suppress_* booleans the leaf
-    writers receive (extract_all_pdfs / sync_mailing_list), so we can
-    assert the flag/cloud plumbing for both dimensions."""
+    """Stub the pipeline and capture the suppress_pdf boolean
+    extract_all_pdfs receives, so we can assert the flag/cloud plumbing."""
     _stub_pipeline(monkeypatch, shape)
     seen: dict = {}
 
@@ -224,12 +330,7 @@ def _capture_suppress(
         seen["pdf"] = k.get("suppress_pdf")
         return []
 
-    def grab_mail(*_a: Any, **k: Any) -> list:
-        seen["raw"] = k.get("suppress_raw")
-        return []
-
     monkeypatch.setattr(main_mod, "extract_all_pdfs", grab_pdf)
-    monkeypatch.setattr(main_mod, "sync_mailing_list", grab_mail)
     return seen
 
 
@@ -238,9 +339,9 @@ def test_suppress_off_by_default_local(
 ) -> None:
     monkeypatch.setattr(main_mod.service_config, "store_backend", lambda: "local")
     seen = _capture_suppress(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
-    assert seen == {"pdf": False, "raw": False}
+    assert seen == {"pdf": False}
 
 
 def test_suppress_follows_cli_flags(
@@ -248,9 +349,10 @@ def test_suppress_follows_cli_flags(
 ) -> None:
     monkeypatch.setattr(main_mod.service_config, "store_backend", lambda: "local")
     seen = _capture_suppress(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg", "--no-raw", "--no-pdf"])
+    # --no-raw is accepted and ignored.
+    args = main_mod.parse_gather_argv(["myorg", "--no-raw", "--no-pdf"])
     main_mod._gather_one(args, Verbosity.QUIET)
-    assert seen == {"pdf": True, "raw": True}
+    assert seen == {"pdf": True}
 
 
 def test_cloud_backend_trips_both_without_flags(
@@ -270,9 +372,111 @@ def test_cloud_backend_trips_both_without_flags(
     # reads the local workspace directly (`local_last_gathered`), never the
     # CorpusStore seam, so no cloud CorpusStore double is needed here.
     seen = _capture_suppress(monkeypatch, (False, True))
-    args = main_mod.build_parser().parse_args(["myorg"])
+    args = main_mod.parse_gather_argv(["myorg"])
     main_mod._gather_one(args, Verbosity.QUIET)
-    assert seen == {"pdf": True, "raw": True}
+    assert seen == {"pdf": True}
+
+
+# --- retired raw/ dumps and label settings --------------------------------
+
+
+def _seed_raw(wg: str) -> str:
+    files = get_wg_file_cache_dir(wg)
+    os.makedirs(os.path.join(files, "raw"), exist_ok=True)
+    with open(os.path.join(files, "raw", "mail-archive-2025.txt"), "w") as fh:
+        fh.write("stale dump\n")
+    with open(os.path.join(files, "charter.txt"), "w") as fh:
+        fh.write("charter\n")
+    return files
+
+
+def test_gather_removes_a_leftover_raw_dir(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_pipeline(monkeypatch, (False, True))
+    files = _seed_raw("myorg")
+    args = main_mod.parse_gather_argv(["myorg"])
+    main_mod._gather_one(args, Verbosity.QUIET)
+    assert not os.path.exists(os.path.join(files, "raw"))
+    assert os.path.exists(os.path.join(files, "charter.txt"))
+
+
+def test_a_raw_dir_that_survives_is_not_reported_as_removed(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_pipeline(monkeypatch, (False, True))
+    files = get_wg_file_cache_dir("myorg")
+    target = isolated_home / "elsewhere"
+    target.mkdir()
+    os.makedirs(files, exist_ok=True)
+    os.symlink(target, os.path.join(files, "raw"))  # rmtree refuses a symlink
+    args = main_mod.parse_gather_argv(["myorg"])
+    main_mod._gather_one(args, Verbosity.STATUS)
+    err = capsys.readouterr().err
+    assert "Removed " not in err
+    assert err.count("Could not fully remove") == 1
+    assert target.is_dir()
+
+
+def test_first_cloud_publish_carries_no_raw_dir(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.gather.lifecycle import gather_and_publish
+    from ietf_llm.store.blobs import FileBlobStore
+    from ietf_llm.store.cloud import CloudCorpusStore
+    from ietf_llm.store.control import KvControlPlane
+    from ietf_llm.store.kv import InMemoryKvStore
+
+    _stub_pipeline(monkeypatch, (False, True))
+    _seed_raw("myorg")
+    bucket = isolated_home / "cloud" / "bucket"
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(bucket)),
+        str(isolated_home / "cloud" / "scratch"),
+    )
+    args = main_mod.parse_gather_argv(["myorg"])
+    outcome = gather_and_publish(
+        store,
+        "myorg",
+        lambda _progress, _note: main_mod._gather_one(args, Verbosity.QUIET),
+        spec={"corpus": "myorg"},
+        verbosity=Verbosity.QUIET,
+    )
+    assert outcome is GatherOutcome.GATHERED
+    published = [
+        os.path.relpath(os.path.join(base, name), bucket)
+        for base, _dirs, names in os.walk(bucket)
+        for name in names
+    ]
+    assert any(rel.endswith("files/charter.txt") for rel in published)
+    assert not any("files/raw" in rel for rel in published)
+
+
+def test_saved_label_settings_are_dropped_with_a_warning(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _stub_pipeline(monkeypatch, (False, True))
+    config.save(
+        "myorg",
+        main_mod.SCOPE,
+        {"github": ["o/r"], "github_label": ["l1"], "exclude_github_label": ["l2"]},
+    )
+    args = main_mod.parse_gather_argv(["myorg"])
+    main_mod._gather_one(args, Verbosity.STATUS)
+    saved = config.load("myorg", main_mod.SCOPE)
+    assert "github_label" not in saved and "exclude_github_label" not in saved
+    assert saved["github"] == ["o/r"]
+    err = capsys.readouterr().err
+    assert err.count("--github-label / --exclude-github-label no longer") == 1
+
+
+def test_label_flags_are_accepted_and_do_not_bypass_the_debounce() -> None:
+    args = main_mod.parse_gather_argv(
+        ["myorg", "--github-label", "a", "--exclude-github-label", "b", "--no-raw"]
+    )
+    assert args.github_label == ["a"]
+    assert "github_label" not in debounce._SOURCE_CHANGE_FLAGS
 
 
 @pytest.mark.parametrize("outcome", list(GatherOutcome))
@@ -288,7 +492,7 @@ def test_gather_one_returns_false_on_unusable_name(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(main_mod, "_resolve_corpus_shape", lambda a, p, v: None)
-    args = main_mod.build_parser().parse_args(["typo"])
+    args = main_mod.parse_gather_argv(["typo"])
     assert main_mod._gather_one(args, Verbosity.QUIET) is GatherOutcome.UNUSABLE
 
 
@@ -463,6 +667,19 @@ def test_start_records_failed_on_unusable_name(
     status = _wait_terminal("typo")
     assert status["state"] == "failed"
     assert "not a recognized" in status["error"]
+
+
+def test_start_records_failed_when_datatracker_unavailable(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        main_mod, "run_gather", lambda *a, **k: GatherOutcome.UNAVAILABLE
+    )
+    gather_runner.start(gather_runner.GatherSpec(corpus="httpbis"))
+    status = _wait_terminal("httpbis")
+    assert status["state"] == "failed"
+    assert "Datatracker could not be reached" in status["error"]
+    assert "not a recognized" not in status["error"]
 
 
 def test_start_records_failed_on_exception(
@@ -708,6 +925,79 @@ def test_lease_denied_at_enqueue_refuses_without_clobbering(
     assert gather_runner.read_status("quic") is None
 
 
+class _LeaseReleaseFails:
+    """Mixin: a store whose lease release raises."""
+
+    def release_lease(self, corpus: str, owner: str) -> None:
+        raise OSError("bucket unreachable")
+
+
+def test_worker_logs_a_failed_lease_release(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    class _Store(_LeaseReleaseFails, LocalCorpusStore):
+        pass
+
+    _patch_store(monkeypatch, _Store())
+    monkeypatch.setattr(main_mod, "run_gather", lambda *a, **k: GatherOutcome.GATHERED)
+    assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
+    assert _wait_terminal("tls")["state"] == "done"
+    deadline = time.time() + 5.0
+    while gather_runner.local_inflight("tls") is not None or "tls" in gather_runner._jobs:
+        assert time.time() < deadline
+        time.sleep(0.01)
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release the lease on tls" in err
+    assert "OSError: bucket unreachable" in err
+
+
+def test_a_failed_slot_release_still_balances_the_inflight_gauge(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    class _Store(LocalCorpusStore):
+        def release_gather_slot(self, owner: str) -> None:
+            raise OSError("bucket unreachable")
+
+    serve_metrics.reset()
+    _patch_store(monkeypatch, _Store())
+    monkeypatch.setattr(main_mod, "run_gather", lambda *a, **k: GatherOutcome.GATHERED)
+    assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
+    assert _wait_terminal("tls")["state"] == "done"
+    deadline = time.time() + 5.0
+    while "tls" in gather_runner._jobs or serve_metrics.gathers_inflight():
+        assert time.time() < deadline
+        time.sleep(0.01)
+    assert 'ietf_llm_gathers_total{state="done"} 1' in serve_metrics.render()
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release fleet slot" in err and ":tls" in err
+
+
+def test_enqueue_rollback_logs_a_failed_lease_release(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    class _Store(_LeaseReleaseFails, LocalCorpusStore):
+        pass
+
+    class _RefusingQueue:
+        # Refuse at the put, so nothing is left queued for a live worker to run
+        # after this test has torn down its stubs.
+        def put(self, spec: Any) -> None:
+            raise RuntimeError("queue unavailable")
+
+    _patch_store(monkeypatch, _Store())
+    monkeypatch.setattr(gather_runner, "_queue", _RefusingQueue())
+    result = gather_runner.start(gather_runner.GatherSpec(corpus="tls"))
+    assert result == {"started": False, "reason": "could not start gather", "corpus": "tls"}
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release the lease on tls" in err
+
+
 def test_all_statuses_and_read_status(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -813,7 +1103,7 @@ def test_start_not_debounced_once_stale(
 ) -> None:
     monkeypatch.setattr(main_mod, "run_gather", lambda *a, **k: GatherOutcome.GATHERED)
     freshness.record_gather("tls")
-    _backdate_hours("tls", freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
+    _backdate_hours("tls", debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
     result = gather_runner.start(gather_runner.GatherSpec(corpus="tls"))
     assert result["started"] is True
     _wait_terminal("tls")
@@ -832,7 +1122,7 @@ def test_force_is_rendered_to_argv() -> None:
     # re-checks the debounce), and parses cleanly through the CLI parser.
     argv = gather_runner.GatherSpec(corpus="tls", force=True).to_argv()
     assert "--force" in argv
-    assert main_mod.build_parser().parse_args(argv).force is True
+    assert main_mod.parse_gather_argv(argv).force is True
     # Absent by default.
     assert "--force" not in gather_runner.GatherSpec(corpus="tls").to_argv()
 
@@ -848,7 +1138,7 @@ def _ran_stages(
     monkeypatch: pytest.MonkeyPatch, argv: List[str], shape: Tuple[bool, bool]
 ) -> bool:
     _stub_pipeline(monkeypatch, shape)
-    args = main_mod.build_parser().parse_args(argv)
+    args = main_mod.parse_gather_argv(argv)
     seen = _emitted(args)
     return bool(seen)
 
@@ -878,7 +1168,7 @@ def test_cli_gathers_when_stale(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     freshness.record_gather("tls")
-    _backdate_hours("tls", freshness.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
+    _backdate_hours("tls", debounce.GATHER_MIN_INTERVAL_DEFAULT_HOURS + 1)
     assert _ran_stages(monkeypatch, ["tls"], (False, True)) is True
 
 
@@ -1039,7 +1329,7 @@ def test_spec_to_argv_round_trips_sources() -> None:
     assert "--new-drafts" in argv
     assert "--months" in argv and "6" in argv
     # Parses cleanly through the real CLI parser.
-    parsed = main_mod.build_parser().parse_args(argv)
+    parsed = main_mod.parse_gather_argv(argv)
     assert parsed.wg == "x-foo"
     assert parsed.months == 6
 

@@ -14,17 +14,19 @@ from typing import Any
 
 import pytest
 
-from ietf_llm.digest.issues import _build_issues_digest
-from ietf_llm.digest.pulls import _build_pulls_digest
-from ietf_llm.digest.summarizer import _Summarizer
+from ietf_llm.gather.digest.issues import _build_issues_digest
+from ietf_llm.gather.digest.pulls import _build_pulls_digest
+from ietf_llm.gather.digest.summarizer import _Summarizer
 from ietf_llm.gather.sources import github
 from ietf_llm.gather.sources.github_records import write_record_files
-from ietf_llm.gather.sources.github_schema import normalise_archive, normalise_cached
+from ietf_llm.formats.github import iter_issue_archives
+from ietf_llm.formats.github_schema import normalise_archive, normalise_cached
 from ietf_llm.gather.sources.issue_files import write_issue_files
 from ietf_llm.gather.sources.pull_files import write_pull_files
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
-from ietf_llm.people import Registry, _ingest_github
+from ietf_llm.people import Registry
+from ietf_llm.people.build import _ingest_github
 
 from conftest import make_issue, make_pull
 
@@ -47,9 +49,7 @@ def _everything_reads(wg: str, cache: str) -> None:
     _ingest_github(wg, Registry(), Q)
     _build_issues_digest(cache, wg, _Summarizer(None, Q), Q)
     _build_pulls_digest(cache, wg, _Summarizer(None, Q), Q)
-    out = os.path.join(cache, "out.txt")
-    github.process_github_issues(os.path.join(cache, "github", "owner-repo.json"), out)
-    assert not list(github.iter_issue_archives(os.path.join(cache, "nonexistent")))
+    assert not list(iter_issue_archives(os.path.join(cache, "nonexistent")))
 
 
 # --- traversal --------------------------------------------------------------
@@ -273,7 +273,7 @@ def test_a_pathological_archive_on_disk_is_skipped_not_fatal(isolated_home: Path
      ("a/.", False), ("ö/ü", False), ("a/b/c", False), ("../b", False), ("a b/c", False), ("a", False)],
 )
 def test_valid_repo(name: str, ok: bool) -> None:
-    from ietf_llm.gather.sources.github_schema import valid_repo
+    from ietf_llm.formats.github_schema import valid_repo
 
     assert valid_repo(name) is ok
 
@@ -284,10 +284,17 @@ def test_valid_repo(name: str, ok: bool) -> None:
 class _Resp:
     def __init__(self, status: int, data: Any = None) -> None:
         self.status_code = status
+        self.headers: dict[str, str] = {}
         self._data = data
 
     def json(self) -> Any:
         return self._data
+
+    def iter_content(self, chunk_size: int = 1) -> "list[bytes]":
+        return [json.dumps(self._data).encode()]
+
+    def close(self) -> None:
+        pass
 
 
 def _download(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repo: str, body: Any) -> Any:
@@ -347,8 +354,11 @@ def test_an_archive_that_cannot_be_parsed_falls_back_to_the_api(
     class _Bad:
         status_code = 200
 
-        def json(self) -> Any:
-            raise RecursionError
+        def iter_content(self, chunk_size: int = 1) -> "list[bytes]":
+            return [b"[" * 100_000]
+
+        def close(self) -> None:
+            pass
 
     monkeypatch.setattr(github, "governed_get", lambda url, **_kw: _Bad())
     monkeypatch.setattr(github, "_fetch_all_issues", lambda *a, **k: [make_issue(5, "api")])

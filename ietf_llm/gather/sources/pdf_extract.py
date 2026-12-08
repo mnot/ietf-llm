@@ -42,9 +42,6 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 #: bounds the time and index size a pathological upload can cost.
 MAX_PDF_PAGES = 300
 
-#: Files we never try to extract — they're already text or non-PDF.
-_EXCLUDED_SUFFIXES = (".txt", ".md", ".json")
-
 # pypdf can return strings containing lone UTF-16 surrogate code points
 # (U+D800–U+DFFF) when a deck has an unusual glyph/CMap or malformed
 # embedded font. A Python str holds them fine, but encoding to UTF-8
@@ -89,12 +86,6 @@ class SlideContext:
     topic_slug: str  # "vocabulary-status-update"
     date: Optional[str] = None  # YYYY-MM-DD from companion minutes file
     minutes_file: Optional[str] = None  # `ietf124-minutes.md`
-
-
-def _meeting_label(meeting_code: str) -> str:
-    # Shared parser in paths.py — handles ietf<N>, date-coded
-    # clustered interims, and legacy per-session interim codes.
-    return meeting_label(meeting_code)
 
 
 def _clean_topic(middle: str) -> str:
@@ -151,7 +142,7 @@ def slide_context(
     date = _read_meeting_date(cache_dir, minutes_rel) if minutes_rel else None
     return SlideContext(
         meeting=meeting,
-        label=_meeting_label(meeting),
+        label=meeting_label(meeting),
         topic_slug=_clean_topic(middle),
         date=date,
         minutes_file=minutes_rel,

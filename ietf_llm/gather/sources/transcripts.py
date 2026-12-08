@@ -120,6 +120,17 @@ def process_transcripts(
     updated_files = []
     transcripts_path = os.path.join(repo_dir, "transcripts")
 
+    # The clone is third-party content and dulwich checks out git symlinks as
+    # real ones, so a link must never lead a read outside the clone.
+    if os.path.realpath(transcripts_path) != os.path.join(
+        os.path.realpath(repo_dir), "transcripts"
+    ):
+        log(
+            "Transcripts directory is not inside the clone; skipping.",
+            level=LogLevel.WARN,
+        )
+        return []
+
     # WG name in the filename is uppercase in the repo (e.g., AIPREF)
     wg_upper = wg_name.upper()
     cutoff_date = window_start(months, datetime.now())
@@ -156,6 +167,9 @@ def process_transcripts(
                 continue
 
         src_path = os.path.join(transcripts_path, file)
+        if os.path.islink(src_path) or not os.path.isfile(src_path):
+            log(f"Skipping non-regular transcript entry {file}.", level=LogLevel.WARN)
+            continue
         # Numbered meetings map straight to `ietf<N>`. Interim
         # transcripts carry no number; match them to a meeting cluster
         # whose date span contains the transcript's date, so they land
@@ -187,7 +201,10 @@ def process_transcripts(
                 level=LogLevel.PROGRESS,
             )
             try:
-                with open(src_path, "r", encoding="utf-8") as f_in:
+                # O_NOFOLLOW closes the window between the link check above
+                # and this open (absent on Windows, where the check stands).
+                fd = os.open(src_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(fd, "r", encoding="utf-8") as f_in:
                     content = f_in.read()
                 with atomic_open(dest_path) as f_out:
                     f_out.write(content)

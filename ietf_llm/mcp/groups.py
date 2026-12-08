@@ -8,15 +8,17 @@ offline.
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Dict, List, Optional
 
-from ..embeddings.search import index_model
+from ..config.registry import env_get
+from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
-from ..log import LogLevel, log
+from ..log import LogLevel, Verbosity, log
 from ..singletons import groups as mirror
 from ..singletons.catalog import render_efforts
-from .common import _offload
+from ..store.singleton import CATALOG, GROUPS, pins_singletons
+from .annotations import offline_read
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -35,7 +37,7 @@ _BUILTIN_FLOOR = 0.62
 
 
 def _env_floor() -> float:
-    raw = os.environ.get("IETF_LLM_GROUPS_MIN_SCORE", "").strip()
+    raw = env_get("IETF_LLM_GROUPS_MIN_SCORE", "").strip()
     try:
         return float(raw) if raw else _BUILTIN_FLOOR
     except ValueError:
@@ -63,6 +65,20 @@ def index_installed() -> bool:
     return index_model(mirror.GROUPS_CORPUS) is not None
 
 
+def _fallback_note() -> str:
+    """Why the keyword ranking is standing in for the charter search, when the
+    index is there but the query could not be embedded for it."""
+    model_id = index_model(mirror.GROUPS_CORPUS)
+    if model_id is None:
+        return ""
+    return (
+        f"_Keyword match only: the charter index was built with `{model_id}`, "
+        "and the query could not be embedded with it (this server cannot load "
+        "the model, or the embedding request failed), so no semantic search "
+        "was run._"
+    )
+
+
 def _area_label(area: Optional[str]) -> Optional[str]:
     """`area:<acronym>` for an area given as acronym or full name."""
     if not area:
@@ -84,11 +100,13 @@ def semantic_ranking(
     area: Optional[str] = None,
     kind: Optional[str] = None,
     window: Optional[float] = None,
-) -> Dict[str, float]:
+) -> Optional[Dict[str, float]]:
     """Best chunk score per group for `query`, best first. Empty when the
-    charter index is not installed or nothing clears the floor. `window`
-    additionally drops groups scoring that far below the best."""
-    if not query.strip() or not index_installed():
+    charter index is not installed or nothing clears the floor; None when the
+    query could not be embedded. `window` additionally drops groups scoring
+    that far below the best."""
+    model = index_model(mirror.GROUPS_CORPUS) if query.strip() else None
+    if model is None:
         return {}
     labels = [
         lab
@@ -97,6 +115,9 @@ def semantic_ranking(
     ]
     slug = _STATE_SLUGS.get((state or "").lower())
     try:
+        q_vec = embed_query(model, query, Verbosity.QUIET)
+        if q_vec is None:
+            return None
         hits = _search(
             mirror.GROUPS_CORPUS,
             query,
@@ -104,6 +125,8 @@ def semantic_ranking(
             label=labels[0] if labels else None,
             state=slug,
             diversify=False,
+            q_vec=q_vec,
+            q_model=model,
         )
     except Exception as err:  # noqa: BLE001
         # An unreachable embedding backend must not take `find_efforts` down
@@ -127,6 +150,7 @@ def semantic_ranking(
     return scores
 
 
+@pins_singletons(GROUPS)
 def tool_search_groups(
     query: str,
     area: Optional[str] = None,
@@ -134,11 +158,36 @@ def tool_search_groups(
     kind: Optional[str] = None,
     limit: int = 15,
 ) -> str:
+    """**Semantic search over the charters of every chartered group** —
+    active and concluded Working Groups and Research Groups. Finds the
+    groups whose charter is about a subject, even when the wording
+    differs from the group's name.
+
+    Reach for this for "which groups work on X", "has the IETF ever
+    chartered a group for X", or "what did the old X working group do".
+    For "what is the IETF doing about X *now*", `find_efforts` is the
+    better entry point: it ranks the same groups but favours active ones
+    and tells you which are already gathered. This tool is for searching
+    the charters themselves, including concluded groups.
+
+    Filters:
+      - `area`: an area acronym or name (`wit`, `sec`, "Applications and
+        Real-Time"). Research groups have area `irtf`.
+      - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or
+        `closed` (any group that is over).
+      - `kind`: `wg` or `rg`.
+      - `limit`: max results (default 15).
+
+    Falls back to keyword matching over names and descriptions, and says
+    so, when the charter index is not installed. Follow a hit with
+    `get_group_info`.
+    """
     groups = mirror.load_groups()
     if groups is None:
         return mirror.not_gathered()
     by_acronym = {g["acronym"]: g for g in groups}
-    scores = semantic_ranking(query, state=state, area=area, kind=kind)
+    ranking = semantic_ranking(query, state=state, area=area, kind=kind)
+    scores = ranking or {}
     note = ""
     if scores:
         ranked = [
@@ -149,7 +198,7 @@ def tool_search_groups(
         ]
     else:
         ranked = mirror.keyword_search(query, state=state, area=area, kind=kind)
-        note = (
+        note = (_fallback_note() if ranking is None else "") or (
             "_Keyword match over names and descriptions: the charter index is "
             "not installed here, or nothing in it was close._"
             if not index_installed()
@@ -174,120 +223,136 @@ def tool_search_groups(
     return "\n".join(lines)
 
 
+@pins_singletons(GROUPS, CATALOG)
 def tool_find_efforts(query: str, limit: int = 15) -> str:
-    semantic = list(semantic_ranking(query, window=_FIND_WINDOW))
-    return render_efforts(query, limit, semantic=semantic)
+    """Find IETF/IRTF efforts by **topic** — the entry point
+    for "what is the IETF doing around X?" when no working group is
+    named. Returns a ranked markdown list of working/research groups,
+    each tagged with whether it is **already gathered here** (`✓
+    cached`); prefer those.
+
+    Each row carries the effort's Datatracker **state**: a `bof` row,
+    shown as **BoF — pre-WG, not chartered**, is *not* a Working Group —
+    don't read it (or a stray agenda / draft) as one.
+
+    This is the topic→effort discovery step the corpus-first tools
+    lack. Reach here when the user gives a *subject* with no obvious
+    home — "AI", "post-quantum", "congestion control", "email
+    security" — instead of guessing a corpus or crawling Datatracker /
+    the web. It ranks over the official Datatracker group list
+    (acronym, name and description) blended with a semantic search of
+    each group's **charter**, mirrored locally. It covers active groups,
+    BoFs and **concluded** groups; a concluded group is labelled and
+    ranks below an active one that matches equally well. Published work
+    won't surface here — use `search_rfc_index` for the RFC series, and
+    `list_corpora` to see what is already cached. To search the charters
+    themselves, or filter by area or state, use `search_groups`.
+
+    The playbook: `find_efforts(topic)` → present the candidates
+    (prefer the cached ones) → gather the **few** efforts that
+    dominate the topic (how to add one is in **This session**), not
+    all of them, and tell the user what you skipped → query each
+    gathered corpus → synthesize. Over-gathering is the failure mode
+    to avoid — it is slow and wasteful.
+
+    `limit` caps results (default 15).
+    """
+    ranking = semantic_ranking(query, window=_FIND_WINDOW)
+    out = render_efforts(query, limit, semantic=list(ranking or {}))
+    note = _fallback_note() if ranking is None else ""
+    return f"{out}\n\n{note}" if note else out
+
+
+@pins_singletons(GROUPS)
+def tool_get_group_info(acronym: str, include_charter: bool = True) -> str:
+    """Everything the IETF/IRTF record holds about **one chartered group**,
+    active or concluded: type, state, area, current charter text,
+    milestones with their status and due dates, and a recent timeline.
+
+    Reach for this for "what is X chartered to do", "what are X's
+    milestones", "is X still active", or to read a concluded group's
+    charter. It is the group-side twin of `get_rfc_info`. It reads a
+    local mirror of the Datatracker, not a gathered corpus: for the
+    group's mail, drafts and meetings, gather it (`start_gather`) or use
+    the corpus tools if it is already `✓ gathered`.
+
+    The charter is the **current** one only. A concluded group's charter
+    is the last it had. Milestone dates are the group's own targets and
+    are often stale; `overdue` means open and past due.
+
+    `include_charter=False` omits the charter body for a compact summary.
+    """
+    return mirror.render_group(acronym, include_charter)
+
+
+@pins_singletons(GROUPS)
+def tool_list_milestones(
+    group: Optional[str] = None,
+    area: Optional[str] = None,
+    status: str = "open",
+    due_before: Optional[str] = None,
+    due_after: Optional[str] = None,
+    include_closed_groups: bool = False,
+    limit: int = 50,
+) -> str:
+    """Charter **milestones across groups**, soonest due first — "what is
+    due this quarter", "which milestones are overdue", "what is `httpbis`
+    committed to".
+
+    Filters:
+      - `group`: one group's acronym (also shows milestones of a concluded
+        group).
+      - `area`: an area acronym or name.
+      - `status`: `open` (default; includes needs-review), `overdue`,
+        `done`, or `all`.
+      - `due_before` / `due_after`: ISO dates (YYYY-MM-DD).
+      - `include_closed_groups`: milestones of concluded groups are
+        omitted by default.
+
+    These are the dates the group recorded in the Datatracker. They are
+    targets, frequently missed and slow to be updated, so `overdue` is
+    not evidence a group is stalled. Dropped milestones are never shown.
+    """
+    return mirror.render_milestones(
+        group=group,
+        area=area,
+        status=status,
+        due_before=due_before,
+        due_after=due_after,
+        include_closed_groups=include_closed_groups,
+        limit=limit,
+    )
+
+
+@pins_singletons(GROUPS)
+def tool_group_timeline(acronym: str, year: Optional[int] = None) -> str:
+    """Dated history of **one chartered group**: state changes (chartered,
+    concluded), charter revisions and IESG approvals, milestones added,
+    moved, completed or dropped, and the RFCs it published. Newest first,
+    grouped by year; `year` narrows to one.
+
+    Chair appointments and departures are included, as far back as the
+    Datatracker's event log goes (a group's founding chairs have no
+    event). It does **not** cover document adoption or meetings.
+    For a group you have gathered, `read_digest` has a fuller timeline
+    built from its own mail, drafts and meetings.
+    """
+    return mirror.render_timeline(acronym, year)
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def get_group_info(acronym: str, include_charter: bool = True) -> str:
-        """Everything the IETF/IRTF record holds about **one chartered group**,
-        active or concluded: type, state, area, current charter text,
-        milestones with their status and due dates, and a recent timeline.
-
-        Reach for this for "what is X chartered to do", "what are X's
-        milestones", "is X still active", or to read a concluded group's
-        charter. It is the group-side twin of `get_rfc_info`. It reads a
-        local mirror of the Datatracker, not a gathered corpus: for the
-        group's mail, drafts and meetings, gather it (`start_gather`) or use
-        the corpus tools if it is already `✓ gathered`.
-
-        The charter is the **current** one only. A concluded group's charter
-        is the last it had. Milestone dates are the group's own targets and
-        are often stale; `overdue` means open and past due.
-
-        `include_charter=False` omits the charter body for a compact summary.
-        """
-        return await _offload(mirror.render_group, acronym, include_charter)
-
-    @server.tool()
-    async def search_groups(
-        query: str,
-        area: Optional[str] = None,
-        state: Optional[str] = None,
-        kind: Optional[str] = None,
-        limit: int = 15,
-    ) -> str:
-        """**Semantic search over the charters of every chartered group** —
-        active and concluded Working Groups and Research Groups. Finds the
-        groups whose charter is about a subject, even when the wording
-        differs from the group's name.
-
-        Reach for this for "which groups work on X", "has the IETF ever
-        chartered a group for X", or "what did the old X working group do".
-        For "what is the IETF doing about X *now*", `find_efforts` is the
-        better entry point: it ranks the same groups but favours active ones
-        and tells you which are already gathered. This tool is for searching
-        the charters themselves, including concluded groups.
-
-        Filters:
-          - `area`: an area acronym or name (`wit`, `sec`, "Applications and
-            Real-Time"). Research groups have area `irtf`.
-          - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or
-            `closed` (any group that is over).
-          - `kind`: `wg` or `rg`.
-          - `limit`: max results (default 15).
-
-        Falls back to keyword matching over names and descriptions, and says
-        so, when the charter index is not installed. Follow a hit with
-        `get_group_info`.
-        """
-        return await _offload(tool_search_groups, query, area, state, kind, limit)
-
-    @server.tool()
-    async def list_milestones(
-        group: Optional[str] = None,
-        area: Optional[str] = None,
-        status: str = "open",
-        due_before: Optional[str] = None,
-        due_after: Optional[str] = None,
-        include_closed_groups: bool = False,
-        limit: int = 50,
-    ) -> str:
-        """Charter **milestones across groups**, soonest due first — "what is
-        due this quarter", "which milestones are overdue", "what is `httpbis`
-        committed to".
-
-        Filters:
-          - `group`: one group's acronym (also shows milestones of a concluded
-            group).
-          - `area`: an area acronym or name.
-          - `status`: `open` (default; includes needs-review), `overdue`,
-            `done`, or `all`.
-          - `due_before` / `due_after`: ISO dates (YYYY-MM-DD).
-          - `include_closed_groups`: milestones of concluded groups are
-            omitted by default.
-
-        These are the dates the group recorded in the Datatracker. They are
-        targets, frequently missed and slow to be updated, so `overdue` is
-        not evidence a group is stalled. Dropped milestones are never shown.
-        """
-        return await _offload(
-            mirror.render_milestones,
-            group=group,
-            area=area,
-            status=status,
-            due_before=due_before,
-            due_after=due_after,
-            include_closed_groups=include_closed_groups,
-            limit=limit,
-        )
-
-    @server.tool()
-    async def group_timeline(acronym: str, year: Optional[int] = None) -> str:
-        """Dated history of **one chartered group**: state changes (chartered,
-        concluded), charter revisions and IESG approvals, milestones added,
-        moved, completed or dropped, and the RFCs it published. Newest first,
-        grouped by year; `year` narrows to one.
-
-        Chair appointments and departures are included, as far back as the
-        Datatracker's event log goes (a group's founding chairs have no
-        event). It does **not** cover document adoption or meetings.
-        For a group you have gathered, `read_digest` has a fuller timeline
-        built from its own mail, drafts and meetings.
-        """
-        return await _offload(mirror.render_timeline, acronym, year)
+    register_tool(
+        server, "get_group_info", tool_get_group_info, offline_read("Group info")
+    )
+    register_tool(
+        server, "search_groups", tool_search_groups, offline_read("Search groups")
+    )
+    register_tool(
+        server, "list_milestones", tool_list_milestones, offline_read("List milestones")
+    )
+    register_tool(
+        server, "group_timeline", tool_group_timeline, offline_read("Group timeline")
+    )
 
 
 __all__: List[str] = ["register", "semantic_ranking", "tool_find_efforts"]

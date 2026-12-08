@@ -52,7 +52,7 @@ from ...paths import (
     remove_stale_digest,
     threads_dir,
 )
-from .mail_threads import THREAD_MSG_HEADER_RE
+from ...formats.mail_threads import THREAD_MSG_HEADER_RE
 
 # Archive permalinks, as they appear both on `_Archived-At:_` lines (the
 # resolver index) and inline in bodies (the citations we scan). Trailing

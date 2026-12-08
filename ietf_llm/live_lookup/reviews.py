@@ -43,14 +43,14 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..gather.sources.citations import normalize_draft_name
+from ..formats.citations import normalize_draft_name
+from ..net.datatracker import API_BASE
 from .cache import (
-    _API_BASE,
-    _DT_BASE,
     LiveUnavailable,
     _cached_json,
     _now_utc,
     document_url,
+    listing,
 )
 
 #: Ballot position slug → label, the full vocabulary of
@@ -104,37 +104,6 @@ def _date(value: Any) -> Optional[str]:
     return value[:10] if value[4] == "-" and value[7] == "-" else None
 
 
-def _objects(url: str) -> Tuple[List[Dict[str, Any]], datetime.datetime, bool]:
-    """Every object from a list endpoint, following `meta.next`.
-
-    Returns `(objects, fetched_at, answered)`. The flag is load-bearing rather
-    than fastidious: without it a Datatracker outage is indistinguishable from
-    a document nobody has reviewed — and this tool's whole payload is a claim
-    of absence. An empty list with `answered=True` is a real "none"; with
-    `answered=False` (any page could not be fetched) it is "we do not know".
-    """
-    out: List[Dict[str, Any]] = []
-    fetched = _now_utc()
-    next_url: Optional[str] = url
-    answered = True
-    for _ in range(_MAX_PAGES):
-        if not next_url:
-            break
-        body, page_fetched, page_answered = _cached_json(next_url)
-        fetched = page_fetched
-        if not page_answered:
-            answered = False
-            break
-        if not body:
-            break
-        for obj in body.get("objects") or []:
-            if isinstance(obj, dict):
-                out.append(obj)
-        nxt = (body.get("meta") or {}).get("next")
-        next_url = f"{_DT_BASE}{nxt}" if isinstance(nxt, str) and nxt else None
-    return out, fetched, answered
-
-
 def _fetch_map(
     path: str, key: str, keys: Iterable[Optional[str]]
 ) -> Dict[str, Dict[str, Any]]:
@@ -155,11 +124,11 @@ def _fetch_map(
         # silent hole in the column this join exists to produce. `,` is the
         # separator, so it stays unescaped.
         chunk = [quote(value, safe="") for value in wanted[start : start + 100]]
-        body, _, _ = _cached_json(
-            f"{_API_BASE}/{path}/?{key}__in={','.join(chunk)}&limit=100"
+        rows, _, _ = listing(
+            f"{API_BASE}/{path}/?{key}__in={','.join(chunk)}&limit=100", max_pages=1
         )
-        for obj in (body or {}).get("objects") or []:
-            if isinstance(obj, dict) and obj.get(key) is not None:
+        for obj in rows:
+            if obj.get(key) is not None:
                 out[str(obj[key])] = obj
     return out
 
@@ -221,7 +190,7 @@ class ReviewRecord:
     positions: List[PositionRow] = field(default_factory=list)
     #: Halves Datatracker did not answer for ('reviews', 'ballot'). An empty
     #: list beside empty rows means a real absence; a named half means the
-    #: rows are unknown, not none — see `_objects`.
+    #: rows are unknown, not none — see `cache.listing`.
     unavailable: List[str] = field(default_factory=list)
 
 
@@ -233,10 +202,11 @@ def _reviews(doc_name: str) -> Tuple[List[ReviewRow], datetime.datetime, bool]:
     been produced, and the unproductive assignments are exactly the rows worth
     keeping.
     """
-    rows, fetched, answered = _objects(
-        f"{_API_BASE}/review/reviewassignment/"
+    rows, fetched, answered = listing(
+        f"{API_BASE}/review/reviewassignment/"
         f"?review_request__doc__name={quote(doc_name, safe='')}"
-        "&format=json&limit=100"
+        "&format=json&limit=100",
+        _MAX_PAGES,
     )
     if not rows:
         return [], fetched, answered
@@ -291,9 +261,10 @@ def _positions(doc_name: str) -> Tuple[List[PositionRow], datetime.datetime, boo
     has had, so only the newest ballot's rows are kept; a DISCUSS from a
     closed one is not current.
     """
-    rows, fetched, answered = _objects(
-        f"{_API_BASE}/doc/ballotpositiondocevent/"
-        f"?doc__name={quote(doc_name, safe='')}&format=json&limit=100"
+    rows, fetched, answered = listing(
+        f"{API_BASE}/doc/ballotpositiondocevent/"
+        f"?doc__name={quote(doc_name, safe='')}&format=json&limit=100",
+        _MAX_PAGES,
     )
     if not rows:
         return [], fetched, answered
@@ -348,10 +319,11 @@ def _revision_date(doc_name: str, rev: Any) -> Optional[str]:
     """
     if not isinstance(rev, str) or not rev:
         return None
-    rows, _, _ = _objects(
-        f"{_API_BASE}/doc/newrevisiondocevent/"
+    rows, _, _ = listing(
+        f"{API_BASE}/doc/newrevisiondocevent/"
         f"?doc__name={quote(doc_name, safe='')}&rev={quote(rev, safe='')}"
-        "&format=json&limit=1"
+        "&format=json&limit=1",
+        _MAX_PAGES,
     )
     return _date(rows[0].get("time")) if rows else None
 

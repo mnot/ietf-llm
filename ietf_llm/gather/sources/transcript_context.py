@@ -56,12 +56,6 @@ class TranscriptContext:
     minutes_file: Optional[str] = None
 
 
-def _meeting_label(meeting_code: str) -> str:
-    # Shared parser in paths.py — handles ietf<N>, date-coded
-    # clustered interims, and legacy per-session interim codes.
-    return meeting_label(meeting_code)
-
-
 def _build_date_index(cache_dir: str) -> Dict[str, str]:
     """Return YYYY-MM-DD → meeting-code for every minutes file in the cache.
 
@@ -122,7 +116,7 @@ def transcript_context(
     path_code = meeting_code_for_relpath(relpath)
     if path_code and path_code != "_orphans":
         ctx.meeting = path_code
-        ctx.label = _meeting_label(path_code)
+        ctx.label = meeting_label(path_code)
     else:
         # Orphan: fall back to date-matching against minutes we know.
         if date_index is None:
@@ -130,7 +124,7 @@ def transcript_context(
         meeting = date_index.get(date_str)
         if meeting:
             ctx.meeting = meeting
-            ctx.label = _meeting_label(meeting)
+            ctx.label = meeting_label(meeting)
 
     if ctx.meeting:
         candidate = minutes_path(cache_dir, ctx.meeting)

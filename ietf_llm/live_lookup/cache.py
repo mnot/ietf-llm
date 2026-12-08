@@ -4,7 +4,7 @@ The single network seam (`_fetch_json`) plus the caching around it: a small
 in-process TTL cache and a best-effort cross-process copy on disk
 (`.live-cache.json` under the cache root), so a cold, short-lived process
 does not re-hit Datatracker on every call. Also holds the primitives the
-meetings / drafts readers share — the base URLs, the datetime helpers
+meetings / drafts readers share — paged reads (`listing`), the datetime helpers
 (`_now_utc` / `_parse_utc`), and the `age_stamp` freshness footer.
 
 Writes nothing but the disk cache: no ETag store, never any corpus content,
@@ -21,18 +21,21 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote
 
 import requests
 
 from ..atomicio import atomic_open, file_lock
-from ..log import LogLevel, log
-from ..net import DEFAULT_HEADERS, governed_get, http_error_detail
+from ..config.registry import env_get
+from ..net.datatracker import (
+    API_BASE,
+    SITE,
+    DatatrackerUnavailable,
+    get_json,
+    iter_objects,
+)
 from ..paths import get_cache_dir
-
-_DT_BASE = "https://datatracker.ietf.org"
-_API_BASE = f"{_DT_BASE}/api/v1"
 
 #: Default TTL for the in-process live cache (seconds). Short — these facts
 #: move daily, and the point of the cache is only to coalesce a burst of
@@ -46,7 +49,7 @@ def _ttl_seconds() -> float:
 
     A non-numeric or negative value falls back to the default.
     """
-    raw = os.environ.get("IETF_LLM_LIVE_TTL", "").strip()
+    raw = env_get("IETF_LLM_LIVE_TTL", "").strip()
     if not raw:
         return _DEFAULT_TTL
     try:
@@ -62,7 +65,7 @@ def document_url(name: str) -> Optional[str]:
     collapsed by the HTTP client)."""
     if not name or set(name) == {"."}:
         return None
-    return f"{_API_BASE}/doc/document/{quote(name, safe='')}/?format=json"
+    return f"{API_BASE}/doc/document/{quote(name, safe='')}/?format=json"
 
 
 def _now_utc() -> datetime.datetime:
@@ -119,42 +122,18 @@ def _fetch_json(
 
     None means Datatracker answered that the resource does not exist — the
     only status that does. Any other failure (transport error, 5xx, 429, a
-    Cloudflare block, an undecodable or non-object body) is logged, with the
-    Cloudflare Ray ID when the response carries one, and re-raised as
-    `requests.RequestException` / `ValueError` for `_cached_json` to turn into
-    "unavailable" or a stale fallback.
+    Cloudflare block, an undecodable or non-object body) is logged and raised
+    as `DatatrackerUnavailable` (a `requests.RequestException`) for
+    `_cached_json` to turn into "unavailable" or a stale fallback.
 
-    No disk cache and no ETag store — the read path writes nothing. Uses the
-    shared rate governor (`governed_get`) so a burst of agenda lookups stays
-    polite to Datatracker, but with `retrying=False`: a caller is waiting, and
-    the shared session's retries (honouring `Retry-After`) can hold a call for
-    a minute or more. A failure is cheap to report ("could not reach") and the
+    No disk cache and no ETag store — the read path writes nothing. Goes
+    through the shared rate governor so a burst of agenda lookups stays polite
+    to Datatracker, but with `retrying=False`: a caller is waiting, and the
+    shared session's retries (honouring `Retry-After`) can hold a call for a
+    minute or more. A failure is cheap to report ("could not reach") and the
     stale-cache fallback in `_cached_json` already covers the blip.
     """
-    try:
-        response = governed_get(
-            url, retrying=False, headers=dict(DEFAULT_HEADERS), timeout=timeout
-        )
-        response.raise_for_status()
-        body = response.json()
-        if not isinstance(body, dict):
-            raise ValueError("expected a JSON object")
-    except requests.HTTPError as err:
-        if err.response is not None and err.response.status_code == 404:
-            return None
-        _log_fetch_failure(url, err)
-        raise
-    except (requests.RequestException, ValueError) as err:
-        _log_fetch_failure(url, err)
-        raise
-    return body
-
-
-def _log_fetch_failure(url: str, err: Exception) -> None:
-    log(
-        f"Datatracker: fetch {url} failed: {http_error_detail(err)}",
-        level=LogLevel.WARN,
-    )
+    return get_json(url, retrying=False, timeout=timeout)
 
 
 def _live_cache_path() -> str:
@@ -299,6 +278,35 @@ def _cached_json(
         )
     _disk_put(url, body, fetched_at, ttl)
     return body, fetched_at, True
+
+
+def listing(
+    url: str, max_pages: Optional[int] = None
+) -> Tuple[List[Dict[str, Any]], datetime.datetime, bool]:
+    """Every object of a list endpoint through `_cached_json`, following
+    `meta.next` for at most `max_pages` pages.
+
+    Returns `(objects, fetched_at, answered)`. `answered` is False when a page
+    could not be fetched or was not a listing (`iter_objects`): the objects are
+    then those read before it, and an empty list means "we do not know", not
+    "none" -- which is the difference between an outage and a document nobody
+    has reviewed.
+    """
+    out: List[Dict[str, Any]] = []
+    fetched = [_now_utc()]
+
+    def fetch(page_url: str) -> Optional[Dict[str, Any]]:
+        absolute = page_url if page_url.startswith("http") else f"{SITE}{page_url}"
+        body, fetched[0], answered = _cached_json(absolute)
+        return body if answered else None
+
+    try:
+        for obj in iter_objects(url, fetch, max_pages=max_pages):
+            if isinstance(obj, dict):
+                out.append(obj)
+    except DatatrackerUnavailable:
+        return out, fetched[0], False
+    return out, fetched[0], True
 
 
 def _reset_cache() -> None:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from ietf_llm.gather.sources.postal import (
+from ietf_llm.formats.postal import (
     is_country_line,
     locality_key,
     looks_like_postal_line,

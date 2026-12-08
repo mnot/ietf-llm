@@ -36,6 +36,7 @@ import numpy as np
 
 from .. import serve_metrics
 from ..atomicio import LockHeld, file_lock
+from ..config.values import switch
 from ..paths import checked_corpus, get_index_dir
 
 #: Bumped when the chunks-table schema changes. _open_db migrates older
@@ -71,8 +72,8 @@ def _db_building_path(wg: str) -> str:
 
 
 def _remove_db_files(path: str) -> None:
-    """Delete a SQLite DB and any WAL/SHM sidecars, ignoring absence."""
-    for suffix in ("", "-wal", "-shm"):
+    """Delete a SQLite DB and any sidecars, ignoring absence."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
         try:
             os.remove(path + suffix)
         except OSError:
@@ -160,8 +161,11 @@ def promote_build_db(wg: str) -> None:
     and a reader sees the whole old index or the whole new one, never an
     intermediate. Stale sidecars from the previous (possibly WAL-era) inode
     are cleared so a reader never pairs the new DB with an old WAL."""
-    live = _db_path(wg)
-    building = _db_building_path(wg)
+    replace_db(_db_building_path(wg), _db_path(wg))
+
+
+def replace_db(building: str, live: str) -> None:
+    """`promote_build_db` for an explicit pair of paths."""
     os.replace(building, live)
     for suffix in ("-wal", "-shm"):
         try:
@@ -242,12 +246,7 @@ def _index_immutable() -> bool:
     the only way to read a WAL-mode DB from a read-only mount, where the
     ``-shm`` sidecar a plain open would need cannot be created.
     """
-    return os.environ.get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    return switch("IETF_LLM_INDEX_IMMUTABLE", False)
 
 
 def _connect_ro(wg: str) -> sqlite3.Connection:
@@ -283,7 +282,7 @@ class IndexUnreadable(sqlite3.OperationalError):
     corruption, a lock that outlasts the busy timeout).
 
     Distinct from "no index", which readers answer with an empty result: this
-    one propagates to the tool boundary (`mcp.common._offload`), which says the
+    one propagates to the tool boundary (`mcp.offload.offload_tool`), which says the
     index is unreadable. A `sqlite3.OperationalError` so it stays typed for
     callers that distinguish a miss from a failure; `__cause__` is the
     underlying `OSError` / `sqlite3.Error`.
@@ -644,7 +643,11 @@ def write_codec(conn: sqlite3.Connection, codec: VectorCodec) -> None:
 
 def _pack(vec: Iterable[float]) -> bytes:
     """Pack and L2-normalise a vector for storage."""
-    arr = np.asarray(list(vec), dtype=np.float32)
+    # The cast can overflow a finite float64 to inf; the check follows it.
+    with np.errstate(over="ignore"):
+        arr = np.asarray(list(vec), dtype=np.float32)
+    if not np.isfinite(arr).all():
+        raise ValueError("cannot store a non-finite embedding vector")
     norm = float(np.linalg.norm(arr))
     if norm:
         arr = arr / norm
@@ -990,6 +993,34 @@ def chunk_counts(wg: str) -> Dict[str, int]:
         conn.close()
 
 
+def stored_file_hashes(wg: str, files: Iterable[str]) -> Dict[str, str]:
+    """Return {file: SHA-256} as stamped at each named file's last embed.
+
+    Empty dict when no index exists; a file with no stamp is absent.
+    """
+    names = list(dict.fromkeys(files))
+    if not names:
+        return {}
+    conn = _try_connect_ro(wg)
+    if conn is None:
+        return {}
+    try:
+        out: Dict[str, str] = {}
+        # Chunked for SQLite's default 999-variable limit.
+        for i in range(0, len(names), 500):
+            batch = names[i : i + 500]
+            placeholders = ",".join("?" * len(batch))
+            cur = conn.execute(
+                f"SELECT key, value FROM meta WHERE key IN ({placeholders})",
+                [f"hash:{name}" for name in batch],
+            )
+            for key, value in cur.fetchall():
+                out[str(key)[len("hash:") :]] = str(value)
+        return out
+    finally:
+        conn.close()
+
+
 def chunk_spans(
     wg: str, files: Iterable[str]
 ) -> Dict[str, List[Tuple[int, int, int, str]]]:
@@ -1275,7 +1306,7 @@ def probe_index(wg: str) -> bool:
 _DOC_TEXT_CAP = 4000
 
 #: Title the chunker gives a thread/issue's leading metadata section (see
-#: `chunking._emit_section`). Its body is the subject `# H1` plus span /
+#: `chunking._section_chunks`). Its body is the subject `# H1` plus span /
 #: participants / outline — useful for the document title, but pure noise
 #: (and a systematic injector of participant names) for topical term
 #: labelling, so `load_documents` mines its subject and drops the rest.

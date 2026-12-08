@@ -1,10 +1,9 @@
 """Reconstruct real email threads from the IMAP cache and write one
 markdown file per thread to the WG's files/ cache.
 
-This turns the mailing list from a flat year-dump into navigable
-conversations. The per-thread .md files are what an LLM agent should
-actually read when following a discussion — orders of magnitude more
-legible than grepping through `<wg>-mailing-list-YYYY.txt`.
+This turns the mailing list into navigable conversations. The
+per-thread .md files are what an LLM agent should read when following
+a discussion.
 
 Threading uses the same approach every mail client does:
 
@@ -43,6 +42,8 @@ from __future__ import annotations
 
 import email
 import email.errors
+import email.header
+import email.message
 import email.policy
 import os
 import re
@@ -55,7 +56,14 @@ from ...atomicio import write_if_changed
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_cache_dir, thread_path, threads_dir
 from ...people import Registry
-from ...text import _has_reply_prefix, _normalize_subject, _parse_date, _short_addr
+from ...text import (
+    _has_reply_prefix,
+    _normalize_subject,
+    _parse_date,
+    _short_addr,
+    neutralise_section_headers,
+    single_line,
+)
 from .mbox import extract_text_content
 
 
@@ -131,6 +139,38 @@ def _extract_references(value: Optional[str]) -> List[str]:
     return _MSGID_RE.findall(value)
 
 
+_CONTROL_RUN_RE = re.compile(r"[\x00-\x20\x7f]+")
+
+
+def _from_header(msg: email.message.Message) -> str:
+    """The From header as one line of text. Never raises.
+
+    The default policy raises on some From values (an RFC 2047 word that
+    decodes to a newline, or input its address parser trips over), and one
+    odd sender must not abort a gather. Fall back to the raw value, decoded
+    leniently.
+    """
+    try:
+        text = str(msg.get("From") or "")
+    except Exception:  # noqa: BLE001
+        raw = str(next((v for k, v in msg.raw_items() if k.lower() == "from"), ""))
+        try:
+            text = "".join(
+                part if isinstance(part, str) else _decode_lenient(part, charset)
+                for part, charset in email.header.decode_header(raw)
+            )
+        except Exception:  # noqa: BLE001
+            text = raw
+    return _CONTROL_RUN_RE.sub(" ", text).strip()
+
+
+def _decode_lenient(data: bytes, charset: Optional[str]) -> str:
+    try:
+        return data.decode(charset or "ascii", errors="replace")
+    except LookupError:
+        return data.decode("utf-8", errors="replace")
+
+
 def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Message]:
     """Parse one .eml file. Returns None on unrecoverable read errors.
 
@@ -146,7 +186,7 @@ def parse_eml(path: str, registry: Optional[Registry] = None) -> Optional[Messag
         return None
 
     subject = str(msg.get("Subject") or "(no subject)")
-    raw_from = str(msg.get("From") or "")
+    raw_from = _from_header(msg)
     if registry is not None:
         sender = registry.canonical_for_email(raw_from) or _short_addr(raw_from)
     else:
@@ -218,8 +258,15 @@ def _normalize_archived_at(value: Optional[str]) -> Optional[str]:
 # --- Quote elision ---------------------------------------------------------
 
 
-#: An Outlook "-----Original Message-----" separator.
-_ORIGINAL_MSG_RE = re.compile(r"^-{2,}\s*Original Message\s*-{2,}\s*$", re.IGNORECASE)
+#: An "-----Original Message-----" separator, in English or Chinese
+#: (`邮件原件` Outlook, `原始邮件` QQ Mail). Android clients run the header
+#: fields on after it, so nothing is required to follow the dashes.
+_ORIGINAL_MSG_RE = re.compile(
+    r"^-{2,}\s*(?:Original Message|邮件原件|原始邮件)\s*-{2,}", re.IGNORECASE
+)
+
+#: QQ Mail's bare "Original" divider, which sits above a header block.
+_BARE_ORIGINAL_RE = re.compile(r"^Original$", re.IGNORECASE)
 
 #: The verb-tail of an attribution line in any language we've seen in the
 #: corpus. The line ends in `<verb>[ <name>]?<optional whitespace>:`.
@@ -264,28 +311,185 @@ def _is_attribution(stripped: str) -> bool:
     return stripped in _BARE_TAIL_ATTRIBUTIONS
 
 
+#: Quoted-header field labels by role, as clients localize them. Labels are
+#: compared lowercased with all whitespace removed (`主 题`, `Enviado el`,
+#: `Send Time`), and before either colon (`:` or the full-width `：`).
+_HEADER_LABELS = {
+    "from": frozenset({"from", "de", "von", "da", "van", "发件人"}),
+    "sent": frozenset(
+        {"sent", "date", "sendtime", "gesendet", "datum", "envoyé", "enviado"}
+        | {"enviadoel", "enviadaem", "enviadoem", "fecha", "data", "inviato"}
+        | {"verzonden", "发送时间", "发件时间", "时间", "日期"}
+    ),
+    "subject": frozenset(
+        {"subject", "betreff", "objet", "asunto", "assunto", "oggetto"}
+        | {"onderwerp", "主题", "主旨"}
+    ),
+}
+_HEADER_LABEL_RE = re.compile(r"^\s*([^:：\n]{1,20}?)\s*[:：]")
+
+#: Non-blank lines after a `From:` that may carry the rest of its header block.
+_HEADER_BLOCK_LINES = 8
+
+
+def _header_role(line: str) -> Optional[str]:
+    """`from`, `sent` or `subject` if `line` opens with such a field label."""
+    match = _HEADER_LABEL_RE.match(line)
+    if not match:
+        return None
+    label = re.sub(r"\s+", "", match.group(1)).casefold()
+    for role, labels in _HEADER_LABELS.items():
+        if label in labels:
+            return role
+    return None
+
+
 def _has_outlook_header_block(lines: List[str], i: int) -> bool:
-    """A `From:` line that opens an Outlook/Exchange quoted-header block —
-    a `Sent:`/`Date:` and a `Subject:` within the next few lines."""
-    window = [ln.strip().lower() for ln in lines[i : i + 6]]
-    has_sent = any(w.startswith(("sent:", "date:")) for w in window)
-    has_subject = any(w.startswith("subject:") for w in window)
-    return has_sent and has_subject
+    """A `From:` line (or its localization) that opens an Outlook/Exchange
+    quoted-header block — a sent/date field and a subject field among the
+    next few non-blank lines. Some HTML-to-text conversions put blank lines
+    between the fields, so blanks are not counted against the window."""
+    if _header_role(lines[i]) != "from":
+        return False
+    following = [ln for ln in lines[i + 1 : i + 40] if ln.strip()]
+    roles = {_header_role(ln) for ln in following[:_HEADER_BLOCK_LINES]}
+    return {"sent", "subject"} <= roles
+
+
+#: A line that only marks an omission between an attribution and the `>` quote
+#: it introduces: `...`, `[...]`, `Snip`, or a short bracketed note such as
+#: `[ removed dance@ from the thread ]`.
+_SNIP_LINE_RE = re.compile(
+    r"^(?:\.{3}|\u2026|snip\.?|[\[(<{][^\]\)>}]{0,60}[\])>}])$", re.IGNORECASE
+)
+
+#: How many such lines may follow the attribution before the `>` quote.
+_ATTRIBUTION_SNIP_LINES = 2
+
+#: A Pine/Alpine quote line: `| `, `|>` or a bare `|` in the first column.
+#: Spec excerpts and markdown tables start with `|` too, so these count as
+#: quotes only below an attribution that introduces them.
+_PIPE_QUOTE_RE = re.compile(r"^\|(?:[\s>]|$)")
+
+#: A markdown table row or separator, which closes with a `|` of its own.
+_TABLE_ROW_RE = re.compile(r"^\|.*\|\s*$")
+
+
+def _is_pipe_quote(line: str) -> bool:
+    """Whether `line` has a `|` quote prefix and is not a table row."""
+    return bool(_PIPE_QUOTE_RE.match(line)) and not _TABLE_ROW_RE.match(line)
+
+
+def _quote_after(lines: List[str], i: int) -> Optional[str]:
+    """The first `>`- or `|`-quoted line after index `i`, allowing a snip line
+    or two in between, or None if another unquoted line comes first."""
+    snips = 0
+    for line in lines[i + 1 :]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(">") or _is_pipe_quote(line):
+            return line
+        snips += 1
+        if snips > _ATTRIBUTION_SNIP_LINES or not _SNIP_LINE_RE.match(stripped):
+            return None
+    return None
 
 
 def _is_marked_quote_after(lines: List[str], i: int) -> bool:
-    """Whether the first non-blank line after index `i` is a `>`-quoted
-    line. An attribution followed by `>`-prefixed quoting is an inline /
+    """Whether quoted text follows index `i` (see `_quote_after`). An
+    attribution followed by `>`- or `|`-prefixed quoting is an inline /
     bottom-posted reply (the dominant IETF style): the per-line run-collapse
     already keeps the author's own interleaved prose and collapses only the
     quoted runs, so the whole trail must NOT be cut. The trail-cut is for the
     *unprefixed* verbatim pastes, where the attribution is followed by the
-    prior message with no per-line signal to collapse on."""
-    for line in lines[i + 1 :]:
-        if not line.strip():
-            continue
-        return line.lstrip().startswith(">")
-    return False
+    prior message with no per-line signal to collapse on. Any other unquoted
+    line before the first `>` means this is such a paste, whose own older
+    `>` quoting sits further down."""
+    return _quote_after(lines, i) is not None
+
+
+def _pipe_quoting_start(lines: List[str]) -> int:
+    """Index of the first attribution that introduces `|`-prefixed quoting,
+    or `len(lines)` if none does."""
+    return next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if _is_attribution(line.strip())
+            and _is_pipe_quote(_quote_after(lines, i) or "")
+        ),
+        len(lines),
+    )
+
+
+def _is_quote_line(line: str, pipe: bool) -> bool:
+    """Whether `line` is quoted: `>`-prefixed, or `|`-prefixed when `pipe`."""
+    return line.lstrip().startswith(">") or (pipe and _is_pipe_quote(line))
+
+
+def _is_trail_boundary(lines: List[str], i: int) -> bool:
+    """Whether line `i` opens a no-`>` quoted trail: an Original Message
+    separator, an Outlook header block, or an attribution that no `>` quote
+    follows."""
+    stripped = lines[i].strip()
+    if _ORIGINAL_MSG_RE.match(stripped):
+        return True
+    if _has_outlook_header_block(lines, i):
+        return True
+    if _BARE_ORIGINAL_RE.match(stripped):
+        j = next(
+            (j for j in range(i + 1, i + 6) if j < len(lines) and lines[j].strip()),
+            None,
+        )
+        return j is not None and _has_outlook_header_block(lines, j)
+    return _is_attribution(stripped) and not _is_marked_quote_after(lines, i)
+
+
+def _is_boundary(lines: List[str], i: int) -> bool:
+    """Whether line `i` ends a signature block: it starts a quote, an
+    attribution, or a trail."""
+    return (
+        lines[i].lstrip().startswith(">")
+        or _is_attribution(lines[i].strip())
+        or _is_trail_boundary(lines, i)
+    )
+
+
+#: A mailing-list footer rule (Mailman puts a line of underscores above it).
+_LIST_FOOTER_RE = re.compile(r"^_{10,}\s*$")
+
+#: A line holding only a URL, such as a Safelinks URL wrapped off a quote.
+_URL_ONLY_RE = re.compile(r"^<?(?:https?|mailto):\S+>?$", re.IGNORECASE)
+
+
+def _has_prose(lines: List[str]) -> bool:
+    """Whether the author wrote anything of their own in `lines`: a line that
+    is neither quoted, an attribution, a bare URL, nor part of a trail or list
+    footer cut at the end."""
+    end = _quoted_trail_start(lines)
+    footer = next((i for i, ln in enumerate(lines) if _LIST_FOOTER_RE.match(ln)), None)
+    if footer is not None and (end is None or footer < end):
+        end = footer
+    pipe_start = _pipe_quoting_start(lines)
+    return any(
+        re.search(r"\w", ln)
+        and not _is_quote_line(ln, i > pipe_start)
+        and not _is_attribution(ln.strip())
+        and not _URL_ONLY_RE.match(ln.strip())
+        for i, ln in enumerate(lines[:end])
+    )
+
+
+def _wrapped_attribution_start(lines: List[str], i: int) -> int:
+    """Where the trail cut should begin for the boundary at `i`. A wrapped
+    attribution (`On <date>, <name> <addr>` / `wrote:`) is only recognised on
+    its last line; start at the first so the opener isn't left dangling."""
+    if i > 0 and _is_attribution(lines[i].strip()):
+        prev = lines[i - 1].strip()
+        if _DATE_PREFIX_RE.match(prev) and not prev.endswith(":"):
+            return i - 1
+    return i
 
 
 def _quoted_trail_start(lines: List[str]) -> Optional[int]:
@@ -296,15 +500,8 @@ def _quoted_trail_start(lines: List[str]) -> Optional[int]:
     `>`-prefixed quote is skipped — that is an inline reply, handled by the
     run-collapse so the author's own prose survives."""
     for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if _ORIGINAL_MSG_RE.match(stripped):
-            return i
-        if stripped.lower().startswith("from:") and _has_outlook_header_block(lines, i):
-            return i
-        if _is_attribution(stripped) and not _is_marked_quote_after(lines, i):
-            return i
+        if line.strip() and _is_trail_boundary(lines, i):
+            return _wrapped_attribution_start(lines, i)
     return None
 
 
@@ -376,6 +573,8 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
     messages, which the thread file already carries as their own sections, so
     nothing is lost. An attribution followed by `>`-prefixed quoting is an
     inline reply, not a top-post trail, so it is left to the run-collapse.
+    Pine-style `|` quoting is treated as `>` below the attribution that
+    introduces it, except for markdown table rows.
 
     Inline OpenPGP armor (a clear-signed message's header and signature
     block) is stripped up front — it is not human-readable and only clutters
@@ -383,15 +582,23 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
     """
     lines = _strip_pgp(text.splitlines())
 
-    # Drop a trailing signature block at the RFC 3676 `-- ` delimiter (also
-    # the bare `--` some clients send). Only an unquoted delimiter counts — a
-    # quoted `> --` stays with its quote run. This is the one piece of
-    # signature trimming kept from the old clean_email_text pre-pass; the
-    # aggressive heuristics there (Regards/Sent-from/dashes) are dropped
-    # because they truncate real prose.
+    # Drop the signature block at the RFC 3676 `-- ` delimiter (also the bare
+    # `--` some clients send). Only an unquoted delimiter counts — a quoted
+    # `> --` stays with its quote run. The block runs to the next quote or
+    # trail boundary, or to the end: some clients put the signature above the
+    # quoted thread, and the inline replies below it must survive. This is the
+    # one piece of signature trimming kept from the old clean_email_text
+    # pre-pass; the aggressive heuristics there (Regards/Sent-from/dashes) are
+    # dropped because they truncate real prose.
     for idx, line in enumerate(lines):
         if line.rstrip() == "--":
-            lines = lines[:idx]
+            resume = next(
+                (j for j in range(idx + 1, len(lines)) if _is_boundary(lines, j)),
+                len(lines),
+            )
+            if not _has_prose(lines[resume:]):
+                resume = len(lines)
+            lines = lines[:idx] + lines[resume:]
             break
 
     trail_marker: Optional[str] = None
@@ -399,6 +606,7 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
     if cut is not None:
         trail_marker = f"[{len(lines) - cut} lines of quoted reply trail elided]"
         lines = lines[:cut]
+    pipe_start = _pipe_quoting_start(lines)
 
     out: List[str] = []
     run: List[str] = []
@@ -420,8 +628,8 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
             out.extend(run)
         run.clear()
 
-    for line in lines:
-        if line.lstrip().startswith(">"):
+    for i, line in enumerate(lines):
+        if _is_quote_line(line, i > pipe_start):
             pending_blanks.clear()  # interior blanks: drop, keep the run whole
             run.append(line)
             continue
@@ -568,7 +776,7 @@ _THREAD_MEMO: Dict[str, Tuple[Registry, List[Thread]]] = {}
 def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
     """Reconstruct threads from the WG's IMAP cache.
 
-    Pass `registry` (from `people.build_registry()`) to render senders
+    Pass `registry` (from `people.build.build_registry()`) to render senders
     using consolidated canonical names instead of raw display strings.
     """
     if registry is not None:
@@ -734,23 +942,6 @@ def _format_msg_date(msg: "Message") -> str:
     return aware.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
 
 
-# The one parse of a message section header, shared by every reader (the
-# chunker, the position tally) so `[N]` means the same thing to all of them.
-# Writers: this module (`### [N] DATE — Sender (reply to [M])`) and, for the
-# GitHub record files, `issue_files` / `pull_files`, which add a trailing
-# italic annotation (`_(opened issue)_`, `_(opened pull request)_`,
-# `_(review: APPROVED)_`) that must stay out of the sender or one person
-# splits into several identities. `date` is optional: a message whose
-# timestamp rendered empty leaves `### [N]  — Sender`, which must still be a
-# section boundary.
-THREAD_MSG_HEADER_RE = re.compile(
-    r"^### \[(?P<idx>\d+)\] (?P<date>\S+(?:\s+\S+)?)? — (?P<sender>.+?)"
-    r"(?P<annotation>\s+_\((?:opened issue|opened pull request|review: [A-Z_]+)\)_)?"
-    r"(?: \(reply to \[(?P<reply_to>\d+)\]\))?$",
-    re.MULTILINE,
-)
-
-
 def _build_outline(thread: Thread, registry: Optional["Registry"] = None) -> str:
     """A short bulleted list of (date, sender, subject) for navigation."""
     lines = []
@@ -769,7 +960,7 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
         else "(undated)"
     )
     parts: List[str] = []
-    parts.append(f"# {_normalize_subject(thread.root.subject)}\n")
+    parts.append(f"# {single_line(_normalize_subject(thread.root.subject))}\n")
     parts.append(f"**Span:** {span_text}  ")
     parts.append(f"**Messages:** {len(thread.members)}  ")
     # Per-participant message counts + role + affiliation tags. Lets a
@@ -817,7 +1008,10 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
     )
     # Elide once: the gloss below is gated on what the rendered bodies
     # actually contain, and the message sections reuse the same text.
-    bodies = [elide_quotes(msg.body or "") for msg in thread.members]
+    bodies = [
+        neutralise_section_headers(elide_quotes(msg.body or ""))
+        for msg in thread.members
+    ]
     if any(_has_quoted_text(body) for body in bodies):
         parts.append(_QUOTED_TEXT_GLOSS)
     parts.append("")
@@ -836,13 +1030,13 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
                     break
         parts.append(header)
         parts.append("")
-        parts.append(f"_Subject:_ {msg.subject}")
+        parts.append(f"_Subject:_ {single_line(msg.subject)}")
         if msg.archived_at:
             # IETF archive permalink for the individual message — chunker
             # picks this up and stamps the chunk so search hits surface
             # a citeable URL alongside the file path. Italicised inline
             # form mirrors `_Subject:_` so the file stays human-readable.
-            parts.append(f"_Archived-At:_ {msg.archived_at}")
+            parts.append(f"_Archived-At:_ {single_line(msg.archived_at)}")
         parts.append("")
         # Single trailing newline; the .splitlines() in elide_quotes
         # already strips the implicit one.

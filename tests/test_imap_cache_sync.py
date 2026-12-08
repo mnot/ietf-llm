@@ -18,7 +18,8 @@ from typing import Dict, List, Optional, Tuple
 
 import pytest
 
-from ietf_llm.gather.sources import cache_sync, mbox
+from ietf_llm.gather.sources import mbox
+from ietf_llm.store import cache_sync
 from ietf_llm.log import Verbosity
 from ietf_llm.store.corpus import GatherCacheRestoreError
 from ietf_llm.store.kv import ANY, InMemoryKvStore, Record
@@ -208,6 +209,36 @@ def test_corrupt_index_skips_the_list(monkeypatch, tmp_path):
     problems = cache_sync.hydrate(kv, "moq")  # a note too, not a failure
     assert len(problems) == 1 and "unreadable index" in problems[0]
     assert sorted(p.name for p in warm.glob("*.eml")) == ["1.eml", "2.eml"]
+
+
+@pytest.mark.parametrize("epoch", ["../../x", "/abs", "7/../8", "a b", "7\n", -3, 1.5])
+def test_a_non_numeric_uidvalidity_is_a_corrupt_index(epoch):
+    import json
+
+    kv = _CountingKv()
+    kv.put(PREFIX + "index.json", json.dumps({"uidvalidity": epoch, "chunks": {}}).encode())
+    with pytest.raises(cache_sync._CorruptIndex):
+        cache_sync._load_imap_index(kv, PREFIX + "index.json")
+
+
+def test_a_hostile_uidvalidity_writes_nothing_outside_the_list_dir(monkeypatch, tmp_path):
+    import json
+
+    kv = _CountingKv()
+    warm = _host(monkeypatch, tmp_path / "warm")
+    _mail(warm, [1, 2])
+    cache_sync.persist(kv, "moq")
+    key = PREFIX + "index.json"
+    index = json.loads(kv.get(key)[0])
+    index["uidvalidity"] = "0/../../../escaped"  # climbs out of the list dir
+    kv.put(key, json.dumps(index).encode())
+
+    cold = _host(monkeypatch, tmp_path / "cold")
+    _mail(cold, [3], epoch="9")  # a differing local epoch sends the restore to epoch-<n>/
+    problems = cache_sync.hydrate(kv, "moq")
+    written = [p for p in (tmp_path / "cold").rglob("*") if p.is_file()]
+    assert written and all(cold in p.parents for p in written)
+    assert len(problems) == 1 and "unreadable index" in problems[0]
 
 
 def test_store_errors_never_fail_persist_and_fail_hydrate_closed(monkeypatch, tmp_path):
@@ -797,10 +828,9 @@ def test_a_stray_file_beside_the_lists_does_not_abort_hydrate(monkeypatch, tmp_p
     assert mbox.verified_uidvalidity(str(list_dir)) is None
 
     # and hydrate gets past it to the rest of its work
-    datatracker_key = "corpora/moq/gather-cache/http-cache.json"
-    kv.put(datatracker_key, b'{"u": {"etag": "e", "body": "{}", "last_used": 1}}')
+    kv.put("fleet/gather-cache/github-users.json", b"{}")
     assert cache_sync.hydrate(kv, "moq") == []
-    assert os.path.exists(cache_sync.datatracker.legacy_http_cache_path("moq"))
+    assert os.path.exists(cache_sync.github_users.CACHE.path())
 
 
 def test_an_unwritable_confirmation_is_logged(monkeypatch, tmp_path, capsys):

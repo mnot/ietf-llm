@@ -15,7 +15,8 @@ from typing import List, Optional
 import pytest
 
 from ietf_llm.gather import lifecycle, sequencer
-from ietf_llm.gather.sources import cache_sync, datatracker, mbox
+from ietf_llm.gather.sources import datatracker, mbox
+from ietf_llm.store import cache_sync
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.store.cloud import CloudCorpusStore
@@ -39,8 +40,11 @@ def _populate(corpus: str) -> None:
     etag = Path(datatracker.http_cache_path(corpus))
     etag.mkdir(parents=True, exist_ok=True)
     (etag / "index.json").write_text("{}")
-    old = Path(datatracker.legacy_http_cache_path(corpus))  # from before the store was a dir
-    old.write_text("{}")
+    _old_etag_blob(corpus).write_text("{}")  # what a release before v0.20 left
+
+
+def _old_etag_blob(corpus: str) -> Path:
+    return Path(get_cache_dir()) / ".http-cache" / f"{corpus}.json"
 
 
 def _left(corpus: str) -> List[str]:
@@ -67,7 +71,7 @@ def test_clear_local_state_wipes_the_corpus_and_only_the_corpus(isolated_home: P
 
     assert _left("tls") == []
     assert not Path(datatracker.http_cache_path("tls")).exists()
-    assert not Path(datatracker.legacy_http_cache_path("tls")).exists()
+    assert not _old_etag_blob("tls").exists()
     assert _left("httpbis") == [  # all of it still there
         "httpbis/embeddings.db",
         "httpbis/files/group.md",
@@ -76,7 +80,7 @@ def test_clear_local_state_wipes_the_corpus_and_only_the_corpus(isolated_home: P
         "imap-cache/httpbis/httpbis/epoch-7/9.eml",
     ]
     assert Path(datatracker.http_cache_path("httpbis")).exists()
-    assert Path(datatracker.legacy_http_cache_path("httpbis")).exists()
+    assert _old_etag_blob("httpbis").exists()
     assert shared.exists()
 
 
@@ -107,7 +111,7 @@ def test_the_sequencer_clears_through_the_same_helper(
 ) -> None:
     """The wipe happens in `_gather_one` too, so a caller that doesn't go through
     the lifecycle still gets all of it -- not just the workspace."""
-    from ietf_llm.gather.cli import build_parser
+    from ietf_llm.gather.cli import parse_gather_argv
 
     class _Stop(Exception):
         pass
@@ -117,8 +121,8 @@ def test_the_sequencer_clears_through_the_same_helper(
 
     _populate("tls")
     monkeypatch.setattr(sequencer, "_maybe_seed", stop)
-    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda *a, **k: (False, True))
-    args = build_parser().parse_args(["tls", "--clear-cache"])
+    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda a, *r, **k: (False, True, a))
+    args = parse_gather_argv(["tls", "--clear-cache"])
     with pytest.raises(_Stop):
         sequencer._gather_one(args, Verbosity.QUIET)
     assert _left("tls") == []
@@ -141,7 +145,7 @@ def _persisted(kv: InMemoryKvStore, corpus: str, monkeypatch: pytest.MonkeyPatch
     archive.mkdir()
     (archive / "9.eml").write_text("Message-Id: <9@x>\n\nbody\n")
     with datatracker.gather_http_cache(corpus):
-        datatracker._active_http_cache().store("u", "etag", "{}")
+        datatracker.active_http_cache().store("u", "etag", "{}")
     cache_sync.persist(kv, corpus)
 
 
@@ -163,7 +167,7 @@ def test_clear_deletes_a_corporas_stored_state_and_nothing_else(
     assert {k for k in kv._data if not k.startswith("corpora/moq/")} == others
 
 
-def test_clear_also_deletes_a_blob_stored_before_the_directory_layout() -> None:
+def test_clear_also_deletes_the_key_releases_before_v0_20_used() -> None:
     kv = InMemoryKvStore()
     kv.put("corpora/moq/gather-cache/http-cache.json", b"{}")
     kv.put("corpora/tls/gather-cache/http-cache.json", b"{}")

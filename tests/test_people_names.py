@@ -14,7 +14,9 @@ import pytest
 from ietf_llm.digest.query import query_digest
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
-from ietf_llm.people import Person, Registry, build_registry, write_people_digest
+from ietf_llm.people import Person, Registry
+from ietf_llm.people.build import build_registry
+from ietf_llm.people.digest import write_people_digest
 from ietf_llm.people.linking import link_github_logins_by_name
 from ietf_llm.people.names import (
     cleaner_name,

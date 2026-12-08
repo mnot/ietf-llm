@@ -16,14 +16,13 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..gather.sources.meetings import _uri_id
+from ..net.datatracker import API_BASE, SITE, _uri_id
 from .cache import (
-    _API_BASE,
-    _DT_BASE,
     LiveUnavailable,
     _cached_json,
     _now_utc,
     _parse_utc,
+    listing,
     unreachable_note,
 )
 
@@ -107,12 +106,9 @@ def _meeting_timezone(meeting: str) -> Optional[str]:
     The `?number=` filter accepts an interim id as well as a numbered
     meeting, so this serves both (a virtual interim's zone is usually UTC).
     """
-    body, _, _ = _cached_json(
-        f"{_API_BASE}/meeting/meeting/?number={meeting}&format=json"
+    objects, _, _ = listing(
+        f"{API_BASE}/meeting/meeting/?number={meeting}&format=json", max_pages=1
     )
-    if not body:
-        return None
-    objects = body.get("objects") or []
     if not objects:
         return None
     tz_name = objects[0].get("time_zone")
@@ -218,9 +214,7 @@ def fetch_meeting_sessions(
     if is_interim:
         meeting = meeting.lower()
     label = meeting_id_label(meeting)
-    agenda, fetched, answered = _cached_json(
-        f"{_DT_BASE}/meeting/{meeting}/agenda.json"
-    )
+    agenda, fetched, answered = _cached_json(f"{SITE}/meeting/{meeting}/agenda.json")
     if not answered:
         return [], fetched, unreachable_note(f"the agenda for {label}", fetched)
     if agenda is None:
@@ -283,13 +277,14 @@ def _resolve_meetings(ids: List[str]) -> Dict[str, Tuple[str, str, int, str]]:
     ordered = sorted(set(ids))
     for start in range(0, len(ordered), 100):
         chunk = ordered[start : start + 100]
-        body, fetched, answered = _cached_json(
-            f"{_API_BASE}/meeting/meeting/?id__in={','.join(chunk)}"
-            "&limit=100&format=json"
+        rows, fetched, answered = listing(
+            f"{API_BASE}/meeting/meeting/?id__in={','.join(chunk)}"
+            "&limit=100&format=json",
+            max_pages=1,
         )
         if not answered:
             raise LiveUnavailable(fetched)
-        for meeting in (body or {}).get("objects") or []:
+        for meeting in rows:
             number = meeting.get("number")
             if number is None:
                 continue
@@ -341,9 +336,10 @@ def fetch_upcoming_meetings(
     Datatracker is reported as such, never as an empty calendar.
     """
     now = _now_utc()
-    body, fetched, answered = _cached_json(
-        f"{_API_BASE}/meeting/session/?group__acronym={quote(corpus, safe='')}"
-        "&limit=100&order_by=-id&format=json"
+    sessions, fetched, answered = listing(
+        f"{API_BASE}/meeting/session/?group__acronym={quote(corpus, safe='')}"
+        "&limit=100&order_by=-id&format=json",
+        max_pages=1,
     )
     if not answered:
         return (
@@ -352,7 +348,7 @@ def fetch_upcoming_meetings(
             unreachable_note(f"{corpus}'s sessions", fetched),
         )
     ids: List[str] = []
-    for sess in (body or {}).get("objects") or []:
+    for sess in sessions:
         uri = sess.get("meeting")
         if uri:
             ids.append(_uri_id(str(uri)))
@@ -365,7 +361,7 @@ def fetch_upcoming_meetings(
             number=number,
             kind=kind,
             date=date,
-            agenda_url=f"{_DT_BASE}/meeting/{number}/agenda",
+            agenda_url=f"{SITE}/meeting/{number}/agenda",
         )
         for number, (kind, date, days, tz_name) in meetings.items()
         if _still_upcoming(kind, date, days, tz_name, now)

@@ -1,13 +1,10 @@
 """Per-issue Markdown files for GitHub issues — symmetric with the
 per-thread files written by `mail_threads`.
 
-The existing `<wg>-github-<repo>.txt` file dumps every issue + every
-comment into one multi-MB blob. An agent reading the issues digest
-can see the issue's author and a comment count, but to learn who
-commented (let alone what they said), it has to read the giant
-text file. The threads digest already had this problem solved — per-
-conversation `.md` files with structured headers — so we apply the
-same pattern here.
+An agent reading the issues digest sees an issue's author and a
+comment count; to learn who commented, and what they said, it reads
+the issue's own `.md` file, with structured headers like the
+per-thread files.
 
 For each issue we emit:
 
@@ -37,6 +34,7 @@ from ...paths import (
     issues_dir,
 )
 from ...people import Registry
+from ...text import neutralise_section_headers
 from .github_records import last_comment_quote, write_record_files
 
 # Lightweight HTML→Markdown normalisation for issue bodies and comments.
@@ -67,6 +65,12 @@ def _normalise_html(text: str) -> str:
     out = _HTML_LI_CLOSE_RE.sub("", out)
     out = _HTML_LIST_TAG_RE.sub("", out)
     return out
+
+
+def _section_body(raw: Any) -> str:
+    """A body or comment as written into a `### [N]` section: HTML normalised,
+    then any header-shaped line neutralised (after, since `<br>` can create one)."""
+    return neutralise_section_headers(_normalise_html((raw or "").strip()))
 
 
 def _canon_github(registry: Optional[Registry], login: str) -> str:
@@ -242,7 +246,7 @@ def _render_issue(
 
     out.append("## Description\n")
     out.append(f"### [1] {opened} — {author_name} _(opened issue)_\n")
-    body = _normalise_html((issue.get("body") or "").strip())
+    body = _section_body(issue.get("body"))
     out.append(body or "_(no description provided)_")
     out.append("")
 
@@ -251,7 +255,7 @@ def _render_issue(
         for idx, comment in enumerate(comments, 2):
             c_when = _format_iso_to_minute(comment.get("createdAt"))
             c_author = _canon_with_role(registry, comment.get("author") or "")
-            c_body = _normalise_html((comment.get("body") or "").strip())
+            c_body = _section_body(comment.get("body"))
             out.append(f"### [{idx}] {c_when} — {c_author}\n")
             out.append(c_body or "_(empty comment)_")
             out.append("")

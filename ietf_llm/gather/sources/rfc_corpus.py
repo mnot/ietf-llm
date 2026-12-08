@@ -28,6 +28,11 @@ margin is purely a bandwidth guard — ~270 MiB for a month's worth of new
 RFCs is not worth it, two months' worth is. The local copy therefore runs a
 month or two behind, which every RFC tool discloses in its output.
 
+**On the cloud backend** the installed index is published to the store as the
+`rfcs` singleton, which is where every replica reads it. The published build id
+is what "installed" means there: a host with wiped scratch compares the store's
+build against the seed store's instead of downloading ~285 MB to find out.
+
 Best-effort throughout: any failure logs and leaves what is already
 installed, exactly like the metadata mirror beside it.
 """
@@ -38,12 +43,18 @@ import os
 import sqlite3
 import time
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from ...config import service as service_config
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_index_dir
+from ...store import singleton
+from ...store.singleton import RFC_TEXT
 from ...tls import certificate_hint
+from . import singleton_sync
+
+if TYPE_CHECKING:
+    from ...seed.format import IndexEntry  # pragma: no cover
 
 #: The corpus name the RFC series installs under. Defined here rather than
 #: imported from `mcp` so the gather path does not pull the MCP surface in.
@@ -113,6 +124,19 @@ def local_build() -> Optional[str]:
         conn.close()
 
 
+def installed_build() -> Optional[str]:
+    """The upstream build id readers see, or None if there is none: the
+    published version's where the store holds singletons, else the local index's.
+
+    A published version with no build recorded counts as none, so the next
+    install replaces it with one that names its build."""
+    if singleton.holds_singletons():
+        check = singleton.checked(RFC_TEXT)
+        build = check.info.get("build") if check is not None else None
+        return str(build) if build else None
+    return local_build()
+
+
 def _parse_build(build: str) -> Optional[datetime]:
     """The upstream timestamp out of a version, ignoring the assembly suffix."""
     head = str(build).split("+", 1)[0]
@@ -151,8 +175,10 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     verbosity: Verbosity = Verbosity.STATUS,
     margin_days: Optional[float] = None,
     interval: float = _CHECK_INTERVAL,
+    seeding: Optional[bool] = None,
 ) -> Optional[str]:
-    """Install or refresh the RFC full-text corpus, best-effort.
+    """Install or refresh the RFC full-text corpus, best-effort. `seeding` is
+    this run's `--seed` / `--no-seed`, if given.
 
     Returns None when the corpus is installed and current, and otherwise a
     short reason why it is not. Every way this can decline is quiet by design —
@@ -166,7 +192,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     with the corpus already installed and current has nothing to report, so it
     returns None like any other success.
     """
-    if not service_config.seeding_enabled():
+    if not service_config.seeding_enabled(seeding):
         return (
             "seeding is disabled (`--no-seed`, or IETF_LLM_SEED_ENABLED=off); "
             "re-enable it and install in one go with `ietf-llm --init --seed`"
@@ -181,7 +207,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
             "IETF_LLM_SEED_URL overrides it)"
         )
     if _checked_recently(interval):
-        if local_build():
+        if installed_build():
             return None  # current and throttled — nothing to report
         # Named with the stamp, because the case that reaches here with no
         # corpus is a stamp mtime in the future (clock skew, a restored
@@ -193,7 +219,6 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     # Lazy: the seed consumer is gather-path only, and this keeps the import
     # off any path that merely reads.
     from ...seed import fetch as seed_fetch  # noqa: PLC0415
-    from ...seed import format as seed_fmt  # noqa: PLC0415
     from ..sequencer import _seed_stale_jump_margin  # noqa: PLC0415
 
     # Stamped on the attempt, not on success: a store that is unreachable or
@@ -216,9 +241,65 @@ def ensure_rfc_corpus(  # noqa: PLR0911
 
     if margin_days is None:
         margin_days = _seed_stale_jump_margin().total_seconds() / 86400.0
-    have = local_build()
+    have = installed_build()
     if not _should_install(have, entry.version, margin_days):
         return None  # already current, or the store is behind us
+
+    if not singleton.holds_singletons():
+        return _install(seed_url, entry, have, verbosity)
+
+    # The lease comes before the download: the host-local stamp above is lost
+    # with an ephemeral host's scratch, so without it every overlapping run of a
+    # frequent schedule would fetch the same ~285 MB while only one publishes.
+    try:
+        with singleton_sync.leased(RFC_TEXT, verbosity) as held:
+            if held is None:
+                return "another host is installing it; leaving it to them"
+            # Another host may have published between the check above and the
+            # lease (`leased` re-reads the pointer past the resolve cache).
+            have = installed_build()
+            if not _should_install(have, entry.version, margin_days):
+                return None
+            # A good copy already on this host means an earlier publish failed
+            # (the published build is what said "stale"): publish it rather than
+            # download 285 MB again on every run until the publish succeeds.
+            local = local_build()
+            if local is not None and not _should_install(
+                local, entry.version, margin_days
+            ):
+                build = local
+            else:
+                reason = _install(seed_url, entry, have, verbosity)
+                if reason is not None:
+                    return reason
+                build = entry.version
+            if held.publish_index(os.path.dirname(_db_path()), {"build": build}):
+                return None
+            return (
+                "it is installed on this host but could not be published to the "
+                "store, so no replica can read it (see the log above)"
+            )
+    except Exception as err:  # noqa: BLE001
+        # Covers the lease and publish as well as the install, so it does not
+        # say which: an unreadable bucket and a full scratch disk both land here,
+        # and the tail housekeeping that calls this discards the returned reason.
+        log(
+            f"{RFC_CORPUS}: install or publish failed: {type(err).__name__}: {err}",
+            verbosity,
+            level=LogLevel.ERROR,
+        )
+        return (
+            f"the install or publish failed unexpectedly: {type(err).__name__}: {err}"
+        )
+
+
+def _install(
+    seed_url: str, entry: "IndexEntry", have: Optional[str], verbosity: Verbosity
+) -> Optional[str]:
+    """Download and install the seed store's `entry`, returning why it failed, if
+    it did."""
+    from ...seed import fetch as seed_fetch  # noqa: PLC0415
+    from ...seed import format as seed_fmt  # noqa: PLC0415
 
     try:
         seed_fetch.install(seed_url, entry)

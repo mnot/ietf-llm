@@ -20,7 +20,7 @@ at a time. The RFC series (`corpus="rfcs"`) has no files to scan — only the
 `embeddings.db` that `ietf-llm --init` installs — so it is scanned as assembled
 section text instead, which also lets a phrase match across the 72-column wrap.
 The dispatcher at `tool_grep_corpus` picks; the RFC scan lives in `grep_rfc`,
-where the differences a caller sees are set out above `_grep_rfc_corpus`.
+where the differences a caller sees are set out above `grep_rfc_corpus`.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Tuple, cast
 
 from .. import coverage
 from ..atomicio import TMP_SUFFIX
-from ..embeddings import chunk_spans
+from ..embeddings import chunk_spans, stale_files
 from ..regexscan import (
     FileScan,
     ScanFailed,
@@ -42,23 +42,20 @@ from ..regexscan import (
     scan_files,
     split_lines,
 )
-from .common import (
-    _append_participation_nudge,
-    _files_dir,
-    _offload_scan,
-    _requires_corpus,
-    _with_freshness,
-)
+from .annotations import offline_read
+from .banners import append_participation_nudge, with_freshness
 from .grep_common import (
-    _MAX_GREP_LIMIT,
-    _REGEX_SCAN_BUDGET_S,
-    _SCAN_FAILED_REPLY,
-    _incomplete_scan_head,
-    _mode_phrase,
-    _note_scan_stop,
+    MAX_GREP_LIMIT,
+    REGEX_SCAN_BUDGET_S,
+    SCAN_FAILED_REPLY,
+    incomplete_scan_head,
+    mode_phrase,
+    note_scan_stop,
 )
-from .grep_rfc import _grep_rfc_corpus
+from .grep_rfc import grep_rfc_corpus
+from .guards import corpus_files_dir, requires_corpus
 from .rfc_text import RFC_CORPUS
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -85,8 +82,8 @@ _SKIP_SUFFIXES = (
 )
 
 #: Directories holding a second copy of material that already has a
-#: first-class per-item file: `raw/` is the year-bundled mail dump behind
-#: `threads/`, `github/` the issue-archive JSON behind `issues/`. Scanning them
+#: first-class per-item file: `github/` is the issue-archive JSON behind
+#: `issues/`, and `raw/` holds text dumps an older gather left. Scanning them
 #: by default would report every mailing-list hit twice and spend the render
 #: budget on the duplicate. Excluded unless the caller's `file_pattern` names
 #: one of them explicitly — which is what makes the exclusion safe: it is a
@@ -371,7 +368,7 @@ def _hits_footer(
             return (
                 f"\n_Showing {len(hits)} of {total} matching line(s) — the "
                 "count is the complete scan, only the listing is capped. "
-                f"Raise `limit` (max {_MAX_GREP_LIMIT}), narrow with "
+                f"Raise `limit` (max {MAX_GREP_LIMIT}), narrow with "
                 "`file_pattern`, or pass `files_only=True` for one row per "
                 "file._"
             )
@@ -400,7 +397,7 @@ def _hits_footer(
     if by_cap:
         raise_what.append("`max_per_file`")
     if by_limit:
-        raise_what.append(f"`limit` (max {_MAX_GREP_LIMIT})")
+        raise_what.append(f"`limit` (max {MAX_GREP_LIMIT})")
     return (
         f"\n_Showing {len(hits)} of {total} matching line(s) — the count is "
         f"the complete scan, only the listing is capped: {'; '.join(reasons)}. "
@@ -428,6 +425,12 @@ def _render_hits(
     against either cap: both caps count matching lines.
     """
     spans_by_file = chunk_spans(wg, [hit.file for hit in hits])
+    # Stored spans describe the file as indexed; a file rewritten since (a
+    # re-gather in flight, a failed embed, --no-embed) would be mislabelled,
+    # so its hits go untagged rather than remapped.
+    stale = stale_files(wg, cache, spans_by_file)
+    for name in stale:
+        del spans_by_file[name]
     line_cache: Dict[str, List[str]] = {}
     out = [header, ""]
     current: Optional[str] = None
@@ -466,6 +469,11 @@ def _render_hits(
     footer = _hits_footer(hits, per_file, total, max_per_file)
     if footer:
         out.append(footer)
+    if stale:
+        out.append(
+            f"\n_The index is older than {len(stale)} file(s); chunk tags "
+            "omitted for them. Use `read_file_section` to read a hit._"
+        )
     out.append(_next_footer(wg))
     return "\n".join(out)
 
@@ -481,18 +489,104 @@ def tool_grep_corpus(
     files_only: bool = False,
     max_per_file: Optional[int] = None,
 ) -> str:
-    """Dispatch to the gathered-files scan or the RFC-series scan.
+    """Exact-string (or regex) search over a corpus's gathered files —
+    the lexical counterpart to `search_corpus`. Returns matching lines as
+    `file` + line number, each annotated with the chunk that contains it
+    where the index knows, plus the count of files scanned.
 
-    The two share a tool because they answer the same question — "does this
-    string appear, and where" — and a caller should not have to know that one
-    reads files and the other reads a chunk table. They differ in what a hit
-    can be located by; see the RFC section above.
+    **Use this whenever the exact token IS the question**, and especially
+    for any *negative* claim. `search_corpus` ranks by embedding
+    similarity, so a miss there is weak evidence of absence — a query for
+    "has anyone cited RFC 8890" can return unrelated threads and prove
+    nothing. This scans every file and reports its denominator, so a zero
+    is a finding you can state. Reach for it on:
 
-    `max_per_file` is refused here rather than clamped: unlike `limit`, a zero
-    or negative value has no sensible reading, and silently substituting one
-    would present a different listing from the one asked for. It shapes only
-    the gathered line view; the RFC scan already caps sections per RFC.
+    - "has X ever been said / cited / proposed here?"
+    - "does this corpus mention `fail closed` / `X.509` anywhere?"
+    - "which revision first used this parameter name?"
+
+    Stay with `search_corpus` for "what was said about X" and "what is the
+    argument for Y" — meaning, not spelling, is what that indexes.
+
+    It also sees what the index cannot: concluded-draft revisions are not
+    embedded, so wording that appeared only in a superseded revision is
+    findable here and nowhere else.
+
+    **`corpus="rfcs"` searches the full text of the whole RFC series**,
+    and is the way to answer "which RFCs contain this exact sentence" —
+    the question `search_rfc_text` cannot answer, because that ranks by
+    embedding similarity and never matches a string. It differs from a
+    gathered corpus in two ways:
+
+    - A hit is located as **RFC + section**, not file + line — the RFC
+      index carries no line numbers. Pivot with `get_rfc_section`.
+    - A literal pattern **matches across line breaks**, since RFC text is
+      hard-wrapped at 72 columns. So a whole sentence works here, where in
+      a gathered corpus it would be split by the wrap and missed.
+
+    Front and back matter (status of this memo, copyright, authors'
+    addresses, the reference list) is not indexed, so it bounds a negative
+    result — the zero-match reply says so. `file_pattern` globs the corpus
+    filename, which is `rfc9111.txt`.
+
+    **Everywhere else, a match is within one line.** A line is what lies
+    between `\\n`s, exactly as `read_file_section` and the chunk spans count
+    them, so the line numbers here can be passed straight to them. A form
+    feed (the page break in a draft) does not end a line, so `^` anchors
+    only after a real newline. A phrase broken across a mail wrap will not
+    match. Search the most distinctive single
+    token — `8890`, not `RFC 8890` — then widen once you have the files.
+
+    A zero over `issues/` / `pulls/` also reports **where the GitHub
+    record stops** — the highest issue/PR number held, and when that
+    archive was built. An issue filed above that number was never scanned,
+    so check the ceiling before reading a zero as "never raised".
+
+    Options:
+      - `file_pattern`: glob over the relative path (`threads/*`,
+        `drafts/draft-ietf-httpbis-*`, `*mlkem*`), the same glob
+        `list_files` takes. Narrowing also narrows what a zero result can
+        claim, so scan unscoped before concluding absence.
+      - `regex=True`: treat `pattern` as a Python regex instead of a
+        literal string. An invalid pattern is reported, not raised. A
+        regex scan has a time budget (20s on a gathered corpus): a
+        pattern that cannot finish in it — catastrophic backtracking, or
+        just too much text — is stopped and reported as an INCOMPLETE
+        SCAN, which supports no negative claim. Narrow with
+        `file_pattern` or simplify the pattern. A literal is not budgeted.
+      - `case_sensitive=True`: default is case-insensitive.
+      - `limit`: cap on rendered rows — matching lines normally, files
+        under `files_only` (default 50, max 200). The scan and the
+        reported totals are always complete; only the listing is cut.
+      - `max_per_file=N`: show at most N matching lines per file, so
+        one noisy file cannot use up `limit` ahead of the others. Applied
+        before `limit`, which still bounds the total lines, so a small N
+        reaches more files but not necessarily all of them: the footer
+        says how many matching files got no line, and how many lines each
+        cap omitted. Counts matching lines only; `context` lines are
+        extra. Totals and per-file counts stay complete.
+        Unset (default) means no per-file cap; must be at least 1.
+        Gathered corpora only: ignored under `files_only`, and the RFC
+        series already shows at most 3 sections per RFC.
+      - `context=N`: N lines either side of each hit (max 5).
+      - `files_only=True`: one row per file with its match count — the
+        breadth view for "which threads mention X at all".
+
+    `github/` (the issue-archive JSON) holds a second copy of what
+    `issues/` already carries, so it is skipped by default — otherwise
+    every issue hit reports twice. A `file_pattern` starting `github/`
+    scans it anyway, and the scope line always says when the skip
+    applied.
+
+    Read-only, offline, and needs no embedding index — only the gathered
+    files. Pivot to `read_file_section` or `get_chunk_text` to read a hit
+    in context.
     """
+    # One tool for the gathered-files scan and the RFC-series scan, because both
+    # answer "does this string appear, and where"; they differ in what locates a
+    # hit (see the RFC section above). `max_per_file` is refused rather than
+    # clamped: unlike `limit`, a zero or negative value has no sensible reading.
+    # It shapes only the gathered line view; the RFC scan caps sections per RFC.
     if not (pattern or "").strip():
         return (
             "grep_corpus needs a non-empty `pattern` — the literal string to "
@@ -511,7 +605,7 @@ def tool_grep_corpus(
                 "(lines to show per file), or unset for no per-file cap."
             )
     try:
-        limit = max(1, min(int(limit), _MAX_GREP_LIMIT))
+        limit = max(1, min(int(limit), MAX_GREP_LIMIT))
     except (TypeError, ValueError):
         limit = 50
     try:
@@ -519,7 +613,7 @@ def tool_grep_corpus(
     except (TypeError, ValueError):
         context = 0
     if wg == RFC_CORPUS:
-        return _grep_rfc_corpus(
+        return grep_rfc_corpus(
             pattern, file_pattern, regex, case_sensitive, limit, context, files_only
         )
     return _grep_gathered(
@@ -562,13 +656,13 @@ def _run_scan(
                 "keep": keep,
                 "per_file_cap": max_per_file,
             },
-            _REGEX_SCAN_BUDGET_S,
+            REGEX_SCAN_BUDGET_S,
             _FILE_SCAN_KEYS,
         ),
     )
 
 
-@_requires_corpus
+@requires_corpus
 def _grep_gathered(  # noqa: PLR0911
     wg: str,
     pattern: str,
@@ -590,7 +684,7 @@ def _grep_gathered(  # noqa: PLR0911
             "`regex=True` to search for it as a literal string."
         )
 
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     if not os.path.isdir(cache):
         return f"No cache for {wg}."
 
@@ -599,33 +693,33 @@ def _grep_gathered(  # noqa: PLR0911
     # counts are all it needs, and a broad pattern over a large corpus would
     # otherwise hold a hit per match for nothing.
     keep = 0 if files_only else limit
-    mode = _mode_phrase(regex, case_sensitive)
+    mode = mode_phrase(regex, case_sensitive)
     try:
         scan = _run_scan(matcher, regex, eligible, keep, max_per_file)
     except ScanTimedOut:
-        _note_scan_stop("timeout")
+        note_scan_stop("timeout")
         # No counts survive a kill, and a partial denominator supports no
         # negative, so say only that the scan did not finish.
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _incomplete_scan_head(
+            incomplete_scan_head(
                 pattern,
                 mode,
-                _REGEX_SCAN_BUDGET_S,
+                REGEX_SCAN_BUDGET_S,
                 "no result was recovered",
                 f"an unknown number of the {len(eligible)} file(s)",
             ),
         )
     except ScanFailed as exc:
-        _note_scan_stop("failed", exc)
-        return _SCAN_FAILED_REPLY
+        note_scan_stop("failed", exc)
+        return SCAN_FAILED_REPLY
     if not scan["complete"]:
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _incomplete_scan_head(
+            incomplete_scan_head(
                 pattern,
                 mode,
-                _REGEX_SCAN_BUDGET_S,
+                REGEX_SCAN_BUDGET_S,
                 f"{scan['total']} matching line(s) in {len(scan['per_file'])} "
                 "file(s) before it stopped",
                 f"{scan['scanned']} of {len(eligible)} file(s)",
@@ -641,7 +735,7 @@ def _grep_gathered(  # noqa: PLR0911
     # instead — the glob matched nothing, or matched only files the scan
     # excludes — and how to reach them.
     if scanned == 0:
-        return _with_freshness(
+        return with_freshness(
             wg, _nothing_scanned_body(wg, file_pattern, skipped, derived)
         )
     if not hits and not per_file:
@@ -649,7 +743,7 @@ def _grep_gathered(  # noqa: PLR0911
         body = _no_match_body(
             wg, pattern, file_pattern, mode, scanned, skipped, derived, edge
         )
-        return _with_freshness(wg, body)
+        return with_freshness(wg, body)
 
     # `eligible` is relpath-sorted and retention stopped at `keep`, so `hits`
     # is already in (file, line) order — no sort needed. Without a per-file cap
@@ -666,127 +760,13 @@ def _grep_gathered(  # noqa: PLR0911
         body = _render_hits(
             wg, hits, per_file, total, header, context, cache, max_per_file
         )
-    return _append_participation_nudge(list(per_file.keys()), _with_freshness(wg, body))
+    return append_participation_nudge(list(per_file.keys()), with_freshness(wg, body))
 
 
 # --- MCP server wiring -------------------------------------------------------
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def grep_corpus(
-        corpus: str,
-        pattern: str,
-        file_pattern: Optional[str] = None,
-        regex: bool = False,
-        case_sensitive: bool = False,
-        limit: int = 50,
-        context: int = 0,
-        files_only: bool = False,
-        max_per_file: Optional[int] = None,
-    ) -> str:
-        """Exact-string (or regex) search over a corpus's gathered files —
-        the lexical counterpart to `search_corpus`. Returns matching lines as
-        `file` + line number, each annotated with the chunk that contains it
-        where the index knows, plus the count of files scanned.
-
-        **Use this whenever the exact token IS the question**, and especially
-        for any *negative* claim. `search_corpus` ranks by embedding
-        similarity, so a miss there is weak evidence of absence — a query for
-        "has anyone cited RFC 8890" can return unrelated threads and prove
-        nothing. This scans every file and reports its denominator, so a zero
-        is a finding you can state. Reach for it on:
-
-        - "has X ever been said / cited / proposed here?"
-        - "does this corpus mention `fail closed` / `X.509` anywhere?"
-        - "which revision first used this parameter name?"
-
-        Stay with `search_corpus` for "what was said about X" and "what is the
-        argument for Y" — meaning, not spelling, is what that indexes.
-
-        It also sees what the index cannot: concluded-draft revisions are not
-        embedded, so wording that appeared only in a superseded revision is
-        findable here and nowhere else.
-
-        **`corpus="rfcs"` searches the full text of the whole RFC series**,
-        and is the way to answer "which RFCs contain this exact sentence" —
-        the question `search_rfc_text` cannot answer, because that ranks by
-        embedding similarity and never matches a string. It differs from a
-        gathered corpus in two ways:
-
-        - A hit is located as **RFC + section**, not file + line — the RFC
-          index carries no line numbers. Pivot with `get_rfc_section`.
-        - A literal pattern **matches across line breaks**, since RFC text is
-          hard-wrapped at 72 columns. So a whole sentence works here, where in
-          a gathered corpus it would be split by the wrap and missed.
-
-        Front and back matter (status of this memo, copyright, authors'
-        addresses, the reference list) is not indexed, so it bounds a negative
-        result — the zero-match reply says so. `file_pattern` globs the corpus
-        filename, which is `rfc9111.txt`.
-
-        **Everywhere else, a match is within one line.** A line is what lies
-        between `\n`s, exactly as `read_file_section` and the chunk spans count
-        them, so the line numbers here can be passed straight to them. A form
-        feed (the page break in a draft) does not end a line, so `^` anchors
-        only after a real newline. A phrase broken across a mail wrap will not
-        match. Search the most distinctive single
-        token — `8890`, not `RFC 8890` — then widen once you have the files.
-
-        A zero over `issues/` / `pulls/` also reports **where the GitHub
-        record stops** — the highest issue/PR number held, and when that
-        archive was built. An issue filed above that number was never scanned,
-        so check the ceiling before reading a zero as "never raised".
-
-        Options:
-          - `file_pattern`: glob over the relative path (`threads/*`,
-            `drafts/draft-ietf-httpbis-*`, `*mlkem*`), the same glob
-            `list_files` takes. Narrowing also narrows what a zero result can
-            claim, so scan unscoped before concluding absence.
-          - `regex=True`: treat `pattern` as a Python regex instead of a
-            literal string. An invalid pattern is reported, not raised. A
-            regex scan has a time budget (20s on a gathered corpus): a
-            pattern that cannot finish in it — catastrophic backtracking, or
-            just too much text — is stopped and reported as an INCOMPLETE
-            SCAN, which supports no negative claim. Narrow with
-            `file_pattern` or simplify the pattern. A literal is not budgeted.
-          - `case_sensitive=True`: default is case-insensitive.
-          - `limit`: cap on rendered rows — matching lines normally, files
-            under `files_only` (default 50, max 200). The scan and the
-            reported totals are always complete; only the listing is cut.
-          - `max_per_file=N`: show at most N matching lines per file, so
-            one noisy file cannot use up `limit` ahead of the others. Applied
-            before `limit`, which still bounds the total lines, so a small N
-            reaches more files but not necessarily all of them: the footer
-            says how many matching files got no line, and how many lines each
-            cap omitted. Counts matching lines only; `context` lines are
-            extra. Totals and per-file counts stay complete.
-            Unset (default) means no per-file cap; must be at least 1.
-            Gathered corpora only: ignored under `files_only`, and the RFC
-            series already shows at most 3 sections per RFC.
-          - `context=N`: N lines either side of each hit (max 5).
-          - `files_only=True`: one row per file with its match count — the
-            breadth view for "which threads mention X at all".
-
-        `raw/` (the year-bundled mail dump) and `github/` (the issue-archive
-        JSON) hold a second copy of what `threads/` and `issues/` already
-        carry, so they are skipped by default — otherwise every list hit
-        reports twice. A `file_pattern` starting `raw/` or `github/` scans
-        them anyway, and the scope line always says when the skip applied.
-
-        Read-only, offline, and needs no embedding index — only the gathered
-        files. Pivot to `read_file_section` or `get_chunk_text` to read a hit
-        in context.
-        """
-        return await _offload_scan(
-            tool_grep_corpus,
-            corpus,
-            pattern,
-            file_pattern=file_pattern,
-            regex=regex,
-            case_sensitive=case_sensitive,
-            limit=limit,
-            context=context,
-            files_only=files_only,
-            max_per_file=max_per_file,
-        )
+    register_tool(
+        server, "grep_corpus", tool_grep_corpus, offline_read("Grep corpus"), scan=True
+    )

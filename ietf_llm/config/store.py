@@ -28,7 +28,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
-from . import fs, service
+from . import fs
 
 if TYPE_CHECKING:  # annotation only; the runtime import is deferred to the cloud path
     from ..store.control import KvControlPlane
@@ -108,7 +108,7 @@ class CloudConfigStore(ConfigStore):
     ) -> None:
         self._control = control
         # Caching is opt-in: off (ttl 0) for direct construction (tests read the
-        # control plane live), a short TTL via build_cloud_config_store.
+        # control plane live), a short TTL via `store.cloud.build_cloud_stores`.
         # `cache_key` scopes the process-global cache to this control plane.
         self._resolve_ttl = resolve_ttl
         self._cache_key = cache_key
@@ -160,57 +160,13 @@ class CloudConfigStore(ConfigStore):
         return removed
 
 
-def build_cloud_config_store() -> CloudConfigStore:
-    """Construct the cloud ConfigStore from service config, or raise ValueError
-    if selected but under-configured. Builds its own `KvControlPlane` over the
-    one S3 bucket (a cheap, lazily-connecting handle); the keys live under the
-    same `corpora/<name>/` prefix as the corpus store's control keys."""
-    store_url = service.store_url()
-    if not store_url:
-        raise ValueError(
-            "cloud config store selected but not configured: missing "
-            "IETF_LLM_STORE_URL"
-        )
-    if not store_url.startswith("s3://"):
-        raise ValueError(
-            "the cloud store is object-store only: IETF_LLM_STORE_URL must be an "
-            f"s3:// locator (got {store_url!r})"
-        )
-    try:
-        from ..store.kv_s3 import S3KvStore  # noqa: PLC0415
-        from ..store.s3 import S3Bucket  # noqa: PLC0415
-    except ImportError as err:
-        raise ValueError(
-            "an s3:// store needs the 's3' extra (pip install ietf-llm[s3])"
-        ) from err
-    # Deferred on purpose — and load-bearing, not just lazy. This is the only
-    # `store` import in the whole `config` package. `store.corpus` imports
-    # `config.service`, so importing config already reaches back into store's
-    # consumers; hoisting this to module top would close a real cycle:
-    #   config.store -> store.control -> store/__init__ -> store.corpus
-    #     -> config.service -> config.store
-    # Keep it here (and the sibling S3 imports above) function-local. Do not tidy up.
-    from ..store.control import KvControlPlane  # noqa: PLC0415
-
-    return CloudConfigStore(
-        KvControlPlane(S3KvStore(S3Bucket(store_url))),
-        resolve_ttl=service.resolve_ttl(),
-        cache_key=store_url,
-    )
-
-
 def get_config_store() -> ConfigStore:
-    """The `ConfigStore` for the configured backend.
+    """The process's `ConfigStore` (see `store.corpus.process_stores`).
 
-    `local` (default) keeps config on the filesystem — today's behaviour. `cloud`
+    `local` (default) keeps config on the filesystem -- today's behaviour. `cloud`
     routes per-WG config through the control plane, so a fleet shares it with no
-    `IETF_LLM_CONFIG_DIR` mount. Same backend selector as `get_corpus_store`; an
-    unrecognised value raises rather than silently falling back to local."""
-    backend = service.store_backend()
-    if backend == "local":
-        return LocalConfigStore()
-    if backend == "cloud":
-        return build_cloud_config_store()
-    raise ValueError(
-        f"unknown IETF_LLM_STORE_BACKEND {backend!r} (expected 'local' or 'cloud')"
-    )
+    `IETF_LLM_CONFIG_DIR` mount."""
+    # Function-local: `store.corpus` imports this module.
+    from ..store.corpus import process_stores  # noqa: PLC0415
+
+    return process_stores().config

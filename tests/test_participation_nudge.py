@@ -30,10 +30,10 @@ _MARKER = "About to draft a contribution"
 
 
 def test_nudge_fires_for_thread_and_issue_files() -> None:
-    assert _MARKER in mcp.common._participation_nudge("threads/2026-04-09-x.md")
-    assert _MARKER in mcp.common._participation_nudge("issues/org-repo/12.md")
+    assert _MARKER in mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+    assert _MARKER in mcp.banners.participation_nudge("issues/org-repo/12.md")
     # Case-insensitive on the prefix.
-    assert _MARKER in mcp.common._participation_nudge("Threads/2026-04-09-x.md")
+    assert _MARKER in mcp.banners.participation_nudge("Threads/2026-04-09-x.md")
 
 
 def test_nudge_silent_for_non_quotable_files() -> None:
@@ -43,21 +43,21 @@ def test_nudge_silent_for_non_quotable_files() -> None:
         "digests/threads.md",
         "minutes/2026-03.md",
     ):
-        assert mcp.common._participation_nudge(path) == ""
+        assert mcp.banners.participation_nudge(path) == ""
 
 
 def test_nudge_accepts_a_list_and_fires_if_any_qualifies() -> None:
-    assert _MARKER in mcp.common._participation_nudge(
+    assert _MARKER in mcp.banners.participation_nudge(
         ["drafts/draft-foo-00.txt", "threads/2026-04-09-x.md"]
     )
-    assert mcp.common._participation_nudge(["drafts/a.txt", "rfc/b.txt"]) == ""
-    assert mcp.common._participation_nudge([]) == ""
+    assert mcp.banners.participation_nudge(["drafts/a.txt", "rfc/b.txt"]) == ""
+    assert mcp.banners.participation_nudge([]) == ""
 
 
 def test_nudge_points_at_participation_norms_only() -> None:
     # It is the WRITE-side gate: it must name the participation norms and must
     # not masquerade as the read-side interpretation gate.
-    out = mcp.common._participation_nudge("threads/2026-04-09-x.md")
+    out = mcp.banners.participation_nudge("threads/2026-04-09-x.md")
     assert "read_ietf_participation_norms" in out
     assert "read_ietf_interpretation_norms" not in out
 
@@ -67,7 +67,7 @@ def test_nudge_points_at_participation_norms_only() -> None:
 
 def test_append_nudge_adds_footer_when_it_fires() -> None:
     body = "some message body"
-    out = mcp.common._append_participation_nudge("threads/2026-04-09-x.md", body)
+    out = mcp.banners.append_participation_nudge("threads/2026-04-09-x.md", body)
     assert out.startswith(body)
     assert _MARKER in out
     # Footer, i.e. after the body.
@@ -76,13 +76,13 @@ def test_append_nudge_adds_footer_when_it_fires() -> None:
 
 def test_append_nudge_noop_for_non_quotable_file() -> None:
     body = "draft text"
-    assert mcp.common._append_participation_nudge("drafts/d-00.txt", body) == body
+    assert mcp.banners.append_participation_nudge("drafts/d-00.txt", body) == body
 
 
 def test_append_nudge_enabled_false_suppresses() -> None:
     body = "body"
     assert (
-        mcp.common._append_participation_nudge(
+        mcp.banners.append_participation_nudge(
             "threads/2026-04-09-x.md", body, enabled=False
         )
         == body

@@ -18,13 +18,14 @@ response) and `get_group_resources`; `discover_group_repos` is given
 
 from __future__ import annotations
 
-import argparse
 from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
 import ietf_llm.gather.sources.repo_discovery as rd
 from ietf_llm import config
+from ietf_llm.gather.options import GatherOptions
+from ietf_llm.net.datatracker import DatatrackerUnavailable
 from ietf_llm.log import Verbosity
 
 # A timestamp far in the future is always "recent" relative to the staleness
@@ -231,6 +232,40 @@ def test_discovery_no_resources(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "no GitHub org" in (result.note or "")
 
 
+def test_discovery_unreadable_resources_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rd, "get_group_resources", lambda wg: None)
+    result = rd.discover_group_repos("fakewg", live_draft_keys=set())
+    assert result.incomplete is True
+    assert "Additional Resources" in (result.note or "")
+
+
+def test_discovery_unreadable_document_listing_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no live draft keys nothing can be high-confidence, so an unreadable
+    listing must not read as "no repo matches"."""
+    monkeypatch.setattr(
+        rd,
+        "get_group_resources",
+        lambda wg: (("github_org", "repos", "https://github.com/fakewg/"),),
+    )
+
+    def _fail(wg: str, verbose: object = None) -> Any:  # noqa: ARG001
+        raise DatatrackerUnavailable("down")
+
+    monkeypatch.setattr(rd, "get_wg_documents", _fail)
+
+    def _no_github(*a: Any, **k: Any) -> Any:
+        raise AssertionError("GitHub was queried")
+
+    monkeypatch.setattr(rd._GhClient, "get", _no_github)
+    result = rd.discover_group_repos("fakewg", verbose=Verbosity.QUIET)
+    assert result.incomplete is True
+    assert "documents" in (result.note or "")
+
+
 def test_discovery_rate_limited_is_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -302,8 +337,8 @@ def test_format_appends_throttle_caveat() -> None:
 # --- autotrack_github -----------------------------------------------------
 
 
-def _args(wg: str = "fakewg", github: Optional[list] = None) -> argparse.Namespace:
-    return argparse.Namespace(wg=wg, github=github)
+def _args(wg: str = "fakewg", github: Optional[list] = None) -> GatherOptions:
+    return GatherOptions(wg=wg, github=github)
 
 
 def test_autotrack_folds_high_confidence_and_marks_done(
@@ -318,7 +353,7 @@ def test_autotrack_folds_high_confidence_and_marks_done(
     )
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )
@@ -367,7 +402,7 @@ def test_autotrack_does_not_burn_oneshot_when_incomplete(
     )
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )
@@ -376,6 +411,27 @@ def test_autotrack_does_not_burn_oneshot_when_incomplete(
     assert "github_discovered" not in config.load("fakewg", "gather")
     # The throttle is surfaced (so the client isn't left thinking it has repos).
     assert any("throttled" in n for n in notes)
+
+
+def test_autotrack_keeps_oneshot_when_datatracker_resources_fail(
+    isolated_home: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Datatracker down: the group's resources cannot be read. That is not
+    "the group lists no repos", and must not write the run-once marker."""
+    from ietf_llm.net import datatracker as datatracker_api
+
+    datatracker_api.clear_group_caches()
+    monkeypatch.setattr(datatracker_api, "_fetch_object", lambda *a, **k: None)
+    args = _args()
+    notes: list = []
+    args = rd.autotrack_github(
+        args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
+        note_fn=notes.append,
+    )
+    assert args.github is None
+    assert "github_discovered" not in config.load("fakewg", "gather")
+    assert any("Additional Resources" in n for n in notes)
+    datatracker_api.clear_group_caches()
 
 
 def test_autotrack_commits_when_incomplete_but_some_found(
@@ -394,7 +450,7 @@ def test_autotrack_commits_when_incomplete_but_some_found(
     )
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )

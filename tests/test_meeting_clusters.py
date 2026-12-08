@@ -10,9 +10,12 @@ orphaning them.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List
+
+import pytest
+import requests
 
 import ietf_llm.gather.sources.meetings as meetings
 from ietf_llm.gather.sources.meetings import (
@@ -233,9 +236,9 @@ def test_download_slide_skips_when_pdf_exists(tmp_path: Path, monkeypatch) -> No
     (out / "deck.pdf").write_bytes(b"%PDF-1.4 stub")
     called = {"n": 0}
 
-    def fake_dl(url: str, dest: str, verbose: Verbosity) -> bool:
+    def fake_dl(url: str, dest: str, verbose: Verbosity) -> meetings._Fetch:
         called["n"] += 1
-        return True
+        return meetings._Fetch.WRITTEN
 
     monkeypatch.setattr(meetings, "_download_if_pdf", fake_dl)
     assert _download_slide("https://x/deck.pdf", str(out), Verbosity.QUIET) is False
@@ -250,9 +253,9 @@ def test_download_slide_skips_when_txt_exists(tmp_path: Path, monkeypatch) -> No
     (out / "deck.pdf.txt").write_text("extracted")
     called = {"n": 0}
 
-    def fake_dl(url: str, dest: str, verbose: Verbosity) -> bool:
+    def fake_dl(url: str, dest: str, verbose: Verbosity) -> meetings._Fetch:
         called["n"] += 1
-        return True
+        return meetings._Fetch.WRITTEN
 
     monkeypatch.setattr(meetings, "_download_if_pdf", fake_dl)
     assert _download_slide("https://x/deck.pdf", str(out), Verbosity.QUIET) is False
@@ -265,9 +268,9 @@ def test_download_slide_downloads_when_neither_exists(
     out = tmp_path / "slides"
     called = {"n": 0}
 
-    def fake_dl(url: str, dest: str, verbose: Verbosity) -> bool:
+    def fake_dl(url: str, dest: str, verbose: Verbosity) -> meetings._Fetch:
         called["n"] += 1
-        return True
+        return meetings._Fetch.WRITTEN
 
     monkeypatch.setattr(meetings, "_download_if_pdf", fake_dl)
     assert _download_slide("https://x/deck.pdf", str(out), Verbosity.QUIET) is True
@@ -358,8 +361,11 @@ def _serve(monkeypatch, stream: _FakeStream) -> None:
 
 
 def _download(dest: Path) -> bool:
-    return meetings._download_if_pdf(
-        "https://example.test/deck", str(dest), Verbosity.QUIET
+    return (
+        meetings._download_if_pdf(
+            "https://example.test/deck", str(dest), Verbosity.QUIET
+        )
+        is meetings._Fetch.WRITTEN
     )
 
 
@@ -443,3 +449,145 @@ def test_download_closes_a_non_pdf_response(tmp_path: Path, monkeypatch) -> None
     _serve(monkeypatch, stream)
     assert not _download(tmp_path / "d.pdf")
     assert stream.closed
+
+
+# --- negative markers for decks that are not PDFs -------------------------
+
+
+class _Gets:
+    """A session whose `get` serves one canned response, or raises, and
+    counts the requests."""
+
+    def __init__(self, status: int = 200, ctype: str = "", exc: Any = None) -> None:
+        self.status, self.ctype, self.exc = status, ctype, exc
+        self.asked: List[str] = []
+
+    def get(self, url: str, **kw: Any) -> Any:
+        self.asked.append(url)
+        if self.exc is not None:
+            raise self.exc
+        stream = _FakeStream([b"x"], {"Content-Type": self.ctype})
+        stream.status_code = self.status
+        if self.status >= 400:
+
+            def boom() -> None:
+                raise requests.HTTPError(response=stream)  # type: ignore[arg-type]
+
+            stream.raise_for_status = boom  # type: ignore[method-assign]
+        return stream
+
+
+def _gathers(
+    tmp_path: Path, monkeypatch: Any, session: _Gets, manifest: Dict[str, str]
+) -> None:
+    monkeypatch.setattr(meetings, "http_session", lambda *a, **k: session)
+    for _ in range(3):
+        meetings._download_slide(
+            "https://example.test/slides-125-wg-deck",
+            str(tmp_path),
+            Verbosity.QUIET,
+            manifest,
+        )
+
+
+_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+
+
+def test_non_pdf_deck_is_requested_once(tmp_path: Path, monkeypatch) -> None:
+    session, manifest = _Gets(200, _PPTX), {}
+    _gathers(tmp_path, monkeypatch, session, manifest)
+    assert len(session.asked) == 1
+    assert list(manifest) == ["skip:slides/slides-125-wg-deck.pdf"]
+    # Nothing under slides/ for the chunker to index.
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_gone_deck_is_requested_once(tmp_path: Path, monkeypatch, status: int) -> None:
+    session, manifest = _Gets(status, "text/html"), {}
+    _gathers(tmp_path, monkeypatch, session, manifest)
+    assert len(session.asked) == 1 and len(manifest) == 1
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        _Gets(503, "text/html"),
+        _Gets(429, "text/html"),
+        _Gets(exc=requests.ConnectionError()),
+        _Gets(exc=requests.Timeout()),
+        _Gets(200, ""),
+    ],
+)
+def test_transient_failure_is_requested_again(
+    tmp_path: Path, monkeypatch, session: _Gets
+) -> None:
+    manifest: Dict[str, str] = {}
+    _gathers(tmp_path, monkeypatch, session, manifest)
+    assert len(session.asked) == 3 and not manifest
+
+
+def test_negative_marker_expires(tmp_path: Path, monkeypatch) -> None:
+    key = "skip:slides/slides-125-wg-deck.pdf"
+    old = (date.today() - timedelta(days=meetings.NEGATIVE_TTL_DAYS + 1)).isoformat()
+    session, manifest = _Gets(200, _PPTX), {key: old}
+    monkeypatch.setattr(meetings, "http_session", lambda *a, **k: session)
+    meetings._download_slide(
+        "https://example.test/slides-125-wg-deck", str(tmp_path), Verbosity.QUIET, manifest
+    )
+    assert len(session.asked) == 1
+    assert manifest[key] == date.today().isoformat()
+
+
+def test_marker_is_cleared_when_the_deck_arrives(tmp_path: Path, monkeypatch) -> None:
+    key = "skip:slides/slides-125-wg-deck.pdf"
+    old = (date.today() - timedelta(days=meetings.NEGATIVE_TTL_DAYS + 1)).isoformat()
+    manifest = {key: old}
+    _serve(monkeypatch, _FakeStream([b"%PDF"], {"Content-Type": "application/pdf"}))
+    assert meetings._download_slide(
+        "https://example.test/slides-125-wg-deck", str(tmp_path), Verbosity.QUIET, manifest
+    )
+    assert key not in manifest
+
+
+def test_negative_marker_leaves_nothing_to_chunk(
+    isolated_home: Path, monkeypatch
+) -> None:
+    from ietf_llm.embeddings.chunking import _eligible_files
+    from ietf_llm.paths import get_wg_file_cache_dir
+
+    session = _Gets(200, _PPTX)
+    monkeypatch.setattr(meetings, "http_session", lambda *a, **k: session)
+    dest = get_wg_file_cache_dir("httpbis")
+    cluster = MeetingCluster(
+        code="ietf125",
+        start=datetime(2026, 3, 16),
+        end=datetime(2026, 3, 16),
+        sessions=[
+            {
+                "number": "IETF 125",
+                "date": "2026-03-16",
+                "links": [
+                    {
+                        "type": "slides",
+                        "url": "https://x/slides-125-httpbis-deck",
+                        "docname": "slides-125-httpbis-deck",
+                    }
+                ],
+            }
+        ],
+    )
+    manifest: Dict[str, str] = {}
+    meetings._process_cluster(cluster, "httpbis", dest, Verbosity.QUIET, {}, manifest)
+    assert "skip:slides/slides-125-httpbis-deck.pdf" in manifest
+    assert _eligible_files(dest, "httpbis") == []
+
+
+def test_future_dated_marker_counts_as_expired(tmp_path: Path, monkeypatch) -> None:
+    key = "skip:slides/slides-125-wg-deck.pdf"
+    session, manifest = _Gets(200, _PPTX), {key: "2099-01-01"}
+    monkeypatch.setattr(meetings, "http_session", lambda *a, **k: session)
+    meetings._download_slide(
+        "https://example.test/slides-125-wg-deck", str(tmp_path), Verbosity.QUIET, manifest
+    )
+    assert len(session.asked) == 1 and manifest[key] == date.today().isoformat()

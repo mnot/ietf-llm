@@ -9,11 +9,12 @@ one unit, or naming the scratch/backup dirs that must never be mistaken for a
 real one); and best-effort cross-process advisory locks (`file_lock` /
 `lock_is_held`) to serialise access to a shared resource across concurrent
 gathers. Stdlib-only; sits at the bottom of the import graph (imports nothing
-from the rest of the package).
+from the rest of the package but the stdlib-only `log` leaf).
 """
 
 from __future__ import annotations
 
+import errno
 import itertools
 import os
 import re
@@ -23,10 +24,15 @@ import uuid
 from contextlib import contextmanager
 from typing import Any, Generator, List, Optional, Set, Tuple
 
+from .log import LogLevel, Verbosity, log
+
 try:
     import fcntl as _fcntl
 except ImportError:  # pragma: no cover - non-POSIX (e.g. Windows)
     _fcntl = None
+
+#: Whether `shared_lock` / `exclusive_if_free` really lock; False off POSIX.
+FLOCK_AVAILABLE = _fcntl is not None
 
 
 class LockHeld(Exception):
@@ -45,7 +51,8 @@ def file_lock(lock_path: str, blocking: bool = True) -> "Generator[None, None, N
     With `blocking=False` the lock is taken non-blocking (LOCK_NB): if
     another holder has it, `LockHeld` is raised instead of waiting. The
     MCP gather runner uses this to answer "is a gather of this corpus
-    already running?" without stalling.
+    already running?" without stalling. Any other `OSError` (the lock
+    unsupported on this filesystem, the file uncreatable) propagates.
 
     A no-op where `fcntl` is unavailable (non-POSIX); the lock file
     itself is just a handle and is left in place between runs.
@@ -61,11 +68,110 @@ def file_lock(lock_path: str, blocking: bool = True) -> "Generator[None, None, N
             try:
                 _fcntl.flock(handle, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
             except OSError as err:
+                # Only contention means held; anything else (ENOLCK on NFS
+                # without lockd, an unsupported FUSE mount) is a failure of
+                # the lock itself and must not read as "someone has it".
+                if err.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES):
+                    raise
                 raise LockHeld(lock_path) from err
         try:
             yield
         finally:
             _fcntl.flock(handle, _fcntl.LOCK_UN)
+
+
+#: How often `shared_lock` re-takes a lock whose file was replaced under it
+#: before it gives up and reports flock unusable.
+_LOCK_RETRIES = 10
+
+#: Open flags for a lock file: never inherited across an exec.
+_LOCK_FLAGS = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+
+
+class FlockUnavailable(OSError):
+    """flock cannot be relied on for this lock: the filesystem refuses it, or
+    the lock file keeps being replaced. Callers fall back to not locking."""
+
+
+def _same_file(fd: int, path: str) -> bool:
+    """Whether the open `fd` is still the file at `path`."""
+    try:
+        held, current = os.fstat(fd), os.stat(path)
+    except FileNotFoundError:
+        return False
+    return (held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+
+
+def _discard(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+@contextmanager
+def shared_lock(lock_path: str) -> "Generator[None, None, None]":
+    """Hold a shared flock on `lock_path` for the `with` body, creating the file
+    if absent. Pairs with `exclusive_if_free`, whose holder may unlink the file:
+    the lock is only trusted once the open handle is still the file at the path,
+    else it is taken again on the replacement, a bounded number of times. A
+    no-op without `fcntl`. Raises OSError, before the body runs, when the lock
+    cannot be taken (`FlockUnavailable` for a refusing filesystem or a file that
+    keeps changing); a file this call created is not left behind."""
+    if _fcntl is None:
+        yield
+        return
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    for _ in range(_LOCK_RETRIES):
+        fd = os.open(lock_path, _LOCK_FLAGS, 0o644)
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_SH)
+        except OSError as err:
+            os.close(fd)
+            _discard(lock_path)
+            raise FlockUnavailable(str(err)) from err
+        except BaseException:
+            os.close(fd)
+            raise
+        if _same_file(fd, lock_path):
+            break
+        os.close(fd)
+    else:
+        raise FlockUnavailable(f"{lock_path} keeps being replaced")
+    try:
+        yield
+    finally:
+        os.close(fd)  # closing releases the flock
+
+
+@contextmanager
+def exclusive_if_free(lock_path: str) -> "Generator[Optional[bool], None, None]":
+    """Try, without blocking, for an exclusive flock on `lock_path`; yield True
+    if taken and False if a `shared_lock` holder (in any process, this one
+    included) has it. None when flock cannot be used at all (no `fcntl`, or the
+    filesystem refuses it), in which case no lock file is left behind. The holder
+    of a True may unlink `lock_path` while it holds the lock."""
+    if _fcntl is None:
+        yield None
+        return
+    try:
+        os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+        fd = os.open(lock_path, _LOCK_FLAGS, 0o644)
+    except OSError:
+        yield None
+        return
+    try:
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            held: Optional[bool] = True
+        except BlockingIOError:
+            held = False
+        except OSError:
+            held = None
+            _discard(lock_path)
+        yield held
+    finally:
+        os.close(fd)
 
 
 def lock_is_held(lock_path: str) -> "Optional[bool]":
@@ -153,6 +259,23 @@ def stage_split_dir(live_dir: str, tag: str, source: str, new_names: "Set[str]")
         shutil.rmtree(staged, ignore_errors=True)
         raise
     return staged
+
+
+def carry_over_file(name: str, live_dir: str, staged: str) -> None:
+    """Replace `staged`'s top-level `name` with `live_dir`'s copy, or with
+    none, before `staged` is swapped in over `live_dir`. The copy is
+    best-effort: a caller uses this only for a file its writer rewrites."""
+    dest = os.path.join(staged, name)
+    if os.path.lexists(dest):
+        os.remove(dest)
+    try:
+        shutil.copy2(os.path.join(live_dir, name), dest)
+    except OSError:
+        # A truncated copy would be swapped in as the record.
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
 
 
 def swap_dir(dest: str, new_tree: str) -> Optional[str]:
@@ -394,6 +517,150 @@ def _is_stale_tmp(entry: "os.DirEntry[str]", cutoff: float) -> bool:
         and entry.is_file(follow_symlinks=False)
         and entry.stat(follow_symlinks=False).st_mtime < cutoff
     )
+
+
+#: A staging directory younger than this (by mtime and ctime) is never removed,
+#: whoever holds it: longer than any realistic download, and the margin for the
+#: moments a dir exists before its owner has taken `hold_dir`.
+STALE_STAGING_SECONDS = 6 * 3600.0
+
+#: The sibling dirs a killed seed or install leaves (`scratch_sibling_name` with
+#: tag seed/install/old, 8 hex digits) and `seed.fetch.install`'s `.ietf-seed-`
+#: `mkdtemp` dir. Any other dot-prefixed name is not ours.
+_STAGING_DIR_RE = re.compile(
+    r"\..+\.(?:seed|install|old)\.[0-9a-f]{8}|\.ietf-seed-[a-z0-9_]{8}"
+)
+
+#: `swap_dir`'s aside, capturing the name of the tree it replaced.
+_OLD_DIR_RE = re.compile(r"\.(.+)\.old\.[0-9a-f]{8}")
+
+_warned_no_flock: Set[bool] = set()  # non-empty once warned
+
+
+def _warn_no_dir_flock(reason: str) -> None:
+    """Say once per process that staging cleanup cannot run here. Silence would
+    leave staging dirs leaking with nothing to explain why."""
+    if _warned_no_flock:
+        return
+    _warned_no_flock.add(True)
+    log(
+        "staging cleanup disabled: scratch filesystem does not support flock on "
+        f"directories ({reason}); use a local filesystem (tmpfs, ext4, overlayfs)",
+        Verbosity.STATUS,
+        LogLevel.WARN,
+    )
+
+
+@contextmanager
+def hold_dir(path: str) -> "Generator[None, None, None]":
+    """Mark the staging directory `path` as in use for the `with` body, so no
+    sweeper removes it however old it looks (a download can outlast any age
+    cutoff). Takes an exclusive `flock` on the directory itself: the OS drops it
+    the instant this process exits or is killed, so a dead owner never keeps its
+    dir alive, and other processes sharing the filesystem see it. Best-effort:
+    where the lock cannot be taken (no `fcntl`, a filesystem such as NFS that
+    refuses `flock` on a directory) the body still runs, a warning is logged
+    once, and nothing protects the dir -- but `remove_if_abandoned` needs the
+    same lock, so no sweeper removes anything there either, and abandoned
+    staging dirs on such a filesystem simply stay."""
+    fd = _lock_dir(path, blocking=True)
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _lock_dir(path: str, blocking: bool) -> Optional[int]:
+    """Open `path` (never through a symlink) and flock it exclusively. Returns
+    the descriptor holding the lock, or None if the lock is not ours."""
+    if _fcntl is None:
+        _warn_no_dir_flock("no fcntl on this platform")
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX | (0 if blocking else _fcntl.LOCK_NB))
+    except OSError as err:
+        os.close(fd)
+        if err.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):  # else: held
+            _warn_no_dir_flock(err.strerror or type(err).__name__)
+        return None
+    return fd
+
+
+def remove_if_abandoned(
+    path: str, max_age: float = STALE_STAGING_SECONDS, now: Optional[float] = None
+) -> bool:
+    """Remove the staging directory `path` if nothing is using it; True if it
+    was removed. Never follows a symlink; a vanished `path` is not an error.
+
+    "Nothing is using it" means both: no process holds `hold_dir` on it (the
+    exclusive flock below succeeds, and stays held while the tree is removed),
+    and neither its mtime nor its ctime is within `max_age`. The age test covers
+    what the lock cannot: a dir its owner has not yet locked, a holder running
+    code without `hold_dir`, and an `.old.` aside, whose mtime is the live tree's
+    (a rename keeps it) but whose ctime is the moment it was set aside. Where the
+    lock cannot be taken (no `fcntl`, or a filesystem without `flock` on
+    directories) nothing is removed, because a held dir would look free.
+    """
+    fd = _lock_dir(path, blocking=False)
+    if fd is None:
+        return False
+    try:
+        st = os.fstat(fd)
+        cutoff = (time.time() if now is None else now) - max_age
+        if max(st.st_mtime, st.st_ctime) >= cutoff:
+            return False
+        shutil.rmtree(path)
+        return True
+    except FileNotFoundError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def sweep_abandoned_dirs(
+    root: str, max_age: float = STALE_STAGING_SECONDS, now: Optional[float] = None
+) -> Tuple[List[str], List[str]]:
+    """Reap the staging directories a killed seed or install left directly
+    under `root` (`_STAGING_DIR_RE` has the exact names) through
+    `remove_if_abandoned`; returns `(removed_paths, error_messages)`. Not
+    recursive; a symlinked `root` or entry is skipped. An `.old.` aside whose
+    sibling tree is absent is kept and warned about: a `swap_dir` killed between
+    its two renames leaves that aside as the only copy. Never raises."""
+    removed: List[str] = []
+    errors: List[str] = []
+    if os.path.islink(root):
+        return removed, [f"{root}: is a symlink; not swept"]
+    try:
+        with os.scandir(root) as scan:
+            entries = list(scan)
+    except FileNotFoundError:
+        return removed, errors
+    except OSError as err:
+        return removed, [f"{root}: {err}"]
+    for entry in entries:
+        try:
+            if _STAGING_DIR_RE.fullmatch(entry.name) and entry.is_dir(
+                follow_symlinks=False
+            ):
+                aside = _OLD_DIR_RE.fullmatch(entry.name)
+                if aside and not os.path.lexists(os.path.join(root, aside[1])):
+                    log(
+                        f"keeping {entry.path}: '{aside[1]}' is missing, so this "
+                        "may be the only copy (an interrupted swap); restore or "
+                        "remove it by hand",
+                        Verbosity.STATUS,
+                        LogLevel.WARN,
+                    )
+                elif remove_if_abandoned(entry.path, max_age, now):
+                    removed.append(entry.path)
+        except OSError as err:
+            errors.append(f"{entry.path}: {err}")
+    return removed, errors
 
 
 def write_if_changed(path: str, content: str) -> bool:

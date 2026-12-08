@@ -8,6 +8,8 @@ it. The offline read path imports none of this (the one read exception,
                       / clean_html (the fetch functions, re-exported below)
   http_governor.py  — per-host concurrency slots (datatracker kept tight)
   http_metrics.py   — per-gather egress accounting (gather-metrics.json)
+  datatracker.py    — the Datatracker JSON API client: get_json / iter_objects,
+                      and group records by acronym
 
 `transport`'s fetch functions are re-exported here, so `from ..net import
 governed_get` keeps working. `http_governor` / `http_metrics` are reached as

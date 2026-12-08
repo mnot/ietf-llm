@@ -28,7 +28,7 @@ from ietf_llm.paths import (
     plenary_attendance_path,
     registration_path,
 )
-from ietf_llm.plenary_attendance import (
+from ietf_llm.formats.plenary_attendance import (
     PlenaryAttendance,
     PlenarySession,
     dump,
@@ -118,7 +118,8 @@ class _Datatracker:
                         "date": when,
                     }
                     for mid, (number, when) in _MEETINGS.items()
-                ]
+                ],
+                "meta": {"next": None},
             }
         if "/meeting/attended/" in url:
             asked = set(re.search(r"session__in=([\d,]+)", url).group(1).split(","))  # type: ignore[union-attr]
@@ -151,7 +152,8 @@ class _Datatracker:
                     {"resource_uri": f"/api/v1/person/person/{i}/", "name": _NAMES[i]}
                     for i in ids
                     if i in _NAMES
-                ]
+                ],
+                "meta": {"next": None},
             }
         return None
 
@@ -360,6 +362,7 @@ def test_tool_live_fallback_answers_without_a_gather(
         return None, now, True
 
     monkeypatch.setattr("ietf_llm.live_lookup.attendance._cached_json", fake)
+    monkeypatch.setattr("ietf_llm.live_lookup.cache._cached_json", fake)
     out = tool_person_attendance("Nottingham")
     assert "answered live" in out
     assert "IETF 108 · 2020-07-27 · IETF Plenary" in out
@@ -456,7 +459,7 @@ def test_tool_shows_registration_and_finds_registration_only_people(
 
 def test_registration_line_treats_unknown_type_as_not_recorded() -> None:
     from ietf_llm.mcp.attendance import _registration_line
-    from ietf_llm.meeting_registration import MeetingRegistration, Registrant
+    from ietf_llm.formats.meeting_registration import MeetingRegistration, Registrant
 
     mtg = MeetingRegistration("80", "2011-03-27")
     assert "registered (type not recorded)" in _registration_line(
@@ -557,6 +560,7 @@ def test_live_name_search_folds_order_and_accents(
         return {"objects": objs}, now, True
 
     monkeypatch.setattr("ietf_llm.live_lookup.attendance._cached_json", fake)
+    monkeypatch.setattr("ietf_llm.live_lookup.cache._cached_json", fake)
     found, _fetched, error = live.find_people("Nottingham, Mark")
     assert error == "" and found == [("1", "Mark Nottingham")]
     assert any("name__icontains=nottingham" in u for u in urls)  # longest word only

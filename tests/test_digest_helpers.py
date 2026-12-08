@@ -1,4 +1,4 @@
-"""Tests for the small pure helpers in ietf_llm.digest.
+"""Tests for the small pure helpers in ietf_llm.gather.digest.
 
 These cover the three specific bug classes that bit us this session:
   - _normalize_subject must collapse repeated Re:/Fwd:/[wg] prefixes
@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 import pytest
 
 from ietf_llm.text import _has_reply_prefix
-from ietf_llm.digest import (
+from ietf_llm.gather.digest import (
     _normalize_subject,
     _parse_date,
     _short_addr,

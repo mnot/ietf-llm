@@ -1,210 +1,87 @@
 # Seed store
 
-The **seed store** is a static, publicly hosted mirror of prebuilt corpora. A local gather seeds a
-covered corpus from it and then freshens, so the client fetches and embeds only what changed since
-the snapshot. Back to the [docs index](README.md).
+The seed store is a static, public mirror of prebuilt corpora at `https://seed-store.mnot.net/`. When
+you gather a corpus it covers, the gather starts from the snapshot and fetches only what changed
+since. It also supplies the RFC-series full text that `ietf-llm --init` installs. Seeding is on by
+default and happens during a gather; on a stdio server, `list_corpora` also looks up the catalogue
+there. If the host is unreachable or doesn't list your corpus, the gather runs from scratch.
 
-Seeding is **on by default** for local gathers: a covered corpus seeds from
-`https://seed-store.mnot.net/` unless disabled (`--no-seed`, `IETF_LLM_SEED_URL=off`). If the host
-isn't serving, the gather falls back to a cold gather. The cloud backend doesn't use the seed store;
-its gathers start from the corpus's published version.
+A gather seeds when there's no local copy, or when the local copy is more than 60 days behind the
+snapshot and the snapshot covers what you asked for (`IETF_LLM_SEED_STALE_DAYS` changes the 60). On
+the cloud backend only a corpus with nothing published yet seeds. Mailing lists are re-read from the
+IETF either way.
 
-## What is published
+The snapshots' search indexes use the default on-device model. If you use a
+[remote model](embeddings.md), the gather takes the snapshot's text and builds the index itself. You
+still save the fetching, but the first index build embeds everything.
 
-A gathered corpus ships as the pair of its `files/` tree and its `embeddings.db`.
+## Turn it off
 
-- **Included:** `files/` (minus `raw/`), `embeddings.db` (and any WAL/SHM sidecars), `topics.json`,
-  and the incremental-gather manifests (`documents.json`, `materials.json`, `last-gathered`,
-  `github/`).
-- **Excluded:** `files/raw/`, `imap-cache/`, and producer-local sidecars (`gather-metrics.json`,
-  `seed-source`).
-
-[Externally-sourced members](#externally-sourced-members) ship an index only.
-
-## Format
-
-A store is a directory any static host can serve; clients need only anonymous HTTPS GET.
-
-```
-<base>/v<schema>/index.json                      entry point and compatibility gate
-<base>/v<schema>/<name>/manifest.json            one per corpus
-<base>/v<schema>/<name>/<name>-<version>.tar.gz  one gzipped-tar bundle per corpus
-<base>/rfcs/v<schema>/...                        the RFC full-text store, same layout
+```bash
+ietf-llm httpbis --no-seed
 ```
 
-Each store lives under a generation segment derived from the schema version (`v11` at present), so
-after a schema bump old and new clients keep seeding from their own generation. `IETF_LLM_SEED_URL`
-is the **base**; clients append the generation themselves, and `publish_seeds.py` writes into the
-matching subdirectory of the directory you give it.
+`--no-seed` applies to that run, which gathers from scratch and offline.
+`ietf-llm config set seed_enabled false` (or `ietf-llm --init --no-seed`) saves it, so every gather
+does that and `list_corpora` skips its lookup of the snapshot catalogue;
+`ietf-llm config unset seed_enabled` turns it back on. You can also set
+`IETF_LLM_SEED_ENABLED=off`, or `IETF_LLM_SEED_URL=off` (or empty) to disable by URL. Any other
+`IETF_LLM_SEED_URL` points gathers at your own mirror. `--refresh-base` re-pulls the snapshot even
+when a local copy exists.
 
-`index.json`:
+## Publish your own
 
-```json
-{
-  "format": 1,
-  "generated": "2026-07-01T00:00:00Z",
-  "schema_version": 11,
-  "embedding_model": "sentence-transformers/BAAI/bge-small-en-v1.5",
-  "chunker_version": "3",
-  "vector_dim": 384,
-  "corpora": [
-    { "name": "httpbis", "kind": "group", "subject": "HTTP Working Group",
-      "window_months": 12, "gathered": "2026-07-01T00:00:00Z",
-      "version": "20260701T000000Z", "manifest": "httpbis/manifest.json",
-      "bytes": 47185920 }
-  ]
-}
-```
+To serve your own snapshots from a static host, you need a repository checkout
+(`scripts/` isn't in the package), installed with on-device embeddings into a virtual environment you
+run the script from, because a store holds one model. You also need somewhere that serves files over
+HTTPS (a web server, S3 or R2, GitHub Pages).
 
-`manifest.json` repeats the compatibility tuple and adds `bundle`, `bundle_sha256` and
-`bundle_bytes`.
+1. Choose the members and publish them in one run. The store remembers the members, so later runs
+   need only `--prune`. `--add CORPUS [--months N]` adds a member and `--remove CORPUS` drops one;
+   `--add _groups` adds the chartered-group mirror. Each member is gathered, so a first run is slow.
+   Add `--dry-run` to see the plan, or `--no-gather` to publish the cache as it is. A second run into
+   the same store waits for the first.
 
-**Compatibility rule.** The tuple `(schema_version, embedding_model, chunker_version, vector_dim)`
-is read from the producer's `embeddings.db`. A client uses a snapshot only if all four match its own,
-so a store holds one model: the default local model, which covers most clients (clients using a
-remote embedding model gather cold). The publisher refuses a member on a different model rather than
-write an inconsistent index. A schema bump starts a new generation, so republish every member
-after one.
+   ```bash
+   python scripts/publish_seeds.py ~/seed-store --add httpbis --add tls --prune
+   ```
 
-## Publishing a seed store
+2. Sync the whole base directory to the host, under a hostname you can repoint later. Give `*.tar.gz`
+   files `Cache-Control: public, max-age=31536000, immutable`, and `index.json` and `manifest.json` a
+   TTL of a few minutes, since only those change.
 
-`scripts/publish_seeds.py` builds and refreshes a store from your local cache. It is an operator
-script, not a console entry point.
+   Copy the bundles first, then every `manifest.json`, then `index.json`. Each names files from the
+   step before, and rsync puts each file in place as soon as it arrives, so a single pass can serve
+   a manifest before its bundle or an index before its manifests. From the checkout,
+   `make sync-seeds SEED_STORE=~/seed-store SEED_DEST=host:/var/www/seed/` runs:
 
-**Prerequisites:**
+   ```bash
+   rsync -a --exclude .publish.lock --exclude manifest.json --exclude index.json \
+     ~/seed-store/ host:/var/www/seed/
+   rsync -a --include '*/' --include manifest.json --exclude '*' ~/seed-store/ host:/var/www/seed/
+   rsync -a --include '*/' --include index.json --exclude '*' ~/seed-store/ host:/var/www/seed/
+   ```
 
-- The normal `ietf-llm` install with the local embedding model (the default,
-  `sentence-transformers/BAAI/bge-small-en-v1.5`).
-- A static HTTPS host for the output (web server, S3/R2 bucket, GitHub Pages).
-- For the `rfcs` member: `rsync` on `PATH` and about 1.5 GB of free disk (see
-  [Externally-sourced members](#externally-sourced-members)).
+3. Point clients at it.
 
-You don't need to pre-gather: the publisher gathers each member itself.
+   ```bash
+   export IETF_LLM_SEED_URL=https://host/seed/
+   ```
 
-**1. Set the membership** (persisted in the store, so done once):
+   Or set `"seed_url"` in `~/.config/ietf-llm/config.json`.
 
-```
-python scripts/publish_seeds.py ~/seed-store --add httpbis --add tls --add quic
-```
+4. Repeat steps 1 (without the `--add` flags) and 2 on a schedule, monthly for the 12-month window.
+   After a release that changes the index format, republish every member.
 
-`--add <corpus> [--months N]` records a member and its window; `--remove <corpus>` drops one. Give
-the base directory: output lands in its `v<schema>` subdirectory, and a new generation inherits the
-previous one's membership.
+The RFC full text (`rfcs`) lives in its own store under `rfcs/`, built from the index
+[rfc.fyi](https://github.com/mnot/rfc.fyi) publishes plus an RFC Editor text mirror (needs `rsync` and
+disk for that mirror):
 
-**2. Publish.** A bare run gathers each member incrementally, bundles what changed, and rebuilds
-`index.json` (written last):
-
-```
-python scripts/publish_seeds.py ~/seed-store --prune
-```
-
-| Option | Effect |
-|---|---|
-| `corpus…` (positional) | process only these members this run |
-| `--no-gather` | publish the current cache as-is |
-| `--force` | re-bundle members already at their published version |
-| `--prune` | delete store directories for corpora no longer members |
-| `--dry-run` | print the plan; write nothing |
-
-**3. Host it.** Sync the base directory to any static host (`rsync -a ~/seed-store/
-host:/var/www/seed/`, `aws s3 sync` for S3 or R2, or a Pages repository) and note the public base
-URL. Sync the whole base so every generation and the `rfcs/` store go together. Use a dedicated
-hostname so hosting can move later by repointing DNS. Cache headers:
-
-- **Bundles** (`*-<version>.tar.gz`) are immutable: `Cache-Control: public, max-age=31536000,
-  immutable`.
-- **`index.json` and `manifest.json`** change on every publish: a short TTL (a few minutes), or
-  `must-revalidate` with an ETag.
-
-**4. Point clients at it:** `export IETF_LLM_SEED_URL=https://host/seed/`, or set `"seed_url"` in
-`~/.config/ietf-llm/config.json`.
-
-**5. Keep it fresh.** Run the publish on a schedule (monthly suits the 12-month window); the same
-run refreshes the `rfcs` member, which rebuilds only when upstream has published a newer index:
-
-```
-0 4 1 * * python .../publish_seeds.py ~/seed-store --prune && rsync -a ~/seed-store/ host:/var/www/seed/
-```
-
-## Using a seed store
-
-Seeding is a network and write step, so it happens on the **gather path only**; the MCP read tools
-and `ietf-llm-search` stay offline. A gather uses the seed whenever it is a fresher, compatible base
-than what is local:
-
-- **No local copy:** seed.
-- **Local more than 60 days behind the snapshot** (`IETF_LLM_SEED_STALE_DAYS`), and the snapshot
-  covers the request (window not narrowed; no extra `--draft`, `--mailing-list` or generative
-  sources): re-seed, then freshen. A corpus less stale than that gathers incrementally.
-- **Otherwise:** gather incrementally.
-
-The install verifies `bundle_sha256` and swaps the tree into `~/.cache/ietf-llm/<corpus>/`
-atomically (a failed swap restores the prior corpus). The follow-on gather freshens the delta and
-reconciles to your persisted config. Seeding only moves a corpus forward. Not covered, tuple
-mismatch, disabled, offline and verify failure all fall through to a normal cold gather.
-
-`ietf-llm --init` does the housekeeping on a machine that never gathers (a read-only MCP deployment,
-or a first run), including installing the RFC corpus.
-
-**Controls:**
-
-- `--no-seed` stops seeding and persists until `--seed`. Gathers then run cold and offline, and
-  `list_corpora` skips the catalog lookup.
-- `--seed` re-enables it.
-- `IETF_LLM_SEED_ENABLED=off` (environment) or `seed_enabled: false` (global config) toggles
-  seeding without a gather; the environment wins.
-- `IETF_LLM_SEED_URL=` empty or `off`, or `seed_url: ""`, disables by URL; any other value points at
-  your own mirror.
-- `--refresh-base` re-seeds even when the local copy isn't stale; freshening then re-fetches any
-  wider window or extra sources.
-
-**Visibility.** `gather_status` notes when a run seeded, and `list_corpora` marks a seeded corpus
-`· seeded <date>`. It also lists the store's un-gathered corpora ("available to fast-start"). On a
-local stdio server that catalog is cached in `_seed/index.json` and revalidated in the background at
-most hourly (blocking only on the first fetch); the read-only HTTP replica never fetches it.
-
-## Special members
-
-### The chartered-group mirror (`_groups`)
-
-`_groups` is a member of the main store, carrying the same compatibility tuple as any gathered
-corpus. It has no gather command: the publisher refreshes it in-process, uncapped, so a snapshot
-holds every charter (`--add _groups`; `--no-gather` publishes what is cached). A client installs it
-only on a cold start; a machine that has a mirror refreshes it incrementally from the Datatracker.
-Names starting with `_` aren't offered by `list_corpora`. See
-[architecture.md](architecture.md#the-chartered-group-mirror).
-
-### Externally-sourced members
-
-`rfcs`, the full text of the RFC series, is assembled from the semantic index
-[rfc.fyi](https://github.com/mnot/rfc.fyi) publishes plus a plain-text RFC mirror, rather than
-gathered. It is published to its own store, because its chunks use rfc.fyi's chunker and can't share
-a compatibility tuple with gathered corpora:
-
-```
+```bash
 python scripts/publish_seeds.py ~/seed-store/rfcs --add rfcs
 ```
 
-- **No gather, no window.** `--months` is meaningless; its version is the upstream build id, so an
-  unchanged upstream is a no-op.
-- **Index-only bundle**, with no `files/` tree.
-- **Cost on first run:** about 138 MB downloaded from rfc.fyi and about 530 MB rsynced from the RFC
-  Editor (the mirror defaults under the cache; `IETF_LLM_RFC_MIRROR` moves it), a corpus of about
-  660 MB and a bundle of about 270 MB. Later runs download nothing unless upstream has republished.
-- **GitHub rate limit.** Finding the newest upstream build is one GitHub API call. If gathering
-  other members has used up the anonymous 60-per-hour limit, the member is skipped with "rate limit
-  reached" and the reset time; set `GITHUB_TOKEN` (any read-only token) or re-run after the reset.
-- **Reconciliation.** The run prints `RFC text mirror: N/N RFCs match the build`. An RFC whose text
-  has moved since the upstream build is dropped, so many differing RFCs means the mirror is out of
-  step with the index. If neither that line nor the `rfc index:` build line appears, the member was
-  skipped; the reason is in the run's `skipped` list.
-- **Client side.** It isn't tied to the corpus being gathered: it installs as housekeeping once per
-  `ietf-llm` run (and in `--init`), under the same opt-out and staleness margin, refreshes on the
-  upstream build id, and never goes backwards. A follow-on gather never freshens it.
+## Next steps
 
-## Not supported
-
-- Embeddings-only distribution of a gathered corpus (the read tools need `files/`).
-- Multiple embedding models in one store.
-- Replacing a fresher local copy, or narrowing a wider-window or custom-source corpus.
-- Compression other than gzip.
+- [Gathering](gathering.md).
+- [Embeddings](embeddings.md), if your model differs from the snapshots'.

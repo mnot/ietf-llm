@@ -5,25 +5,24 @@ from __future__ import annotations
 
 import os
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..config.service import gather_enabled
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
-from ..freshness import gather_enabled
 from ..paths import digest_kind_from_relpath
-from .common import (
-    _DIGEST_KINDS,
-    MAX_CHUNK_RANGE,
-    MAX_LINES_DEFAULT,
-    MAX_LINES_HARD_CAP,
-    _append_participation_nudge,
-    _files_dir,
-    _offload,
-    _regather_call,
-    _requires_corpus,
-    _safe_path,
-    _with_freshness,
+from .annotations import offline_read
+from .banners import append_participation_nudge, with_freshness
+from .common import MAX_CHUNK_RANGE, MAX_LINES_DEFAULT, MAX_LINES_HARD_CAP
+from .drafts import MAX_WINDOW_CHARS, resolve_issue_file, truncation_notice
+from .guards import (
+    DIGEST_KINDS,
+    corpus_files_dir,
+    requires_corpus,
+    safe_path,
+    stale_indexed_files,
 )
-from .drafts import _MAX_WINDOW_CHARS, _resolve_issue_file, _truncation_notice
+from .session import regather_call
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -38,7 +37,7 @@ def _digest_kind_for_file(wg: str, file: str) -> Optional[str]:  # noqa: ARG001
     files exist but aren't in the embedding index by design.
     """
     kind = digest_kind_from_relpath(file)
-    if kind is not None and kind in _DIGEST_KINDS:
+    if kind is not None and kind in DIGEST_KINDS:
         return kind
     return None
 
@@ -67,12 +66,14 @@ def _github_url_from_file(wg: str, url: str) -> Optional[str]:
     if match is None:
         return None
     repo = f"{match.group('owner')}/{match.group('repo')}"
-    path, _note = _resolve_issue_file(_files_dir(wg), match.group("number"), repo)
+    path, _note = resolve_issue_file(corpus_files_dir(wg), match.group("number"), repo)
     if path is None:
         # The corpus may track the repo under a different owner spelling
         # (or not at all); fall back to a number-only search across every
         # gathered repo before giving up.
-        path, _note = _resolve_issue_file(_files_dir(wg), match.group("number"), "")
+        path, _note = resolve_issue_file(
+            corpus_files_dir(wg), match.group("number"), ""
+        )
     if path is None:
         return None
     try:
@@ -80,20 +81,22 @@ def _github_url_from_file(wg: str, url: str) -> Optional[str]:
             text = fh.read()
     except OSError:
         return None
-    relpath = os.path.relpath(path, _files_dir(wg))
+    relpath = os.path.relpath(path, corpus_files_dir(wg))
     return f"# {url}\n_file:_ `{relpath}`  ·  _(read from disk; not indexed)_\n\n{text}"
 
 
-@_requires_corpus
+@requires_corpus
 def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
-    """Fetch multiple (file, chunk_idx [, end_chunk_idx]) chunks in one
-    call. Returns the concatenated chunk texts, each prefixed with its
-    file + chunk-index header. Total chunks across all requests are
-    capped at MAX_CHUNK_RANGE (20).
+    """Fetch multiple chunks from a corpus in one call.
+    `requests` is a list of dicts, each with:
+      - `file` (str): chunk's source file
+      - `chunk_idx` (int): first chunk index
+      - `end_chunk_idx` (int, optional): last chunk index (inclusive)
+        for a range from this file
 
-    Use this when search_corpus or read_digest returns multiple hits
-    spanning different files and you want to read them all together
-    rather than round-tripping per file.
+    Use when search_corpus returned hits across multiple files and
+    you want all of them in one round-trip rather than N calls.
+    Total chunks across all requests are capped at 20.
     """
     # Defensive against the consumer passing a single dict instead of a
     # list — MCP serialisation can flatten unintentionally.
@@ -126,6 +129,7 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
 
     out_parts: List[str] = []
     seen_files: List[str] = []
+    stale = stale_indexed_files(wg, [str(r["file"]) for r in requests if r.get("file")])
     for req in requests:
         file = str(req.get("file") or "")
         if not file:
@@ -136,53 +140,60 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
         end = req.get("end_chunk_idx")
         end_val = int(end) if end is not None else None
         # Suppress the per-chunk footer; emit one for the whole batch below.
-        single = tool_get_chunk(wg, file, start, end_chunk_idx=end_val, add_nudge=False)
+        single = tool_get_chunk(
+            wg, file, start, end_chunk_idx=end_val, add_nudge=False, stale=stale
+        )
         out_parts.append(f"## {file} @ chunk {start}")
         if end_val is not None:
             out_parts[-1] += f"–{end_val}"
         out_parts.append("")
         out_parts.append(single)
         out_parts.append("")
-    return _append_participation_nudge(
-        seen_files, _with_freshness(wg, "\n".join(out_parts))
+    return append_participation_nudge(
+        seen_files, with_freshness(wg, "\n".join(out_parts))
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_get_by_url(wg: str, url: str) -> str:
-    """Resolve a citation URL to its cached corpus content.
+    """Resolve a citation URL to its cached content in a corpus.
 
-    Use this whenever you encounter an archive permalink in a message
-    body, a footnote, or another tool's output and want the gathered
-    message behind it — don't conclude "not in the corpus" from a bare
-    URL without trying here first.
+    Use this whenever you meet an archive permalink in a message body,
+    a footnote, or another tool's output and want the gathered record
+    behind it; don't conclude "not in the corpus" from a bare URL
+    without trying here first.
 
-    Matches against the `url` column the chunker stamped at index time,
-    tolerant of the incidental spelling differences a mail client adds
-    (trailing slash, `http`/`https`, leading `www.`, `<...>` wrapping,
-    `#fragment`). Two cases by URL kind:
+    Matching tolerates the incidental spelling differences a mail
+    client adds (trailing slash, `http`/`https`, leading `www.`,
+    `<...>` wrapping, `#fragment`). By URL kind:
 
-    - **Thread `Archived-At:` permalink** → matches exactly one chunk
-      (per-message). Returned as a single chunk. The stored form varies
-      by list: most IETF lists use
-      `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, while some
-      (e.g. httpbis) use `https://www.w3.org/mid/<message-id>`. Both
-      resolve; paste whichever form you have.
-    - **GitHub issue or pull-request URL** (`…/issues/N`, `…/pull/N`) →
-      the whole per-issue / per-PR file, since the consumer almost
-      certainly wants the record, not just its frontmatter header. Issue
-      URLs resolve through the index (file-level URL, every chunk);
-      PR URLs are read straight off disk, because per-PR files are
-      deliberately not embedded.
-    - **Draft / charter URL** (file-level) → a draft's
+    - **Mailing-list `Archived-At:` permalink** matches one message and
+      returns that chunk, the same shape as `get_chunk_text`. The stored
+      form varies by list: most IETF lists use
+      `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.
+      httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;
+      paste whichever form you have.
+    - **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)
+      returns the whole per-issue / per-PR file, not just its header.
+      Pull-request files are not embedded, so they are read from disk.
+    - **Draft or charter URL**: a draft's
       `https://datatracker.ietf.org/doc/<name>/` page or a charter's
-      `Source:` URL. Returned as the file's concatenated content.
+      `Source:` URL returns the file's concatenated content. A draft URL
+      is stamped on every revision, so only the latest revision is
+      rendered and the other revisions' files are listed (read one with
+      `get_chunk_text` / `read_file_section`). Output is capped at about
+      40,000 characters; a longer file ends in a `PARTIAL READ` banner
+      naming the `get_chunk_text` call that continues it.
 
-    One unbridged gap: a `mailarchive.ietf.org/arch/msg/<token>` link
-    will not resolve against a message stored under its `www.w3.org/mid`
-    form (or vice versa) — the opaque token and the Message-ID are not
-    string-convertible. Same list, different identifier scheme.
+    One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
+    resolve against a message stored under its `www.w3.org/mid` form
+    (or the reverse); the opaque token and the Message-ID cannot be
+    converted into each other. Same list, different identifier scheme.
     """
+    # Matches the `url` column the chunker stamped at index time. A
+    # `mailarchive.ietf.org/arch/msg/<token>` link cannot resolve against a
+    # message stored under its `www.w3.org/mid` form (or the reverse): the
+    # token and the Message-ID are not convertible.
     matches = find_chunks_by_url(wg, url)
     if not matches:
         # Per-PR files are not embedded, so a `…/pull/N` link can never
@@ -193,9 +204,9 @@ def tool_get_by_url(wg: str, url: str) -> str:
         # missing or stale.
         from_file = _github_url_from_file(wg, url)
         if from_file is not None:
-            return _with_freshness(wg, from_file)
+            return with_freshness(wg, from_file)
         reindex = (
-            f"re-gather it with {_regather_call(wg)}"
+            f"re-gather it with {regather_call(wg)}"
             if gather_enabled()
             else f"run `ietf-llm {wg} --rebuild-embeddings`"
         )
@@ -217,33 +228,110 @@ def tool_get_by_url(wg: str, url: str) -> str:
         )
     if len(matches) == 1:
         file, chunk_idx, title, text, start_line, end_line = matches[0]
-        where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
+        where = _line_range(wg, file, start_line, end_line, None)
         header = f"# {title}{where}\n" f"_file:_ `{file}`  ·  _chunk:_ {chunk_idx}\n\n"
-        return _with_freshness(wg, header + text)
-    # Multiple chunks → file-level URL. Concatenate by chunk order.
-    file = matches[0][0]
-    n_chunks = len(matches)
+        return with_freshness(wg, header + text)
+    # Multiple chunks → file-level URL. A draft URL is stamped on every
+    # revision's file, so render only the newest and list the rest.
+    by_file: Dict[str, List[_UrlChunk]] = {}
+    for row in matches:
+        by_file.setdefault(row[0], []).append(row)
+    ordered = sorted(by_file, key=_revision_sort_key, reverse=True)
+    file = ordered[0]
+    rows = by_file[file]
     parts: List[str] = [
         f"# {url}\n",
-        f"_file:_ `{file}`  ·  _chunks:_ 0..{n_chunks - 1}\n",
-        "",
+        f"_file:_ `{file}`  ·  _chunks:_ {rows[0][1]}..{rows[-1][1]}\n",
     ]
-    for _f, idx, title, text, _s, _e in matches:
-        parts.append(f"## chunk {idx}: {title}")
-        parts.append("")
-        parts.append(text)
-        parts.append("")
-    return _with_freshness(wg, "\n".join(parts))
+    if len(ordered) > 1:
+        parts.append(_other_revisions_note(ordered[1:]))
+    shown: List[str] = []
+    used = 0
+    for k, (_f, idx, title, text, _s, _e) in enumerate(rows):
+        piece = f"## chunk {idx}: {title}\n\n{text}\n"
+        if k and used + len(piece) > MAX_WINDOW_CHARS:
+            notice = _chunks_truncation_notice(wg, rows, k)
+            return with_freshness(
+                wg, "\n".join([notice, ""] + parts + shown + [notice, ""])
+            )
+        shown.append(piece)
+        used += len(piece)
+    return with_freshness(wg, "\n".join(parts + shown))
 
 
-@_requires_corpus
+_UrlChunk = Tuple[str, int, str, str, Optional[int], Optional[int]]
+
+_REVISION_RE = re.compile(r"-(\d+)\.txt$")
+
+
+def _revision_sort_key(file: str) -> Tuple[int, str]:
+    """Sort key for files stamped with one URL; the greatest is the newest.
+
+    Mirrors `drafts._find_latest_draft_file`: the `-NN` revision number is
+    compared as an integer, so `-10` outranks `-09`. A file with no revision
+    suffix ranks below any numbered one; ties break on the name.
+    """
+    match = _REVISION_RE.search(file)
+    return (int(match.group(1)) if match else -1, file)
+
+
+def _other_revisions_note(others: List[str]) -> str:
+    listing = "\n".join(f"- `{name}`" for name in others)
+    return (
+        f"_This URL is stamped on {len(others) + 1} files; the newest is "
+        "shown. Not rendered (read one with `get_chunk_text` or "
+        f"`read_file_section`):_\n{listing}\n"
+    )
+
+
+def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
+    """The banner for a file-level render cut after `cut` chunks.
+
+    Not in the document's voice, and emitted at both ends, as
+    `drafts.truncation_notice` does for line windows; it names the chunk
+    range to fetch next, capped at what one `get_chunk_text` call allows.
+    """
+    file = rows[0][0]
+    first, last = rows[0][1], rows[-1][1]
+    next_idx = rows[cut][1]
+    end_idx = min(last, next_idx + MAX_CHUNK_RANGE - 1)
+    remaining = len(rows) - cut
+    more = (
+        f" {remaining} chunks remain, more than one call allows, so repeat "
+        "from the next unshown chunk."
+        if remaining > MAX_CHUNK_RANGE
+        else ""
+    )
+    return (
+        f"**PARTIAL READ — chunks {first}–{rows[cut - 1][1]} of {first}–{last} "
+        f"of `{file}` ({cut * 100 // len(rows)}% of the file's chunks).** "
+        f"Continue with `get_chunk_text(corpus='{wg}', file='{file}', "
+        f"chunk_idx={next_idx}, end_chunk_idx={end_idx})`.{more}"
+    )
+
+
+@requires_corpus
 def tool_get_chunk(  # noqa: PLR0911
     wg: str,
     file: str,
     chunk_idx: int,
     end_chunk_idx: Optional[int] = None,
+    *,
     add_nudge: bool = True,
+    stale: Optional["set[str]"] = None,
 ) -> str:
+    """Get full text of a chunk (or a consecutive range) from a
+    corpus — typically a single
+    mailing list message, an issue comment, or a draft section,
+    as returned by `search_corpus`.
+
+    Pass `end_chunk_idx` to fetch a consecutive range in one call
+    (e.g. an entire short thread). Range size is capped at
+    20 chunks per call.
+
+    Note: per-corpus digests (`digests/*.md`) are not chunked — use
+    `read_digest` for those.
+    """
     # Digest files aren't chunked — point the caller at read_digest
     # instead of returning the unhelpful "Chunk not found".
     digest_kind = _digest_kind_for_file(wg, file)
@@ -275,13 +363,13 @@ def tool_get_chunk(  # noqa: PLR0911
                 continue
             any_found = True
             title, text, start_line, end_line = result
-            where = (
-                f" (lines {start_line}-{end_line})" if start_line is not None else ""
-            )
+            if stale is None and start_line is not None:
+                stale = stale_indexed_files(wg, [file])
+            where = _line_range(wg, file, start_line, end_line, stale)
             parts.append(f"## chunk {idx}: {title}{where}\n\n{text}")
         if not any_found:
             return _chunk_not_found_hint(wg, file, chunk_idx)
-        return _append_participation_nudge(
+        return append_participation_nudge(
             file, "\n\n---\n\n".join(parts), enabled=add_nudge
         )
 
@@ -289,10 +377,27 @@ def tool_get_chunk(  # noqa: PLR0911
     if result is None:
         return _chunk_not_found_hint(wg, file, chunk_idx)
     title, text, start_line, end_line = result
-    where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
-    return _append_participation_nudge(
+    where = _line_range(wg, file, start_line, end_line, stale)
+    return append_participation_nudge(
         file, f"# {title}{where}\n\n{text}", enabled=add_nudge
     )
+
+
+def _line_range(
+    wg: str,
+    file: str,
+    start: Optional[int],
+    end: Optional[int],
+    stale: Optional["set[str]"],
+) -> str:
+    """` (lines a-b)` from the index, or "" when it has none or `file` changed
+    since indexing. `stale` is the caller's batched check, or None to check
+    `file` here."""
+    if start is None:
+        return ""
+    if file in (stale if stale is not None else stale_indexed_files(wg, [file])):
+        return ""
+    return f" (lines {start}-{end})"
 
 
 def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:
@@ -316,7 +421,7 @@ def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:
     available = counts.get(file)
     if available is None:
         no_index = (
-            f"the search index hasn't been built — re-gather it with {_regather_call(wg)}"
+            f"the search index hasn't been built — re-gather it with {regather_call(wg)}"
             if gather_enabled()
             else f"`ietf-llm {wg} --embed` hasn't been run"
         )
@@ -331,13 +436,25 @@ def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:
     )
 
 
-@_requires_corpus
+@requires_corpus
 def tool_read_file_section(
     wg: str,
     file: str,
     start_line: int = 1,
     max_lines: int = MAX_LINES_DEFAULT,
 ) -> str:
+    """Read a bounded section of any file in a corpus's
+    ietf-llm cache (per-thread files, per-issue files, drafts,
+    slides, transcripts, minutes; RFC bodies only when gathered with
+    `--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines
+    per call; the caller can raise `max_lines` up to a hard cap of 5000.
+    A result is also cut at about 40,000 characters, whichever bound
+    comes first, so a thread with a pasted log can't blow the context
+    window. A cut read carries a `PARTIAL READ` banner before and after
+    the file text, naming the `start_line` to continue from; the banner
+    is not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large
+    files.
+    """
     # Reading a digest file by line range works but is the wrong shape
     # for catalogue queries — nudge towards read_digest with filters.
     digest_kind = _digest_kind_for_file(wg, file)
@@ -345,7 +462,7 @@ def tool_read_file_section(
         # Only emit the hint on the typical "show me this file" call —
         # if the caller already passed a non-default start_line they
         # know what they're doing.
-        path = _safe_path(wg, file)
+        path = safe_path(wg, file)
         if path is None:
             return (
                 f"`{file}` is a digest. Call "
@@ -358,10 +475,10 @@ def tool_read_file_section(
             f"it's faster and easier on context]\n\n"
         )
         return hint + _read_section(path, start_line, max_lines)
-    path = _safe_path(wg, file)
+    path = safe_path(wg, file)
     if not path:
         return f"File not found in {wg} cache: {file}"
-    return _append_participation_nudge(file, _read_section(path, start_line, max_lines))
+    return append_participation_nudge(file, _read_section(path, start_line, max_lines))
 
 
 def _read_section(path: str, start_line: int, max_lines: int) -> str:
@@ -379,7 +496,7 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
     start = max(1, int(start_line))
     max_lines = max(1, max_lines)
     out: List[str] = []
-    budget = _MAX_WINDOW_CHARS
+    budget = MAX_WINDOW_CHARS
     end = start - 1
     total = 0
     cut = False
@@ -413,14 +530,14 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
         # "continue from the next line" banner would misstate what was read.
         notice = (
             f"**PARTIAL READ — line {end} is longer than the "
-            f"{_MAX_WINDOW_CHARS:,}-character budget and was cut; the rest of "
+            f"{MAX_WINDOW_CHARS:,}-character budget and was cut; the rest of "
             "it cannot be reached with `start_line`."
         )
         if end < total:
             notice += f" The lines after it start at `start_line={end + 1}`."
         notice += "**"
     else:
-        notice = _truncation_notice(start, end, total)
+        notice = truncation_notice(start, end, total)
     return f"{notice}\n\n{body}\n\n{notice}"
 
 
@@ -428,99 +545,19 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool()
-    async def get_chunk_text(
-        corpus: str,
-        file: str,
-        chunk_idx: int,
-        end_chunk_idx: Optional[int] = None,
-    ) -> str:
-        """Get full text of a chunk (or a consecutive range) from a
-        corpus — typically a single
-        mailing list message, an issue comment, or a draft section,
-        as returned by `search_corpus`.
-
-        Pass `end_chunk_idx` to fetch a consecutive range in one call
-        (e.g. an entire short thread). Range size is capped at
-        20 chunks per call.
-
-        Note: per-corpus digests (`digests/*.md`) are not chunked — use
-        `read_digest` for those.
-        """
-        return await _offload(
-            tool_get_chunk, corpus, file, chunk_idx, end_chunk_idx=end_chunk_idx
-        )
-
-    @server.tool()
-    async def get_chunks_batch(
-        corpus: str,
-        requests: List[Dict[str, Any]],
-    ) -> str:
-        """Fetch multiple chunks from a corpus in one call.
-        `requests` is a list of dicts, each with:
-          - `file` (str): chunk's source file
-          - `chunk_idx` (int): first chunk index
-          - `end_chunk_idx` (int, optional): last chunk index (inclusive)
-            for a range from this file
-
-        Use when search_corpus returned hits across multiple files and
-        you want all of them in one round-trip rather than N calls.
-        Total chunks across all requests are capped at 20.
-        """
-        return await _offload(tool_get_chunks_batch, corpus, requests)
-
-    @server.tool()
-    async def get_by_url(corpus: str, url: str) -> str:
-        """Resolve a citation URL to its cached content in a corpus.
-
-        Use this whenever you meet an archive permalink in a message body,
-        a footnote, or another tool's output and want the gathered record
-        behind it; don't conclude "not in the corpus" from a bare URL
-        without trying here first.
-
-        Matching tolerates the incidental spelling differences a mail
-        client adds (trailing slash, `http`/`https`, leading `www.`,
-        `<...>` wrapping, `#fragment`). By URL kind:
-
-        - **Mailing-list `Archived-At:` permalink** matches one message and
-          returns that chunk, the same shape as `get_chunk_text`. The stored
-          form varies by list: most IETF lists use
-          `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.
-          httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;
-          paste whichever form you have.
-        - **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)
-          returns the whole per-issue / per-PR file, not just its header.
-          Pull-request files are not embedded, so they are read from disk.
-        - **Draft or charter URL**: a draft's
-          `https://datatracker.ietf.org/doc/<name>/` page or a charter's
-          `Source:` URL returns the file's concatenated content.
-
-        One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
-        resolve against a message stored under its `www.w3.org/mid` form
-        (or the reverse); the opaque token and the Message-ID cannot be
-        converted into each other. Same list, different identifier scheme.
-        """
-        return await _offload(tool_get_by_url, corpus, url)
-
-    @server.tool()
-    async def read_file_section(
-        corpus: str,
-        file: str,
-        start_line: int = 1,
-        max_lines: int = MAX_LINES_DEFAULT,
-    ) -> str:
-        """Read a bounded section of any file in a corpus's
-        ietf-llm cache (per-thread files, per-issue files, drafts,
-        slides, transcripts, minutes; RFC bodies only when gathered with
-        `--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines
-        per call; the caller can raise `max_lines` up to a hard cap of 5000.
-        A result is also cut at about 40,000 characters, whichever bound
-        comes first, so a thread with a pasted log can't blow the context
-        window. A cut read carries a `PARTIAL READ` banner before and after
-        the file text, naming the `start_line` to continue from; the banner
-        is not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large
-        files.
-        """
-        return await _offload(
-            tool_read_file_section, corpus, file, start_line, max_lines
-        )
+    register_tool(server, "get_chunk_text", tool_get_chunk, offline_read("Read chunk"))
+    register_tool(
+        server, "get_chunks_batch", tool_get_chunks_batch, offline_read("Read chunks")
+    )
+    register_tool(
+        server,
+        "get_by_url",
+        tool_get_by_url,
+        offline_read("Resolve URL to corpus content"),
+    )
+    register_tool(
+        server,
+        "read_file_section",
+        tool_read_file_section,
+        offline_read("Read file section"),
+    )

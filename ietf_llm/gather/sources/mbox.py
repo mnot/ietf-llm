@@ -1,7 +1,3 @@
-import email
-import email.policy
-import email.utils
-import glob
 import html
 import imaplib
 import os
@@ -9,16 +5,16 @@ import re
 import ssl
 from datetime import datetime, timedelta
 from email.message import EmailMessage, MIMEPart
-from typing import Callable, Dict, List, NamedTuple, Optional
+from typing import Callable, List, NamedTuple, Optional
 
 import certifi
 import requests
 
 from ...atomicio import write_if_changed
-from ...datatracker_api import get_mailing_list_name
+from ...net.datatracker import get_mailing_list_name
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
-from ...paths import get_cache_dir, raw_dir, raw_mail_archive_path
+from ...paths import get_cache_dir
 from ...tls import certificate_error, certificate_hint, system_trust_context
 from .imap_fetch import (
     BISECT_MAX_REQUESTS,
@@ -594,7 +590,7 @@ def _sync_one_list(
     note_fn: Optional[Callable[[str], None]] = None,
 ) -> List[str]:
     """IMAP-sync a single list. Returns the UIDs (as strings) that fall within
-    the search window for downstream processing. Per-list cache lives at
+    the search window. Per-list cache lives at
     `imap-cache/<wg>/<list>/`.
 
     A connection-level failure is retried once (`IMAP_RETRIES`) — these are
@@ -692,30 +688,15 @@ def _sync_one_list(
     return []  # unreachable: the loop always returns; satisfies the type checker
 
 
-def _cached_eml_count(wg_name: str, list_names: List[str]) -> int:
-    """How many .eml files the given lists hold. Detects "something arrived"
-    without changing `_sync_one_list`'s tested return contract."""
-    total = 0
-    for list_name in list_names:
-        cache_dir = os.path.join(get_cache_dir(), "imap-cache", wg_name, list_name)
-        try:
-            total += sum(1 for n in os.listdir(cache_dir) if n.endswith(".eml"))
-        except OSError:
-            continue
-    return total
-
-
 def sync_mailing_list(
     wg_name: str,
-    dest_folder: str,
     months: Optional[int] = None,
     extra_lists: Optional[List[str]] = None,
     auto_discover: bool = True,
     verbose: Verbosity = Verbosity.STATUS,
     on_progress: Optional[Callable[[str, int, int], None]] = None,
-    suppress_raw: bool = False,
     note_fn: Optional[Callable[[str], None]] = None,
-) -> List[str]:
+) -> None:
     """Sync the WG's mailing list(s) via IMAP and cache messages.
 
     By default, includes the auto-discovered list (looked up from
@@ -727,14 +708,6 @@ def sync_mailing_list(
     keeps its own per-list IMAP cache (`imap-cache/<wg>/<list>/`),
     and the thread-reconstruction walker already picks up every
     `.eml` under `imap-cache/<wg>/` regardless of subdir.
-
-    Returns the list of `raw/mail-archive-<year>.txt` files written.
-    Year dumps are merged across all lists — they're for human grep
-    / NotebookLM upload, not for indexed retrieval. When `suppress_raw`
-    is set those merged dumps are skipped entirely (the per-list IMAP
-    `.eml` cache, which is the real efficiency token and the source the
-    thread reconstruction reads, is always written); returns []
-    accordingly.
 
     `note_fn`, when given, receives one line per list describing that list's
     outcome (see `_sync_one_list`), plus one for the case where no list is
@@ -766,7 +739,7 @@ def sync_mailing_list(
                 verbose,
                 level=LogLevel.STATUS,
             )
-            return []
+            return
         message = (
             f"No mailing list configured for {wg_name} (auto-discovery "
             "failed and no --mailing-list specified); skipping mail sync."
@@ -774,11 +747,8 @@ def sync_mailing_list(
         log(message, verbose, level=LogLevel.STATUS)
         if note_fn is not None:
             note_fn(message)
-        return []
+        return
 
-    # Per-list IMAP sync + UID collection.
-    n_before = _cached_eml_count(wg_name, list_names)
-    per_list_uids: Dict[str, List[str]] = {}
     for list_name in list_names:
         per_list_cb: Optional[Callable[[int, int], None]] = None
         if on_progress is not None:
@@ -788,7 +758,7 @@ def sync_mailing_list(
             def per_list_cb(done: int, total: int, _name: str = list_name) -> None:
                 on_progress(_name, done, total)
 
-        per_list_uids[list_name] = _sync_one_list(
+        _sync_one_list(
             wg_name,
             list_name,
             months,
@@ -796,146 +766,3 @@ def sync_mailing_list(
             per_list_cb,
             note_fn=note_fn,
         )
-
-    # Per-list year archives, then merge across lists into one file
-    # per year so the consumer doesn't have to know which list a
-    # message came from at grep time. (Threading uses the .eml files
-    # directly and naturally interleaves anyway.) Skipped under
-    # suppress_raw: the merged dumps are regenerable, never indexed,
-    # and never read by a tool — the .eml cache synced above is what
-    # the thread reconstruction reads. Sweep any dumps an earlier
-    # non-suppressed gather left behind so a cache migrated to the
-    # cloud backend doesn't carry stale raw/ bulk forward (mirrors the
-    # .pdf sweep in extract_all_pdfs).
-    if suppress_raw:
-        for stale in glob.glob(
-            os.path.join(raw_dir(dest_folder), "mail-archive-*.txt")
-        ):
-            try:
-                os.remove(stale)
-            except OSError:
-                pass
-        return []
-    # No new mail: rebuilding re-parses every cached message to write the same
-    # bytes back.
-    # Keyed on new mail, not other staleness: narrowing --months keeps wider
-    # dumps, re-adding a previously gathered list does not restore it, and a
-    # future rendering change does not rebuild existing dumps. These dumps are
-    # export-only; new mail or manually removing raw/ triggers a rebuild.
-    existing_dumps = glob.glob(os.path.join(raw_dir(dest_folder), "mail-archive-*.txt"))
-    if existing_dumps and _cached_eml_count(wg_name, list_names) == n_before:
-        log(
-            "Mail archives: no new messages; keeping the existing "
-            f"{len(existing_dumps)} year dump(s).",
-            verbose,
-            level=LogLevel.STATUS,
-        )
-        return []
-
-    combined: Dict[int, List[str]] = {}
-    for list_name, uids in per_list_uids.items():
-        cache_dir = os.path.join(
-            get_cache_dir(),
-            "imap-cache",
-            wg_name,
-            list_name,
-        )
-        if not uids:
-            continue
-        yearly = process_cache(cache_dir, uids, verbose)
-        for year, content in yearly.items():
-            combined.setdefault(year, []).append(content)
-
-    updated_files: List[str] = []
-    os.makedirs(raw_dir(dest_folder), exist_ok=True)
-    for year, parts in combined.items():
-        # Join with the same record separator the per-list processor
-        # uses internally so the merged archive looks uniform.
-        merged = "\n=====\n\n".join(parts)
-        output_file = raw_mail_archive_path(dest_folder, year)
-        # write_if_changed both skips an unchanged rewrite and writes
-        # atomically (temp + rename), so a crash can't truncate the archive.
-        if write_if_changed(output_file, merged):
-            updated_files.append(output_file)
-    return updated_files
-
-
-def process_cache(
-    cache_dir: str,
-    uids: Optional[List[str]] = None,
-    verbose: Verbosity = Verbosity.STATUS,
-) -> Dict[int, str]:
-    """Process cached .eml files and return cleaned text grouped by year."""
-    log(
-        "Processing cached messages...",
-        verbose,
-        level=LogLevel.STATUS,
-    )
-
-    # Get .eml files to process
-    if uids:
-        eml_files = [f"{uid}.eml" for uid in uids]
-    else:
-        eml_files = [fname for fname in os.listdir(cache_dir) if fname.endswith(".eml")]
-        # Sort them numerically by UID
-        eml_files.sort(key=lambda x: int(x.split(".")[0]))
-
-    yearly_content: Dict[int, List[str]] = {}
-    count = 0
-
-    for eml_file in eml_files:
-        cache_path = os.path.join(cache_dir, eml_file)
-        if not os.path.exists(cache_path):
-            continue
-
-        with open(cache_path, "rb") as file_handle:
-            msg = email.message_from_binary_file(
-                file_handle, policy=email.policy.default
-            )
-
-        # Extract Year from Date header
-        date_header = msg.get("Date")
-        year = None
-        if date_header:
-            try:
-                date_dt = email.utils.parsedate_to_datetime(str(date_header))
-                year = date_dt.year
-            except (ValueError, TypeError, IndexError):
-                pass
-
-        if year is None:
-            continue
-
-        if year not in yearly_content:
-            yearly_content[year] = []
-
-        subject = msg.get("Subject", "(No Subject)")
-        from_addr = msg.get("From", "(Unknown Sender)")
-        date_val = msg.get("Date", "(Unknown Date)")
-
-        raw_body = extract_text_content(msg)
-        cleaned_body = clean_email_text(raw_body)
-
-        if not cleaned_body and subject == "(No Subject)":
-            continue
-
-        message_text = (
-            f"Date: {date_val}\n"
-            f"From: {from_addr}\n"
-            f"Subject: {subject}\n\n"
-            f"{cleaned_body}\n\n"
-            f"{'=' * 80}\n\n"
-        )
-        yearly_content[year].append(message_text)
-
-        count += 1
-        if count % 100 == 0:
-            log(f"Processed {count} messages...", verbose, level=LogLevel.PROGRESS)
-
-    log(
-        f"Done! Processed {count} messages.",
-        verbose,
-        level=LogLevel.STATUS,
-    )
-
-    return {yr: "".join(contents) for yr, contents in yearly_content.items()}

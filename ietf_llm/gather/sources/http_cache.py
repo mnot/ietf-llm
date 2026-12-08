@@ -1,10 +1,11 @@
-"""The conditional-GET (ETag) store behind the Datatracker client.
+"""The conditional-GET (ETag) store behind the Datatracker client and the GitHub
+archive fetch.
 
-The Datatracker JSON API returns ETags and honours If-None-Match (304). We
-persist {url: etag, body} so re-gathers revalidate cheaply: an unchanged
-endpoint comes back as an empty 304 and we reuse the cached body. This is the
-bulk of the per-gather metadata chatter (document lists, material revisions,
-the meeting batch, roles).
+The Datatracker JSON API returns ETags and honours If-None-Match (304), as does
+GitHub Pages (a repo's `archive.json`). We persist {url: etag, body} so
+re-gathers revalidate cheaply: an unchanged endpoint comes back as an empty 304
+and we reuse the cached body. Most of it is the per-gather Datatracker metadata
+chatter (document lists, material revisions, the meeting batch, roles).
 
 On disk a store is a directory: one gzip file per cached body, named by a hash
 of the URL and ETag, plus a small `index.json` mapping each URL to its ETag, its
@@ -35,6 +36,7 @@ import time
 import zlib
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ...atomicio import atomic_open_binary
 from ...log import LogLevel, log
 
 #: The index file inside a store directory.
@@ -54,10 +56,6 @@ MAX_ENTRIES = 10000
 MAX_BYTES = 256 * 1024 * 1024
 #: What an archive of a store may hold beyond `MAX_BYTES` of bodies: its index.
 INDEX_ALLOWANCE = 32 * 1024 * 1024
-#: A legacy blob's entries are kept only for URLs the client can request: it
-#: fetches nothing but Datatracker. Earlier test runs left entries for made-up
-#: hosts in real caches.
-_MIGRATED_URL_PREFIX = "https://datatracker.ietf.org/"
 #: Unreferenced files younger than this are left alone: another process sharing
 #: the directory may have written them and not flushed its index yet.
 _ORPHAN_GRACE = 86400.0
@@ -68,25 +66,8 @@ def body_file_name(url: str, etag: str) -> str:
 
 
 def _atomic_write(path: str, data: bytes) -> None:
-    # Unique per writer: threads share a store directory and so can processes.
-    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
-    try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-
-
-def _is_json_object(text: str) -> bool:
-    try:
-        return isinstance(json.loads(text), dict)
-    except (ValueError, RecursionError):
-        return False
+    with atomic_open_binary(path) as fh:
+        fh.write(data)
 
 
 def _float(value: Any, default: float) -> float:
@@ -152,24 +133,14 @@ class HttpCache:
     writes its index once, not once per cached URL. A body is written when it is
     stored, to a file the on-disk index doesn't yet name, so a crash before the
     flush leaves the previous state intact. Stale and excess entries are evicted
-    at flush time; see the module docstring for the policy.
+    at flush time; see the module docstring for the policy."""
 
-    `legacy` is the path of the single-file blob an earlier version kept in place
-    of `dest`; it is migrated on first load and removed at the first flush."""
-
-    def __init__(
-        self,
-        dest: str,
-        *,
-        persist_at_exit: bool = True,
-        legacy: Optional[str] = None,
-    ) -> None:
+    def __init__(self, dest: str, *, persist_at_exit: bool = True) -> None:
         # `dest` is captured at construction, not re-resolved later: a flush may
         # be deferred to interpreter exit, and re-resolving get_cache_dir() there
         # would pick up a different cache dir if HOME changed in between (tests
         # revert their HOME monkeypatch before atexit fires).
         self._dest = dest
-        self._legacy = legacy
         self._entries: Optional[Dict[str, Dict[str, Any]]] = None
         self._dirty = False
         self._registered_atexit = False
@@ -193,7 +164,7 @@ class HttpCache:
                 data = _read_index_file(self._dest)
                 if _is_foreign(data):
                     log(
-                        f"Datatracker: ETag store {self._dest} has an index from "
+                        f"ETag store {self._dest} has an index from "
                         "another version; leaving it untouched",
                         level=LogLevel.WARN,
                     )
@@ -202,46 +173,8 @@ class HttpCache:
                 elif data is not None and data.get("version") == _INDEX_VERSION:
                     self._entries = _clean_entries(data.get("entries"), time.time())
                 else:
-                    self._entries = self._migrate_legacy()
+                    self._entries = {}
             return self._entries
-
-    def _migrate_legacy(self) -> Dict[str, Dict[str, Any]]:
-        """Re-store the sound entries of the old single-file blob, if there is
-        one: a Datatracker URL, a non-empty ETag, and a body that is a JSON
-        object. A blob that is corrupt, truncated or oddly shaped yields whatever
-        entries are sound (none, for unparseable JSON): a cache miss costs one
-        refetch, and junk is not carried into the new store."""
-        if not self._legacy:
-            return {}
-        try:
-            with open(self._legacy, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError, RecursionError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
-        now = time.time()
-        entries: Dict[str, Dict[str, Any]] = {}
-        for url, raw in data.items():
-            if not isinstance(url, str) or not isinstance(raw, dict):
-                continue
-            if not url.startswith(_MIGRATED_URL_PREFIX):
-                continue
-            etag, body = raw.get("etag"), raw.get("body")
-            if not isinstance(etag, str) or not etag or not isinstance(body, str):
-                continue
-            if not _is_json_object(body):
-                continue
-            written = self._write_body(url, etag, body)
-            if written is not None:
-                entries[url] = {
-                    "etag": etag,
-                    "file": written[0],
-                    "size": written[1],
-                    "last_used": _float(raw.get("last_used"), now),
-                }
-        self._mark_dirty()
-        return entries
 
     def _mark_dirty(self) -> None:
         with self._lock:
@@ -286,6 +219,11 @@ class HttpCache:
             entry["last_used"] = time.time()
             self._mark_dirty()
             return entry
+
+    def discard(self, url: str) -> None:
+        """Forget `url`'s entry, so the next request for it is unconditional."""
+        with self._lock:
+            self._drop(url)
 
     def body(self, url: str) -> Optional[str]:
         """The cached body for `url`, or None if absent or unreadable (an
@@ -388,8 +326,6 @@ class HttpCache:
                     self._remove(path)
             except OSError:
                 pass
-        if self._legacy:
-            self._remove(self._legacy)
 
     @staticmethod
     def _remove(path: str) -> None:

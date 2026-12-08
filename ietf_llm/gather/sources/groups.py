@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import time
 from datetime import date
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
@@ -33,13 +34,20 @@ from ...config import service as service_config
 from ...freshness import record_gather
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
+from ...net.datatracker import (
+    API_BASE,
+    SITE,
+    DatatrackerUnavailable,
+    get_json,
+    iter_objects,
+)
 from ...paths import get_index_dir
+from ...store.singleton import holds_singletons
 from ...singletons import groups as reader
-from . import _mirror
+from . import _mirror, singleton_sync
 from .charter import approved_rev
 from .datatracker_history import chair_changes, chair_event_title
 
-_API = "https://datatracker.ietf.org/api/v1"
 _PAGE = 1000
 _TIMEOUT = 30
 
@@ -73,17 +81,20 @@ _GROUP_TYPES = "wg,rg"
 
 #: Feed name -> (path, filters), each paged and merged by row id.
 _FEEDS: Dict[str, str] = {
-    "state-events": f"{_API}/group/groupevent/?type=changed_state&group__type__in={_GROUP_TYPES}",
-    "charter-revs": f"{_API}/doc/docevent/?doc__type=charter&type=new_revision",
-    "charter-approvals": f"{_API}/doc/docevent/?doc__type=charter&type=iesg_approved",
-    # Chair changes: "Chairs changed to <b>A, B</b> from A".
-    "chair-events": (
-        f"{_API}/group/groupevent/?type=info_changed&desc__startswith=Chair"
+    "state-events": (
+        f"{API_BASE}/group/groupevent/?type=changed_state"
         f"&group__type__in={_GROUP_TYPES}"
     ),
-    "milestones": f"{_API}/group/groupmilestone/?group__type__in={_GROUP_TYPES}",
-    "milestone-history": f"{_API}/group/groupmilestonehistory/?group__type__in={_GROUP_TYPES}",
-    "rfc-published": f"{_API}/doc/docevent/?type=published_rfc",
+    "charter-revs": f"{API_BASE}/doc/docevent/?doc__type=charter&type=new_revision",
+    "charter-approvals": f"{API_BASE}/doc/docevent/?doc__type=charter&type=iesg_approved",
+    # Chair changes: "Chairs changed to <b>A, B</b> from A".
+    "chair-events": (
+        f"{API_BASE}/group/groupevent/?type=info_changed&desc__startswith=Chair"
+        f"&group__type__in={_GROUP_TYPES}"
+    ),
+    "milestones": f"{API_BASE}/group/groupmilestone/?group__type__in={_GROUP_TYPES}",
+    "milestone-history": f"{API_BASE}/group/groupmilestonehistory/?group__type__in={_GROUP_TYPES}",
+    "rfc-published": f"{API_BASE}/doc/docevent/?type=published_rfc",
 }
 
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -98,26 +109,26 @@ Fetcher = Callable[[str, Verbosity], Optional[List[Dict[str, Any]]]]
 def _fetch_all(url: str, verbosity: Verbosity) -> Optional[List[Dict[str, Any]]]:
     """Every object behind a paged Datatracker URL, or None if any page fails.
     All-or-nothing, so a partial result never advances a watermark."""
-    objects: List[Dict[str, Any]] = []
-    next_url: Optional[str] = f"{url}&limit={_PAGE}&format=json"
-    while next_url:
+
+    def fetch(page_url: str) -> Optional[Dict[str, Any]]:
+        if page_url.startswith("/"):
+            page_url = f"{SITE}{page_url}"
         try:
-            response = governed_get(
-                next_url, headers=dict(DEFAULT_HEADERS), timeout=_TIMEOUT
-            )
-            response.raise_for_status()
-            body = response.json()
-        except (requests.RequestException, ValueError) as err:
+            return get_json(page_url, timeout=_TIMEOUT, quiet=True)
+        except DatatrackerUnavailable as err:
             log(
-                f"Groups: fetch {next_url} failed: {http_error_detail(err)}",
+                f"Groups: fetch {page_url} failed: {err}",
                 verbosity,
                 LogLevel.PROGRESS,
             )
             return None
-        objects.extend(o for o in body.get("objects") or [] if isinstance(o, dict))
-        nxt = (body.get("meta") or {}).get("next")
-        next_url = f"https://datatracker.ietf.org{nxt}" if nxt else None
-    return objects
+
+    try:
+        rows = list(iter_objects(f"{url}&limit={_PAGE}&format=json", fetch))
+    except DatatrackerUnavailable as err:
+        log(f"Groups: {err}", verbosity, LogLevel.PROGRESS)
+        return None
+    return [o for o in rows if isinstance(o, dict)]
 
 
 # --- Incremental state ------------------------------------------------------
@@ -542,25 +553,60 @@ def ensure_groups_index(
     embed: bool = True,
     batch: int = CHARTER_BATCH,
     seed: bool = True,
+    seeding: Optional[bool] = None,
 ) -> None:
     """Refresh the chartered-group mirror, then its charter index. Never raises.
 
     On a machine with no mirror yet this first installs the seed store's
     snapshot, so the refresh below is the incremental delta rather than a
-    cold build of every feed and charter.
+    cold build of every feed and charter. `seeding` is this run's `--seed` /
+    `--no-seed`, if given.
 
-    Not run on the cloud backend: its hosts are ephemeral, so a mirror built
-    there would be rebuilt (and the upstreams re-hit) on every gather until the
-    mirror has a durable home in the fleet store.
+    On the cloud backend the refresh runs against the published version and
+    publishes what it changes (`singleton_sync`), so the fleet shares one mirror
+    and a replica needs no housekeeping of its own. The charter backlog then
+    drains one batch per daily refresh rather than one per quarter hour, except
+    under `force` (`--init`), which fetches the whole backlog.
     """
-    if service_config.store_backend() == "cloud":
-        return
+    if force and holds_singletons():
+        batch = sys.maxsize
+    singleton_sync.run(
+        reader.GROUPS_CORPUS,
+        lambda: _refresh(
+            verbosity,
+            force,
+            fetch,
+            charter_fetch,
+            embed_model,
+            embed,
+            batch,
+            seed,
+            seeding,
+        ),
+        workspace=reader.groups_dir(),
+        ttl=reader.GROUPS_TTL_SECONDS,
+        verbosity=verbosity,
+        force=force,
+    )
+
+
+def _refresh(
+    verbosity: Verbosity,
+    force: bool,
+    fetch: Optional[Fetcher],
+    charter_fetch: Optional[Callable[[str, str], Optional[str]]],
+    embed_model: Optional[str],
+    embed: bool,
+    batch: int,
+    seed: bool,
+    seeding: Optional[bool],
+) -> None:
     reindex = False
     try:
         if seed and not os.path.exists(
             os.path.join(reader.groups_files_dir(), reader.GROUPS_FILE)
         ):
-            reindex = install_seed(verbosity)
+            reindex = install_seed(verbosity, seeding)
         _ensure(
             verbosity,
             force,
@@ -642,9 +688,12 @@ def _ensure(
     _refresh_index(pending_stamp, verbosity, embed_model, embed)
 
 
-def install_seed(verbosity: Verbosity = Verbosity.STATUS) -> bool:
+def install_seed(
+    verbosity: Verbosity = Verbosity.STATUS, seeding: Optional[bool] = None
+) -> bool:
     """Install the seed store's `_groups` snapshot. Best-effort; returns
-    whether one was installed.
+    whether one was installed. `seeding` is this run's `--seed` /
+    `--no-seed`, if given.
 
     Only ever a cold start: once a mirror exists it refreshes itself
     incrementally, which is cheaper than another download. The snapshot is
@@ -652,7 +701,7 @@ def install_seed(verbosity: Verbosity = Verbosity.STATUS) -> bool:
     model is not this machine's the index builder re-embeds, which for a few
     thousand short chunks is the cost of using a different model, not a failure.
     """
-    if not service_config.seeding_enabled():
+    if not service_config.seeding_enabled(seeding):
         return False
     # Lazy: the seed consumer is gather-path only, and this keeps it off any
     # path that merely reads.
@@ -692,9 +741,9 @@ def _refresh_derived(
     """Fetch every feed and rewrite groups/milestones/timeline JSON. Returns
     (refreshed, changed): whether the group list was obtained at all, and
     whether it or any feed produced something new."""
-    group_rows = fetch(f"{_API}/group/group/?type__in={_GROUP_TYPES}", verbosity)
-    area_rows = fetch(f"{_API}/group/group/?type__in=area,irtf", verbosity)
-    charter_rows = fetch(f"{_API}/doc/document/?type=charter", verbosity)
+    group_rows = fetch(f"{API_BASE}/group/group/?type__in={_GROUP_TYPES}", verbosity)
+    area_rows = fetch(f"{API_BASE}/group/group/?type__in=area,irtf", verbosity)
+    charter_rows = fetch(f"{API_BASE}/doc/document/?type=charter", verbosity)
     # An empty list is as unusable as a failed fetch, and worse: it would be
     # written over the mirror and every charter file deleted with it.
     if not group_rows or not area_rows or not charter_rows:
@@ -799,7 +848,7 @@ def _write_charter_files(
     for group in groups:
         acronym = group["acronym"]
         keep.add(f"{acronym}.md")
-        text = texts.get(acronym) or reader.charter_text(acronym)
+        text = texts.get(acronym) or reader.workspace_charter_text(acronym)
         content = render_charter_file(group, text, milestones.get(acronym, []))
         write_if_changed(reader.charter_file(acronym), content)
     if not keep:

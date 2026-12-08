@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from ietf_llm.gather.sources import drafts as drafts_mod
-from ietf_llm.gather.sources.documents_manifest import (
+from ietf_llm.formats.documents_manifest import (
     load_documents_manifest,
     save_documents_manifest,
 )
@@ -31,28 +31,11 @@ def test_manifest_roundtrip(isolated_home: Path) -> None:
     }
 
 
-def test_manifest_normalises_legacy_flat_shape(isolated_home: Path) -> None:
-    """A manifest written before state was recorded mapped name → expiry
-    string. The loader lifts that into the record shape so a stale cache
-    keeps working until its next gather rewrites it."""
-    import json
-
-    from ietf_llm.paths import get_cache_dir
-
-    path = os.path.join(get_cache_dir(), "httpbis", "documents.json")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump({"draft-ietf-httpbis-old": "2020-01-01T00:00:00Z"}, fh)
-    assert load_documents_manifest("httpbis") == {
-        "draft-ietf-httpbis-old": {"expires": "2020-01-01T00:00:00Z", "state": None}
-    }
-
-
 def test_skip_embed_draft_names(isolated_home: Path) -> None:
     """Only drafts whose state is in SKIP_EMBED_STATES (rfc / repl) are
     returned; active / expired stay embeddable, as do unknown-state
     drafts."""
-    from ietf_llm.gather.sources.documents_manifest import skip_embed_draft_names
+    from ietf_llm.formats.documents_manifest import skip_embed_draft_names
 
     save_documents_manifest(
         "httpbis",
@@ -78,7 +61,7 @@ def test_embedding_skip_reads_the_workspace_not_the_published_version(
     just written and not yet published — so it must read the local workspace.
     Reading the store's current version would gate embedding on the *previous*
     gather's states."""
-    from ietf_llm.gather.sources import documents_manifest as dm
+    from ietf_llm.formats import documents_manifest as dm
 
     save_documents_manifest(  # what this gather just wrote
         "httpbis", {"draft-ietf-httpbis-new": {"expires": "", "state": "rfc"}}
@@ -116,6 +99,7 @@ def test_get_wg_documents_captures_expiry_and_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: {"id": 1})
     # Draft-state URI→slug map: the document objects carry these URIs in
     # their `states` list, and get_wg_documents resolves the draft-type one.
     monkeypatch.setattr(
@@ -161,6 +145,7 @@ def test_get_wg_documents_include_related(monkeypatch: pytest.MonkeyPatch) -> No
     and drop names where <wg> isn't in slug position 2 (i.e. another WG's
     adoption, or an ill-formed name)."""
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: {"id": 1})
 
     def fake_iter(wg: str, doc_type: str) -> Any:
         return iter([])
@@ -212,6 +197,7 @@ def test_get_wg_documents_include_related_off_by_default(
 ) -> None:
     """Without the flag, the related-drafts iterator is never consulted."""
     monkeypatch.setattr(drafts_mod, "get_group_type", lambda wg: "ietf")
+    monkeypatch.setattr(drafts_mod, "fetch_group_object", lambda wg: {"id": 1})
     monkeypatch.setattr(drafts_mod, "iter_group_documents", lambda *a, **k: iter([]))
 
     def boom(wg: str) -> Any:

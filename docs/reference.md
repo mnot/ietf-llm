@@ -1,113 +1,251 @@
-# Command & gather reference
+# Reference
 
-**This document is for:** the `ietf-llm` command list and every gather flag. Back to the
-[docs index](README.md).
+For tasks, start at the [docs index](README.md).
 
-## Commands
+| Command | Job |
+|---|---|
+| `ietf-llm` | Gather, refresh and search corpora, and set a machine up |
+| `ietf-llm-search` | Semantic search over a gathered corpus, on stdout; the same as `ietf-llm`'s `search` |
+| `ietf-llm-mcp` | The MCP server, over stdio or HTTP. It takes only `--help` and `--version`, and ignores other arguments with a warning; see [environment variables](#environment-variables) |
 
-| Command | Job | Reads | Writes |
-|---|---|---|---|
-| `ietf-llm` | Gather / refresh a corpus | network | cache |
-| `ietf-llm-export` | Mirror cache to dir, or push to NotebookLM Enterprise | cache | dir / NotebookLM |
-| `ietf-llm-search` | Semantic search over the cache | cache | stdout |
-| `ietf-llm-mcp` | Expose the cache to MCP clients | cache | stdio / HTTP (MCP) |
-
-The commands are independent. The cache (`~/.cache/ietf-llm/<name>/`) is what `ietf-llm-export`,
-`ietf-llm-search` and `ietf-llm-mcp` read.
-
-## Gather options
+## ietf-llm
 
 ```bash
-ietf-llm [OPTIONS] <name>
+ietf-llm COMMAND [OPTIONS]
+ietf-llm [OPTIONS] [NAME]
 ```
 
-`<name>` is the corpus to gather, classified automatically:
+| Command | Job | Flag form |
+|---|---|---|
+| `gather NAME...` | Gather each corpus in turn, with the same options. One failing doesn't stop the rest; the exit status is non-zero if any failed | `ietf-llm NAME` |
+| `refresh` | Refresh every corpus, with each one's saved flags. Takes `--used-within` and the gather options except `--clear-cache` and `--clear-config` | `--all` |
+| `list` | List cached corpora | `--list` |
+| `init` | Set a machine up without gathering. Takes `--seed`, `--no-seed`, `--embed`, `--no-embed`, `--embed-model`, `-q` and `-v` | `--init` |
+| `search NAME "QUERY"` | Semantic search, with the [`ietf-llm-search`](#ietf-llm-search) options | `ietf-llm-search` |
+| `skills install` | Install the bundled IETF skills | `--install-skills` |
+| `completion SHELL` | Print a completion script | `--completion SHELL` |
+| `doctor` | Check the configuration, the bucket, the scratch or cache dir and the embedding model, each as pass, fail with the fix, or skip; non-zero exit on any failure. `--embed` also calls the embedding model, `--json` prints JSON | |
+| `status` | Show what the store holds for each corpus, and the fleet state; `--json` for scripts. See [Inspect the store](operating.md#inspect-the-store) | |
+| `versions NAME` | List a corpus's stored versions; `--json` for scripts | |
+| `rollback NAME` | Make an earlier stored version current. Takes `--to VERSION` and `--force`. See [Recover](operating.md#recover) | |
+| `unlock NAME` | Release a gather lease whose holder died, and its gather slot. Asks first; `--yes` for scripts | |
+| `rm NAME` | Delete everything the cloud store holds for a corpus. Asks first; `--yes` for scripts | |
+| `config show` | List every setting with its value and where it comes from (environment, `config.json` or default), secrets hidden; `--json` for scripts | |
+| `config set KEY VALUE`, `config unset KEY` | Save or remove a [global setting](#environment-variables) in `config.json`; the environment still wins | |
 
-- a **Working Group / Research Group / editorial WG / BoF** shortname (`httpbis`, `cfrg`, `rswg`),
-  gathered in full (charter, drafts, meetings, ballots, mailing list);
-- a **mailing list** archived at mailarchive.ietf.org (`last-call`, `irtf-discuss`,
-  `rfc-interest`), gathered on its own;
-- any other **label** given explicit sources (`--draft`, `--mailing-list`, `--github`,
-  `--new-drafts`, `--author`);
-- an `x-` prefix, which skips the Datatracker group lookup (a fully manual corpus).
+```bash
+ietf-llm gather httpbis tls --force
+ietf-llm refresh --used-within 30
+```
 
-A name that is none of these and has no configured sources is rejected as a likely typo.
+The flag form still works. A first argument that names a command runs it; any other is a corpus, so
+a corpus named like a command (`list` is a concluded working group, `status` a concluded BoF) needs
+`ietf-llm gather list`, or `ietf-llm --discover-github -- list`. Options may come before or after a
+command's name, but they must be ones that command takes; `gather` also takes them between names.
+`ietf-llm COMMAND --help` lists a command's options.
 
-**Sources** (all persisted, so later runs pick them up):
+`NAME` is a Working Group, Research Group, editorial group or BoF shortname (`httpbis`), a mailing
+list archived at mailarchive.ietf.org (`last-call`), or a label for a custom corpus (an `x-` prefix
+skips the group lookup). Sources and scope flags are saved per corpus, so a later `ietf-llm NAME`
+reuses them.
 
-- `--github OWNER/REPO` — a GitHub repo whose issues and pull requests to include. A WG's active
-  draft repos are discovered on the first gather; use this to override or extend them.
-- `--draft DRAFT-NAME` — an extra Internet-Draft to track. The version suffix is stripped and every
-  revision is gathered.
-- `--mailing-list LIST` — an extra list to sync, as a bare name or a full address (`rswg`,
-  `rswg@rfc-editor.org`); the domain is ignored.
-- `--new-drafts` — subscribe to *new* Internet-Drafts: every `-00` submitted within `--months`.
-  Drafts age out of the rolling window.
-- `--author PERSON` — every draft `PERSON` authored: an email (`mnot@mnot.net`, recommended), a
-  Datatracker person id, or an exact full name. Drafts only.
-- `--add-mentioned-drafts` — also pull drafts that the corpus's threads and issues mention. Once
-  added, a draft stays.
-- `--include-related-drafts` — also gather active `draft-<author>-<wg>-<topic>` drafts the WG
-  follows but hasn't adopted. Off by default; can be large for popular WGs.
-- `--rfcs` — also download the WG's published RFCs into `drafts/` and index them. Off by default,
-  because the RFC tools already cover the whole series.
+### Sources
 
-**Scope and filtering:**
+| Option | Meaning |
+|---|---|
+| `--github OWNER/REPO` | A GitHub repository whose issues and pull requests to include. A group's active draft repositories are found automatically; this overrides or extends them. Repeatable |
+| `--draft DRAFT-NAME` | An extra Internet-Draft; the version suffix is dropped and every revision is gathered. Repeatable |
+| `--mailing-list LIST` | An extra list, as `rswg` or `rswg@rfc-editor.org`. A group's own list is found automatically. Repeatable |
+| `--new-drafts` | Subscribe to new Internet-Drafts: every `-00` submitted within `--months`. The name is a label |
+| `--author PERSON` | Every draft this person authored: an email (recommended), a Datatracker person id, or an exact full name. The name is a label |
+| `--add-mentioned-drafts` | Also add drafts that the corpus's threads and issues mention; once added, a draft stays |
+| `--include-related-drafts` | Also gather active `draft-<author>-<wg>-<topic>` drafts the group follows but hasn't adopted. Can be large |
+| `--rfcs` | Also download the group's published RFCs into the corpus. The RFC tools already cover the whole series |
 
-- `--months N` — months of mailing list, meeting and new-draft history (default 12). `0` means all
-  history and requires `--force`.
-- `--github-label LABEL` / `--exclude-github-label LABEL` — include or exclude issues by label.
-- `--force` — gather even if the corpus was gathered within the last 6 hours
-  (`IETF_LLM_GATHER_MIN_INTERVAL` sets the window, in hours).
+### Scope, index and disk
 
-**Digests and search index** (all but `--rebuild-embeddings` are
-[global settings](models.md#global-settings)):
+The embedding, summary and seeding flags apply to this run only. `config set` (or `--init`, for the
+embedding and seeding flags) makes them the default for every corpus; see
+[Embeddings](embeddings.md#where-the-setting-lives).
 
-- `--summarize` / `--summarize-model MODEL` — add LLM-generated one-liners to digests.
-- `--no-embed` / `--embed` — skip, or restore, the semantic search index that backs
-  `ietf-llm-search` and the MCP `search_corpus` tool. The index is on by default and incremental;
-  `grep_corpus` reads the gathered files, so it works without it.
-- `--embed-model MODEL` — embedding model id: the default on-device model, or an `openai-embed/...`
-  id for a remote endpoint.
-- `--rebuild-embeddings` — drop and re-embed everything instead of updating incrementally.
+| Option | Meaning |
+|---|---|
+| `--months N` | Months of mailing list, meeting and new-draft history (default 12). `0` is all history and requires `--force` |
+| `--force` | Gather even within the freshness window: 6 hours (see `IETF_LLM_GATHER_MIN_INTERVAL`), or 30 minutes after a gather that hit an upstream outage, doubling for each such gather in a row |
+| `--embed-model MODEL` | Embedding model id: the on-device default, or `openai-embed/<model>` |
+| `--no-embed`, `--embed` | Skip, or restore, the search index |
+| `--rebuild-embeddings` | Drop and re-embed everything rather than updating |
+| `--summarize`, `--summarize-model MODEL` | Add one-line summaries to the digests, with this model |
+| `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on |
+| `--refresh-base` | Re-pull the seed snapshot even when a local copy exists |
+| `--no-raw`, `--github-label`, `--exclude-github-label` | No effect; accepted for one release. Gathers no longer write the `raw/` text dumps, the only thing the label flags filtered, and the next gather of a corpus deletes its old `files/raw/` directory |
+| `--no-pdf` | Delete slide PDFs after extracting their text. On automatically for MCP gathers and the cloud backend |
 
-**Seeding** (see the [seed store](seed-store.md)):
+### Sweeps, housekeeping and information
 
-- `--no-seed` / `--seed` — turn seeding from the public seed store off or on. The choice persists
-  across gathers.
-- `--refresh-base` — re-pull the seed snapshot even when a local copy exists, then freshen.
+| Option | Meaning |
+|---|---|
+| `--all` | Refresh every corpus the store knows about, with each one's saved flags. Takes no `NAME`; refuses `--clear-cache` and `--clear-config`. Exits non-zero if any corpus failed. On the cloud backend it also publishes the RFC, group and catalogue data, even with nothing to gather |
+| `--used-within DAYS` | With `--all`, only corpora read through the MCP tools in the last `DAYS` days. A corpus never read counts from its first gather. Refused with `IETF_LLM_RECORD_ACCESS=off`; skips nothing, with a warning, if no corpus has a recorded read |
+| `--clear-cache` | Wipe a corpus's gathered files, index and cached mail, and (cloud) the stored copies, then re-download. Mail older than `--months` can't be fetched again |
+| `--clear-config` | Clear a corpus's saved flags, and the creation and last-read times `--used-within` counts from |
+| `--init` | Set a machine up without gathering: install the RFC-series, chartered-group and catalogue data (the RFC full text is about 285 MB) and sync the bundled skills |
+| `--install-skills` | Install the bundled IETF skills into each supported agent tool found (Claude Code, Codex, Gemini CLI, opencode), overwriting existing copies |
+| `--list` | List cached corpora with kind, status, last-gathered date and subject |
+| `--discover-github NAME` | Print the GitHub repositories recommended for a group, and the matching `--github` flags. Writes nothing |
+| `--completion SHELL` | Print a completion script (`bash`, `zsh` or `fish`) |
+| `-q`, `--quiet` / `-v`, `--verbose` | Only errors / detailed progress |
+| `--version` | Print the version |
 
-**Disk use:**
+## ietf-llm-search
 
-- `--no-raw` — skip the regenerable `raw/` text dumps. On automatically for MCP gathers and the
-  cloud backend.
-- `--no-pdf` — delete slide-deck PDFs after extracting their text. On automatically for MCP gathers
-  and the cloud backend.
+```bash
+ietf-llm-search [OPTIONS] NAME "QUERY"
+```
 
-**Cache, config and housekeeping:**
+| Option | Meaning |
+|---|---|
+| `-k`, `--top N` | Hits to return (default 10) |
+| `--format text\|tsv` | Output format (default `text`) |
+| `--file LIKE` | Only files matching a SQL `LIKE` pattern, such as `'%threads/%'` |
+| `--since DATE`, `--until DATE` | Only chunks dated on or after, or on or before, an ISO date. Undated chunks, such as drafts, are excluded |
+| `-q`, `--quiet` | Suppress status messages |
 
-- `--list` — list cached corpora (name, kind, status, last-gathered, one-line subject), then exit.
-- `--all` — refresh every gathered corpus the store knows about, each with its own persisted
-  config. Takes no NAME, and refuses `--clear-config` and `--clear-cache`. A failing corpus doesn't
-  stop the sweep, but the exit status is non-zero. On the cloud backend this is the whole fleet; see
-  [Storage & locations](storage.md#the-cloud-backend).
-- `--all --used-within DAYS` — only corpora read within the last DAYS days through the MCP read
-  tools. A corpus with no recorded access counts from its last-gathered time. Set
-  `IETF_LLM_RECORD_ACCESS=off` on the read deployment to stop recording access.
-- `--clear-cache` — wipe everything cached for this corpus and re-download: its gathered files and
-  index, its cached mailing-list mail, and on the cloud backend the copies of that mail and of the
-  Datatracker ETag store in the bucket. Other corpora and shared caches are untouched. Mail older
-  than `--months` can't be downloaded again, so it is lost for good. If the bucket can't be cleared,
-  the gather fails.
-- `--clear-config` — clear this corpus's persisted gather and export config.
-- `--discover-github NAME` — print the GitHub repos recommended for a WG and the matching `--github`
-  flags, then exit. Gathers nothing and writes no config.
-- `--init` — set the machine up without gathering: see [the RFC series](gathering.md#the-rfc-series-which-no-gather-brings).
-- `--install-skills` — install the bundled IETF skills into each supported agent harness found
-  (Claude Code, Codex, Gemini CLI, opencode), overwriting existing copies, then exit.
-- `--completion SHELL` — print a completion script; see [shell completion](shell-completion.md).
-- `--quiet` / `-q` — print only errors; `--verbose` / `-v` — detailed progress.
+## Shell completion
 
-Per-corpus settings live in `~/.config/ietf-llm/<name>/gather.json`, and tool-wide settings in
-`~/.config/ietf-llm/config.json`. To move any of these directories, see
-[Storage & locations](storage.md).
+Add one line to your shell's rc file. It completes commands, flags and cached corpus names.
+
+```bash
+eval "$(ietf-llm --completion zsh)"
+```
+
+For bash use `bash` in place of `zsh`, in `~/.bashrc`. For fish, in `~/.config/fish/config.fish`:
+
+```fish
+ietf-llm --completion fish | source
+```
+
+## Environment variables
+
+Switches take `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`, in any case. An empty
+value counts as unset, except for `IETF_LLM_SEED_URL`. A switch or global setting with a value it
+can't take is also treated as unset, with a warning.
+
+The embedding, summariser and seed settings, and the cloud store settings other than the endpoint,
+can also go in `~/.config/ietf-llm/config.json`, under the lower-case name without the prefix
+(`embed_model`, `no_embed`, `summarize`, `summarize_model`, `seed_enabled`, `seed_url`,
+`store_backend`, `store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`,
+`gather_max_inflight`, `gather_stall_s`), where a number can be a JSON number or a string.
+The environment wins.
+
+### MCP server
+
+<!-- env-table "MCP server": generated by `make env-docs`; edit ietf_llm/config/registry.py -->
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IETF_LLM_MCP_TRANSPORT` | `stdio` | `http` (or `streamable-http`) serves over HTTP |
+| `IETF_LLM_MCP_HOST` | `127.0.0.1` | Bind address. Widen only behind an authenticating proxy |
+| `IETF_LLM_MCP_PORT` | `8000` | Bind port |
+| `IETF_LLM_MCP_ALLOWED_HOSTS` | unset | Comma-separated `Host` allow-list (`host`, `host:port` or `host:*`); setting it turns on DNS-rebinding protection and rejects others with `421`. `loopback` stands for `localhost`, `127.0.0.1` and `[::1]` at the bound port |
+| `IETF_LLM_MCP_ALLOWED_ORIGINS` | none; `http://` loopback origins if the hosts list `loopback` | Comma-separated `Origin` allow-list, replacing the default; applies only with `IETF_LLM_MCP_ALLOWED_HOSTS`. Others get `403`; a request with no `Origin` passes |
+| `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`, and `person_attendance`'s live answer) |
+| `IETF_LLM_TOOL_TIMEOUT` | `120` | Per-call deadline in seconds; `0` disables |
+| `IETF_LLM_GATHER_MAX_WAIT` | `10` | Seconds `start_gather` and `gather_status` block; `0` never blocks |
+| `IETF_LLM_SCAN_CONCURRENCY` | `4` | Concurrent `grep_corpus` scans |
+| `IETF_LLM_LIVE_TTL` | `300` | Seconds a live Datatracker lookup is cached |
+| `IETF_LLM_ROUTING_MIN_SCORE` | `0.30` | Confidence floor for `which_corpus`; recalibrate after changing the embedding model with `scripts/calibrate_routing.py` (from a repository checkout; `scripts/` isn't in the package) |
+| `IETF_LLM_GROUPS_MIN_SCORE` | `0.62` | Similarity floor for charter matches in `search_groups` and `find_efforts` |
+| `IETF_LLM_RECORD_ACCESS` | on | `off` stops recording which corpora are read (what `--used-within` uses) |
+| `IETF_LLM_LOG_FORMAT` | `text` | `json` for one structured record per line |
+| `IETF_LLM_LOG_LEVEL` | `status` on HTTP, `quiet` on stdio | `quiet` (or `0`), `status` (or `1`), or `verbose` (or `2` or `progress`) |
+| `IETF_LLM_DEBUG_LOG` | off | Per-request timing in `_debug/` under the cache, and a `get_session_log` tool on stdio. On HTTP only the file is written, unredacted |
+
+<!-- /env-table -->
+
+### Locations and storage
+
+<!-- env-table "Locations and storage": generated by `make env-docs`; edit ietf_llm/config/registry.py -->
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IETF_LLM_CACHE_DIR` | `~/.cache/ietf-llm` | Corpus root |
+| `IETF_LLM_CONFIG_DIR` | `~/.config/ietf-llm` | Config root |
+| `IETF_LLM_INDEX_DIR` | the cache root | Where each corpus's `embeddings.db` lives |
+| `IETF_LLM_INDEX_IMMUTABLE` | off | Open indexes in SQLite immutable mode, for a read-only mount. Not with a gather writing them |
+| `IETF_LLM_STORE_BACKEND` | `cloud` if a store URL is set, else `local` | `local` or `cloud`. Startup refuses `cloud` without a store URL, and `local` with one, except that `local` in the environment overrides a `store_url` in `config.json`, with a warning |
+| `IETF_LLM_STORE_URL` | unset | `s3://bucket/prefix`; setting it selects `cloud` |
+| `IETF_LLM_STORE_ENDPOINT_URL` | AWS | Endpoint for a non-AWS S3-compatible service. Environment only |
+| `IETF_LLM_SCRATCH_DIR` | `<cache dir>/.scratch` | Where `cloud` materialises published versions. Must be writable, on a local filesystem that supports `flock` |
+| `IETF_LLM_RESOLVE_TTL` | `10` | Seconds a replica caches the current-version lookup and corpus list; `0` disables |
+| `IETF_LLM_RETAIN_VERSIONS` | `2` | Published versions kept after a publish (minimum 1) |
+| `IETF_LLM_S3_CONCURRENCY` | `16` | Parallel object operations |
+
+<!-- /env-table -->
+
+Credentials come from the standard AWS chain (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or an
+instance role).
+
+### Embeddings
+
+<!-- env-table "Embeddings": generated by `make env-docs`; edit ietf_llm/config/registry.py -->
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IETF_LLM_EMBED_MODEL` | `sentence-transformers/BAAI/bge-small-en-v1.5` | Model id; `openai-embed/<model>` selects a remote endpoint |
+| `IETF_LLM_NO_EMBED` | off | Skip building the search index |
+| `IETF_LLM_EMBED_DEVICE` | `cpu`, or `cuda` if present | `cpu`, `mps` or `cuda` for the on-device model |
+| `IETF_LLM_QUERY_PREFIX` | on | Prepend the bge query instruction to search queries |
+| `IETF_LLM_EMBED_BASE_URL` | unset | Remote endpoint base URL, such as `https://host/v1` |
+| `IETF_LLM_EMBED_TOKEN` | unset | Bearer token for it. Environment only |
+| `IETF_LLM_EMBED_HEADERS` | unset | Extra request headers, as a JSON object |
+| `IETF_LLM_EMBED_BATCH` | `96` | Inputs per request |
+| `IETF_LLM_EMBED_TIMEOUT` | `10` | Per-request timeout, seconds |
+| `IETF_LLM_EMBED_RETRIES` | `3` | Retries on `429` or `5xx` while gathering |
+| `IETF_LLM_EMBED_QUERY_RETRIES` | `1` | Retries for the single embed behind a search |
+| `IETF_LLM_EMBED_CONCURRENCY` | `8` | Files embedded in parallel during a gather (remote only) |
+
+<!-- /env-table -->
+
+### Summaries
+
+<!-- env-table "Summaries": generated by `make env-docs`; edit ietf_llm/config/registry.py -->
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IETF_LLM_SUMMARIZE` | off | Same as `--summarize` |
+| `IETF_LLM_SUMMARIZE_MODEL` | the `llm` default | Model id; `openai-summarize/<model>` selects a chat-completions endpoint |
+| `IETF_LLM_SUMMARIZE_BASE_URL` | unset | Endpoint base URL |
+| `IETF_LLM_SUMMARIZE_TOKEN` | unset | Bearer token. Environment only |
+| `IETF_LLM_SUMMARIZE_HEADERS` | unset | Extra request headers, as a JSON object |
+| `IETF_LLM_SUMMARIZE_TIMEOUT` | `30` | Per-request timeout, seconds |
+| `IETF_LLM_SUMMARIZE_RETRIES` | `3` | Retries on `429` or `5xx` |
+
+<!-- /env-table -->
+
+### Gathering
+
+<!-- env-table "Gathering": generated by `make env-docs`; edit ietf_llm/config/registry.py -->
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IETF_LLM_GATHER_MIN_INTERVAL` | `6` | Hours within which a corpus counts as fresh and isn't re-gathered; `0` disables. After a gather that hit an upstream outage, 0.5, doubling per such gather in a row up to this |
+| `IETF_LLM_GATHER_MAX_INFLIGHT` | `3` | Gathers at once, per host and (cloud) across the fleet |
+| `IETF_LLM_GATHER_STALL_S` | `21600` on cloud, off locally | Seconds a running gather may make no progress before it's stopped and marked failed; `0` disables |
+| `IETF_LLM_GATHER_QUEUE_MAX` | `16` | Queued plus running in-session gathers per host before `start_gather` is refused |
+| `IETF_LLM_GATHER_NICE` | `10` | Scheduling-priority increment for in-session gather processes; `0` disables |
+| `IETF_LLM_HTTP_MAX_PER_HOST` | `6` | Concurrent gather requests per upstream host |
+| `IETF_LLM_HTTP_MAX_DATATRACKER` | `2` | Concurrent gather requests to the Datatracker |
+| `IETF_LLM_SEED_ENABLED` | on | Seeding on or off |
+| `IETF_LLM_SEED_URL` | `https://seed-store.mnot.net/` | Seed store base URL; `off`, `none` or empty (unlike other settings) disables |
+| `IETF_LLM_SEED_STALE_DAYS` | `60` | Days behind the snapshot before a gather re-seeds |
+| `IETF_LLM_SYSTEM_TRUST_STORE` | on | `off` verifies TLS against bundled certificates instead of the OS store, for an image without `ca-certificates` |
+
+<!-- /env-table -->
+
+### Other
+
+`GITHUB_TOKEN` (a read-only token lifts GitHub's anonymous limit of 60 requests an hour),
+`SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` (a PEM for a TLS-inspecting proxy's root) and `NO_COLOR` are
+read too. `IETF_LLM_GATHER_INPROCESS` (tests) and `IETF_LLM_RFC_MIRROR` (where
+`scripts/publish_seeds.py` keeps its RFC text mirror) aren't for deployments.

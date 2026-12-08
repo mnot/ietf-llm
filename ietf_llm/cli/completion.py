@@ -1,7 +1,7 @@
 """Shell tab-completion for the ietf-llm command family.
 
-The argcomplete wiring shared by the CLI entry points (`ietf-llm`,
-`ietf-llm-export`, `ietf-llm-search`): the `wg`-positional completer, the
+The argcomplete wiring shared by the CLI entry points (`ietf-llm` and its
+subcommands, `ietf-llm-search`): the `wg`-positional completer, the
 per-parser hookup, and the registration-snippet printer. argcomplete is
 optional — each function degrades to a no-op / clear message when it is not
 installed, so a minimal install still runs the CLI.
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Any, List, cast
+from typing import Any, Callable, List, cast
 
 from ..paths import cached_wg_names
 
@@ -24,10 +24,12 @@ def wg_completer(prefix: str, **_kwargs: Any) -> List[str]:
     return [w for w in cached_wg_names() if w.startswith(prefix)]
 
 
-def set_wg_completer(action: argparse.Action) -> None:
-    """Attach `wg_completer` to the `wg` positional; argcomplete reads it off
-    the action, which argparse's stubs do not declare."""
-    cast(Any, action).completer = wg_completer
+def set_wg_completer(
+    action: argparse.Action, completer: Callable[..., List[str]] = wg_completer
+) -> None:
+    """Attach `completer` to a corpus-name positional; argcomplete reads it
+    off the action, which argparse's stubs do not declare."""
+    cast(Any, action).completer = completer
 
 
 def maybe_autocomplete(parser: Any) -> None:
@@ -63,7 +65,7 @@ def print_completion_snippet(shell: str) -> int:
             file=sys.stderr,
         )
         return 1
-    commands = ["ietf-llm", "ietf-llm-export", "ietf-llm-search"]
+    commands = ["ietf-llm", "ietf-llm-search"]
     # argcomplete ships no type stubs; shellcode isn't in its __all__.
     snippet = argcomplete.shellcode(
         commands,

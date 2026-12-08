@@ -4,7 +4,7 @@ Distinct from `net/http_metrics.py` (gather/write-side egress accounting): this
 module is the process-global, in-memory registry behind the `GET /metrics`
 route the HTTP serve path exposes (R8). It records, for the running server:
 
-  - **RED per tool** — every `_offload`-wrapped MCP tool records its
+  - **RED per tool** — every `offload_tool`-wrapped MCP tool records its
     request count, error count, and a latency histogram, labelled by tool
     (issue #40).
   - **Embed backend** — each request to the remote OpenAI-compatible
@@ -13,8 +13,9 @@ route the HTTP serve path exposes (R8). It records, for the running server:
     drives a paid, metered upstream, so it is the thing most worth
     watching for cost and latency.
 
-Index-freshness gauges are NOT held here: they are derived at scrape time
-from the per-corpus `last-gathered` sentinels and passed into `render()`
+Index-freshness and sweep-record gauges are NOT held here: they are derived at
+scrape time from the per-corpus `last-gathered` sentinels and the `--all`
+sweep record (`last_run.py`) and passed into `render()`
 by the endpoint, so this module stays free of any `ietf_llm.mcp` import
 (no cycle) and holds no state that can go stale between scrapes.
 
@@ -34,7 +35,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 #: Histogram bucket upper bounds in seconds (the implicit +Inf bucket is
 #: emitted last). Spans a sub-10ms cache hit through a multi-second
@@ -127,7 +128,7 @@ _tools: Dict[str, _Histogram] = {}
 _store: Dict[str, _Histogram] = {}
 #: the remote /embeddings backend (a single unlabelled series)
 _embed = _Histogram()
-#: in-session gather lifecycle (see `mcp.common._gather_enabled`). The gather
+#: in-session gather lifecycle (see `config.service.gather_enabled`). The gather
 #: is the server's one write+network path and runs for minutes in the
 #: background, so its liveness is invisible to the per-tool RED above. We track
 #: how many run concurrently, how many have started, the terminal outcomes by
@@ -138,10 +139,10 @@ _gather_inflight = [0]
 #: successes; this is what makes a flood of pathological patterns visible.
 _scan_stops: Dict[str, int] = {}
 _gather_started = [0]
-#: terminal state ("done" | "failed" | "cancelled") -> count
+#: terminal state ("done" | "failed" | "cancelled" | "interrupted") -> count
 _gather_outcomes: Dict[str, int] = {}
 _gather_duration = _Histogram(_GATHER_BUCKETS)
-#: tool calls currently executing in `_offload` (the saturation "U" the RED
+#: tool calls currently executing in `offload_tool` (the saturation "U" the RED
 #: latency histograms can't show on their own): incremented on the way in,
 #: decremented in the `finally`, so a scrape sees concurrent in-flight work.
 #: A one-element list so it is mutated in place under the lock (like `_embed`),
@@ -154,7 +155,7 @@ def record_tool(
 ) -> None:
     """Record one MCP tool invocation: its latency and whether it errored.
 
-    Called from `_offload` in `mcp/common.py` for every tool, on the way
+    Called from `offload_tool` in `mcp/offload.py` for every tool, on the way
     out (the `finally`), so a timeout or exception is still counted. A
     deadline hit passes `timeout=True` (and `error=True`): it lands in
     both the errors total and the separate timeouts total."""
@@ -214,8 +215,8 @@ def record_gather_started() -> None:
 
 def record_gather_finished(state: str, duration: float) -> None:
     """One in-session gather reached a terminal state (`done` / `failed` /
-    `cancelled`) after `duration` seconds running. Balances the in-flight
-    gauge bumped by `record_gather_started`."""
+    `cancelled` / `interrupted`) after `duration` seconds running. Balances the
+    in-flight gauge bumped by `record_gather_started`."""
     with _LOCK:
         if _gather_inflight[0] > 0:
             _gather_inflight[0] -= 1
@@ -224,7 +225,7 @@ def record_gather_finished(state: str, duration: float) -> None:
 
 
 def adjust_inflight(delta: int) -> None:
-    """Bump the in-flight tool-call gauge by `delta` (+1 entering `_offload`,
+    """Bump the in-flight tool-call gauge by `delta` (+1 entering `offload_tool`,
     -1 in its `finally`)."""
     with _LOCK:
         _inflight[0] += delta
@@ -287,10 +288,36 @@ def _emit_histogram(
     lines.append(f"{name}_count{suffix} {hist.count}")
 
 
+#: `(metric, record key, help text)` for each gauge of the sweep record.
+_LAST_RUN_GAUGES = (
+    (
+        "ietf_llm_fleet_last_run_age_seconds",
+        "age_seconds",
+        "Seconds since the last `ietf-llm --all` sweep finished.",
+    ),
+    (
+        "ietf_llm_fleet_last_run_failed",
+        "failed",
+        "Corpora that failed in the last sweep.",
+    ),
+    (
+        "ietf_llm_fleet_last_run_busy",
+        "busy",
+        "Corpora the last sweep skipped because another gatherer held them.",
+    ),
+    (
+        "ietf_llm_fleet_last_run_exit_status",
+        "exit_status",
+        "What the last sweep exited with (1 for an empty store or any failure).",
+    ),
+)
+
+
 def render(
     corpus_ages: Optional[Iterable[Tuple[str, int]]] = None,
     *,
     version: Optional[str] = None,
+    last_run: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render the full Prometheus text exposition.
 
@@ -300,17 +327,21 @@ def render(
     here so this module needs nothing from `ietf_llm.mcp` / `freshness`.
     `version` is the package version for the `build_info` series, passed in
     for the same reason (the endpoint already holds `__version__`).
+    `last_run` is the latest `--all` sweep record with its `age_seconds`, or
+    None when none is stored, which leaves its gauges out.
 
     The whole body is built under the lock so a single scrape is a
     consistent snapshot; scrapes are infrequent and recorders only block
     for the few microseconds it takes to format some lines.
     """
     with _LOCK:
-        return _render_locked(corpus_ages, version)
+        return _render_locked(corpus_ages, version, last_run)
 
 
 def _render_locked(
-    corpus_ages: Optional[Iterable[Tuple[str, int]]], version: Optional[str]
+    corpus_ages: Optional[Iterable[Tuple[str, int]]],
+    version: Optional[str],
+    last_run: Optional[Dict[str, Any]],
 ) -> str:
     tools = sorted(_tools.items())
     lines: List[str] = []
@@ -421,5 +452,20 @@ def _render_locked(
     for corpus, age in corpus_ages or ():
         lab = f'corpus="{_escape_label(corpus)}"'
         lines.append(f"ietf_llm_corpus_last_gathered_age_seconds{{{lab}}} {age}")
+
+    # The latest `--all` sweep: a dead-man's switch for the scheduled gather,
+    # which per-corpus age cannot be once `--used-within` retires corpora.
+    # A field that is missing or not a whole number leaves its gauge out rather
+    # than failing the scrape; a negative age is a record dated in the future.
+    if last_run is not None:
+        for name, key, text in _LAST_RUN_GAUGES:
+            value = last_run.get(key)
+            if not isinstance(value, int) or isinstance(value, bool):
+                continue
+            if key == "age_seconds" and value < 0:
+                continue
+            lines.append(f"# HELP {name} {text}")
+            lines.append(f"# TYPE {name} gauge")
+            lines.append(f"{name} {value}")
 
     return "\n".join(lines) + "\n"

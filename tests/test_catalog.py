@@ -9,7 +9,7 @@ canned Datatracker payloads, then read the bytes back through
 (a derived `catalog.json` makes that drift especially easy to miss).
 
 Source payloads mirror the Datatracker group collection shape:
-  {"objects": [{acronym, name, type:<uri>, state:<uri>, parent:<uri>,
+  {"meta": {...}, "objects": [{acronym, name, type:<uri>, state:<uri>, parent:<uri>,
                 resource_uri:<uri>, description}, ...]}
 where type/state are name URIs (`.../wg/`) and parent points at an
 area-typed group object carried in the same payload.
@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
+from ietf_llm.log import Verbosity
 from ietf_llm.singletons import catalog
 from ietf_llm.gather.sources import catalog as gather_catalog
 
@@ -311,7 +312,7 @@ class _FakeResponse:
     def __init__(
         self,
         status_code: int = 200,
-        body: bytes = b'{"objects": []}',
+        body: bytes = b'{"meta": {"next": null}, "objects": []}',
         etag: Optional[str] = None,
     ) -> None:
         self.status_code = status_code
@@ -329,7 +330,7 @@ class _FakeResponse:
 
 def _body_for(url: str) -> bytes:
     objects = _ACTIVE_OBJECTS if "state=active" in url else [_BOF_GROUP]
-    return json.dumps({"objects": objects}).encode("utf-8")
+    return json.dumps({"meta": {"limit": 0, "next": None}, "objects": objects}).encode("utf-8")
 
 
 def _install_stub(monkeypatch: pytest.MonkeyPatch, handler: Any) -> List[Dict[str, Any]]:
@@ -482,6 +483,39 @@ def test_writer_refuses_a_truncated_slice(
     raw = cat_path.parent / "raw-active.json"
     assert b"offset=1000" not in raw.read_bytes()
     assert b"v2" not in (cat_path.parent / "raw-active.json.etag").read_bytes()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"<html>maintenance</html>", b'{"error": "maintenance"}', b'{"objects": []}'],
+    ids=["html", "error-object", "no-meta"],
+)
+def test_writer_keeps_raw_source_on_a_non_listing_reply(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    body: bytes,
+) -> None:
+    _install_stub(
+        monkeypatch,
+        lambda url, hdrs: _FakeResponse(200, _body_for(url), etag='W/"v1"'),
+    )
+    gather_catalog.ensure_catalog_index(force=True)
+    cat_dir = isolated_home / ".cache" / "ietf-llm" / catalog.CATALOG_DIR
+    files = [cat_dir / n for n in ("raw-active.json", "raw-active.json.etag", "catalog.json")]
+    saved = [f.read_bytes() for f in files]
+
+    def handler(url: str, hdrs: Any) -> _FakeResponse:  # noqa: ARG001
+        if "state=active" in url:
+            return _FakeResponse(200, body, etag='W/"v2"')
+        return _FakeResponse(200, _body_for(url), etag='W/"v2"')
+
+    _install_stub(monkeypatch, handler)
+    capsys.readouterr()
+    gather_catalog.ensure_catalog_index(Verbosity.VERBOSE, force=True)
+    assert [f.read_bytes() for f in files] == saved
+    assert len(_read_catalog(isolated_home)) == 4
+    assert "Catalog: fetch raw-active.json failed" in capsys.readouterr().err
 
 
 def test_writer_ttl_guard_skips_network(

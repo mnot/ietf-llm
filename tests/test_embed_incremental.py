@@ -14,14 +14,18 @@ Also covers the one-time migration that sweeps an older index's stale
 from __future__ import annotations
 
 import importlib
+import math
 import os
 import sqlite3
 from pathlib import Path
 from typing import Iterable, List
 
+import pytest
+
 from ietf_llm import embeddings
-from ietf_llm.embeddings.search import build_index
-from ietf_llm.embeddings.storage import _db_path
+from ietf_llm.embeddings.oai_compat import UpstreamRateLimited
+from ietf_llm.embeddings.search import EmbeddingIncomplete, build_index, search
+from ietf_llm.embeddings.storage import _db_building_path, _db_path
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
 
@@ -374,3 +378,339 @@ def test_failed_window_leaves_its_files_unstamped_and_retried(
     assert _build("wg") > 0
     assert _chunk_rows("wg", "threads/b.md")
 
+
+class _Down:
+    """A provider that is down: every embed call fails."""
+
+    def embed(self, _text: str) -> Iterable[float]:
+        raise RuntimeError("503 upstream down")
+
+    def embed_multi(self, texts: List[str]) -> Iterable[List[float]]:
+        raise RuntimeError("503 upstream down")
+
+
+def _chunk_count(wg: str) -> int:
+    conn = sqlite3.connect(_db_path(wg))
+    try:
+        return conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _index_model(wg: str) -> str:
+    conn = sqlite3.connect(_db_path(wg))
+    try:
+        return conn.execute("SELECT value FROM meta WHERE key='model'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _build_with(wg: str, model_name: str, rebuild: bool = False) -> bool:
+    return build_index(
+        wg,
+        get_wg_file_cache_dir(wg),
+        model_name=model_name,
+        rebuild=rebuild,
+        verbose=Verbosity.QUIET,
+    )
+
+
+def _two_threads(isolated_home: Path) -> None:
+    write_cache_file(isolated_home, "wg", "threads/a.md", _THREAD_HEAD + _MSG1)
+    write_cache_file(isolated_home, "wg", "threads/b.md", _THREAD_HEAD + _MSG2)
+
+
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_failed_rebuild_keeps_live_index(isolated_home: Path, rebuild: bool) -> None:
+    # A model switch (or --rebuild) clears the scratch index before embedding. If
+    # every embed then fails, the live index must survive, and the build must say
+    # why instead of finishing clean.
+    embeddings._MODEL_CACHE["a"] = _StubModel()  # noqa
+    _two_threads(isolated_home)
+    assert _build_with("wg", "a")
+    before = _chunk_count("wg")
+    assert before > 0
+
+    embeddings._MODEL_CACHE["b"] = _Down()  # noqa
+    if rebuild:
+        embeddings._MODEL_CACHE["a"] = _Down()  # noqa
+
+    with pytest.raises(EmbeddingIncomplete, match="2 file"):
+        _build_with("wg", "a" if rebuild else "b", rebuild=rebuild)
+
+    assert _chunk_count("wg") == before
+    assert _index_model("wg") == "a"
+    assert not os.path.exists(_db_building_path("wg"))
+
+
+def test_failed_first_build_leaves_no_index(isolated_home: Path) -> None:
+    embeddings._MODEL_CACHE["b"] = _Down()  # noqa
+    _two_threads(isolated_home)
+    with pytest.raises(EmbeddingIncomplete, match="2 file"):
+        _build_with("wg", "b")
+    assert not os.path.exists(_db_path("wg"))
+    assert not os.path.exists(_db_building_path("wg"))
+
+
+def _poisoned_threads(isolated_home: Path, monkeypatch) -> None:
+    """Thread `a` embeds; thread `b` always fails; one file per window."""
+    search_mod = importlib.import_module("ietf_llm.embeddings.search")
+    monkeypatch.setattr(search_mod, "_EMBED_BUFFER_FILES", 1)
+    embeddings._MODEL_CACHE["stub"] = _FailsOn("poison")  # noqa
+    write_cache_file(isolated_home, "wg", "threads/a.md", _THREAD_HEAD + _MSG1)
+    write_cache_file(
+        isolated_home, "wg", "threads/b.md", _THREAD_HEAD + "### [1] x\n\npoison\n"
+    )
+
+
+def test_partial_failure_promotes_the_rest_and_warns(
+    isolated_home: Path, monkeypatch, capsys
+) -> None:
+    # Some usable index beats none: the gather goes on, naming what is retried.
+    _poisoned_threads(isolated_home, monkeypatch)
+
+    assert build_index(
+        "wg", get_wg_file_cache_dir("wg"), "stub", verbose=Verbosity.STATUS
+    )
+
+    assert _chunk_rows("wg", "threads/a.md")
+    assert _chunk_rows("wg", "threads/b.md") == []
+    assert "hash:threads/b.md" not in _meta_keys("wg", "hash:%")
+    assert "1 file(s) not embedded" in capsys.readouterr().err
+
+
+def test_rebuild_with_a_permanently_bad_file_converges(
+    isolated_home: Path, monkeypatch
+) -> None:
+    # A rebuild that fails the same file every time must not be discarded each
+    # run: it embeds as many files as the index it replaces, so it is promoted.
+    _poisoned_threads(isolated_home, monkeypatch)
+    assert _build("wg")
+
+    for _ in range(2):
+        assert _build_with("wg", "stub", rebuild=True)
+        assert _chunk_rows("wg", "threads/a.md")
+        assert _chunk_rows("wg", "threads/b.md") == []
+
+
+def test_rebuild_embedding_fewer_files_than_before_is_discarded(
+    isolated_home: Path, monkeypatch
+) -> None:
+    search_mod = importlib.import_module("ietf_llm.embeddings.search")
+    monkeypatch.setattr(search_mod, "_EMBED_BUFFER_FILES", 1)
+    stub = _FailsOn("never-matches")
+    embeddings._MODEL_CACHE["stub"] = stub  # noqa
+    _two_threads(isolated_home)
+    assert _build("wg")
+    before = _chunk_count("wg")
+
+    stub.needle = "second message body"  # thread b now fails
+    with pytest.raises(EmbeddingIncomplete, match="1 file"):
+        _build_with("wg", "stub", rebuild=True)
+
+    assert _chunk_count("wg") == before
+    assert not os.path.exists(_db_building_path("wg"))
+
+
+class _WideDown(_Down):
+    """Emits a different vector width from `_StubModel` for the probe embed,
+    then fails every real embed."""
+
+    def embed(self, _text: str) -> Iterable[float]:
+        return [1.0, 0.0, 0.0]
+
+
+def test_failed_dimension_change_keeps_live_index(isolated_home: Path) -> None:
+    embeddings._MODEL_CACHE["stub"] = _StubModel()  # noqa
+    _two_threads(isolated_home)
+    assert _build("wg")
+    before = _chunk_count("wg")
+
+    embeddings._MODEL_CACHE["stub"] = _WideDown()  # noqa
+    with pytest.raises(EmbeddingIncomplete):
+        _build("wg")
+
+    assert _chunk_count("wg") == before
+    conn = sqlite3.connect(_db_path("wg"))
+    try:
+        dim = conn.execute("SELECT value FROM meta WHERE key='embed_dim'").fetchone()
+    finally:
+        conn.close()
+    assert dim == ("4",)
+
+
+class _Limited(_StubModel):
+    """Embeds the probe, then answers every real embed with a long Retry-After."""
+
+    def embed_multi(self, texts: List[str]) -> Iterable[List[float]]:
+        raise UpstreamRateLimited("429", retry_after=3600)
+
+
+def test_rate_limited_rebuild_keeps_live_index(isolated_home: Path) -> None:
+    embeddings._MODEL_CACHE["openai-embed/a"] = _StubModel()  # noqa
+    embeddings._MODEL_CACHE["openai-embed/b"] = _Limited()  # noqa
+    _two_threads(isolated_home)
+    assert _build_with("wg", "openai-embed/a")
+    before = _chunk_count("wg")
+
+    with pytest.raises(UpstreamRateLimited):
+        _build_with("wg", "openai-embed/b")
+
+    assert _chunk_count("wg") == before
+    assert _index_model("wg") == "openai-embed/a"
+
+
+def test_rate_limited_first_build_leaves_no_index(isolated_home: Path) -> None:
+    embeddings._MODEL_CACHE["openai-embed/b"] = _Limited()  # noqa
+    _two_threads(isolated_home)
+    with pytest.raises(UpstreamRateLimited):
+        _build_with("wg", "openai-embed/b")
+    assert not os.path.exists(_db_path("wg"))
+
+
+def test_rechunk_with_failures_keeps_the_old_rows(isolated_home: Path) -> None:
+    # A re-chunk only drops the per-file stamps, so a file whose new text fails
+    # to embed keeps its old rows (still searchable) and is retried; the build
+    # is not an empty one.
+    embeddings._MODEL_CACHE["stub"] = _StubModel()  # noqa
+    _two_threads(isolated_home)
+    assert _build("wg")
+    before = _chunk_count("wg")
+    conn = sqlite3.connect(_db_path("wg"))
+    conn.execute("UPDATE meta SET value='0' WHERE key='chunker_version'")
+    conn.commit()
+    conn.close()
+    write_cache_file(
+        isolated_home, "wg", "threads/b.md", _THREAD_HEAD + _MSG2 + _MSG3
+    )
+
+    embeddings._MODEL_CACHE["stub"] = _FailsOn("third message body")  # noqa
+    assert _build("wg")
+
+    assert _chunk_count("wg") == before
+    assert _meta_keys("wg", "hash:%") == ["hash:threads/a.md"]
+
+
+def test_failed_remote_embed_keeps_live_index(isolated_home: Path) -> None:
+    # The remote path fails per file in a thread pool, not per window.
+    embeddings._MODEL_CACHE["openai-embed/a"] = _StubModel()  # noqa
+    embeddings._MODEL_CACHE["openai-embed/b"] = _Down()  # noqa
+    _two_threads(isolated_home)
+    assert _build_with("wg", "openai-embed/a")
+    before = _chunk_count("wg")
+
+    with pytest.raises(EmbeddingIncomplete, match="2 file"):
+        _build_with("wg", "openai-embed/b")
+
+    assert _chunk_count("wg") == before
+    assert _index_model("wg") == "openai-embed/a"
+
+
+class _OddVector(_CountingStub):
+    """Returns `odd` for any text containing `needle`, the normal 4-wide vector
+    otherwise: a provider handing back one bad row."""
+
+    def __init__(self, needle: str, odd: List[float]) -> None:
+        super().__init__()
+        self.needle = needle
+        self.odd = odd
+
+    def embed(self, text: str) -> Iterable[float]:
+        super().embed(text)
+        if text != "dimension probe" and self.needle in text:
+            return list(self.odd)
+        return [1.0, 0.0, 0.0, 0.0]
+
+
+_POISON_MSG = "### [2] 2025-01-02 11:00 — Bob\n\npoison body\n"
+
+_BAD_VECTORS = pytest.mark.parametrize(
+    "odd",
+    [
+        [1.0, 0.0, 0.0],
+        [],
+        [float("nan"), 0.0, 0.0, 0.0],
+        [1e39, 0.0, 0.0, 0.0],  # finite as float64, inf once stored as float32
+    ],
+    ids=["wrong-width", "empty", "nan", "float32-overflow"],
+)
+
+
+@_BAD_VECTORS
+def test_bad_vector_drops_only_its_chunk(isolated_home: Path, odd: List[float]) -> None:
+    # One bad vector must not be stored: a wrong-width row makes every scan
+    # batch holding it raise, and a non-finite row poisons ranking and file
+    # pooling. The file's other chunks are kept and the file is stamped, so a
+    # deterministically bad row does not leave it unindexed forever.
+    embeddings._MODEL_CACHE["stub"] = _OddVector("poison", odd)  # noqa
+    write_cache_file(
+        isolated_home, "wg", "threads/b.md", _THREAD_HEAD + _MSG1 + _POISON_MSG
+    )
+
+    assert _build("wg") > 0
+    # Chunk 0 is the thread header, 1 the first message, 2 the poisoned one.
+    assert [r[0] for r in _chunk_rows("wg", "threads/b.md")] == [0, 1]
+    assert _meta_keys("wg", "hash:threads/b.md") == ["hash:threads/b.md"]
+    hits = search("wg", "message", model_name="stub", verbose=Verbosity.QUIET)
+    assert hits
+    assert all(math.isfinite(h.score) for h in hits)
+
+
+@_BAD_VECTORS
+def test_file_with_no_usable_vector_is_left_unstamped_and_retried(
+    isolated_home: Path, odd: List[float]
+) -> None:
+    # A file that ends up with no chunk at all still counts as failed.
+    embeddings._MODEL_CACHE["stub"] = _OddVector("", odd)  # noqa
+    write_cache_file(isolated_home, "wg", "threads/a.md", _THREAD_HEAD + _MSG1)
+    write_cache_file(isolated_home, "wg", "threads/b.md", _THREAD_HEAD + _MSG2)
+
+    # Nothing usable came out, so the build fails and promotes no index.
+    with pytest.raises(EmbeddingIncomplete):
+        _build("wg")
+    assert not os.path.exists(_db_path("wg"))
+
+    embeddings._MODEL_CACHE["stub"] = _CountingStub()  # noqa
+    assert _build("wg") > 0
+    assert _chunk_rows("wg", "threads/a.md")
+    assert _chunk_rows("wg", "threads/b.md")
+
+
+class _ProbeFails(_CountingStub):
+    """A provider whose single-input probe errors while bulk embeds work, and
+    which has drifted to a 3-wide vector."""
+
+    def embed(self, text: str) -> Iterable[float]:
+        if text == "dimension probe":
+            raise RuntimeError("probe failed")
+        return [1.0, 0.0, 0.0]
+
+
+def test_width_checked_against_stored_dim_when_probe_fails(
+    isolated_home: Path,
+) -> None:
+    # With no probe, the file's own first vector must not set the expected
+    # width: a uniformly wrong-width file would be stored and break search.
+    embeddings._MODEL_CACHE["stub"] = _CountingStub()  # noqa
+    write_cache_file(isolated_home, "wg", "threads/t.md", _THREAD_HEAD + _MSG1)
+    assert _build("wg") > 0
+    before = _chunk_rows("wg", "threads/t.md")
+
+    embeddings._MODEL_CACHE["stub"] = _ProbeFails()  # noqa
+    write_cache_file(
+        isolated_home, "wg", "threads/t.md", _THREAD_HEAD + _MSG1 + _MSG2 + _MSG3
+    )
+    _build("wg")
+    rows = _chunk_rows("wg", "threads/t.md")
+    # The 3-wide new chunks are dropped; what was stored before is untouched.
+    assert [r[1] for r in rows] == [r[1] for r in before]
+    embeddings._MODEL_CACHE["stub"] = _CountingStub()  # noqa
+    assert search("wg", "message", model_name="stub", verbose=Verbosity.QUIET)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), 1e39])
+def test_pack_refuses_non_finite_vector(bad: float) -> None:
+    from ietf_llm.embeddings.storage import _pack
+
+    with pytest.raises(ValueError, match="non-finite"):
+        _pack([bad, 1.0])

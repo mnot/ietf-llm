@@ -21,7 +21,8 @@ from ietf_llm.digest.query import (
 )
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
-from ietf_llm.people import Registry, write_people_digest
+from ietf_llm.people import Registry
+from ietf_llm.people.digest import write_people_digest
 
 from conftest import write_cache_file
 

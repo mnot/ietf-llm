@@ -38,9 +38,7 @@ result is WG-independent.
 
 from __future__ import annotations
 
-import json
 import os
-import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
@@ -49,7 +47,6 @@ import requests
 
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
-from ...paths import get_cache_dir
 from . import identity_cache
 
 _CACHE_FILENAME = "_github-users.json"
@@ -109,7 +106,7 @@ def resolve_logins(
     entry expires (we don't currently expire entries, so practically:
     on cache file deletion).
     """
-    cache = _load_cache()
+    cache = CACHE.load()
     out: Dict[str, _Resolved] = {}
     headers = _build_headers()
     n_requested = 0
@@ -148,7 +145,7 @@ def resolve_logins(
         # on-disk file so a concurrent same-process gather's additions are not
         # clobbered (load-modify-save would race; issue #82 review). Best-effort:
         # a write failure just means next run repeats the requests.
-        _merge_save(cache)
+        CACHE.merge_save(cache)
         log(
             f"GitHub user lookups: {n_requested} requested, "
             f"{len(cache)} now cached" + (" (rate limited)" if rate_limited else ""),
@@ -235,20 +232,6 @@ def _fetch_one(  # noqa: PLR0911
 # --- Cache file -----------------------------------------------------------
 
 
-def _cache_path() -> str:
-    """Cache lives in the top-level cache dir, NOT under any single
-    WG, because the same user appears across many WGs and the lookup
-    result is identical regardless."""
-    return os.path.join(get_cache_dir(), _CACHE_FILENAME)
-
-
-def cache_path() -> str:
-    """Public alias of the cache-file path, for the cloud gather-cache sync
-    (`gather.cache_sync`), which round-trips this shared identity map to durable
-    storage across a scale-to-zero wipe (issue #82)."""
-    return _cache_path()
-
-
 def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]:
     """Merge two `login -> {name, company, fetched_at}` maps losslessly.
 
@@ -256,7 +239,7 @@ def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]
     gather may have added logins to `remote` that this gather's `local` lacks,
     and vice versa. Union both; on a login both hold, keep the newer `fetched_at`
     (a later lookup may have filled in a previously-null name). Entries are only
-    kept when they are dicts, mirroring `_load_cache`'s validation."""
+    kept when they are dicts, as on load."""
     merged: Dict[str, Any] = {
         login: entry for login, entry in remote.items() if isinstance(entry, dict)
     }
@@ -271,33 +254,9 @@ def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]
     return merged
 
 
-def _load_cache() -> Dict[str, Dict[str, Any]]:
-    """Parse the cache file. Returns empty dict on any read / parse
-    error — we'd rather refetch than block on stale state."""
-    path = _cache_path()
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {login: entry for login, entry in data.items() if isinstance(entry, dict)}
-
-
-def _save_cache(cache: Dict[str, Dict[str, Any]]) -> None:
-    identity_cache.save(_cache_path(), cache)
-
-
-#: Serialises the reload-merge-save so the runner's concurrent same-process
-#: gathers don't clobber each other's local additions.
-_CACHE_LOCK = threading.Lock()
-
-
-def _merge_save(cache: Dict[str, Dict[str, Any]]) -> None:
-    identity_cache.merge_save(
-        _CACHE_LOCK, _cache_path(), _load_cache, merge_cache, cache
-    )
+#: The shared identity map; `store.cache_sync` round-trips it to durable storage
+#: across a scale-to-zero wipe (issue #82).
+CACHE = identity_cache.IdentityCache(_CACHE_FILENAME, merge_cache, dicts_only=True)
 
 
 def _now_iso() -> str:

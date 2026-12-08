@@ -62,12 +62,12 @@ goes through the platform anyway. That is what
 `[WARN]` on every run of a tool that is verifying exactly as intended would be
 a false alarm nobody can act on.
 
-The cost of that choice is reach: `dulwich` (the transcripts repo sync), `llm`
-(summariser plugins) and `google.auth`'s own session build their own contexts
-and still verify against their own defaults. `SSL_CERT_FILE` and
-`REQUESTS_CA_BUNDLE` cover much of that, which is why `CERTIFICATE_HINT` names
-them rather than claiming the problem is solved — and why
-`system_trust_context` below is careful to keep `SSL_CERT_FILE` working.
+The cost of that choice is reach: `dulwich` (the transcripts repo sync) and `llm`
+(summariser plugins) build their own contexts and still verify against their
+own defaults. `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` cover much of that,
+which is why `CERTIFICATE_HINT` names them rather than claiming the problem is
+solved — and why `system_trust_context` below is careful to keep
+`SSL_CERT_FILE` working.
 
 `IETF_LLM_SYSTEM_TRUST_STORE=off` opts out, for the deployment whose platform
 store is the *less* complete of the two (a container without `ca-certificates`
@@ -76,18 +76,17 @@ installed, say, where certifi is doing the real work).
 
 from __future__ import annotations
 
-import os
 import ssl
 from typing import Any, List, Optional
 
 from typing_extensions import override
 
+from .config.values import switch
 from .log import LogLevel, log
 
 #: Opt out of platform verification, falling back to certifi / OpenSSL defaults.
 _ENV = "IETF_LLM_SYSTEM_TRUST_STORE"
 
-_OFF = ("0", "false", "no", "off")
 
 #: Appended to whatever error we are already reporting. Deliberately does not
 #: assume the proxy case is the user's to fix: naming the two environment
@@ -119,7 +118,7 @@ _UNUSABLE = False
 
 
 def _opted_out() -> bool:
-    return os.environ.get(_ENV, "").strip().lower() in _OFF
+    return not switch(_ENV, True)
 
 
 def _platform_verified_elsewhere() -> bool:
