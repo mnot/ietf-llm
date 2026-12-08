@@ -4,7 +4,7 @@ The skills in this directory are **vendored, not authored here.** Their
 canonical source is:
 
     https://github.com/mnot/ietf-skill
-    tag v0.6.0  (commit 44f1ef35809a89e4b8c1510e55c3cbd2b9fa6e33)
+    tag v0.7.0  (commit 19c9e5a4a1944ba0ed28f1cd745a60b4e7834db6)
     licensed CC-BY-4.0
 
 **Not all of it is CC-BY-4.0.** The skill text is; the RFC `.txt` files under

@@ -6,7 +6,7 @@ license: CC-BY-4.0
 
 # Participating in an IETF effort
 
-Helping a human draft list mail, GitHub issues/comments, or other discussion contributions. Authoring Internet-Drafts is out of scope.
+Helping a human draft list mail, GitHub issues/comments, or other discussion contributions. Authoring Internet-Drafts is out of scope. For whether, and where, to bring new work to the IETF, use `ietf-new-work`.
 
 <!-- The section between these markers is the source of the Register. It is copied into the other
      skills that depend on it (see REGISTER_DSTS in the Makefile) -- edit it here, then run
@@ -138,6 +138,8 @@ An obsoleted RFC reads as authoritatively as its replacement, but citing it as c
 ## Engage with the group's existing work
 
 A fully-formed new idea dropped cold onto the list rarely goes anywhere. Groups have limited attention, and an unsolicited proposal with no connection to what they're already doing reads as "do my thing instead of yours." Far more lands when it's tied to the work in flight: a comment on an open issue, a concrete suggestion against the current draft text, a reply in a live thread. So before drafting a from-scratch proposal, look for the existing work it relates to and engage there first. If there's no hook, the realistic path is usually a smaller, well-scoped contribution that earns context -- not a manifesto.
+
+If the human wants to post a new draft or proposal to a list that hasn't discussed the problem, use `ietf-new-work`, and offer a message on the use case and requirements instead.
 
 ## Don't re-litigate settled questions
 

@@ -73,7 +73,7 @@ assume. Pick the result the document earns from the set that team actually uses;
 should say the same thing the field does.
 
 **Do not copy all finding contents** -- keep what is relevant to the review type being created.
-*Severity*, *Confidence* and *Grounding* never ship in either shape; they were for the reviewer.
+*Grounding* never ships in either shape; it was for the reviewer.
 
 **Decline whole categories out loud** rather than skipping silently: "I'll skip editorial issues
 given the state of the text."
@@ -186,9 +186,11 @@ Only where the fix is not a decision -- the Step 9 survivability test again. If 
 from something already settled, a pull request saves a round trip. If the fix embodies the decision,
 it front-runs the group and belongs in an issue.
 
-**A pull request against an Issue is a signal you misranked it.** An Issue is a finding where the
-authors have to decide something first; if you can write the text yourself, the decision was already
-made, and it was a Comment.
+**A pull request against an Issue that ranks on a decision is a signal you misranked it.** If you
+can write the text yourself, the decision was already made, and it was a Comment. An Issue that
+ranks on another branch of Step 9's test -- an implementation that goes wrong, a deployment that
+fails, publication stopping on a BCP -- stays an Issue however small its fix. Where that fix has
+one correct answer, a pull request can carry it.
 
 Open the issue first for anything substantive and reference it from the pull request. Substantive
 text arriving as a pull request with nothing behind it is the pattern Step 1 tells you to flag; do
