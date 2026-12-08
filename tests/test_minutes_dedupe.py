@@ -21,6 +21,7 @@ import ietf_llm.gather.sources.meetings as meetings
 from ietf_llm.embeddings.chunking import _chunk_file
 from ietf_llm.gather.sources.meetings import MeetingCluster, _process_cluster
 from ietf_llm.log import Verbosity
+from ietf_llm.mcp.chunks import tool_get_by_url
 from ietf_llm.mcp.meetings import tool_read_minutes
 from ietf_llm.paths import agenda_path, get_wg_file_cache_dir, minutes_path
 
@@ -137,6 +138,45 @@ def test_differing_bodies_stay_separate(
         "2025-04-10 (interim-2025-aipref-03)\n"
         "URL: https://dt/m-01\nURL: https://dt/m-03\n\n"
     ) in text
+
+
+def test_minutes_chunks_cite_their_session_block(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows are cut per block, each citing its block's materials URL; a
+    # merged block (identical bodies) cites its first URL.
+    cluster = _cluster(
+        [
+            _session("interim-2025-aipref-01", "2025-04-08", "minutes", "m-01"),
+            _session("interim-2025-aipref-02", "2025-04-09", "minutes", "m-02"),
+            _session("interim-2025-aipref-03", "2025-04-10", "minutes", "m-03"),
+        ]
+    )
+    alpha = ("## Session I\n" + "Alpha discussion point. " * 200).strip()
+    beta = ("Beta minutes.\n" + "Beta discussion point. " * 200).strip()
+    texts = {"https://dt/m-01": alpha, "https://dt/m-02": beta, "https://dt/m-03": alpha}
+    _run(monkeypatch, cluster, texts)
+    chunks = _chunk_file(
+        minutes_path(get_wg_file_cache_dir(WG), CODE), f"meetings/{CODE}/minutes.md"
+    )
+    assert len(chunks) > 4
+    assert {c.url for c in chunks} == {"https://dt/m-01", "https://dt/m-02"}
+    for c in chunks:
+        assert not ("Alpha" in c.text and "Beta" in c.text)
+        assert c.url == ("https://dt/m-02" if "Beta" in c.text else "https://dt/m-01")
+    # The second block's first window starts at its heading, on the right line.
+    lines = _read(minutes_path(get_wg_file_cache_dir(WG), CODE)).splitlines()
+    second = next(c for c in chunks if c.url == "https://dt/m-02")
+    assert second.text.startswith("## Session 2025-04-09 (interim-2025-aipref-02)\n")
+    assert second.start_line is not None
+    assert lines[second.start_line - 1] == second.text.splitlines()[0]
+
+    from test_search_filters import _build_with_stub
+
+    _build_with_stub(WG, isolated_home)
+    out = tool_get_by_url(WG, "https://dt/m-02")
+    assert "Beta minutes." in out
+    assert "Alpha" not in out
 
 
 def test_all_differing_bodies_keep_every_block(

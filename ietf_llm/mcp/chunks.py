@@ -184,6 +184,10 @@ def tool_get_by_url(wg: str, url: str) -> str:
       `get_chunk_text` / `read_file_section`). Output is capped at about
       40,000 characters; a longer file ends in a `PARTIAL READ` banner
       naming the `get_chunk_text` call that continues it.
+    - **Minutes URL**: a
+      `https://datatracker.ietf.org/meeting/<n>/materials/minutes-…` link
+      returns the windows of the gathered minutes holding that session's
+      notes, capped the same way.
 
     One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
     resolve against a message stored under its `www.w3.org/mid` form
@@ -215,9 +219,11 @@ def tool_get_by_url(wg: str, url: str) -> str:
             "stamped in the corpus: mailing-list `Archived-At:` permalinks "
             "(either `https://mailarchive.ietf.org/arch/msg/<list>/<token>` "
             "or `https://www.w3.org/mid/<message-id>`, depending on the list), "
-            "GitHub issue / pull-request URLs, and draft "
+            "GitHub issue / pull-request URLs, draft "
             "`datatracker.ietf.org/doc/<name>/` / "
-            "charter `Source:` URLs. Matching tolerates trailing-slash, "
+            "charter `Source:` URLs, and minutes "
+            "`datatracker.ietf.org/meeting/<n>/materials/<doc>` URLs. "
+            "Matching tolerates trailing-slash, "
             "scheme, and `www.` differences. Two reasons a well-formed "
             "permalink still misses: the message lives in a different corpus "
             "(gather that list and retry), or the link uses the opposite "
