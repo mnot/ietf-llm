@@ -106,19 +106,19 @@ def test_two_sessions_share_a_page(isolated_home: Path) -> None:
     rel1 = "meetings/ietf127/transcripts/202611181930.md"
     rel2 = "meetings/ietf127/transcripts/202611200030.md"
     c1, c2 = _chunks(dest, rel1), _chunks(dest, rel2)
-    # [00:01:00] first appears in the earlier session, so there it is enough;
-    # in the later one the speaker makes it unique.
-    assert _anchor(c1[0].url) == "[00:01:00]"
-    assert _anchor(c2[0].url) == "[00:01:00] Bob:"
-    assert c2[0].url == f"{PAGE}/ietf127/cfrg-transcript.html#:~:text=%5B00%3A01%3A00%5D%20Bob%3A"
-    assert {_anchor(c.url) for c in c2} >= {"[00:01:00] Bob:", "[00:03:00]"}
+    # [00:01:00] opens both sessions, so it is on the page twice: neither
+    # session anchors there, and with no earlier timestamp they cite the page.
+    page = f"{PAGE}/ietf127/cfrg-transcript.html"
+    assert c1[0].url == page and c2[0].url == page
+    assert {c.url for c in c1} == {page, f"{page}#:~:text=%5B00%3A02%3A00%5D"}
+    assert {c.url for c in c2} == {page, f"{page}#:~:text=%5B00%3A03%3A00%5D"}
+    anchored = next(c for c in c2 if c.url != page)
 
     from test_search_filters import _build_with_stub
 
     _build_with_stub(WG, isolated_home)
-    out = tool_get_by_url(WG, c2[0].url or "")
-    assert f"`{rel2}`" in out and "Welcome back." in out
-    assert "Welcome." not in out.replace("Welcome back.", "")
+    out = tool_get_by_url(WG, anchored.url or "")
+    assert f"`{rel2}`" in out and "Next." in out and "Welcome" not in out
     # A browser's own link, with a prefix naming the paragraph before.
     made = f"{PAGE}/ietf127/cfrg-transcript.html#:~:text=on.-,%5B00%3A03%3A00%5D,-Dan"
     assert "_line:_" in tool_get_by_url(WG, made) and "Next." in tool_get_by_url(WG, made)
@@ -164,25 +164,29 @@ def test_meeting_without_a_cached_transcript(isolated_home: Path) -> None:
     assert all(c.url is None for c in _chunk_file(os.path.join(dest, rel), rel))
 
 
-def test_untimestamped_and_repeated_paragraphs(tmp_path: Path) -> None:
+def test_fallback_to_an_earlier_unique_timestamp(tmp_path: Path) -> None:
+    earlier = "[00:00:05] **Ann**: Hello.\n\n[00:00:09] **Ann**: Again."
     session = "\n\n".join(
-        ["**Sean:** All right. Welcome.", "**Sean:** All right. Next slide.", "Continued, no speaker.", "**Sean:** All right. Welcome."]
+        ["[00:00:01] **Sean**: Welcome.", "Continued, no speaker.", "[00:00:09] **Sean**: Repeated stamp.", "[00:00:12] **Sean**: Done."]
     )
-    page = TranscriptPage([("s.md", session)])
-    paras = paragraphs(session)
-    assert [page.directive("s.md", p) for p in paras] == [
-        "Sean%3A", "Sean%3A%20All%20right.%20Next", "Continued%2C", None,
+    page = TranscriptPage([("a.md", earlier), ("s.md", session)])
+    assert [page.directive(p) for p in paragraphs(session)] == [
+        "%5B00%3A00%3A01%5D", None, None, "%5B00%3A00%3A12%5D",
     ]
-    # A paragraph that repeats an earlier one defers to the one before it.
+    # Untimestamped prose and a timestamp also on the page elsewhere both fall
+    # back to the nearest unique one before them, in the same session.
+    files = tmp_path / "meetings" / "ietf125" / "transcripts"
+    files.mkdir(parents=True)
+    (files / "202603170100.md").write_text(earlier, encoding="utf-8")
     rel = "meetings/ietf125/transcripts/202603170330.md"
-    base = f"{PAGE}/ietf125/cfrg-transcript.html"
-    assert chunk_urls(str(tmp_path), rel, WG, session, [1, 7]) == [
-        f"{base}#:~:text=Sean%3A", f"{base}#:~:text=Continued%2C",
+    base = f"{PAGE}/ietf125/cfrg-transcript.html#:~:text="
+    assert chunk_urls(str(tmp_path), rel, WG, session, [1, 3, 5, 7]) == [
+        f"{base}%5B00%3A00%3A01%5D", f"{base}%5B00%3A00%3A01%5D",
+        f"{base}%5B00%3A00%3A01%5D", f"{base}%5B00%3A00%3A12%5D",
     ]
-    # Delimiters in a term are encoded.
-    two = TranscriptPage([("a.md", "[00:00:01] **Ann**: x"), ("d.md", "[00:00:01] **Jean-Luc**: Hi")])
-    jean = paragraphs("[00:00:01] **Jean-Luc**: Hi")[0]
-    assert two.directive("d.md", jean) == "%5B00%3A00%3A01%5D%20Jean%2DLuc%3A"
+    # A transcript without timestamps cites the page alone.
+    plain = "**Sean:** All right.\n\n**Sean:** Next slide."
+    assert chunk_urls(str(tmp_path), rel, WG, plain, [1, 3]) == [f"{PAGE}/ietf125/cfrg-transcript.html"] * 2
 
 
 def test_parse_directive_and_page_url() -> None:

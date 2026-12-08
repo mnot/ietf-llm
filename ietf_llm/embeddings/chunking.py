@@ -55,8 +55,8 @@ EMBED_CHAR_OVERLAP = 150
 #         carrying its block's materials URL; only multi-block files change
 #         text, so only they are re-embedded
 #   "5" — transcript chunks carry their ietfminutes.org page URL, anchored at
-#         the paragraph each starts in; chunk text is unchanged, so nothing is
-#         re-embedded
+#         a unique timestamp at or before where each starts; chunk text is
+#         unchanged, so nothing is re-embedded
 CHUNKER_VERSION = "5"
 
 
@@ -112,7 +112,7 @@ class Chunk:
     # - minutes / agenda chunks: the Datatracker materials URL of the session
     #   block the window is cut from (per-block)
     # - transcript chunks: the session's ietfminutes.org page, with a text
-    #   directive naming the paragraph the window starts in
+    #   directive naming the nearest unique timestamp at or before the window
     # - everything else (RFC bodies, pdf extracts): NULL.
     # Surfaced inline in search hits so the caller can cite without
     # reconstructing.
@@ -326,7 +326,7 @@ def _windowed_citation_url(relpath: str, text: str) -> Optional[str]:
     Everything else returns None — RFC bodies (cite via `get_rfc_info`),
     pdf extracts. NULL is deliberate there: a URL we cannot construct with
     confidence is worse stamped than absent. Minutes and agendas cite per
-    session block instead (`_citation_spans`), and transcripts per paragraph
+    session block instead (`_citation_spans`), and transcripts by timestamp
     (`_chunk_transcript`).
     """
     lower = relpath.lower()
@@ -627,9 +627,9 @@ def _chunk_charter_file(text: str, filename: str) -> List[Chunk]:
 
 
 def _chunk_transcript(path: str, relpath: str, wg: str, text: str) -> List[Chunk]:
-    """A transcript, windowed like any text, each window citing its paragraph
-    on the corpus's ietfminutes.org page. The sibling sessions sharing that
-    page are read from the same cache to make the anchor unambiguous."""
+    """A transcript, windowed like any text, each window citing the corpus's
+    ietfminutes.org page at a timestamp. The sibling sessions sharing that
+    page are read from the same cache to keep the timestamp unambiguous."""
     chunks = _chunk_windowed(text, relpath)
     if not path.endswith(relpath):
         return chunks

@@ -8,11 +8,11 @@ per date, `/minutes/<YYYY-MM-DD>/<wg>-transcript.html`. A page shows its
 sessions in chronological order, one paragraph per line of the text we cache,
 `[00:03:27] **Speaker**: words` rendering as `[00:03:27] Speaker: words`.
 
-The pages carry no `id`s, so a chunk is anchored at a paragraph with a URL
-text directive (`#:~:text=`, WICG "URL Fragment Text Directives"). A browser
-scrolls to the directive's first match on the page, so the directive is the
-shortest start of the paragraph whose first match is that paragraph, decided
-from the sibling sessions on disk.
+The pages carry no `id`s, so a chunk is anchored with a URL text directive
+(`#:~:text=`, WICG "URL Fragment Text Directives") holding a paragraph's
+`[hh:mm:ss]` timestamp alone. A browser scrolls to the directive's first
+match, so only a timestamp that occurs once on the page -- across the sibling
+sessions on disk -- is used.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import bisect
 import os
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 from urllib.parse import quote, unquote
@@ -58,21 +59,9 @@ _UTTERANCE_RE = re.compile(
     r"\*\*(?P<speaker>[^*\n]+?)(?::\*\*|\*\*:)(?: (?P<body>.*))?$"
 )
 
-# Characters whose markdown rendering may differ from the cached text; a
-# directive stops before a word holding one.
-_UNSAFE = frozenset("*_`[]<>\\|~#")
+_TIMESTAMP_RE = re.compile(r"\[\d{2}:\d{2}:\d{2}\]")
 
 _MD_LINK_RE = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")
-
-# A first word that markdown turns into a list, quote or heading marker.
-_BLOCK_MARKER_RE = re.compile(r"^(?:\d+[.)]|[-+>#=]+)$")
-
-# Words a directive may grow to before giving up.
-_MAX_WORDS = 16
-
-# How many paragraphs back a chunk may be anchored when its own paragraph
-# cannot be.
-_MAX_FALLBACK = 5
 
 # `https://ietfminutes.org/minutes/<key>/<wg>[-transcript].html[#…]`, also
 # the `.txt` Markdown version the page links to.
@@ -215,34 +204,6 @@ def _fold(text: str) -> str:
     return " ".join(stripped.casefold().split())
 
 
-def _encode(term: str) -> str:
-    # `-`, `,` and `&` delimit directive terms, so they are encoded too.
-    return quote(term, safe="").replace("-", "%2D")
-
-
-def _candidates(para: Paragraph) -> List[str]:
-    """Starts of `para` as rendered, shortest first, that are safe to match."""
-    out: List[str] = []
-    words = ""
-    if para.timestamp:
-        out.append(f"[{para.timestamp}]")
-    if para.speaker is not None:
-        if _UNSAFE.intersection(para.speaker):
-            return out
-        head = f"[{para.timestamp}] " if para.timestamp else ""
-        words = f"{head}{para.speaker}:"
-        out.append(words)
-    tokens = para.body.split(" ")
-    if para.speaker is None and tokens and _BLOCK_MARKER_RE.match(tokens[0]):
-        return out
-    for token in tokens[:_MAX_WORDS]:
-        if not token or _UNSAFE.intersection(token):
-            break
-        words = f"{words} {token}" if words else token
-        out.append(words)
-    return out
-
-
 def _session_files(directory: str, key: str) -> List[str]:
     """Basenames of the sessions in `directory` on page `key`, in page order."""
     try:
@@ -290,18 +251,23 @@ def read_text(path: str) -> Optional[str]:
 
 class TranscriptPage:
     """The text of one page, rebuilt from its cached sessions in page order,
-    for placing and finding text directives."""
+    for placing and finding text directives. Matching is case- and
+    accent-folded, as the directive spec's primary-level comparison is, so a
+    browser-made directive (with words, prefix or suffix) also resolves."""
 
     def __init__(self, sessions: Sequence[Tuple[str, str]]) -> None:
         # `sessions` is `(name, text)` in page order.
         folded: List[str] = []
+        self._stamps: Counter[str] = Counter()
         self._starts: List[int] = []
         self._where: List[Tuple[str, int]] = []
         self._offset: Dict[Tuple[str, int], int] = {}
         pos = 0
         for name, text in sessions:
             for para in paragraphs(text):
-                line = _fold(_render(para))
+                rendered = _render(para)
+                self._stamps.update(_TIMESTAMP_RE.findall(rendered))
+                line = _fold(rendered)
                 self._starts.append(pos)
                 self._where.append((name, para.line))
                 self._offset[(name, para.line)] = pos
@@ -309,16 +275,13 @@ class TranscriptPage:
                 pos += len(line) + 1
         self._text = "\n".join(folded)
 
-    def directive(self, name: str, para: Paragraph) -> Optional[str]:
-        """The encoded `text=` value whose first match on the page is `para`
-        in session `name`, or None if no start of the paragraph is one."""
-        target = self._offset.get((name, para.line))
-        if target is None:
+    def directive(self, para: Paragraph) -> Optional[str]:
+        """The encoded `text=` value for `para`: its timestamp, if that occurs
+        once on the page; else None."""
+        if para.timestamp is None:
             return None
-        for candidate in _candidates(para):
-            if self._text.find(_fold(candidate)) == target:
-                return _encode(candidate)
-        return None
+        stamp = f"[{para.timestamp}]"
+        return quote(stamp, safe="") if self._stamps[stamp] == 1 else None
 
     def locate(self, directive: TextDirective) -> Optional[Tuple[str, int]]:
         """`(name, line)` of the paragraph where `directive` first matches."""
@@ -361,9 +324,10 @@ def chunk_urls(
 ) -> List[Optional[str]]:
     """The citation URL for each chunk of transcript `relpath` (whose content
     is `text`), given the first line holding each chunk's text: its page,
-    anchored at the paragraph on or before that line (the first paragraph, for
-    a chunk starting in the header). A paragraph no directive can pin down
-    defers to the one before it; failing those, the chunk cites the page."""
+    anchored at the nearest paragraph in this session at or before that line
+    whose timestamp is unique on the page (a chunk starting in the header,
+    which is not on the page, starts at the first paragraph). With no such
+    paragraph the chunk cites the page alone."""
     key = page_key(relpath)
     if key is None:
         return [None] * len(first_lines)
@@ -372,20 +336,13 @@ def chunk_urls(
     if not paras:
         return [base] * len(first_lines)
     page = load_page(files_dir, key, (relpath, text))
+    # The anchor in force at each paragraph: its own, else the last before it.
+    current: List[Optional[str]] = []
+    for para in paras:
+        current.append(page.directive(para) or (current[-1] if current else None))
     lines = [p.line for p in paras]
-    anchors: Dict[int, Optional[str]] = {}
-
-    def anchor(k: int) -> Optional[str]:
-        if k not in anchors:
-            anchors[k] = page.directive(relpath, paras[k])
-        return anchors[k]
-
     out: List[Optional[str]] = []
     for line in first_lines:
-        k = max(bisect.bisect_right(lines, line) - 1, 0)
-        found = next(
-            (a for j in range(k, max(k - _MAX_FALLBACK, -1), -1) if (a := anchor(j))),
-            None,
-        )
+        found = current[max(bisect.bisect_right(lines, line) - 1, 0)]
         out.append(f"{base}#:~:text={found}" if found else base)
     return out
