@@ -93,13 +93,21 @@ def test_windowed_charter_chunks_carry_source_url() -> None:
 
 
 def test_windowed_rfc_and_minutes_have_no_url() -> None:
-    # NULL is deliberate: RFC bodies are cited via get_rfc_info, and minutes /
-    # transcript URLs aren't yet reliably constructible.
+    # NULL is deliberate: RFC bodies are cited via get_rfc_info, transcript
+    # URLs aren't yet reliably constructible, and minutes without a session
+    # block have no materials URL to cite.
     text = "\n".join(f"line {i}" for i in range(1, 200)) + "\n"
     assert all(c.url is None for c in _chunk_windowed(text, "drafts/rfc9110.txt"))
     assert all(
         c.url is None
         for c in _chunk_windowed(text, "meetings/ietf125/minutes.md")
+    )
+    assert all(
+        c.url is None
+        for c in _chunk_windowed(
+            "## Session 2026-03-14 (IETF 125)\nURL: https://dt/m-01\n\n" + text,
+            "meetings/ietf125/transcripts/202603140900.md",
+        )
     )
 
 
