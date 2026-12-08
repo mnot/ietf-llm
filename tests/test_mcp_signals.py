@@ -43,7 +43,9 @@ _WAIT = 30.0
 #: The server's shutdown budgets (and the slow release below) at a quarter of their
 #: production length, ratios kept: a test that needs a budget to run out or to
 #: suffice takes the same path in less time. The tests that time the stop against
-#: `docker stop` run with `real_budgets`, so the defaults stay covered.
+#: `docker stop` run with `real_budgets`, so the defaults stay covered, as do those
+#: whose slow release must still fit the budget, since a busy runner's scheduling
+#: delays don't shrink with it.
 _TIME_SCALE = 0.25
 
 _ENVELOPE = {
@@ -417,12 +419,14 @@ def test_a_server_with_gather_off_stops_as_it_did(
 
 # A repeated SIGTERM does not abandon the release (a supervisor may send it twice a
 # few milliseconds apart, and an MCP client sends it after closing stdin). The
-# release is slow here (a second, scaled by `_TIME_SCALE`), so the second signal
-# lands inside it.
+# release is slow here (a second), so the second signal lands inside it. These
+# tests need the budget to suffice, so they run at production budgets: scaled down,
+# the slack left for the release is short enough for a busy runner to miss, and the
+# server then gives the lease up and exits cleanly.
 
 
 def test_a_repeated_sigterm_is_ignored_on_stdio(start: Callable[..., _Run]) -> None:
-    run, child = _gathering(start, "stdio", release_delay=1.0)
+    run, child = _gathering(start, "stdio", release_delay=1.0, real_budgets=True)
     run.proc.send_signal(signal.SIGTERM)
     run.proc.send_signal(signal.SIGTERM)
     assert run.wait() == 128 + signal.SIGTERM
@@ -431,7 +435,7 @@ def test_a_repeated_sigterm_is_ignored_on_stdio(start: Callable[..., _Run]) -> N
 
 
 def test_sigterm_after_sigint_is_ignored_on_stdio(start: Callable[..., _Run]) -> None:
-    run, child = _gathering(start, "stdio", release_delay=1.0)
+    run, child = _gathering(start, "stdio", release_delay=1.0, real_budgets=True)
     run.proc.send_signal(signal.SIGINT)
     run.releasing()
     run.proc.send_signal(signal.SIGTERM)
@@ -440,7 +444,7 @@ def test_sigterm_after_sigint_is_ignored_on_stdio(start: Callable[..., _Run]) ->
 
 
 def test_sigterm_after_closing_stdin_is_ignored(start: Callable[..., _Run]) -> None:
-    run, child = _gathering(start, "stdio", release_delay=1.0)
+    run, child = _gathering(start, "stdio", release_delay=1.0, real_budgets=True)
     assert run.proc.stdin is not None
     run.proc.stdin.close()
     run.releasing()
@@ -451,7 +455,7 @@ def test_sigterm_after_closing_stdin_is_ignored(start: Callable[..., _Run]) -> N
 
 
 def test_a_repeated_sigterm_is_ignored_on_http(start: Callable[..., _Run]) -> None:
-    run, child = _gathering(start, "http", release_delay=1.0)
+    run, child = _gathering(start, "http", release_delay=1.0, real_budgets=True)
     run.proc.send_signal(signal.SIGTERM)
     run.releasing()  # inside the lifespan shutdown, past uvicorn's own handling
     run.proc.send_signal(signal.SIGTERM)
