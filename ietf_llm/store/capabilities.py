@@ -331,7 +331,8 @@ class Publishing(ABC):
         """Pre-populate a gather workspace at `dest_root` with the current
         published version of `corpus`, before the gather runs. Returns the
         seeded version token, or None when there is nothing to seed (no current
-        version) or the backend needs no seeding.
+        version, or `dest_root` already holds it) or the backend needs no
+        seeding.
 
         This is what makes an incremental gather pay off on a *fresh* host: with
         the prior version's `files/` and `embeddings.db` in place, the gather

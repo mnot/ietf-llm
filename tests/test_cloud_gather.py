@@ -556,6 +556,45 @@ def test_a_skipped_gather_publishes_nothing(
     assert len(get_corpus_store()._list_versions("tls")) == 1
 
 
+def test_a_regather_on_the_same_host_downloads_nothing(
+    cloud_replica: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue #543: the workspace already is the version this host published, so
+    # the next gather fetches none of it -- until another host publishes.
+    from ietf_llm.log import Verbosity
+
+    store = get_corpus_store()
+    fetched: list[str] = []
+    for name in ("get", "materialise_prefix"):
+        real = getattr(store._blobs, name)  # type: ignore[attr-defined]
+
+        def counting(key: str, *rest: object, _real: object = real) -> object:
+            if "/versions/" in key:
+                fetched.append(key)
+            return _real(key, *rest)  # type: ignore[operator]
+
+        monkeypatch.setattr(store._blobs, name, counting)  # type: ignore[attr-defined]
+
+    def run(_progress: object, _note: object) -> GatherOutcome:
+        digests = Path(get_cache_dir()) / "tls" / "files" / "digests"
+        digests.mkdir(parents=True, exist_ok=True)
+        (digests / "index.md").write_text(f"# Overview {time.time_ns()}\n")
+        return GatherOutcome.GATHERED
+
+    def gather() -> None:
+        lifecycle.gather_and_publish(
+            store, "tls", run, spec={"corpus": "tls"}, verbosity=Verbosity.QUIET
+        )
+
+    gather()
+    gather()
+    assert fetched == []
+
+    elsewhere = _publish_tree("tls", isolated_home / "elsewhere")
+    gather()
+    assert fetched and all(f"/versions/{elsewhere}/" in key for key in fetched)
+
+
 # --- first gather seeds from the public seed store (issue #374) ------------
 
 
