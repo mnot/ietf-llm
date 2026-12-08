@@ -12,6 +12,7 @@ Specifically covers the cases the contract promises:
 
 from __future__ import annotations
 
+import itertools
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -912,3 +913,52 @@ def test_role_tag_qualifies_editor_and_author_separately(
         "Dual Hat", "dh@example.com", document="draft-authored", is_editor=False
     )
     assert r.role_tag("Dual Hat") == "Editor of draft-edited/Author of draft-authored"
+
+
+# --- Mail order ------------------------------------------------------------
+
+_HALPERN = (
+    '"jmh.direct" <jmh.direct@joelhalpern.com>',
+    "Joel Halpern <jmh@joelhalpern.com>",
+    "Joel Halpern <jmh.direct@joelhalpern.com>",
+)
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(_HALPERN)))
+def test_mail_order_does_not_split_a_person(order: "tuple[str, ...]") -> None:
+    # Seen in the real tls cache: in some orders the third message used to
+    # find the first Person by address and leave the second one apart.
+    r = Registry()
+    for raw_from in order:
+        r.add_email_message(raw_from, None)
+    assert len(r.persons) == 1
+    person = r.persons[0]
+    assert person.emails == {"jmh@joelhalpern.com", "jmh.direct@joelhalpern.com"}
+    assert person.message_count == 3
+
+
+def test_bridging_message_keeps_the_older_person() -> None:
+    r = Registry()
+    r.add_email_message("Joel Halpern <jmh@joelhalpern.com>", None)
+    r.add_email_message('"jmh.direct" <jmh.direct@joelhalpern.com>', None)
+    r.add_email_message("Joel Halpern <jmh.direct@joelhalpern.com>", None)
+    assert [p.canonical_name for p in r.persons] == ["Joel Halpern"]
+
+
+@pytest.mark.parametrize("newer_uid", [1, 2])
+def test_registry_names_people_by_their_latest_name(
+    isolated_home: Path, newer_uid: int
+) -> None:
+    # Directory order must not decide the name: the newer message wins
+    # whichever UID it was cached under.
+    dates = {newer_uid: "Tue, 02 Jan 2025 10:00:00 +0000",
+             3 - newer_uid: "Mon, 01 Jan 2024 10:00:00 +0000"}
+    names = {newer_uid: "Barry Pollard", 3 - newer_uid: "Barry Tunetheweb"}
+    for uid in (1, 2):
+        write_eml(
+            isolated_home, "wg", "list", uid,
+            "Topic", f"{names[uid]} <barry@example.com>", dates[uid],
+        )
+    registry = build_registry("wg", verbose=Verbosity.QUIET,
+                              with_datatracker_roles=False)
+    assert [p.canonical_name for p in registry.persons] == ["Barry Pollard"]

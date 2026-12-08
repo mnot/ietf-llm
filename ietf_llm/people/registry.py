@@ -223,7 +223,13 @@ class Registry:
     def add_email_message(
         self, raw_from: str, date: Optional[datetime]
     ) -> Optional[Person]:
-        """Record one mailing list message. Returns the resolved Person."""
+        """Record one mailing list message. Returns the resolved Person.
+
+        Which addresses end up as one Person doesn't depend on the order
+        messages arrive in: a message whose address is already one Person's
+        and whose name is already another's makes them one. The canonical
+        name does depend on order (the first name seen sets it), so callers
+        feed messages in a fixed order."""
         name, addr = parse_from_header(raw_from)
         if not name and not addr:
             return None
@@ -233,6 +239,13 @@ class Registry:
         # 2. Fall back to display name.
         if person is None and name:
             person = self._by_name.get(name_key(name))
+        elif person is not None and name:
+            named = self._by_name.get(name_key(name))
+            if named is not None and named is not person:
+                # The older Person survives, so its first-seen name stands.
+                if self.persons.index(named) < self.persons.index(person):
+                    person, named = named, person
+                self._merge_persons(person, named)
 
         if person is None:
             # Brand new actor.

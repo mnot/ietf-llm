@@ -17,7 +17,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from ..atomicio import write_if_changed
 from ..gather.sources.datatracker import Role, fetch_wg_roles
 from ..gather.sources.document_authors import fetch_document_authors
-from ..gather.sources.mail_threads import load_mailbox
+from ..gather.sources.mail_threads import ParsedMail, load_mailbox
 from ..formats.draft_authors import latest_draft_paths, parse_authors
 from ..formats.github import iter_issue_archives
 from ..formats.postal import parse_document_year
@@ -92,11 +92,27 @@ def _ingest_mail(wg: str, registry: Registry, verbose: Verbosity) -> None:
 
     Reads the same parse the thread stages later reuse (`load_mailbox`), so a
     gather parses the mailbox once. Every copy of a cross-posted message
-    counts, as each is a message the list carried."""
-    mails = load_mailbox(wg, verbose)
+    counts, as each is a message the list carried.
+
+    Messages go in newest first, so people are known by the name they write
+    under now (after a name change, or a bot's rename), and the result is the
+    same on every host rather than following the filesystem's directory
+    order."""
+    mails = sorted(load_mailbox(wg, verbose), key=_mail_order)
     for mail in mails:
         registry.add_email_message(mail.from_header, mail.date)
     log(f"  ingested {len(mails)} mail messages", verbose, level=LogLevel.PROGRESS)
+
+
+def _mail_order(mail: ParsedMail) -> "tuple[bool, float, str]":
+    """Newest first, undated last; a naive date is taken as UTC. The path
+    breaks ties: it is the list and the server's UID, the same on any host."""
+    date = mail.date
+    if date is None:
+        return (True, 0.0, mail.path)
+    if date.tzinfo is None:
+        date = date.replace(tzinfo=timezone.utc)
+    return (False, -date.timestamp(), mail.path)
 
 
 def _ingest_github(wg: str, registry: Registry, verbose: Verbosity) -> None:
