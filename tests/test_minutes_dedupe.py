@@ -140,32 +140,34 @@ def test_differing_bodies_stay_separate(
     ) in text
 
 
-def test_minutes_chunks_cite_their_session_block(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("kind", ["minutes", "agenda"])
+def test_chunks_cite_their_session_block(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     # Windows are cut per block, each citing its block's materials URL; a
     # merged block (identical bodies) cites its first URL.
     cluster = _cluster(
         [
-            _session("interim-2025-aipref-01", "2025-04-08", "minutes", "m-01"),
-            _session("interim-2025-aipref-02", "2025-04-09", "minutes", "m-02"),
-            _session("interim-2025-aipref-03", "2025-04-10", "minutes", "m-03"),
+            _session("interim-2025-aipref-01", "2025-04-08", kind, "m-01"),
+            _session("interim-2025-aipref-02", "2025-04-09", kind, "m-02"),
+            _session("interim-2025-aipref-03", "2025-04-10", kind, "m-03"),
         ]
     )
     alpha = ("## Session I\n" + "Alpha discussion point. " * 200).strip()
     beta = ("Beta minutes.\n" + "Beta discussion point. " * 200).strip()
     texts = {"https://dt/m-01": alpha, "https://dt/m-02": beta, "https://dt/m-03": alpha}
     _run(monkeypatch, cluster, texts)
-    chunks = _chunk_file(
-        minutes_path(get_wg_file_cache_dir(WG), CODE), f"meetings/{CODE}/minutes.md"
+    path = (minutes_path if kind == "minutes" else agenda_path)(
+        get_wg_file_cache_dir(WG), CODE
     )
+    chunks = _chunk_file(path, f"meetings/{CODE}/{kind}.md")
     assert len(chunks) > 4
     assert {c.url for c in chunks} == {"https://dt/m-01", "https://dt/m-02"}
     for c in chunks:
         assert not ("Alpha" in c.text and "Beta" in c.text)
         assert c.url == ("https://dt/m-02" if "Beta" in c.text else "https://dt/m-01")
     # The second block's first window starts at its heading, on the right line.
-    lines = _read(minutes_path(get_wg_file_cache_dir(WG), CODE)).splitlines()
+    lines = _read(path).splitlines()
     second = next(c for c in chunks if c.url == "https://dt/m-02")
     assert second.text.startswith("## Session 2025-04-09 (interim-2025-aipref-02)\n")
     assert second.start_line is not None

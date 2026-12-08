@@ -49,9 +49,9 @@ EMBED_CHAR_OVERLAP = 150
 #   "3" — windowed chunks' start_line/end_line count from the top of the file
 #         (they were short by its leading blank lines); chunk text is
 #         unchanged, so an upgrade rewrites rows without re-embedding
-#   "4" — minutes are windowed per session block, each window carrying its
-#         block's materials URL; only multi-block minutes change text, so
-#         only they are re-embedded
+#   "4" — minutes and agendas are windowed per session block, each window
+#         carrying its block's materials URL; only multi-block files change
+#         text, so only they are re-embedded
 CHUNKER_VERSION = "4"
 
 
@@ -104,8 +104,8 @@ class Chunk:
     #   message (per-chunk; each message has its own URL)
     # - draft chunks: the version-agnostic Datatracker doc page; charter
     #   chunks: the `Source:` URL (both file-level, every window shares it)
-    # - minutes chunks: the Datatracker materials URL of the session block
-    #   the window is cut from (per-block)
+    # - minutes / agenda chunks: the Datatracker materials URL of the session
+    #   block the window is cut from (per-block)
     # - everything else (RFC bodies, transcripts): NULL.
     # Surfaced inline in search hits so the caller can cite without
     # reconstructing.
@@ -230,12 +230,12 @@ _THREAD_ARCHIVED_AT_RE = re.compile(r"^_Archived-At:_\s*(\S+)", re.MULTILINE)
 #   "Source: https://www.ietf.org/charter/charter-ietf-<wg>-<rev>.txt"
 _CHARTER_SOURCE_RE = re.compile(r"^Source:\s*(\S+)", re.MULTILINE)
 
-# Minutes session block (gather.sources.meetings._render_block): a dated
-# heading, then one `URL:` line per material that carried the body:
+# Minutes / agenda session block (gather.sources.meetings._render_block): a
+# dated heading, then one `URL:` line per material that carried the body:
 #   "## Session 2026-03-14 (IETF 125)"
 #   "URL: https://datatracker.ietf.org/meeting/125/materials/minutes-125-<wg>"
 # The date keeps body headings (`## Session I`) out.
-_MINUTES_BLOCK_RE = re.compile(
+_SESSION_BLOCK_RE = re.compile(
     r"^## Sessions? \d{4}-\d{2}-\d{2} \(.*\)\nURL: (\S+)", re.MULTILINE
 )
 
@@ -318,8 +318,8 @@ def _windowed_citation_url(relpath: str, text: str) -> Optional[str]:
 
     Everything else returns None — RFC bodies (cite via `get_rfc_info`),
     transcripts, pdf extracts. NULL is deliberate there: a URL we cannot
-    construct with confidence is worse stamped than absent. Minutes cite
-    per session block instead (`_citation_spans`).
+    construct with confidence is worse stamped than absent. Minutes and
+    agendas cite per session block instead (`_citation_spans`).
     """
     lower = relpath.lower()
     if lower.startswith("drafts/") and lower.endswith(".txt"):
@@ -341,15 +341,16 @@ def _citation_spans(relpath: str, text: str) -> List[tuple[int, Optional[str]]]:
     `url`.
 
     Most files are one span citing `_windowed_citation_url`. A
-    `meetings/<code>/minutes.md` aggregate splits at each session block, cited
-    by its materials URL, so no window mixes two documents; the file header
-    joins the first block. A block lists several URLs only when they served an
-    identical body, so the first cites it as well as any.
+    `meetings/<code>/minutes.md` or `agenda.md` aggregate splits at each
+    session block, cited by its materials URL, so no window mixes two
+    documents; the file header joins the first block. A block lists several
+    URLs only when they served an identical body, so the first cites it as
+    well as any.
     """
     lower = relpath.lower()
-    if lower.startswith("meetings/") and lower.endswith("/minutes.md"):
+    if lower.startswith("meetings/") and lower.endswith(("/minutes.md", "/agenda.md")):
         blocks: List[tuple[int, Optional[str]]] = [
-            (m.start(), m.group(1)) for m in _MINUTES_BLOCK_RE.finditer(text)
+            (m.start(), m.group(1)) for m in _SESSION_BLOCK_RE.finditer(text)
         ]
         if blocks:
             return [(0, blocks[0][1])] + blocks[1:]
@@ -384,8 +385,8 @@ def _chunk_windowed(text: str, filename: str) -> List[Chunk]:
     text = text.strip()
     if not text:
         return chunks
-    # Citation URL per span (drafts, charter: the whole file; minutes: each
-    # session block); None where there is no confident canonical URL.
+    # Citation URL per span (drafts, charter: the whole file; minutes, agenda:
+    # each session block); None where there is no confident canonical URL.
     spans = _citation_spans(filename, text)
     ends = [offset for offset, _ in spans[1:]] + [len(text)]
     for (span_start, url), span_end in zip(spans, ends, strict=True):
