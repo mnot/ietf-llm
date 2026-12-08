@@ -53,7 +53,7 @@ gathers. To use a bucket instead of local disk, see [Cloud deployment](cloud.md#
 
 ## Updating the software
 
-To update your local installation to use the latest version:
+To update to the latest release:
 
    ```bash
    pipx upgrade ietf-llm
