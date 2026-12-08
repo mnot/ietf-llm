@@ -254,6 +254,22 @@ def _parse_message_citations(
     return resolved, external
 
 
+def _follows_from(resolved: List[Dict[str, Any]], path: str) -> List[Dict[str, Any]]:
+    """The edges from thread `path`'s first message into an earlier thread,
+    when they all land in one other thread file -- a split or follow-on
+    thread naming its origin. An opener citing several threads is more
+    often listing evidence (a moderation notice, a complaint), so it gets
+    none."""
+    if not path.startswith("threads/"):
+        return []
+    edges = [
+        e
+        for e in resolved
+        if e["src_file"] == path and e["src_chunk"] == 1 and e["tgt_file"] != path
+    ]
+    return edges if len({e["tgt_file"] for e in edges}) == 1 else []
+
+
 @requires_corpus
 def tool_find_message_citations(
     wg: str, file: str, chunk_idx: Optional[int] = None
@@ -272,6 +288,9 @@ def tool_find_message_citations(
     archive links this file cites, each resolved to a local
     `file` / `chunk_idx` to pivot on, or flagged external — a message
     not gathered here, often another list to gather and retry).
+    For a thread, **Follows from** names the earlier thread its first
+    message cites, when it cites only one -- a split or follow-on -- and
+    **Followed by** lists the later threads that open that way citing it.
 
     Use when:
       - Reading a message whose body footnotes an archive URL and you
@@ -309,6 +328,13 @@ def tool_find_message_citations(
     inbound = [e for e in resolved if _match(e["tgt_file"], e["tgt_chunk"])]
     out_resolved = [e for e in resolved if _match(e["src_file"], e["src_chunk"])]
     out_external = [e for e in external if _match(e["src_file"], e["src_chunk"])]
+    follows = [e for e in _follows_from(resolved, target) if _match(e["src_file"], 1)]
+    followed_by = [
+        e
+        for src in sorted({e["src_file"] for e in inbound})
+        for e in _follows_from(resolved, src)
+        if _match(e["tgt_file"], e["tgt_chunk"])
+    ]
 
     if not inbound and not out_resolved and not out_external:
         scope = f" [chunk {chunk_idx}]" if chunk_idx is not None else ""
@@ -322,6 +348,30 @@ def tool_find_message_citations(
 
     scope = f" [chunk {chunk_idx}]" if chunk_idx is not None else ""
     lines = [f"# Message citations for `{target}`{scope} in {wg}\n"]
+    if follows:
+        lines.append("## Follows from\n")
+        lines.append(
+            "_This thread's first message cites only this earlier thread -- "
+            "a split or follow-on thread. Read it for the context it starts from._\n"
+        )
+        for edge in sorted(follows, key=lambda x: x["tgt_chunk"]):
+            lines.append(
+                f"- `{edge['tgt_file']}` [chunk {edge['tgt_chunk']}] "
+                f"({edge['tgt_rest']})"
+            )
+        lines.append("")
+    if followed_by:
+        lines.append("## Followed by\n")
+        lines.append(
+            "_Later threads whose first message cites only this one -- splits "
+            "or follow-ons that may carry the discussion on._\n"
+        )
+        for edge in sorted(followed_by, key=lambda x: (x["src_file"], x["tgt_chunk"])):
+            lines.append(
+                f"- `{edge['src_file']}` → cites [chunk {edge['tgt_chunk']}] "
+                f"— _{edge['ctx']}_"
+            )
+        lines.append("")
     if inbound:
         lines.append("## Inbound — messages that cite this\n")
         for edge in sorted(inbound, key=lambda x: (x["src_file"], x["src_chunk"])):

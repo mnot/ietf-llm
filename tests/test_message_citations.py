@@ -144,3 +144,72 @@ def test_tool_no_citations_for_file(isolated_home: Path) -> None:
     write_message_citations_digest(cache, scan_message_citations(cache))
     out = mcp.citations.tool_find_message_citations("wg", "threads/nope.md")
     assert "No message citations recorded" in out
+
+
+def _thread(title: str, msgs: list[tuple[str, str, str]]) -> str:
+    """A thread file of (sender, token, body) messages, one per chunk."""
+    parts = [f"# {title}\n\n## Messages\n"]
+    for i, (sender, token, body) in enumerate(msgs, 1):
+        parts.append(
+            f"\n### [{i}] 2026-0{i}-01 10:00 — {sender}\n\n"
+            f"_Subject:_ {title}\n"
+            f"_Archived-At:_ https://mailarchive.ietf.org/arch/msg/tls/{token}\n\n"
+            f"{body}\n"
+        )
+    return "".join(parts)
+
+
+def _graph(isolated_home: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        write_cache_file(isolated_home, "wg", f"threads/{name}", text)
+    cache = mcp.guards.corpus_files_dir("wg")
+    write_message_citations_digest(cache, scan_message_citations(cache))
+
+
+_MSG = "https://mailarchive.ietf.org/arch/msg/tls/"
+
+
+def test_split_thread_links_both_ways(isolated_home: Path) -> None:
+    # The opener of `split` cites only messages in `origin`: it follows from
+    # that thread, and `origin` is followed by it.
+    _graph(isolated_home, {
+        "a-origin.md": _thread("Origin", [("Alice", "O1", "start"), ("Deb", "O2", "take it elsewhere")]),
+        "b-split.md": _thread("Split", [
+            ("Nadim", "S1", f"Moving [1] to a separate thread.\n\n[1] {_MSG}O2/\n"),
+            ("Deb", "S2", f"see also {_MSG}O1"),
+        ]),
+    })
+    split = mcp.citations.tool_find_message_citations("wg", "threads/b-split.md")
+    assert "## Follows from" in split
+    follows = split.split("## Follows from", 1)[1].split("##", 1)[0]
+    assert "`threads/a-origin.md` [chunk 2] (Deb" in follows
+    # A later message's citation is not provenance for the thread.
+    assert "[chunk 1]" not in follows
+    assert "## Followed by" not in split
+
+    origin = mcp.citations.tool_find_message_citations("wg", "threads/a-origin.md")
+    assert "## Followed by" in origin
+    followed = origin.split("## Followed by", 1)[1].split("##", 1)[0]
+    assert "`threads/b-split.md`" in followed
+    assert "## Follows from" not in origin
+
+    # Scoped to the cited message, the origin still names the split; scoped
+    # to a later message of the split, there is no provenance to show.
+    assert "## Followed by" in mcp.citations.tool_find_message_citations("wg", "threads/a-origin.md", 2)
+    assert "## Followed by" not in mcp.citations.tool_find_message_citations("wg", "threads/a-origin.md", 1)
+    assert "## Follows from" in mcp.citations.tool_find_message_citations("wg", "threads/b-split.md", 1)
+    assert "## Follows from" not in mcp.citations.tool_find_message_citations("wg", "threads/b-split.md", 2)
+
+
+def test_opener_citing_several_threads_is_not_a_split(isolated_home: Path) -> None:
+    # An opener that cites messages in two threads is listing evidence, not
+    # naming an origin: the edges stay in Outbound, with no provenance claim.
+    _graph(isolated_home, {
+        "a-one.md": _thread("One", [("Alice", "A1", "one")]),
+        "b-two.md": _thread("Two", [("Bob", "B1", "two")]),
+        "c-notice.md": _thread("Notice", [("Chair", "C1", f"[1] {_MSG}A1 [2] {_MSG}B1")]),
+    })
+    out = mcp.citations.tool_find_message_citations("wg", "threads/c-notice.md")
+    assert "Outbound" in out and "threads/a-one.md" in out and "threads/b-two.md" in out
+    assert "## Follows from" not in out
+    assert "## Followed by" not in mcp.citations.tool_find_message_citations("wg", "threads/a-one.md")
