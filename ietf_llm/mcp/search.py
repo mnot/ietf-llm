@@ -14,7 +14,6 @@ from ..embeddings import (
     probe_index,
     related,
     search,
-    stale_files,
 )
 from ..log import Verbosity
 from .annotations import offline_read
@@ -25,7 +24,7 @@ from .banners import (
     staleness_warning,
 )
 from .common import date_refusal
-from .guards import corpus_exists, materialised_files_dir, requires_corpus
+from .guards import corpus_exists, requires_corpus, stale_indexed_files
 from .session import regather_call
 from .wire import register_tool
 
@@ -152,13 +151,8 @@ def _render_file_grouped(hits: List[Any], limit: int) -> str:
 
 
 def _stale_hit_files(wg: str, hits: List[Any]) -> "set[str]":
-    """The files among `hits` rewritten since they were indexed, whose stored
-    line ranges therefore point at the wrong text. Never fetches: a version
-    that is not on local disk is immutable, so its index still matches it."""
-    cache = materialised_files_dir(wg)
-    if cache is None:
-        return set()
-    return stale_files(wg, cache, [h.file for h in hits if h.start_line is not None])
+    """The files among `hits` whose stored line ranges are stale."""
+    return stale_indexed_files(wg, [h.file for h in hits if h.start_line is not None])
 
 
 def _line_range(hit: Any, stale: "set[str]") -> str:

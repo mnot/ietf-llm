@@ -31,7 +31,11 @@ class _StubModel:
 _THREAD = "threads/topic.md"
 _OTHER = "threads/other.md"
 _ALICE = "### [1] 2026-04-10 09:00 — Alice\n\nalpha line one\nalpha line two\n\n"
-_BOB = "### [2] 2026-04-11 09:00 — Bob\n\nbeta needle line\nbeta other line\n"
+_BOB_URL = "https://mailarchive.ietf.org/arch/msg/wg/bob/"
+_BOB = (
+    "### [2] 2026-04-11 09:00 — Bob\n\n"
+    f"_Archived-At:_ {_BOB_URL}\n\nbeta needle line\nbeta other line\n"
+)
 _CAROL = "# O\n\n## Messages\n\n### [1] 2026-04-12 09:00 — Carol\n\nneedle here\n"
 
 
@@ -112,3 +116,25 @@ def test_cli_search_omits_the_range_for_a_changed_file(
     rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
     assert {r[3] for r in rows if r[1] == _THREAD} == {"L?"}
     assert all(r[3] != "L?" for r in rows if r[1] == _OTHER)
+
+
+def _chunk_of(file: str, sender: str) -> int:
+    return next(idx for idx, _s, _e, title in embeddings.chunk_spans("wg", [file])[file] if sender in title)
+
+
+def test_chunk_reads_omit_the_range_for_a_changed_file(isolated_home: Path) -> None:
+    _build(isolated_home)
+    bob, carol = _chunk_of(_THREAD, "Bob"), _chunk_of(_OTHER, "Carol")
+    chunks = mcp.chunks
+    assert "(lines " in chunks.tool_get_chunk("wg", _THREAD, bob)  # control
+    _rewrite(isolated_home)
+    assert "(lines " not in chunks.tool_get_chunk("wg", _THREAD, bob)
+    assert "(lines " not in chunks.tool_get_chunk("wg", _THREAD, bob, end_chunk_idx=bob)
+    by_url = chunks.tool_get_by_url("wg", _BOB_URL)
+    assert "beta needle line" in by_url and "(lines " not in by_url
+    batch = chunks.tool_get_chunks_batch(
+        "wg", [{"file": _THREAD, "chunk_idx": bob}, {"file": _OTHER, "chunk_idx": carol}]
+    )
+    changed, unchanged = batch.split(f"## {_OTHER} @ chunk")
+    assert "beta needle line" in changed and "(lines " not in changed
+    assert "(lines " in unchanged
