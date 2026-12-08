@@ -30,6 +30,12 @@ test: venv
 tool-schemas: venv
 	UPDATE_TOOL_SCHEMAS=1 $(VENV)/python -m pytest -q -p no:xdist tests/test_tool_schemas.py
 
+# Regenerate the environment tables in docs/reference.md after changing a
+# setting in ietf_llm/config/registry.py.
+.PHONY: env-docs
+env-docs: venv
+	$(VENV)/python -m ietf_llm.config.env_docs docs/reference.md
+
 # Re-vendor the Agent Skills from mnot/ietf-skill. `make vendor-skills` tracks
 # the newest upstream tag; `make vendor-skills REF=v0.4.1` pins one.
 # Needs only git + curl: the repo is public, so no GitHub credentials at all.

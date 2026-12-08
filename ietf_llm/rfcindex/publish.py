@@ -26,6 +26,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Optional
 
+from ..config.registry import env_get
 from ..log import LogLevel, Verbosity, log
 from ..paths import get_cache_dir
 from .build import BuildStats, assembly_version, build_rfc_index
@@ -47,7 +48,7 @@ _STAGE_SUBDIR = os.path.join("_rfc", "upstream")
 
 def mirror_dir() -> str:
     """The RFC plain-text mirror path."""
-    override = os.environ.get(_MIRROR_ENV, "").strip()
+    override = env_get(_MIRROR_ENV, "").strip()
     return override or os.path.join(get_cache_dir(), _MIRROR_SUBDIR)
 
 

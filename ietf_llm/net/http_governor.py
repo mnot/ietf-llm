@@ -18,11 +18,10 @@ by a database, where the draft / RFC text hosts are CDN-fronted static files
 that tolerate more. The caps are the keystone that lets the document stage
 parallelise (fast) while keeping datatracker polite (safe).
 
-Deliberately stdlib-only — it imports nothing from the rest of the package.
-`net` (whose `governed_get` wraps the governor) and `utils` both sit *below*
-`config` in the import graph, so nothing they import must reach the `config`
-package (including `config.service`), or it forms a cycle. The two caps are therefore read straight
-from the environment here rather than through `config.service`:
+It imports only the stdlib and the `config.registry` leaf. `net` (whose
+`governed_get` wraps the governor) and `utils` both sit *below* `config.service`
+in the import graph, so nothing they import must reach it, or it forms a cycle.
+The two caps are therefore read here rather than through `config.service`:
 
   - ``IETF_LLM_HTTP_MAX_PER_HOST`` (default 6) — the general per-host cap.
   - ``IETF_LLM_HTTP_MAX_DATATRACKER`` (default 2) — the tighter datatracker cap.
@@ -42,12 +41,13 @@ fresh process starts clean.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from contextlib import contextmanager
 from typing import Dict, Generator, Tuple
 from urllib.parse import urlsplit
+
+from ..config.registry import env_get
 
 #: Hosts that get the tighter, datatracker-tier cap, matched by exact netloc.
 #: Everything else (CDN-fronted static text, GitHub, mirrors) uses the general
@@ -104,7 +104,7 @@ def host_of(url: str) -> str:
 def _env_cap(name: str, default: int) -> int:
     """Read a positive-int cap from the environment, falling back to `default`
     for unset, non-numeric, or sub-1 values."""
-    raw = os.environ.get(name)
+    raw = env_get(name)
     if raw is None or not raw.strip():
         return default
     try:

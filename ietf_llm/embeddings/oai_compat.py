@@ -12,7 +12,6 @@ environment (never code or persisted config).
 from __future__ import annotations
 
 import json
-import os
 import random
 import time
 from datetime import datetime, timezone
@@ -21,6 +20,7 @@ from typing import Any, cast
 
 import requests
 
+from ..config.registry import env_get
 from ..log import LogLevel, Verbosity, log
 from ..redact import redact_userinfo
 from ..tls import trust_store_adapter
@@ -81,7 +81,7 @@ class UpstreamRateLimited(requests.HTTPError):
 
 
 def env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip()
+    raw = env_get(name, "").strip()
     if not raw:
         return default
     try:
@@ -91,7 +91,7 @@ def env_int(name: str, default: int) -> int:
 
 
 def env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
+    raw = env_get(name, "").strip()
     if not raw:
         return default
     try:

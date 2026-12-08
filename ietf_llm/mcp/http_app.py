@@ -18,6 +18,7 @@ from typing_extensions import override
 from .. import __version__, config, serve_metrics
 from ..config import check as config_check
 from ..config import service as service_config
+from ..config.registry import env_get, env_present
 from ..config.service import gather_enabled
 from ..embeddings import (
     DEFAULT_EMBED_MODEL,
@@ -336,7 +337,7 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
     base: "dict[str, Any]" = {"version": __version__}
     tail: "dict[str, Any]" = {
         "embed_endpoint_configured": bool(
-            os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip()
+            env_get("IETF_LLM_EMBED_BASE_URL", "").strip()
         ),
         # In-session gathers running now. A stable JSON field so a fronting
         # proxy can decide whether to keep an idle-timing-out container alive
@@ -468,9 +469,9 @@ def _http_app(server: Any) -> Any:
 def _resolve_bind() -> "Tuple[str, int]":
     """Resolve the HTTP bind host:port from the environment (defaults
     127.0.0.1:8000). A non-integer port falls back to 8000."""
-    host = os.environ.get("IETF_LLM_MCP_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    host = env_get("IETF_LLM_MCP_HOST", "127.0.0.1").strip() or "127.0.0.1"
     try:
-        port = int(os.environ.get("IETF_LLM_MCP_PORT", "8000"))
+        port = int(env_get("IETF_LLM_MCP_PORT", "8000"))
     except ValueError:
         port = 8000
     return host, port
@@ -478,9 +479,7 @@ def _resolve_bind() -> "Tuple[str, int]":
 
 def _csv_env(name: str) -> "List[str]":
     """A comma-separated env var as a list of stripped, non-empty items."""
-    return [
-        item.strip() for item in os.environ.get(name, "").split(",") if item.strip()
-    ]
+    return [item.strip() for item in env_get(name, "").split(",") if item.strip()]
 
 
 #: The `IETF_LLM_MCP_ALLOWED_HOSTS` entry that stands for the loopback names.
@@ -634,7 +633,7 @@ def _effective_embed_model() -> str:
     Mirrors `config.merge_global`'s precedence with no CLI in play and no
     persistence side effect: env > global-persisted > default. Read-only,
     so it is safe to call at boot to validate the embed config."""
-    env = os.environ.get("IETF_LLM_EMBED_MODEL", "").strip()
+    env = env_get("IETF_LLM_EMBED_MODEL", "").strip()
     if env:
         return env
     persisted = config.load_global().get("embed_model")
@@ -645,7 +644,7 @@ def _effective_embed_model() -> str:
 
 def _effective_no_embed() -> bool:
     """Whether gather would skip embedding (env > global-persisted)."""
-    env = os.environ.get("IETF_LLM_NO_EMBED", "").strip()
+    env = env_get("IETF_LLM_NO_EMBED", "").strip()
     if env:
         return env.lower() in ("1", "true", "yes", "on")
     return bool(config.load_global().get("no_embed", False))
@@ -653,7 +652,7 @@ def _effective_no_embed() -> bool:
 
 def index_immutable_enabled() -> bool:
     """Whether IETF_LLM_INDEX_IMMUTABLE is set (matches storage's predicate)."""
-    return os.environ.get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
+    return env_get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
         "1",
         "true",
         "yes",
@@ -761,7 +760,7 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
     # 1c. Remote embed model but no endpoint: search_corpus (the read path
     # everyone uses) would fail confusingly at request time. Independent of
     # gather.
-    if remote and not os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip():
+    if remote and not env_get("IETF_LLM_EMBED_BASE_URL", "").strip():
         errors.append(
             f"Embedding model {model} is remote but IETF_LLM_EMBED_BASE_URL "
             f"is not set: search_corpus would fail at request time. Set the "
@@ -790,7 +789,7 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
             "checked only when IETF_LLM_MCP_ALLOWED_HOSTS is set."
         )
     # Retired setting: say so for a release rather than ignore it silently.
-    if "IETF_LLM_MCP_STATELESS" in os.environ:
+    if env_present("IETF_LLM_MCP_STATELESS"):
         warnings.append(
             "IETF_LLM_MCP_STATELESS is ignored: the HTTP transport is always "
             "stateless."

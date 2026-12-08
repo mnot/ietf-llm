@@ -61,6 +61,7 @@ from ..atomicio import (
     stage_split_dir,
     swap_dirs,
 )
+from ..config.registry import env_get
 from ..log import LogLevel, Verbosity, log
 from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
@@ -207,7 +208,7 @@ def store_config_key() -> Tuple[Any, ...]:
         service_config.resolve_ttl(),
         service_config.retain_versions(),
         # Read by `S3Bucket` straight from the environment.
-        os.environ.get("IETF_LLM_STORE_ENDPOINT_URL") or None,
+        env_get("IETF_LLM_STORE_ENDPOINT_URL") or None,
         # Sizes the client's connection pool.
         blob_concurrency(),
     )

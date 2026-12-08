@@ -54,6 +54,8 @@ import os
 import re
 from typing import Any, Iterator, List, Optional, Tuple
 
+from .config.registry import env_get
+
 #: Filenames that live at `<wg>/` (beside `files/`, one level up) and are
 #: index machinery, not corpus content: the embeddings DB (`embeddings/
 #: storage.py`), its SQLite WAL/SHM sidecars, and the topic-routing sidecar
@@ -79,7 +81,7 @@ def get_config_dir() -> str:
     point per-WG config at a mounted location; defaults to
     ``~/.config/ietf-llm`` for the local CLI.
     """
-    config_dir = os.environ.get("IETF_LLM_CONFIG_DIR", "").strip()
+    config_dir = env_get("IETF_LLM_CONFIG_DIR", "").strip()
     if not config_dir:
         config_dir = os.path.expanduser("~/.config/ietf-llm")
     if not os.path.exists(config_dir):
@@ -96,7 +98,7 @@ def get_cache_dir() -> str:
     (chunk paths are relative to the cache root), so an absolute override
     here moves the whole corpus.
     """
-    cache_dir = os.environ.get("IETF_LLM_CACHE_DIR", "").strip()
+    cache_dir = env_get("IETF_LLM_CACHE_DIR", "").strip()
     if not cache_dir:
         cache_dir = os.path.expanduser("~/.cache/ietf-llm")
     if not os.path.exists(cache_dir):
@@ -113,7 +115,7 @@ def get_index_dir() -> str:
     to the cache root, so the local layout
     (``<cache>/<wg>/embeddings.db``) is unchanged.
     """
-    index_dir = os.environ.get("IETF_LLM_INDEX_DIR", "").strip()
+    index_dir = env_get("IETF_LLM_INDEX_DIR", "").strip()
     if not index_dir:
         index_dir = get_cache_dir()
     if not os.path.exists(index_dir):

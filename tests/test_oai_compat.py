@@ -216,13 +216,13 @@ class _BadReq(_Resp):
 
 
 def test_env_int_and_float(monkeypatch):
-    monkeypatch.delenv("IETF_LLM_X", raising=False)
-    assert oai_compat.env_int("IETF_LLM_X", 7) == 7
-    assert oai_compat.env_float("IETF_LLM_X", 1.5) == 1.5
-    monkeypatch.setenv("IETF_LLM_X", "42")
-    assert oai_compat.env_int("IETF_LLM_X", 7) == 42
-    monkeypatch.setenv("IETF_LLM_X", "bad")
-    assert oai_compat.env_int("IETF_LLM_X", 7) == 7
+    monkeypatch.delenv("IETF_LLM_EMBED_BATCH", raising=False)
+    assert oai_compat.env_int("IETF_LLM_EMBED_BATCH", 7) == 7
+    assert oai_compat.env_float("IETF_LLM_EMBED_BATCH", 1.5) == 1.5
+    monkeypatch.setenv("IETF_LLM_EMBED_BATCH", "42")
+    assert oai_compat.env_int("IETF_LLM_EMBED_BATCH", 7) == 42
+    monkeypatch.setenv("IETF_LLM_EMBED_BATCH", "bad")
+    assert oai_compat.env_int("IETF_LLM_EMBED_BATCH", 7) == 7
 
 
 # --- credentials embedded in the base URL must not reach error text --------

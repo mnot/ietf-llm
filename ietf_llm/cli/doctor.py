@@ -21,6 +21,7 @@ from typing import Any, List, Optional, Tuple
 from .. import config
 from ..config import check as config_check
 from ..config import service
+from ..config.registry import env_get
 from ..embeddings import DEFAULT_EMBED_MODEL, _get_embed_model, is_remote_embed_model
 from ..log import Verbosity
 from ..paths import get_cache_dir
@@ -237,11 +238,11 @@ def _embed_setting() -> Tuple[str, bool]:
     writing the config back."""
     saved = config.load_global()
     model = (
-        os.environ.get("IETF_LLM_EMBED_MODEL", "").strip()
+        env_get("IETF_LLM_EMBED_MODEL", "").strip()
         or str(saved.get("embed_model") or "")
         or DEFAULT_EMBED_MODEL
     )
-    raw = os.environ.get("IETF_LLM_NO_EMBED", "").strip()
+    raw = env_get("IETF_LLM_NO_EMBED", "").strip()
     off = (
         raw.lower() in ("1", "true", "yes", "on")
         if raw
@@ -256,7 +257,7 @@ def _check_embedding(*, call: bool) -> Check:
     if not on:
         return Check(name, SKIP, "embedding is turned off")
     remote = is_remote_embed_model(model)
-    if remote and not os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip():
+    if remote and not env_get("IETF_LLM_EMBED_BASE_URL", "").strip():
         return Check(
             name,
             FAIL,

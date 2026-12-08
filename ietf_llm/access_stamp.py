@@ -26,11 +26,11 @@ pointer — see `docs/cloud.md`.
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from typing import Dict
 
+from .config.registry import env_get
 from .store.corpus import get_corpus_store
 
 _RECORD_ACCESS_ENV = "IETF_LLM_RECORD_ACCESS"
@@ -48,7 +48,7 @@ _lock = threading.Lock()
 def record_access_enabled() -> bool:
     """False only when `IETF_LLM_RECORD_ACCESS` is explicitly falsy; default
     on. The opt-out for a deployment that wants a zero-write read path."""
-    return os.environ.get(_RECORD_ACCESS_ENV, "").strip().lower() not in _FALSY
+    return env_get(_RECORD_ACCESS_ENV, "").strip().lower() not in _FALSY
 
 
 def note_access(corpus: str) -> None:

@@ -36,6 +36,7 @@ import numpy as np
 
 from .. import serve_metrics
 from ..atomicio import LockHeld, file_lock
+from ..config.registry import env_get
 from ..paths import checked_corpus, get_index_dir
 
 #: Bumped when the chunks-table schema changes. _open_db migrates older
@@ -245,7 +246,7 @@ def _index_immutable() -> bool:
     the only way to read a WAL-mode DB from a read-only mount, where the
     ``-shm`` sidecar a plain open would need cannot be created.
     """
-    return os.environ.get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
+    return env_get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
         "1",
         "true",
         "yes",
