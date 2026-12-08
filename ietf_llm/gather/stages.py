@@ -1,4 +1,4 @@
-"""The shape of a gather stage, and progress tracking across the stages.
+"""Progress tracking across the gather stages.
 
 The stages themselves, in order, are the table `gather.sequencer.STAGES`;
 `StageTracker` drives the progress callback as they run.
@@ -6,14 +6,9 @@ The stages themselves, in order, are the table `gather.sequencer.STAGES`;
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Generic, List, Optional, TypeVar
+from typing import Callable, Optional
 
 from ..net import http_metrics
-from .options import GatherOptions
-
-#: What the stages of one gather share, passed to each stage's `run`.
-RunT = TypeVar("RunT")
 
 #: A progress callback receives `(stage_name, index, total, detail)`: once as
 #: each gather stage begins (1-based index, `detail=None`), and optionally again
@@ -22,19 +17,6 @@ RunT = TypeVar("RunT")
 #: passes None; the MCP gather runner passes a callback that writes the
 #: per-corpus status file.
 ProgressFn = Callable[[str, int, int, Optional[str]], None]
-
-
-@dataclass(frozen=True)
-class Stage(Generic[RunT]):
-    """One gather stage: whether it applies to a corpus, given its options and
-    whether it is group-backed, and the work it does. `skipped`, when set, is
-    work that still runs when the stage doesn't apply; it reports no
-    progress."""
-
-    name: str
-    applies: Callable[[GatherOptions, bool], bool]
-    run: Callable[[RunT], None]
-    skipped: Optional[Callable[[RunT], None]] = None
 
 
 class HostCoolingDownError(RuntimeError):
@@ -47,11 +29,11 @@ class HostCoolingDownError(RuntimeError):
 
 
 class StageTracker:
-    """Drives the progress callback for a planned list of stages, and fails a
+    """Drives the progress callback for `total` planned stages, and fails a
     stage that a host cut short."""
 
-    def __init__(self, plan: List[str], progress: Optional[ProgressFn]) -> None:
-        self._plan = plan
+    def __init__(self, total: int, progress: Optional[ProgressFn]) -> None:
+        self._total = total
         self._progress = progress
         self._i = 0
         self._name: Optional[str] = None
@@ -78,7 +60,7 @@ class StageTracker:
         self._i += 1
         self._name = name
         if self._progress is not None:
-            self._progress(name, self._i, len(self._plan), None)
+            self._progress(name, self._i, self._total, None)
 
     def detail(self, text: str) -> None:
         """Report mid-stage progress for the stage currently in flight (e.g. a
@@ -86,4 +68,4 @@ class StageTracker:
         when there is no progress sink. The reporter coalesces these — see the
         MCP gather runner's `_progress` — so a chatty stage can call it freely."""
         if self._progress is not None and self._name is not None:
-            self._progress(self._name, self._i, len(self._plan), text)
+            self._progress(self._name, self._i, self._total, text)

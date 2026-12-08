@@ -72,9 +72,8 @@ def test_stage_plan_dynamic_drafts_count_as_drafts_stage() -> None:
 
 
 def test_stage_tracker_emits_index_and_total_in_order() -> None:
-    plan = ["a", "b", "c"]
     seen: List[Any] = []
-    tracker = StageTracker(plan, lambda n, i, t, d: seen.append((n, i, t, d)))
+    tracker = StageTracker(3, lambda n, i, t, d: seen.append((n, i, t, d)))
     tracker.begin("a")
     tracker.begin("b")
     tracker.begin("c")
@@ -84,7 +83,7 @@ def test_stage_tracker_emits_index_and_total_in_order() -> None:
 
 def test_stage_tracker_detail_reports_current_stage() -> None:
     seen: List[Any] = []
-    tracker = StageTracker(["a", "b"], lambda n, i, t, d: seen.append((n, i, t, d)))
+    tracker = StageTracker(2, lambda n, i, t, d: seen.append((n, i, t, d)))
     tracker.begin("a")
     tracker.detail("1/10 done")  # mid-stage update for the in-flight stage
     tracker.begin("b")
@@ -97,12 +96,12 @@ def test_stage_tracker_detail_reports_current_stage() -> None:
 
 def test_stage_tracker_detail_before_any_stage_is_noop() -> None:
     seen: List[Any] = []
-    tracker = StageTracker(["a"], lambda n, i, t, d: seen.append((n, i, t, d)))
+    tracker = StageTracker(1, lambda n, i, t, d: seen.append((n, i, t, d)))
     tracker.detail("nope")  # no stage begun yet
     assert seen == []
 
 
 def test_stage_tracker_none_progress_is_noop() -> None:
-    tracker = StageTracker(["a"], None)
+    tracker = StageTracker(1, None)
     tracker.begin("a")  # must not raise
     tracker.detail("x")  # must not raise

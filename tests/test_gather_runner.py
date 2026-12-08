@@ -89,7 +89,7 @@ def _stub_pipeline(
         monkeypatch.setattr(main_mod, name, lambda *a, **k: None)
     monkeypatch.setattr(main_mod, "process_meetings", lambda *a, **k: [])
     monkeypatch.setattr(main_mod, "download_github_archives", lambda *a, **k: [])
-    monkeypatch.setattr(main_mod, "build_registry", lambda *a, **k: None)
+    monkeypatch.setattr(main_mod, "build_registry", lambda *a, **k: object())
     monkeypatch.setattr(main_mod, "scan_citations", lambda *a, **k: {})
     monkeypatch.setattr(main_mod, "validate_draft_names", lambda names, v: list(names))
     monkeypatch.setattr(main_mod, "validate_list_names", lambda names, v: list(names))
@@ -166,8 +166,7 @@ def test_emitted_stages_match_plan_custom_with_sources(
     assert "embedding index" not in emitted
 
 
-#: What each stage calls, in order, as `_gather_one` ran them before the
-#: stage table.
+#: What each stage calls, in order.
 _STAGE_WORK = {
     "charter": ["process_charter", "write_group_info"],
     "meetings": ["process_meetings", "process_attendance"],
@@ -197,26 +196,42 @@ _INDEX = ["embedding index", "topic map"]
 _GROUP = ["charter", "meetings", "mailing list", "transcripts", "documents"]
 
 
+#: What the stubbed workers hand to later stages. Neither equals its `_Run`
+#: field's default, so a stage that drops one is caught.
+_CLUSTERS = ["CLUSTERS"]
+_REGISTRY = object()
+
+
+class _Call:
+    def __init__(self, stage: str, name: str, a: Any, k: Any) -> None:
+        self.stage, self.name, self.args, self.kwargs = stage, name, a, k
+
+
 def _work_by_stage(
     monkeypatch: pytest.MonkeyPatch, args: Any
-) -> Tuple[List[str], List[Tuple[str, str]]]:
-    """The stages `_gather_one` reported, and each worker it called paired
-    with the stage in progress at the time."""
+) -> Tuple[List[str], List[_Call]]:
+    """The stages `_gather_one` reported, and each worker it called with the
+    stage in progress at the time."""
     current = ["(before any stage)"]
     stages: List[str] = []
-    calls: List[Tuple[str, str]] = []
-    returns = {"process_meetings": [], "scan_citations": {}, "build_index": False}
+    calls: List[_Call] = []
+    returns = {
+        "process_meetings": _CLUSTERS, "build_registry": _REGISTRY,
+        "scan_citations": {}, "build_index": True,
+    }
 
     def recorder(name: str) -> Any:
         def call(*a: Any, **k: Any) -> Any:
-            calls.append((current[0], name))
+            calls.append(_Call(current[0], name, a, k))
             return returns.get(name)
         return call
 
     for workers in _STAGE_WORK.values():
         for name in workers:
             monkeypatch.setattr(main_mod, name, recorder(name))
-    monkeypatch.setattr(main_mod, "has_topics", lambda wg: False)
+    # The topic map is then rebuilt only because the index changed.
+    monkeypatch.setattr(main_mod, "has_topics", lambda wg: True)
+    monkeypatch.setattr(main_mod, "topics_stale", lambda wg: False)
 
     def progress(name: str, index: int, total: int, detail: Any) -> None:
         if detail is None:
@@ -225,6 +240,11 @@ def _work_by_stage(
 
     main_mod._gather_one(args, Verbosity.QUIET, progress=progress)
     return stages, calls
+
+
+def _received(calls: List[_Call], name: str, pos: int, kw: str) -> Any:
+    (call,) = [c for c in calls if c.name == name]
+    return call.args[pos] if len(call.args) > pos else call.kwargs[kw]
 
 
 @pytest.mark.parametrize(
@@ -269,7 +289,30 @@ def test_stages_and_their_work_run_in_the_planned_order(
             # With no repos the archive download still runs, to prune the
             # archives of repos no longer tracked; it reports no stage.
             want.append(("pdf text", "download_github_archives"))
-    assert calls == want
+    assert [(c.stage, c.name) for c in calls] == want
+
+    # What one stage hands a later one arrives.
+    if group_backed:
+        assert _received(calls, "process_attendance", 2, "meeting_clusters") is _CLUSTERS
+        assert _received(calls, "process_transcripts", 2, "meeting_clusters") is _CLUSTERS
+    for name, pos in (
+        ("write_issue_files", 2), ("write_pull_files", 1),
+        ("write_thread_files", 2), ("write_people_digest", 2),
+        ("write_timeline_digest", 2), ("generate_digests", 2),
+    ):
+        assert _received(calls, name, pos, "registry") is _REGISTRY, name
+    repos = _received(calls, "download_github_archives", 0, "repos")
+    assert repos == (args.github or [])
+
+
+def test_reading_the_registry_before_it_is_built_fails(isolated_home: Path) -> None:
+    from ietf_llm.gather.stages import StageTracker
+    run = main_mod._Run(
+        main_mod.parse_gather_argv(["myorg"]), True, {}, "", Verbosity.QUIET,
+        None, False, StageTracker(0, None),
+    )
+    with pytest.raises(RuntimeError, match="before it was built"):
+        run.registry
 
 
 # --- suppression threading: flags + cloud auto-trip -----------------------

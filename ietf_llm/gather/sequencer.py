@@ -52,6 +52,7 @@ from ..paths import (
 )
 from ..people.build import build_registry
 from ..people.digest import write_people_digest
+from ..people.registry import Registry
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
@@ -100,7 +101,7 @@ from .sources.recent_drafts import fetch_new_draft_names, prune_drafts
 from .sources.repo_discovery import autotrack_github
 from .sources.transcript_context import enrich_transcripts
 from .sources.transcripts import process_transcripts
-from .stages import ProgressFn, Stage, StageTracker
+from .stages import ProgressFn, StageTracker
 
 SCOPE = "gather"
 
@@ -1090,7 +1091,7 @@ def _gather_stages(
         print("-" * 40, file=sys.stderr)
 
     applicable = _applicable(args, group_backed)
-    tracker = StageTracker([stage.name for stage, ok in applicable if ok], progress)
+    tracker = StageTracker(sum(ok for _, ok in applicable), progress)
     run = _Run(
         args,
         group_backed,
@@ -1105,8 +1106,8 @@ def _gather_stages(
         if ok:
             tracker.begin(stage.name)
             stage.run(run)
-        elif stage.skipped is not None:
-            stage.skipped(run)
+        elif stage.prune_when_skipped is not None:
+            stage.prune_when_skipped(run)
     tracker.finish_stage()  # a host that cooled down mid-stage fails the gather
 
     _stamp_gathered(args.wg, verbosity, note_fn)
@@ -1137,8 +1138,18 @@ class _Run:
     suppress_pdf: bool
     tracker: StageTracker
     meeting_clusters: List[Any] = field(default_factory=list)
-    registry: Any = None
+    _registry: Optional[Registry] = None
     index_changed: bool = False
+
+    @property
+    def registry(self) -> Registry:
+        if self._registry is None:
+            raise RuntimeError("a stage read the registry before it was built")
+        return self._registry
+
+    @registry.setter
+    def registry(self, registry: Registry) -> None:
+        self._registry = registry
 
 
 def _charter(run: _Run) -> None:
@@ -1232,11 +1243,16 @@ def _pdf_text(run: _Run) -> None:
 
 def _github_archives(run: _Run) -> None:
     # The JSON archives; the per-issue and per-PR files are rendered from them
-    # once the registry is built. Also prunes repos no longer tracked, which
-    # is why the stage's skip runs this too, with no repos.
+    # once the registry is built. Also prunes archives of repos no longer
+    # tracked.
     download_github_archives(
         run.args.github, run.cache_dir, run.verbosity, note_fn=run.note_fn
     )
+
+
+def _prune_untracked_repos(run: _Run) -> None:
+    # A corpus with no repos still sheds the archives of any it used to track.
+    download_github_archives([], run.cache_dir, run.verbosity, note_fn=run.note_fn)
 
 
 def _identity_registry(run: _Run) -> None:
@@ -1375,10 +1391,23 @@ def _embeds(args: GatherOptions, _group_backed: bool) -> bool:
     return not args.no_embed
 
 
+@dataclass(frozen=True)
+class Stage:
+    """One gather stage: its name, whether it applies to a corpus (given its
+    options and whether it is group-backed), and its work.
+    `prune_when_skipped`, when set, runs in the stage's place when it doesn't
+    apply, and reports no progress."""
+
+    name: str
+    applies: Callable[[GatherOptions, bool], bool]
+    run: Callable[[_Run], None]
+    prune_when_skipped: Optional[Callable[[_Run], None]] = None
+
+
 #: The gather stages, in the order they run. `stage_plan` and `_gather_stages`
 #: both read this, so the progress a client sees and the work done can't
 #: disagree.
-STAGES: List[Stage[_Run]] = [
+STAGES: List[Stage] = [
     Stage("charter", _group, _charter),
     Stage("meetings", _group, _meetings),
     Stage("mailing list", _always, _mailing_list),
@@ -1386,7 +1415,12 @@ STAGES: List[Stage[_Run]] = [
     Stage("documents", _group, _documents),
     Stage("drafts", _has_drafts, _drafts),
     Stage("pdf text", _always, _pdf_text),
-    Stage("github archives", _has_github, _github_archives, skipped=_github_archives),
+    Stage(
+        "github archives",
+        _has_github,
+        _github_archives,
+        prune_when_skipped=_prune_untracked_repos,
+    ),
     Stage("identity registry", _always, _identity_registry),
     Stage("issue + PR files", _always, _issue_and_pr_files),
     Stage("thread files", _always, _thread_files),
@@ -1400,9 +1434,7 @@ STAGES: List[Stage[_Run]] = [
 ]
 
 
-def _applicable(
-    args: GatherOptions, group_backed: bool
-) -> "List[tuple[Stage[_Run], bool]]":
+def _applicable(args: GatherOptions, group_backed: bool) -> List[tuple[Stage, bool]]:
     return [(stage, stage.applies(args, group_backed)) for stage in STAGES]
 
 
