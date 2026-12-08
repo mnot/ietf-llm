@@ -24,7 +24,6 @@ from typing import (
     Annotated,
     Any,
     Callable,
-    Dict,
     List,
     Set,
     Union,
@@ -65,7 +64,6 @@ def register_tool(
     """Register `fn` as the tool `name`, described by its docstring."""
     if not fn.__doc__:
         raise ValueError(f"{name}: the tool_* function needs a docstring")
-    to_body: Dict[str, str] = {}
     loose: Set[str] = set()
     params: List[inspect.Parameter] = []
     for param in inspect.signature(fn, eval_str=True).parameters.values():
@@ -74,23 +72,24 @@ def register_tool(
         if param.kind is not inspect.Parameter.POSITIONAL_OR_KEYWORD:
             raise ValueError(f"{name}: unsupported parameter {param}")
         wire = _WIRE_NAMES.get(param.name, param.name)
-        if wire in to_body:
+        if any(p.name == wire for p in params):
             raise ValueError(f"{name}: two parameters are `{wire}` on the wire")
         wire_type = _wire_type(param.annotation)
         if wire_type is not param.annotation:
             loose.add(wire)
-        to_body[wire] = param.name
         params.append(param.replace(name=wire, annotation=wire_type))
     signature = inspect.Signature(params, return_annotation=str)
 
     async def wrapper(**kwargs: Any) -> str:
         bound = signature.bind(**kwargs)
         bound.apply_defaults()
-        args = {
-            to_body[wire]: loose_str(value) if wire in loose else value
+        # Positionally, in signature order: the timeout reply reads the corpus
+        # from the first positional argument (`_timeout_inflight_note`).
+        args = [
+            loose_str(value) if wire in loose else value
             for wire, value in bound.arguments.items()
-        }
-        return await _offload(fn, **args)
+        ]
+        return await _offload(fn, *args)
 
     wrapper.__name__ = wrapper.__qualname__ = name
     wrapper.__doc__ = fn.__doc__

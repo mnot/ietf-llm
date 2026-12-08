@@ -8,7 +8,7 @@ and those own their parameter names, defaults and coercion, so a test that only
 calls `tool_*` cannot see a swapped argument or a drifted default.
 
 `CASES` holds every hand-written tool (`test_every_hand_written_tool_has_a_case`
-finds them in the source) and one generated tool for each thing
+finds them among the registered tools) and one generated tool for each thing
 `register_tool` changes. Two checks run off it:
 
 * `_offload` is stubbed to record what the wrapper hands to `tool_*`, and that
@@ -24,8 +24,9 @@ covered automatically.
 
 from __future__ import annotations
 
-import ast
+import functools
 import inspect
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
@@ -35,6 +36,7 @@ from conftest import write_cache_file
 from mcp.server.mcpserver import MCPServer
 from test_search_filters import _build_with_stub
 
+from ietf_llm.gather import runner as gather_runner
 from ietf_llm.mcp import chunks, debug_log, drafts, grep, offload, rfc_text, search
 from ietf_llm.mcp.annotations import offline_read
 from ietf_llm.mcp.server import _register_tools
@@ -275,27 +277,23 @@ def _recorded(
     return calls
 
 
-def _hand_written() -> Set[str]:
-    """Tools registered with `@server.tool` rather than `register_tool`."""
-    names = set()
-    for path in Path(offload.__file__).parent.glob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.AsyncFunctionDef) and any(
-                isinstance(d, ast.Call)
-                and isinstance(d.func, ast.Attribute)
-                and d.func.attr == "tool"
-                for d in node.decorator_list
-            ):
-                names.add(node.name)
-    return names
+def _hand_written(server: MCPServer) -> Set[str]:
+    """Registered tools whose function `register_tool` did not build, however
+    they were registered. The tool manager is private; nothing public says
+    which function backs a tool."""
+    return {
+        t.name
+        for t in server._tool_manager.list_tools()
+        if t.fn.__module__ != register_tool.__module__
+    }
 
 
 @pytest.mark.anyio
 async def test_every_hand_written_tool_has_a_case(monkeypatch: pytest.MonkeyPatch) -> None:
-    on = await _tools(_server(monkeypatch, gather_on=True, debug=True))
+    on = _server(monkeypatch, gather_on=True, debug=True)
     off = await _tools(_server(monkeypatch, gather_on=False))
-    hand_written = _hand_written()
-    assert hand_written <= set(on)
+    hand_written = _hand_written(on)
+    assert hand_written, "no hand-written tools found: is the check still looking?"
     assert hand_written <= set(CASES), "add the hand-written tool to CASES"
     assert set(CASES) <= set(off)
 
@@ -571,3 +569,30 @@ async def test_a_numeric_section_reaches_the_tool_as_a_string(
         assert [a["section"] for _, a in recorded] == [got], sent
         assert ("arrived as the number 3.1" in out) is noted, sent
         assert out.startswith("_Note:") is noted, sent
+
+
+@pytest.mark.anyio
+async def test_a_generated_tool_that_times_out_mid_gather_names_the_gather(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The timeout reply reads the corpus from the first positional argument
+    `tool_*` was handed, so the wrapper must pass arguments positionally."""
+    release = threading.Event()
+
+    @functools.wraps(search.tool_search)
+    def stalled(*_args: Any, **_kwargs: Any) -> str:
+        release.wait(5)
+        return ""
+
+    monkeypatch.setattr(search, "tool_search", stalled)
+    monkeypatch.setenv("IETF_LLM_TOOL_TIMEOUT", "0.2")
+    running = {"state": "running", "stage_index": 3, "stage_total": 19, "stage": "mail"}
+    monkeypatch.setattr(
+        gather_runner, "local_inflight", lambda wg: running if wg == "wg" else None
+    )
+    server = _server(monkeypatch, gather_on=False)
+    try:
+        out = _text(await server.call_tool("search_corpus", {"corpus": "wg", "query": "x"}))
+    finally:
+        release.set()
+    assert "a gather for 'wg' is still running (stage 3/19 (mail))" in out, out
