@@ -208,6 +208,8 @@ def seed_url() -> Optional[str]:
     value = fs.load_global().get(SEED_URL[1])
     if isinstance(value, str):
         return _seed_value(value)
+    if value is not None:
+        values.warn(f"{SEED_URL[1]} in config.json", value, "not text")
     return _DEFAULT_SEED_URL
 
 

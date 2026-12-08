@@ -46,7 +46,8 @@ def parse_switch(value: Any) -> Optional[bool]:
 def parse_number(setting: Setting, value: Any) -> Optional[Number]:
     """`value` as `setting`'s number (a string or a JSON number): None when
     unset or blank. ValueError when it isn't a finite number of the setting's
-    kind at least its `minimum`."""
+    kind at least its `minimum`. An integer may be written `2.0`, as a string
+    or as a JSON number alike."""
     integer = setting.kind == "int"
     what = "an integer" if integer else "a number"
     if value is None:
@@ -58,7 +59,10 @@ def parse_number(setting: Setting, value: Any) -> Optional[Number]:
         try:
             number: Number = int(text) if integer else float(text)
         except ValueError:
-            raise ValueError(f"not {what}") from None
+            try:
+                number = float(text)
+            except ValueError:
+                raise ValueError(f"not {what}") from None
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         number = value
     else:
@@ -142,11 +146,12 @@ def _parsed(setting: Setting, value: Any, where: str) -> Any:
     try:
         return parse(setting, value)
     except ValueError as exc:
-        _warn(where, value, str(exc))
+        warn(where, value, str(exc))
         return None
 
 
-def _warn(where: str, value: Any, problem: str) -> None:
+def warn(where: str, value: Any, problem: str) -> None:
+    """Log, once per process, that `value` from `where` is ignored."""
     if (where, repr(value)) in _warned:
         return
     _warned.add((where, repr(value)))

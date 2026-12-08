@@ -122,6 +122,9 @@ NUMBER_VALUES: Dict[Any, "tuple[Any, Any]"] = {
     "5": (5, 5.0),
     " 5 ": (5, 5.0),
     "2.5": (None, 2.5),
+    "2.0": (2, 2.0),
+    " 3e0 ": (3, 3.0),
+    "1e400": (None, None),
     "0": (None, 0.0),
     "1": (1, 1.0),
     "-1": (None, None),
@@ -224,3 +227,26 @@ def test_an_empty_seed_url_still_turns_seeding_off(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_SEED_URL", "")
     assert service.seed_url() is None
+
+
+def test_a_seed_url_that_is_not_text_warns(capsys: pytest.CaptureFixture[str]) -> None:
+    config.save_global({"seed_url": False})
+    assert service.seed_url() == service._DEFAULT_SEED_URL
+    assert "Ignoring seed_url in config.json=False: not text." in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw", ["2.0", " 2 ", "2.5"])
+def test_set_takes_what_the_readers_take(raw: str) -> None:
+    from ietf_llm.cli import settings
+
+    setting = registry.lookup("IETF_LLM_RETAIN_VERSIONS")
+    try:
+        parsed = values.parse(setting, raw)
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        with pytest.raises(ValueError):
+            settings.set_value("retain_versions", raw)
+    else:
+        settings.set_value("retain_versions", raw)
+        assert service.retain_versions() == parsed == 2
