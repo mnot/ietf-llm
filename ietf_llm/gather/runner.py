@@ -1,6 +1,6 @@
 """Background gather orchestration for the MCP server.
 
-The MCP server is otherwise read-only and never touches the network; this
+The MCP server is otherwise read-only and never reaches upstream sources; this
 module is the one deliberate exception, gated by `config.service.gather_enabled`
 (on by default for a local stdio server, off for the shared HTTP deployment;
 `IETF_LLM_ENABLE_GATHER` overrides either way). A `start_gather`

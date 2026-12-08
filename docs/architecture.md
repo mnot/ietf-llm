@@ -101,10 +101,14 @@ housekeeping publishes them; the in-session gather doesn't, so a deployment serv
 
 ## Rules that must hold
 
-### The serve path is read-only and offline
+### The serve path is read-only and doesn't reach upstream sources
 
-Read tools touch no network. They read files or SQLite rows under the cache, and a reader's only
-writes are best-effort bookkeeping (a last-read stamp, a live-lookup cache,
+Read tools don't contact the sources gather reads (the Datatracker, GitHub, the mail archives, the
+RFC Editor) or anything else on the public Internet, apart from the exceptions below. Our own
+infrastructure is fair game: on the cloud backend a read resolves a corpus's version through the
+control plane and stages it from the object store, and a remote `openai-embed/` model embeds the
+query at the endpoint the operator configured. Tools read files or SQLite rows under the cache, and
+a reader's only writes are best-effort bookkeeping (a last-read stamp, a live-lookup cache,
 the seed catalogue mirror, opt-in debug telemetry). A mistyped corpus name is a miss, never a new
 directory. Each call opens its index read-only, so a read can't create an index or block a writer.
 Each call also runs in a worker thread under a deadline, and `grep_corpus` regex scans run in a child

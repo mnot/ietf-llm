@@ -63,8 +63,11 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   lose us users.
 - **Source burden.** We need to be friendly to our back-end services: datatracker,
   GitHub, etc.
-- **Read-only boundary.** Read tools stay read-only and offline. New
-  network/write code belongs only on the gather path (or the gather tools
+- **Read-only boundary.** Read tools stay read-only and don't reach upstream
+  sources (Datatracker, GitHub, mail archives, anything on the public
+  Internet). Calls to our own infrastructure (the object store, the control
+  plane, a configured embedding endpoint) are fine. New upstream-fetching or
+  write code belongs only on the gather path (or the gather tools
   `start_gather` / `gather_status`, registered only when gather is enabled).
   Don't materialise a cache from a read tool.
 - **Torch-free serve path.** The serve path must stay **torch-free**
@@ -132,8 +135,9 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
   `instructions` field — it's the routing brain. Update it (and the tool
   docstrings) whenever behaviour changes. (The installed Agent Skills live
   separately under `ietf_llm/data/skills/<name>/SKILL.md`.)
-- The MCP server is read-only and never touches the network; gather is
-  the only writer. Keep that boundary. (`get_wg_file_cache_dir` *creates*
+- The MCP server is read-only and never reaches upstream sources or the
+  public Internet (our own store, control plane and embedding endpoint are
+  fine); gather is the only writer. Keep that boundary. (`get_wg_file_cache_dir` *creates*
   the dir — use a read-only existence check at the tool boundary so a
   mistyped corpus name doesn't materialise a junk cache.)
   - **The exceptions, all behind one gate.** `config.service.gather_enabled` is
@@ -148,7 +152,7 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
     a stale miss (`docs/architecture.md`, "The networked read exception").
     Adding a *new* one is a real design decision — argue it against that
     section — but it is a sanctioned pattern, not a boundary breach.
-    Everything else stays read-only and offline. The gather tools default **on**
+    Everything else stays read-only and off the public Internet. The gather tools default **on**
     for a local stdio server (that user can already run `ietf-llm` against the
     same cache) and **off** for the shared HTTP deployment (keeping it
     read-only); `IETF_LLM_ENABLE_GATHER` overrides either way, and an
