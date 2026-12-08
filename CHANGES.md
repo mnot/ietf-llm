@@ -3,7 +3,7 @@
 What's changed between releases that you'll notice as a user. The full list of changes for each
 release is in its [GitHub release notes](https://github.com/mnot/ietf-llm/releases).
 
-## Unreleased (since v0.21.3)
+## v0.22.0
 
 ### Before you upgrade
 
