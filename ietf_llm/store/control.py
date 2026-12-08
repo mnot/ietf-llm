@@ -6,8 +6,7 @@ Layout (keys in the shared object store):
 
     corpora/<name>/pointer          current version token   (compare-and-swap)
     corpora/<name>/lease            gather lease, TTL in-value (compare-and-swap)
-    corpora/<name>/status           latest gather status JSON (owner writes; a
-                                    cross-host stop is compare-and-swap)
+    corpora/<name>/status           latest gather status JSON (compare-and-swap)
     corpora/<name>/access           last read-path access time (last-writer-wins)
     corpora/<name>/config/<scope>   per-WG config JSON      (last-writer-wins)
     fleet/slots                     cross-corpora gather semaphore (compare-and-swap)
@@ -460,9 +459,16 @@ class KvControlPlane:
     def set_gather_status(
         self, corpus: str, payload: str, *, expect: object = ANY
     ) -> bool:
-        """Write the status record; False if `expect` (a `status_record` token)
-        no longer holds. The default `ANY` is the owning gather's plain put."""
-        put = self._kv.put(_status_key(corpus), payload.encode("utf-8"), expect=expect)
+        """Write the status record; False if `expect` (a `status_record` token,
+        or `ABSENT`) no longer holds, the record having been deleted included."""
+        key = _status_key(corpus)
+        try:
+            put = self._kv.put(key, payload.encode("utf-8"), expect=expect)
+        except Exception:
+            # S3 answers If-Match on a deleted key with 404 rather than 412.
+            if expect is ANY or expect is ABSENT or self._kv.get(key) is not None:
+                raise
+            return False
         return put is not None
 
     def status_record(self, corpus: str) -> Optional[Tuple[str, str]]:

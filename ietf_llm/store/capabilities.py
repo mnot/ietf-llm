@@ -53,6 +53,9 @@ class StoreCapabilities:
     #: The gather accelerator caches live in the store between gathers and are
     #: restored before each one, per corpus.
     syncs_gather_caches: bool
+    #: Gather status lives in the store, where every host reads and writes it,
+    #: rather than in a per-host file.
+    shares_gather_status: bool
 
 
 LOCAL = StoreCapabilities(
@@ -61,6 +64,7 @@ LOCAL = StoreCapabilities(
     stages_versions=False,
     serves_singletons=False,
     syncs_gather_caches=False,
+    shares_gather_status=False,
 )
 
 CLOUD = StoreCapabilities(
@@ -69,6 +73,7 @@ CLOUD = StoreCapabilities(
     stages_versions=True,
     serves_singletons=True,
     syncs_gather_caches=True,
+    shares_gather_status=True,
 )
 
 # --- records ----------------------------------------------------------------
@@ -413,19 +418,19 @@ class GatherCoordination:
     def versioned_gather_status(
         self, corpus: str
     ) -> Optional[Tuple[Dict[str, Any], str]]:
-        """The fleet-visible status as stored (no liveness relabel) and a token
-        for `swap_gather_status`. Default None, as `get_gather_status`: the
-        local backend keeps status in a file."""
-        return None
+        """The status as stored (no liveness relabel) and a token for
+        `swap_gather_status`; None when no record is stored. Only for a backend
+        whose `capabilities.shares_gather_status`."""
+        raise NotImplementedError("gather status is not kept in the store")
 
     def swap_gather_status(
         self, corpus: str, status: Dict[str, Any], token: str
     ) -> bool:
         """Record `status` only if the stored record still carries `token`;
-        False when another write has landed since it was read. Default: an
-        unconditional `put_gather_status`, which reports True."""
-        self.put_gather_status(corpus, status)
-        return True
+        False when another write has landed since it was read, or the record
+        has been deleted. Only for a backend whose
+        `capabilities.shares_gather_status`."""
+        raise NotImplementedError("gather status is not kept in the store")
 
     # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
 
