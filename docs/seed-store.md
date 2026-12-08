@@ -38,8 +38,9 @@ HTTPS (a web server, S3 or R2, GitHub Pages).
 
 1. Choose the members and publish them in one run. The store remembers the members, so later runs
    need only `--prune`. `--add CORPUS [--months N]` adds a member and `--remove CORPUS` drops one;
-   `--add _groups` adds the chartered-group mirror and `--add _attendance` the attendance record. Each member is gathered, so a first run is slow.
-   Add `--dry-run` to see the plan, or `--no-gather` to publish the cache as it is. A second run into
+   `--add _groups` adds the chartered-group mirror and `--add _attendance` the attendance record,
+   which has no index and so publishes only alongside an indexed member. Each member is gathered, so
+   a first run is slow. Add `--dry-run` to see the plan, or `--no-gather` to publish the cache as it is. A second run into
    the same store waits for the first.
 
    ```bash
