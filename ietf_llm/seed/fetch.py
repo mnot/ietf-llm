@@ -205,9 +205,6 @@ def _install_tree(corpus: str, staging: str) -> None:
     index_dir = os.path.join(get_index_dir(), corpus)
     index_tmp: Optional[str] = None
     try:
-        # An older bundle can carry its producer's gather record; keep this
-        # host's own instead.
-        carry_over_file(GATHER_STATUS_NAME, corpus_dir, staging)
         if os.path.realpath(index_dir) != os.path.realpath(corpus_dir):
             new_names = {
                 name
@@ -232,6 +229,9 @@ def _install_tree(corpus: str, staging: str) -> None:
         if index_tmp is not None:
             swaps.append((index_dir, index_tmp))
         swaps.append((corpus_dir, staging))
+        # An older bundle can carry its producer's gather record; keep this
+        # host's own instead. Last before the swap, as in `seed_workspace`.
+        carry_over_file(GATHER_STATUS_NAME, corpus_dir, staging)
         swap_dirs(swaps)
     except OSError as err:
         raise SeedFetchError(f"cannot install {corpus_dir}: {err}") from err

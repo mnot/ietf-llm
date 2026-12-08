@@ -271,7 +271,11 @@ def carry_over_file(name: str, live_dir: str, staged: str) -> None:
     try:
         shutil.copy2(os.path.join(live_dir, name), dest)
     except OSError:
-        pass
+        # A truncated copy would be swapped in as the record.
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
 
 
 def swap_dir(dest: str, new_tree: str) -> Optional[str]:

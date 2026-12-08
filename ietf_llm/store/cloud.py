@@ -638,9 +638,6 @@ class CloudCorpusStore(CorpusStore):
             os.makedirs(tmp)
             with hold_dir(tmp):
                 self._fetch_version_to(corpus, version, tmp)
-            # An older version can carry the publishing gather's record,
-            # `running` included; keep this gather's own record instead.
-            carry_over_file(GATHER_STATUS_NAME, dest_root, tmp)
             if split_index:
                 # Relocate the version's index files (only) so `files/` plus
                 # the root-level machinery a gather writes beside it
@@ -684,6 +681,10 @@ class CloudCorpusStore(CorpusStore):
             if index_tmp is not None:
                 swaps.append((index_dir, index_tmp))
             swaps.append((dest_root, tmp))
+            # An older version can carry the publishing gather's record,
+            # `running` included; keep this gather's own record instead. Last
+            # before the swap, so a status write is rarely lost in between.
+            carry_over_file(GATHER_STATUS_NAME, dest_root, tmp)
             swap_dirs(swaps)
         finally:
             for path in (tmp, index_tmp):

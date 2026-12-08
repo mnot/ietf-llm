@@ -77,8 +77,6 @@ DETAIL_MIN_INTERVAL_S = 3.0
 #: Longest `error` the status record carries.
 STATUS_ERROR_MAX = 500
 
-STATUS_NAME = GATHER_STATUS_NAME
-
 #: A random per-process nonce so the lease owner id is unique even if two
 #: replicas collide on hostname *and* pid (some orchestrators reuse pod
 #: hostnames) — without it, a renew/release could cross hosts.
@@ -129,7 +127,7 @@ def now_iso() -> str:
 
 
 def status_path(corpus: str) -> str:
-    return os.path.join(get_cache_dir(), corpus, STATUS_NAME)
+    return os.path.join(get_cache_dir(), corpus, GATHER_STATUS_NAME)
 
 
 # --- lease + slot ----------------------------------------------------------
