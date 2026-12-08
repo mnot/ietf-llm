@@ -24,7 +24,7 @@ from .banners import (
     staleness_warning,
 )
 from .common import date_refusal
-from .guards import corpus_exists, requires_corpus
+from .guards import corpus_exists, requires_corpus, stale_indexed_files
 from .session import regather_call
 from .wire import register_tool
 
@@ -167,7 +167,18 @@ def _render_file_grouped(hits: List[Any], limit: int) -> str:
     return "\n".join(out)
 
 
-def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
+def _stale_hit_files(wg: str, hits: List[Any]) -> "set[str]":
+    """The files among `hits` whose stored line ranges are stale."""
+    return stale_indexed_files(wg, [h.file for h in hits if h.start_line is not None])
+
+
+def _line_range(hit: Any, stale: "set[str]") -> str:
+    if hit.start_line is None or hit.file in stale:
+        return ""
+    return f" lines={hit.start_line}-{hit.end_line}"
+
+
+def _render_hits(wg: str, hits: List[Any], k: int, group_by: Optional[str]) -> str:
     """Render a list of `Hit`s to the text block shown to the caller.
 
     Shared by `tool_search` and `tool_find_related`. `group_by="file"`
@@ -177,6 +188,7 @@ def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
     if group_by == "file":
         return _render_file_grouped(hits, k)
     hits = hits[:k]
+    stale = _stale_hit_files(wg, hits)
     lines: List[str] = []
     # Result-set state summary. When every hit comes from a closed issue,
     # the answer the consumer cares about is "this debate is resolved"
@@ -199,11 +211,7 @@ def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
         )
         lines.append("")
     for i, hit in enumerate(hits, 1):
-        loc = (
-            f" lines={hit.start_line}-{hit.end_line}"
-            if hit.start_line is not None
-            else ""
-        )
+        loc = _line_range(hit, stale)
         # State goes on the header line — it's a one-word signal that
         # changes how the caller should weight the hit. Labels (longer
         # and only sometimes present) get their own line below.
@@ -446,7 +454,7 @@ def tool_search(  # noqa: PLR0913, PLR0917
     # thread may not be a displayed row — harmless, the frame is valid for the
     # result set either way.
     frame = grounding_frame(wg, [h.file for h in hits[:k]])
-    body = _render_hits(hits, k, group_by) + note
+    body = _render_hits(wg, hits, k, group_by) + note
     return with_freshness(wg, f"{frame}\n{body}" if frame else body)
 
 
@@ -574,7 +582,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
             "a versioned `file_pattern` (e.g. `drafts/%-04.txt`), for older "
             "revisions._"
         )
-    return with_freshness(wg, _render_hits(hits, k, group_by) + note)
+    return with_freshness(wg, _render_hits(wg, hits, k, group_by) + note)
 
 
 #: Upper bound on how many corpora one `search_corpora` call will fan
@@ -826,16 +834,16 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     lines += unreadable_lines
     lines.append("")
 
+    stale_by_corpus = {
+        corpus: _stale_hit_files(corpus, [h for c, h in final if c == corpus])
+        for corpus in queried
+    }
     for i, (corpus, hit) in enumerate(final, 1):
-        loc = (
-            f" lines={hit.start_line}-{hit.end_line}"
-            if hit.start_line is not None
-            else ""
-        )
         state_tag = f"  [{hit.state}]" if hit.state else ""
         lines.append(
             f"[{i}] corpus={corpus}  score={hit.score:.3f}  file={hit.file}  "
-            f"chunk={hit.chunk_idx}{loc}{state_tag}"
+            f"chunk={hit.chunk_idx}{_line_range(hit, stale_by_corpus[corpus])}"
+            f"{state_tag}"
         )
         lines.append(f"     {hit.title}")
         if hit.labels:

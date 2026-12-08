@@ -203,7 +203,8 @@ def stale_files(wg: str, cache_dir: str, files: Iterable[str]) -> set[str]:
     """The named files (relative to `cache_dir`) whose bytes no longer match
     what was indexed, so stored line spans and chunk indexes no longer describe
     them. A file the index has no stamp for cannot be vouched for and counts as
-    stale, so call this only for files the index holds chunks for."""
+    stale without being read, so a caller-supplied name never opens a path the
+    index does not know."""
     names = list(dict.fromkeys(files))
     if not names:
         return set()
@@ -211,7 +212,8 @@ def stale_files(wg: str, cache_dir: str, files: Iterable[str]) -> set[str]:
     return {
         name
         for name in names
-        if stored.get(name) != _file_hash(os.path.join(cache_dir, name))
+        if name not in stored
+        or stored[name] != _file_hash(os.path.join(cache_dir, name))
     }
 
 

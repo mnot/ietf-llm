@@ -14,7 +14,13 @@ from .annotations import offline_read
 from .banners import append_participation_nudge, with_freshness
 from .common import MAX_CHUNK_RANGE, MAX_LINES_DEFAULT, MAX_LINES_HARD_CAP
 from .drafts import MAX_WINDOW_CHARS, resolve_issue_file, truncation_notice
-from .guards import DIGEST_KINDS, corpus_files_dir, requires_corpus, safe_path
+from .guards import (
+    DIGEST_KINDS,
+    corpus_files_dir,
+    requires_corpus,
+    safe_path,
+    stale_indexed_files,
+)
 from .session import regather_call
 from .wire import register_tool
 
@@ -123,6 +129,7 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
 
     out_parts: List[str] = []
     seen_files: List[str] = []
+    stale = stale_indexed_files(wg, [str(r["file"]) for r in requests if r.get("file")])
     for req in requests:
         file = str(req.get("file") or "")
         if not file:
@@ -133,7 +140,9 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
         end = req.get("end_chunk_idx")
         end_val = int(end) if end is not None else None
         # Suppress the per-chunk footer; emit one for the whole batch below.
-        single = tool_get_chunk(wg, file, start, end_chunk_idx=end_val, add_nudge=False)
+        single = tool_get_chunk(
+            wg, file, start, end_chunk_idx=end_val, add_nudge=False, stale=stale
+        )
         out_parts.append(f"## {file} @ chunk {start}")
         if end_val is not None:
             out_parts[-1] += f"–{end_val}"
@@ -219,7 +228,7 @@ def tool_get_by_url(wg: str, url: str) -> str:
         )
     if len(matches) == 1:
         file, chunk_idx, title, text, start_line, end_line = matches[0]
-        where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
+        where = _line_range(wg, file, start_line, end_line, None)
         header = f"# {title}{where}\n" f"_file:_ `{file}`  ·  _chunk:_ {chunk_idx}\n\n"
         return with_freshness(wg, header + text)
     # Multiple chunks → file-level URL. A draft URL is stamped on every
@@ -309,6 +318,7 @@ def tool_get_chunk(  # noqa: PLR0911
     end_chunk_idx: Optional[int] = None,
     *,
     add_nudge: bool = True,
+    stale: Optional["set[str]"] = None,
 ) -> str:
     """Get full text of a chunk (or a consecutive range) from a
     corpus — typically a single
@@ -353,9 +363,9 @@ def tool_get_chunk(  # noqa: PLR0911
                 continue
             any_found = True
             title, text, start_line, end_line = result
-            where = (
-                f" (lines {start_line}-{end_line})" if start_line is not None else ""
-            )
+            if stale is None and start_line is not None:
+                stale = stale_indexed_files(wg, [file])
+            where = _line_range(wg, file, start_line, end_line, stale)
             parts.append(f"## chunk {idx}: {title}{where}\n\n{text}")
         if not any_found:
             return _chunk_not_found_hint(wg, file, chunk_idx)
@@ -367,10 +377,27 @@ def tool_get_chunk(  # noqa: PLR0911
     if result is None:
         return _chunk_not_found_hint(wg, file, chunk_idx)
     title, text, start_line, end_line = result
-    where = f" (lines {start_line}-{end_line})" if start_line is not None else ""
+    where = _line_range(wg, file, start_line, end_line, stale)
     return append_participation_nudge(
         file, f"# {title}{where}\n\n{text}", enabled=add_nudge
     )
+
+
+def _line_range(
+    wg: str,
+    file: str,
+    start: Optional[int],
+    end: Optional[int],
+    stale: Optional["set[str]"],
+) -> str:
+    """` (lines a-b)` from the index, or "" when it has none or `file` changed
+    since indexing. `stale` is the caller's batched check, or None to check
+    `file` here."""
+    if start is None:
+        return ""
+    if file in (stale if stale is not None else stale_indexed_files(wg, [file])):
+        return ""
+    return f" (lines {start}-{end})"
 
 
 def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:

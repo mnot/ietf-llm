@@ -12,8 +12,9 @@ import sys
 from .. import __version__
 from .completion import maybe_autocomplete, set_wg_completer
 from ..config import check as config_check
-from ..embeddings import embed_query, index_model, search
+from ..embeddings import embed_query, index_model, search, stale_files
 from ..log import Verbosity, graceful_keyboard_interrupt
+from ..store.corpus import get_corpus_store
 
 
 @graceful_keyboard_interrupt
@@ -91,12 +92,20 @@ def run(args: argparse.Namespace) -> int:
     if not hits:
         print("(no results)", file=sys.stderr)
         return 1
+    # A file rewritten since it was indexed has a stored range that points at
+    # other text, so it is not printed.
+    cache = get_corpus_store().materialised_cache_dir(args.wg)
+    stale = (
+        stale_files(args.wg, cache, [h.file for h in hits if h.start_line is not None])
+        if cache
+        else set()
+    )
 
     if args.format == "tsv":
         for hit in hits:
             lines = (
                 f"L{hit.start_line}-{hit.end_line}"
-                if hit.start_line is not None
+                if hit.start_line is not None and hit.file not in stale
                 else "L?"
             )
             print(
@@ -106,11 +115,12 @@ def run(args: argparse.Namespace) -> int:
         return 0
 
     for i, hit in enumerate(hits, 1):
-        lines = (
-            f"L{hit.start_line}-{hit.end_line}"
-            if hit.start_line is not None
-            else "lines unknown (legacy index; run --embed --rebuild-embeddings)"
-        )
+        if hit.file in stale:
+            lines = "lines omitted: file changed since indexing"
+        elif hit.start_line is not None:
+            lines = f"L{hit.start_line}-{hit.end_line}"
+        else:
+            lines = "lines unknown (legacy index; run --embed --rebuild-embeddings)"
         print(
             f"[{i}] score={hit.score:.3f}  {hit.file}  (chunk {hit.chunk_idx}, {lines})"
         )

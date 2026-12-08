@@ -8,12 +8,12 @@ import datetime
 import functools
 import os
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .. import serve_metrics
 from ..access_stamp import note_access
 from ..config.service import gather_enabled, gather_suggestion
-from ..embeddings import probe_index
+from ..embeddings import probe_index, stale_files
 from ..freshness import seed_source
 from ..paths import digest_path, readable_corpus_name
 from ..store.corpus import VersionVanished, get_corpus_store, pin_corpus_version
@@ -87,6 +87,16 @@ def materialised_files_dir(wg: str) -> Optional[str]:
     return serve_metrics.timed_store(
         "materialised_cache_dir", lambda: get_corpus_store().materialised_cache_dir(wg)
     )
+
+
+def stale_indexed_files(wg: str, files: Iterable[str]) -> "set[str]":
+    """The `files` rewritten since `wg`'s index was built, whose stored line
+    ranges therefore point at other text. Never fetches: a version that is not
+    on local disk is immutable, so its index still matches it."""
+    cache = materialised_files_dir(wg)
+    if cache is None:
+        return set()
+    return stale_files(wg, cache, files)
 
 
 def list_corpus_files(wg: str, subdir: str) -> List[str]:
