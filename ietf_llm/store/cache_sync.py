@@ -90,6 +90,9 @@ _SYNCED_NAME = ".synced.json"
 #: How far an entry's `last_used` may move past the stored one before that alone
 #: earns an upload.
 _TOUCH_GRACE = 86400.0
+#: Where releases before v0.20 kept the ETag store. Nothing reads it; `clear`
+#: deletes it so `rm` can empty a corpus last gathered by one of them.
+_OLD_HTTP_CACHE_KEY = "corpora/{corpus}/gather-cache/http-cache.json"
 #: Per-corpus prefix for the IMAP mail cache: `<list>/index.json` plus
 #: `<list>/chunk-<n>.tar.gz`. Same single-writer (lease) reasoning as above.
 _IMAP_PREFIX = "corpora/{corpus}/gather-cache/imap/"
@@ -149,6 +152,7 @@ def clear(kv: KvStore, corpus: str) -> None:
     a half-done clear would let the next hydrate bring it back. Per-corpus keys
     only: the shared identity maps are other corpora's too."""
     kv.delete(_HTTP_CACHE_KEY.format(corpus=corpus))
+    kv.delete(_OLD_HTTP_CACHE_KEY.format(corpus=corpus))
     prefix = _IMAP_PREFIX.format(corpus=corpus)
     for name in kv.list_children(prefix):
         _clear_imap_unit(kv, f"{prefix}{name}/")

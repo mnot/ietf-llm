@@ -35,7 +35,7 @@ from urllib.parse import urlsplit, urlunsplit
 import numpy as np
 
 from .. import serve_metrics
-from ..atomicio import LockHeld, atomic_open, file_lock
+from ..atomicio import LockHeld, file_lock
 from ..config.registry import env_get
 from ..paths import checked_corpus, get_index_dir
 
@@ -1436,8 +1436,10 @@ def write_topics(wg: str, payload: Dict[str, Any]) -> None:
     index, so a reader never sees a half-written file."""
     path = _topics_path(wg, write=True)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with atomic_open(path) as handle:
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, sort_keys=True)
+    os.replace(tmp, path)
 
 
 def read_topics(wg: str) -> Optional[Dict[str, Any]]:

@@ -19,7 +19,6 @@ from typing import Callable, List, Optional, TypeVar
 
 from typing_extensions import override
 
-from ..atomicio import atomic_open_binary
 from ..config.registry import env_get
 from .capabilities import PROBE_PREFIX
 
@@ -197,8 +196,10 @@ class FileBlobStore(BlobStore):
     def put(self, key: str, data: bytes) -> None:
         path = self._path(key)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with atomic_open_binary(path) as handle:
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as handle:
             handle.write(data)
+        os.replace(tmp, path)
 
     def get(self, key: str) -> bytes:
         with open(self._path(key), "rb") as handle:
