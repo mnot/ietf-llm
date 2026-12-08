@@ -51,6 +51,13 @@ You need Python 3.10 or later. The gathered corpora are stored on local disk.
 Gather more groups the same way, or ask the assistant to; a stdio server lets the client start
 gathers. To use a bucket instead of local disk, see [Cloud deployment](cloud.md#from-a-stdio-client).
 
+## Updating the software
+
+To update your local installation to use the latest version:
+
+   ```bash
+   pipx upgrade ietf-llm
+   ```
 ## Next steps
 
 - [Gathering](gathering.md): other kinds of corpus, refreshing, scheduling.
