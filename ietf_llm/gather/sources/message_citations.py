@@ -145,6 +145,22 @@ def _strip_for_scan(text: str) -> str:
     return "\n".join(out)
 
 
+def _message_bounds(
+    text: str, sections: List["re.Match[str]"], offset: int
+) -> Tuple[int, int]:
+    """Span of the message body `offset` falls in: from the end of its
+    `### [N]` header line to the next header, so a context excerpt never
+    takes in another message or a header."""
+    lo, hi = 0, len(text)
+    for section in sections:
+        if section.start() > offset:
+            hi = section.start()
+            break
+        line_end = text.find("\n", section.start())
+        lo = line_end + 1 if 0 <= line_end < offset else section.start()
+    return lo, hi
+
+
 def _chunk_for_offset(sections: List["re.Match[str]"], offset: int) -> int:
     """chunk_idx (= section number) the given byte offset falls in; 0 if
     it precedes the first section (the file's outline / header area)."""
@@ -211,8 +227,9 @@ def _scan_file(
         target = resolver.get(url)
         if target and target.file == relpath and target.chunk_idx == chunk_idx:
             continue
-        start = max(0, match.start() - 40)
-        end = min(len(cleaned), match.end() + 80)
+        lo, hi = _message_bounds(cleaned, sections, match.start())
+        start = max(lo, match.start() - 40)
+        end = min(hi, match.end() + 80)
         out.append(
             MessageCitation(
                 src_file=relpath,
