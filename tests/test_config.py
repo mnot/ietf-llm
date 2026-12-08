@@ -18,6 +18,27 @@ def _config_file(home: Path, wg: str, scope: str) -> Path:
     return home / ".config" / "ietf-llm" / wg / f"{scope}.json"
 
 
+def test_global_snapshot_rereads_a_same_size_edit_within_one_mtime_tick(
+    isolated_home: Path,
+) -> None:
+    import os
+    import time
+
+    from ietf_llm.config import fs
+
+    fs.write_global({"store_url": "s3://a"})
+    path = fs._global_config_path()
+    now = time.time_ns()
+    os.utime(path, ns=(now, now))
+    assert fs.load_global_if_changed()["store_url"] == "s3://a"
+    with open(path, "r+", encoding="utf-8") as fh:
+        text = fh.read().replace("s3://a", "s3://b")
+        fh.seek(0)
+        fh.write(text)
+    os.utime(path, ns=(now, now))
+    assert fs.load_global_if_changed()["store_url"] == "s3://b"
+
+
 def test_save_load_roundtrip(isolated_home: Path) -> None:
     config.save("foo", "gather", {"months": 6, "github": ["a/b"]})
     assert config.load("foo", "gather") == {"months": 6, "github": ["a/b"]}
