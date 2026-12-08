@@ -853,6 +853,53 @@ def test_a_refresh_that_lost_its_lease_publishes_nothing(cloud: Cloud) -> None:
     assert cloud.store._control.lease_holder(singleton.RFC_META) == "another-host"
 
 
+def _take_lease(cloud: Cloud, name: str) -> None:
+    holder = cloud.store._control.lease_holder(name)
+    assert holder is not None
+    cloud.store.release_lease(name, holder)
+    assert cloud.store.acquire_lease(name, "another-host", 600.0)
+
+
+def test_a_refresh_that_lost_its_lease_leaves_the_check_alone(cloud: Cloud) -> None:
+    """The new holder's check stands. The stale host's later stamp would say the
+    published version was confirmed when nobody confirmed it, and hold off the
+    fleet's next refresh."""
+    _gather_rfc_index(cloud.monkeypatch)
+    theirs = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+
+    def unchanged_then_lease_taken(directory: str, name: str, *_a: Any, **_k: Any) -> None:
+        os.utime(os.path.join(directory, name))
+        if cloud.store._control.lease_holder(singleton.RFC_META) != "another-host":
+            _take_lease(cloud, singleton.RFC_META)
+            cloud.store.record_singleton_check(singleton.RFC_META, theirs)
+
+    cloud.monkeypatch.setattr(gather_rfcs, "_refresh_one", unchanged_then_lease_taken)
+    gather_rfcs.ensure_rfc_index(Verbosity.QUIET, force=True)  # logs, does not raise
+
+    check = cloud.store.singleton_checked(singleton.RFC_META)
+    assert check is not None and check.at == theirs
+
+
+def test_an_index_publish_that_lost_its_lease_leaves_the_build_alone(cloud: Cloud) -> None:
+    """A host that published, then lost its lease to one that published a later
+    build, must not record its own build over the later one: the next run would
+    download the later build again."""
+    from ietf_llm.gather.sources import rfc_corpus
+
+    directory = _seed_rfc_text_index()
+    real_publish = singleton_sync._publish
+
+    def publish_then_lease_taken(store: Any, name: str, *args: Any) -> None:
+        real_publish(store, name, *args)
+        _take_lease(cloud, name)
+        store.publish(name, directory, lease_owner="another-host")
+        store.record_singleton_check(name, datetime.now(timezone.utc), {"build": "b2"})
+
+    cloud.monkeypatch.setattr(singleton_sync, "_publish", publish_then_lease_taken)
+    assert _publish_index(rfc_text.RFC_CORPUS, directory, Verbosity.QUIET, {"build": "b1"})
+    assert rfc_corpus.installed_build() == "b2"
+
+
 def test_a_long_refresh_keeps_its_lease(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 

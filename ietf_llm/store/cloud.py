@@ -1356,8 +1356,19 @@ class CloudCorpusStore(CorpusStore):
 
     @override
     def record_singleton_check(
-        self, name: str, at: datetime, info: Optional[Dict[str, Any]] = None
+        self,
+        name: str,
+        at: datetime,
+        info: Optional[Dict[str, Any]] = None,
+        *,
+        lease_owner: Optional[str] = None,
     ) -> None:
+        # A host that lost the lease would overwrite the new holder's record
+        # with a stamp (and build) for content that may no longer be published.
+        if lease_owner is not None and not self._control.confirm_lease(
+            name, lease_owner
+        ):
+            raise LeaseLost(name, "taken over; the check was not recorded")
         stamp = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._control.set_checked(
             name, json.dumps({**(info or {}), "at": stamp}, sort_keys=True)
