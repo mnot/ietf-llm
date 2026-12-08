@@ -95,7 +95,7 @@ ietf-llm-mcp = "ietf_llm.mcp:main"
 
 [build-system]
 requires = [
-    "setuptools>=42",
+    "setuptools>=84.2.1",
     "wheel"
 ]
 build-backend = "setuptools.build_meta"
