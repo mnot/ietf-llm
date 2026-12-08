@@ -1,11 +1,10 @@
-"""Gather the IETF meeting registration record into the `ietf` corpus.
+"""Refresh the IETF meeting registration record in the `_attendance` singleton.
 
 The Datatracker registration API lists who registered for each numbered
 meeting and how (onsite, remote, hackathon). This writes the per-person rows to
-`files/attendance/registration.json` (format: `ietf_llm.formats.meeting_registration`),
-keeping only person id, attendance type and checked-in flag, plus a display name
-for lookup. It rides in the `ietf` corpus so a published version, and a seed
-bundle, carry it.
+`registration.json` (format: `ietf_llm.formats.meeting_registration`), keeping
+only person id, attendance type and checked-in flag, plus a display name for
+lookup. `gather.sources.attendance` runs it.
 
 Incremental and best-effort. A past meeting is final once it is a month old and
 has rows (or is old enough that no registration data will ever appear), and is
@@ -42,7 +41,6 @@ from ...formats.meeting_registration import (
     load,
 )
 from ...paths import registration_path
-from ...formats.plenary_attendance import PLENARY_GROUP
 from .datatracker import _get_json
 
 _DT = "https://datatracker.ietf.org"
@@ -127,24 +125,22 @@ def _is_final(mtg: MeetingRegistration, today: date, seen: bool) -> bool:
     return seen and age > _GIVE_UP_AFTER
 
 
-def process_meeting_registration(
-    wg_name: str,
-    cache_dir: str,
+def refresh_meeting_registration(
+    files_dir: str,
     verbose: Verbosity = Verbosity.STATUS,
     today: Optional[date] = None,
-) -> None:
-    """Write `attendance/registration.json` for the `ietf` corpus; no-op for any
-    other. `cache_dir` is the corpus's `files/` directory."""
-    if wg_name != PLENARY_GROUP:
-        return
-    path = registration_path(cache_dir)
+) -> bool:
+    """Write `registration.json` in `files_dir`. Returns whether the
+    Datatracker answered the meeting listing; False leaves the stored record
+    alone."""
+    path = registration_path(files_dir)
     previous = load(path) or RegistrationRecord(meetings=[], people={})
     prior = {m.number: m for m in previous.meetings}
     today = today or date.today()
 
     listed = _list_meetings()
     if not listed:
-        return  # outage or empty answer: leave what we have
+        return False  # outage or empty answer: leave what we have
 
     # Start from the stored meetings: a short listing must not drop the rest.
     by_number: Dict[str, MeetingRegistration] = dict(prior)
@@ -173,3 +169,4 @@ def process_meeting_registration(
         verbose,
         level=LogLevel.STATUS,
     )
+    return True

@@ -1,9 +1,9 @@
-"""Plenary attendance: the `ietf` corpus's record and the `person_attendance` tool.
+"""Plenary attendance: the `_attendance` singleton and the `person_attendance` tool.
 
 The durable guard is a writer→reader round-trip: drive the gather writer with a
 stubbed Datatracker, then ask the tool about the bytes it wrote. Plus the
-incremental/outage contract of the writer, name matching, and the live fallback
-for a corpus that is not gathered.
+incremental/outage contract of the writers, the housekeeping refresh, name
+matching, and the live fallback for a server without the record.
 """
 
 from __future__ import annotations
@@ -19,15 +19,15 @@ from typing import Any, Dict, List, Optional, Set
 import pytest
 
 from ietf_llm import live_lookup
-from ietf_llm.gather.sources.meeting_registration import process_meeting_registration
-from ietf_llm.gather.sources.plenary_attendance import process_plenary_attendance
+from ietf_llm.gather.sources import _mirror
+from ietf_llm.gather.sources.attendance import ensure_attendance_index
+from ietf_llm.gather.sources.meeting_registration import refresh_meeting_registration
+from ietf_llm.gather.sources.plenary_attendance import refresh_plenary_attendance
 from ietf_llm.log import Verbosity
 from ietf_llm.mcp.attendance import tool_person_attendance
-from ietf_llm.paths import (
-    get_wg_file_cache_dir,
-    plenary_attendance_path,
-    registration_path,
-)
+from ietf_llm.paths import plenary_attendance_path, registration_path
+from ietf_llm.singletons.attendance import attendance_files_dir
+from ietf_llm.store.singleton import ATTENDANCE
 from ietf_llm.formats.plenary_attendance import (
     PlenaryAttendance,
     PlenarySession,
@@ -172,10 +172,16 @@ _RECENT = date(2020, 8, 1)  # within a month of IETF 108
 _LATER = date(2021, 1, 1)  # IETF 108 is final by now
 
 
-def _write(today: date = _RECENT, wg: str = "ietf") -> str:
-    cache = get_wg_file_cache_dir(wg)
-    process_plenary_attendance(wg, cache, Verbosity.QUIET, today=today)
-    return cache
+def _files() -> str:
+    files = attendance_files_dir()
+    os.makedirs(files, exist_ok=True)
+    return files
+
+
+def _write(today: date = _RECENT) -> str:
+    files = _files()
+    refresh_plenary_attendance(files, Verbosity.QUIET, today=today)
+    return files
 
 
 def _stored(cache: str) -> Dict[str, Any]:
@@ -195,14 +201,6 @@ def test_writer_records_sessions_attendees_and_names(
     assert by_id["101"]["attendees"] == ["1", "2", "3"]
     assert by_id["100"]["attendees"] == []  # listed, but no data before IETF 108
     assert body["people"]["1"] == "Mark Nottingham"
-
-
-def test_writer_is_a_noop_for_other_corpora(
-    isolated_home: Path, dt: _Datatracker
-) -> None:
-    cache = _write(wg="httpbis")
-    assert not os.path.exists(plenary_attendance_path(cache))
-    assert dt.attended_requests == []
 
 
 def test_final_sessions_are_not_refetched(
@@ -293,15 +291,15 @@ def test_tool_unknown_person_does_not_claim_non_attendance(
     assert "absence says nothing" in out
 
 
-# --- no `ietf` corpus: the replica message and the live fallback ------------
+# --- no record: the replica message and the live fallback -------------------
 
 
-def test_tool_without_corpus_and_without_gate_points_at_gathering(
+def test_tool_without_record_and_without_gate_points_at_housekeeping(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
     out = tool_person_attendance("Mark Nottingham")
-    assert "`ietf` corpus" in out and "ietf-llm ietf" in out
+    assert "has not been gathered" in out and "`ietf-llm --init`" in out
 
 
 def test_tool_live_fallback_answers_without_a_gather(
@@ -388,9 +386,9 @@ def test_tool_live_fallback_reports_an_outage_as_one(
 
 
 def _write_registration(today: date = _RECENT) -> str:
-    cache = get_wg_file_cache_dir("ietf")
-    process_meeting_registration("ietf", cache, Verbosity.QUIET, today=today)
-    return cache
+    files = _files()
+    refresh_meeting_registration(files, Verbosity.QUIET, today=today)
+    return files
 
 
 def _stored_registration(cache: str) -> Dict[str, Any]:
@@ -410,15 +408,6 @@ def test_registration_keeps_only_what_the_lookup_needs(
     assert by_num["108"]["rows"] == [["1", ["remote"], 0], ["5", ["onsite"], 1]]
     assert by_num["107"]["rows"] == []
     assert body["people"]["5"] == "Rita Registered"
-
-
-def test_registration_noop_for_other_corpora(
-    isolated_home: Path, dt: _Datatracker
-) -> None:
-    cache = get_wg_file_cache_dir("httpbis")
-    process_meeting_registration("httpbis", cache, Verbosity.QUIET)
-    assert not os.path.exists(registration_path(cache))
-    assert dt.registration_requests == []
 
 
 def test_old_meetings_are_final_but_a_first_run_still_fetches_them(
@@ -571,24 +560,49 @@ def test_live_name_search_folds_order_and_accents(
 # --- the tool around the edges ----------------------------------------------
 
 
-def test_tool_refuses_during_a_first_gather_but_goes_live_when_it_can(
+def test_housekeeping_writes_both_records_then_waits_for_the_ttl(
+    isolated_home: Path, dt: _Datatracker
+) -> None:
+    ensure_attendance_index(Verbosity.QUIET, seed=False)
+    files = attendance_files_dir()
+    assert os.path.exists(plenary_attendance_path(files))
+    assert os.path.exists(registration_path(files))
+    dt.attended_requests.clear()
+    dt.registration_requests.clear()
+    ensure_attendance_index(Verbosity.QUIET, seed=False)
+    assert dt.attended_requests == [] and dt.registration_requests == []
+    ensure_attendance_index(Verbosity.QUIET, force=True, seed=False)
+    assert dt.attended_requests == [{"100"}]  # the one session never final
+
+
+def test_housekeeping_does_not_restart_the_ttl_after_an_outage(
+    isolated_home: Path, dt: _Datatracker
+) -> None:
+    dt.down = True
+    ensure_attendance_index(Verbosity.QUIET, seed=False)
+    assert not os.path.exists(plenary_attendance_path(attendance_files_dir()))
+    dt.down = False
+    ensure_attendance_index(Verbosity.QUIET, seed=False)
+    assert os.path.exists(plenary_attendance_path(attendance_files_dir()))
+
+
+def test_housekeeping_seeds_a_cold_start_only(
     isolated_home: Path, dt: _Datatracker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _write()
+    seeded: List[str] = []
     monkeypatch.setattr(
-        "ietf_llm.mcp.attendance._first_gather_guard", lambda _wg: "still gathering"
+        _mirror, "install_seed", lambda name, *_a: seeded.append(name) or False
     )
-    monkeypatch.setattr("ietf_llm.mcp.attendance._answer_live", lambda _q: "LIVE")
-    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
-    assert tool_person_attendance("Mark Nottingham") == "still gathering"
-    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "1")
-    assert tool_person_attendance("Mark Nottingham") == "LIVE"
+    ensure_attendance_index(Verbosity.QUIET)
+    assert seeded == [ATTENDANCE]
+    ensure_attendance_index(Verbosity.QUIET, force=True)
+    assert seeded == [ATTENDANCE]  # a record exists now: refresh, don't reseed
 
 
 def test_tool_says_when_one_of_the_records_is_missing(
     isolated_home: Path, dt: _Datatracker
 ) -> None:
-    _write()  # plenary record only: an older `ietf` version
+    _write()  # plenary record only
     out = tool_person_attendance("Mark Nottingham")
     assert "IETF 108 · 2020-07-27 · IETF Plenary" in out
-    assert "## Registration\nNot recorded in this version" in out
+    assert "## Registration\nThe attendance record has not been gathered" in out

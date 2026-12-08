@@ -1,18 +1,13 @@
-"""Gather the IETF plenary attendance record into the `ietf` corpus.
+"""Refresh the IETF plenary attendance record in the `_attendance` singleton.
 
 Plenaries are sessions of the Datatracker group `ietf`. The `attended` API
 records who was present at each session by person id; this writes them, with
-the sessions kept apart, to `files/attendance/plenary.json` (see
-`ietf_llm.formats.plenary_attendance` for the format). It rides in the corpus, not a
-separate mirror, so a cloud publish carries it to the read-only replica.
-
-Unlike the per-meeting rosters in `meetings.process_attendance`, this covers
-all history regardless of the gather window: the whole record is a few
-thousand rows, and a question about a person's plenary history is not bounded
-by the corpus's mail window.
+the sessions kept apart, to `plenary.json` (format:
+`ietf_llm.formats.plenary_attendance`). It covers all history: the whole record
+is a few thousand rows. `gather.sources.attendance` runs it.
 
 Incremental and best-effort. A session that ended long ago and has attendees
-is final and never refetched; every other session is refetched each gather.
+is final and never refetched; every other session is refetched each refresh.
 
 Nothing a failed request leaves out can erase or truncate the record: stored
 sessions are carried forward when a listing or lookup comes back short, and a
@@ -105,25 +100,21 @@ def _is_final(session: PlenarySession, today: date) -> bool:
     return today - held > _FINAL_AFTER
 
 
-def process_plenary_attendance(
-    wg_name: str,
-    cache_dir: str,
+def refresh_plenary_attendance(
+    files_dir: str,
     verbose: Verbosity = Verbosity.STATUS,
     today: Optional[date] = None,
-) -> None:
-    """Write `attendance/plenary.json` for the `ietf` corpus; no-op for any other.
-
-    `cache_dir` is the corpus's `files/` directory."""
-    if wg_name != PLENARY_GROUP:
-        return
-    path = plenary_attendance_path(cache_dir)
+) -> bool:
+    """Write `plenary.json` in `files_dir`. Returns whether the Datatracker
+    answered the session listing; False leaves the stored record alone."""
+    path = plenary_attendance_path(files_dir)
     previous = load(path) or PlenaryAttendance(sessions=[], people={})
     prior = {s.id: s for s in previous.sessions}
     today = today or date.today()
 
     listed = _list_plenary_sessions()
     if not listed:
-        return  # outage or empty answer: leave what we have
+        return False  # outage or empty answer: leave what we have
     meta = _batch_fetch_meetings({v["meeting_id"] for v in listed.values()}) or {}
 
     # Start from what we hold, so a short listing or a failed meeting lookup
@@ -155,7 +146,7 @@ def process_plenary_attendance(
     people = dict(previous.people)
     wanted: Set[str] = {a for s in sessions for a in s.attendees}
     missing = {f"/api/v1/person/person/{pid}" for pid in wanted - set(people)}
-    # A failed lookup leaves those names missing; they are asked for again next gather.
+    # A failed lookup leaves those names missing; they are asked for again next time.
     for uri, name in (_resolve_person_names(missing) or {}).items():
         people[_uri_id(uri)] = name
 
@@ -172,3 +163,4 @@ def process_plenary_attendance(
         verbose,
         level=LogLevel.STATUS,
     )
+    return True

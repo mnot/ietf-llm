@@ -1,7 +1,7 @@
 """Live plenary attendance for one person, straight from the Datatracker.
 
-The fallback behind `person_attendance` when the `ietf` corpus (which carries
-the stored record) is not gathered here. The Datatracker indexes `attended`
+The fallback behind `person_attendance` when the `_attendance` singleton (the
+stored record) is not gathered here. The Datatracker indexes `attended`
 rows by person and by session group, so a person's plenary history is one
 paged query plus two batched lookups — no gather required. Everything goes
 through the TTL-cached, write-free `cache._cached_json`.

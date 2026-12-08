@@ -17,7 +17,7 @@ import pytest
 
 from ietf_llm.cli import main as cli_main
 from ietf_llm.mcp import rfc_text
-from ietf_llm.singletons import catalog, rfcs
+from ietf_llm.singletons import attendance, catalog, rfcs
 from ietf_llm.singletons import groups as group_reader
 
 _HINTS: List[Any] = [
@@ -29,6 +29,7 @@ _HINTS: List[Any] = [
     ),
     pytest.param(group_reader.not_gathered, "ensure_groups_index", id="groups"),
     pytest.param(catalog.not_gathered, "ensure_catalog_index", id="catalog"),
+    pytest.param(attendance.not_gathered, "ensure_attendance_index", id="attendance"),
 ]
 
 
@@ -49,7 +50,7 @@ def test_local_hint_names_init_and_init_runs_the_writer(
         "ensure_rfc_index",
         "ensure_rfc_corpus",
         "ensure_catalog_index",
-        "ensure_groups_index",
+        "ensure_groups_index", "ensure_attendance_index",
         "sync_if_pristine",
     ):
         monkeypatch.setattr(

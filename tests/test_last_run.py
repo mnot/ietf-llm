@@ -83,7 +83,7 @@ def _add_corpus(isolated_home: Path, backend: str, name: str) -> None:
 def _quiet_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
-        "ensure_groups_index", "sync_if_pristine",
+        "ensure_groups_index", "ensure_attendance_index", "sync_if_pristine",
     ):
         monkeypatch.setattr(cli_main, name, lambda *a, **k: None)
 

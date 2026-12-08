@@ -31,7 +31,6 @@ from moto import mock_aws
 from ietf_llm import embeddings
 from ietf_llm.embeddings.search import build_index
 from ietf_llm.embeddings.topics import generate_topics
-from ietf_llm.formats import meeting_registration, plenary_attendance
 from ietf_llm.gather.sources import singleton_sync
 from ietf_llm.gather.sources.citations import scan_citations, write_citations_digest
 from ietf_llm.gather.sources.message_citations import (
@@ -68,8 +67,6 @@ DRAFT = "draft-ietf-wg-foo"
 #: An individual draft has no owning group, so finding it sweeps every corpus.
 INDIVIDUAL = "draft-someone-foo"
 MSG_URL = "https://mailarchive.ietf.org/arch/msg/wg/aaa/"
-#: Carries the IETF-wide attendance records `person_attendance` reads.
-IETF = plenary_attendance.PLENARY_GROUP
 
 #: Tools whose cloud behaviour is not a corpus-tree read, with why. A tool here
 #: is covered elsewhere or has nothing to compare.
@@ -88,6 +85,7 @@ EXEMPT: dict[str, str] = {
     "search_rfc_text": "RFC singleton (tests/test_cloud_singletons.py)",
     "search_groups": "needs the charter index (tests/test_cloud_singletons.py)",
     "find_efforts": "effort catalog singleton (tests/test_cloud_singletons.py)",
+    "person_attendance": "attendance singleton (tests/test_cloud_singletons.py)",
     "read_ietf_interpretation_norms": "static text, no corpus",
     "read_ietf_participation_norms": "static text, no corpus",
 }
@@ -129,7 +127,6 @@ PARITY: dict[str, list[dict[str, Any]]] = {
     "get_group_info": [{"acronym": CORPUS}],
     "list_milestones": [{"group": CORPUS}],
     "group_timeline": [{"acronym": CORPUS}],
-    "person_attendance": [{"person": "Alice Example"}],
     "list_corpora": [{}],
 }
 
@@ -142,7 +139,6 @@ MUST_SHOW = {
     "list_milestones": "Submit the foo draft",
     "group_timeline": "Charter approved",
     "get_group_info": "Submit the foo draft",
-    "person_attendance": "IETF 108",
 }
 
 #: What each tool says when the corpus is not on the replica. Anything not
@@ -156,7 +152,6 @@ ABSENT_SAYS = {
     "get_group_info": "has not been published",
     "list_milestones": "has not been published",
     "group_timeline": "has not been published",
-    "person_attendance": "is not available here",
 }
 
 
@@ -239,33 +234,6 @@ def _seed_groups() -> None:
     )
 
 
-def _seed_attendance(home: Path) -> None:
-    """The `ietf` corpus with only its attendance records, in the writers' format."""
-    plenary = plenary_attendance.PlenaryAttendance(
-        sessions=[
-            plenary_attendance.PlenarySession(
-                "28240", "108", "2020-07-27", "IETF Plenary", ["1"]
-            )
-        ],
-        people={"1": "Alice Example"},
-    )
-    registration = meeting_registration.RegistrationRecord(
-        meetings=[
-            meeting_registration.MeetingRegistration(
-                "108", "2020-07-27", [meeting_registration.Registrant("1", ["remote"], False)]
-            )
-        ],
-        people={"1": "Alice Example"},
-    )
-    write_cache_file(home, IETF, "attendance/plenary.json", plenary_attendance.dump(plenary))
-    write_cache_file(
-        home, IETF, "attendance/registration.json", meeting_registration.dump(registration)
-    )
-    (Path(get_cache_dir()) / IETF / "last-gathered").write_text(
-        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    )
-
-
 def _seed(home: Path) -> None:
     """Every artefact kind a read tool consumes, on the local backend."""
     for name, keyword in ((CORPUS, "mlkem"), (OTHER, "dnssec")):
@@ -322,7 +290,6 @@ def _seed(home: Path) -> None:
         assert generate_topics(name, verbose=Verbosity.QUIET)
         assert (Path(get_index_dir()) / name / "topics.json").exists()
     _seed_groups()
-    _seed_attendance(home)
 
 
 def _server(monkeypatch: pytest.MonkeyPatch) -> MCPServer:
@@ -439,12 +406,12 @@ def published(
 
     _go_cloud(replica, monkeypatch)
     store = get_corpus_store()
-    for name in (CORPUS, OTHER, IETF):
+    for name in (CORPUS, OTHER):
         store.publish(name, str(Path(get_cache_dir()) / name))
     with singleton_sync.leased(group_reader.GROUPS_CORPUS, Verbosity.QUIET) as held:
         assert held is not None and held.publish_index(group_reader.groups_dir())
 
-    for name in (CORPUS, OTHER, IETF, group_reader.GROUPS_DIR):
+    for name in (CORPUS, OTHER, group_reader.GROUPS_DIR):
         shutil.rmtree(Path(get_cache_dir()) / name)
     shutil.rmtree(replica, ignore_errors=True)
     _clear_resolve_cache()
@@ -472,8 +439,7 @@ def test_a_fresh_replica_answers_like_the_local_backend(published: Published) ->
 
 def test_a_tool_stages_only_the_corpora_it_reads(published: Published) -> None:
     """Listing and routing read control-plane keys and never download a corpus;
-    a per-corpus tool stages that corpus and no other (issue #296).
-    `person_attendance` reads the `ietf` corpus, whatever it is asked."""
+    a per-corpus tool stages that corpus and no other (issue #296)."""
     cold = _record(published.server, lambda name, _args: name in ("list_corpora", "which_corpus"))
     assert cold
     assert _staged(published.scratch) == set()
@@ -483,7 +449,7 @@ def test_a_tool_stages_only_the_corpora_it_reads(published: Published) -> None:
         published.server,
         lambda name, args: not (name == "search_corpora" and OTHER in args["corpora"]),
     )
-    assert _staged(published.scratch) == {CORPUS, IETF}
+    assert _staged(published.scratch) == {CORPUS}
 
 
 def test_a_cold_listing_never_misclassifies(published: Published) -> None:
@@ -491,14 +457,12 @@ def test_a_cold_listing_never_misclassifies(published: Published) -> None:
     rather than guessing (#420); every other line matches the local listing."""
     (cloud,) = _record(published.server, lambda name, _args: name == "list_corpora").values()
     (local,) = (v for k, v in published.local.items() if _tool(k) == "list_corpora")
-    rows = {line.split()[0]: line for line in cloud.splitlines() if line.startswith((CORPUS, OTHER, IETF))}
-    assert set(rows) == {CORPUS, OTHER, IETF}
+    rows = {line.split()[0]: line for line in cloud.splitlines() if line.startswith((CORPUS, OTHER))}
+    assert set(rows) == {CORPUS, OTHER}
     for name, row in rows.items():
         assert row.split(None, 1)[1] == "unknown · not yet loaded on this server; any read of it loads details", row
     unstaged = [line for line in cloud.splitlines() if line not in rows.values()]
-    assert unstaged == [
-        line for line in local.splitlines() if not line.startswith((CORPUS, OTHER, IETF))
-    ]
+    assert unstaged == [line for line in local.splitlines() if not line.startswith((CORPUS, OTHER))]
 
 
 def test_nothing_published_answers_without_raising(

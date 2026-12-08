@@ -114,7 +114,7 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   named person was recorded at, and which IETF meetings they registered for
   (onsite / remote / hackathon, and whether checked in). The question is about
   a *person*, not a group, so it is not tied to a corpus. It reads the records
-  the `ietf` corpus carries; with that corpus not gathered, a local server
+  ietf-llm mirrors daily; where that record isn't gathered, a local server
   answers live. Several matches return a candidate list with person ids —
   re-call with the id, never guess. Plenary records start at **IETF 108
   (2020-07)** and registration where the answer says; earlier meetings have no

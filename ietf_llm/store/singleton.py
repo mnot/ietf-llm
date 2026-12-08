@@ -1,5 +1,6 @@
 """Fleet singletons as store citizens: the RFC metadata mirror, the effort
-catalog, the chartered-group mirror and the RFC full-text index.
+catalog, the chartered-group mirror, the RFC full-text index and the IETF
+meeting attendance record.
 
 They are not corpora, but they travel the same way on the cloud backend: an
 immutable version published under a compare-and-swap pointer, read through the
@@ -31,8 +32,10 @@ GROUPS = "_groups"
 #: The RFC full-text index: an `embeddings.db` and nothing else. Also the name
 #: `grep_corpus` and the search layer already use for it.
 RFC_TEXT = "rfcs"
+#: IETF plenary attendance and meeting registration, behind `person_attendance`.
+ATTENDANCE = "_attendance"
 
-SINGLETONS = frozenset({RFC_META, CATALOG, GROUPS, RFC_TEXT})
+SINGLETONS = frozenset({RFC_META, CATALOG, GROUPS, RFC_TEXT, ATTENDANCE})
 
 #: The metadata files a version of `_rfc` carries, each with its ETag sidecar.
 #: `_rfc/` also holds the publisher's `text/` and `upstream/` trees, hundreds of
@@ -50,7 +53,9 @@ _GROUPS_LOCAL_STATE = frozenset({"last-charter-batch", "last-failed-refresh"})
 
 #: Stamped on every refresh, whether or not anything changed. Not content:
 #: publishing it would make every refresh a new version.
-_GROUPS_STAMPS = frozenset({"last-gathered"})
+_STAMPS = frozenset({"last-gathered"})
+#: The singletons whose writers stamp `_STAMPS`.
+_STAMPED = frozenset({GROUPS, ATTENDANCE})
 
 #: Leftovers of an index build or an interrupted write; never content.
 _SCRATCH_SUFFIXES = (".lock", ".building", ".tmp", "-wal", "-shm")
@@ -62,6 +67,7 @@ _MARKERS = {
     CATALOG: "catalog.json",
     GROUPS: "files/groups.json",
     RFC_TEXT: "embeddings.db",
+    ATTENDANCE: "files/plenary.json",
 }
 
 
@@ -84,9 +90,9 @@ def publishable(name: str, rel: str) -> bool:
         return rel in _RFC_META_FILES
     if name == RFC_TEXT:
         return rel == "embeddings.db"
+    if name in _STAMPED and rel in _STAMPS:
+        return False
     if name == GROUPS:
-        if rel in _GROUPS_STAMPS:
-            return False
         return not (rel.startswith("files/state/") and base in _GROUPS_LOCAL_STATE)
     return True
 

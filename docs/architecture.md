@@ -91,7 +91,8 @@ can't be fetched again, so stored mail is the one gather cache whose loss is per
 ### Cross-corpus singletons
 
 Some data belongs to no corpus: the RFC series, the catalogue of active efforts, the chartered
-groups, and the full text of RFCs. Each is a singleton (`_rfc`, `_catalog`, `_groups`, `rfcs`)
+groups, the full text of RFCs, and IETF meeting attendance. Each is a singleton (`_rfc`,
+`_catalog`, `_groups`, `rfcs`, `_attendance`)
 refreshed as housekeeping at the end of a gather, under a TTL, so a failing mirror can't fail a
 corpus gather. On the cloud backend they use the corpus machinery (pointer, lease, versions) under
 `fleet/singletons/`, with a fleet-wide freshness record, because file mtimes mean nothing on
@@ -99,23 +100,23 @@ a host with wiped scratch. A failed refresh is throttled fleet-wide, not per hos
 housekeeping publishes them; the in-session gather doesn't, so a deployment serves none of them until
 `ietf-llm --all` or `--init` has run on a write host.
 
-### Person attendance rides in the `ietf` corpus
+### The attendance record
 
-Plenary attendance and meeting registration are about a person across the IETF, not a group, but
-they aren't singletons: they're files in the `ietf` corpus (`attendance/plenary.json`,
-`attendance/registration.json`, formats in `formats/`), written by
-`gather/sources/plenary_attendance.py` and `meeting_registration.py`. So any gather of `ietf`, in
-session or from the CLI, publishes them, and a seed bundle of `ietf` carries them.
+Plenary attendance and meeting registration (`_attendance`, read by `person_attendance`) are about a
+person across the IETF, so they're a singleton too: `plenary.json` and `registration.json` under
+`files/`, in the formats `formats/` defines, refreshed daily by `gather/sources/attendance.py`. Like
+`_groups`, a cold start installs the seed store's snapshot first, so a refresh fetches only what isn't
+final.
 
-- Both cover all history, whatever the gather window. A past meeting or session is final once it's
-  a month old and has rows; the rest are refetched each gather. Stored entries are carried forward
-  when a listing comes back short, and a meeting or chunk of attendees replaces what's stored only if
-  every page arrived, so a failed request can't erase or truncate the record.
+- Both cover all history. A past meeting or session is final once it's a month old and has rows;
+  the rest are refetched each refresh. Stored entries are carried forward when a listing comes back
+  short, and a meeting or chunk of attendees replaces what's stored only if every page arrived, so a
+  failed request can't erase or truncate the record.
 - Plenary attendance exists from IETF 108. Registration keeps only person id, attendance type,
   checked-in flag and display name. Its pages carry email, so they bypass the ETag store, which is
   persisted to the bucket.
-- `person_attendance` reads the stored records. When the `ietf` corpus isn't gathered and the gather
-  gate is on, it answers live from the Datatracker instead (see the networked read exception).
+- Where the record isn't gathered and the gather gate is on, `person_attendance` answers live from
+  the Datatracker instead (see the networked read exception).
 
 ## Rules that must hold
 
@@ -158,8 +159,8 @@ an outage is never reported as absence: a 404 means "no such document", and any 
 back to a stale entry or says the Datatracker couldn't be reached. `get_rfc_info` revalidates the RFC
 mirror on a stale miss, except on the cloud backend, where a read must not write the bucket and a copy
 refreshed into one replica's scratch would be invisible to the rest. The seed catalogue refresh in
-`list_corpora` sits behind the same gate, as does `person_attendance`'s live answer when the `ietf`
-corpus isn't gathered. Adding another networked read is a design decision; argue
+`list_corpora` sits behind the same gate, as does `person_attendance`'s live answer when the attendance
+record isn't gathered. Adding another networked read is a design decision; argue
 it here.
 
 ### The serve path is torch-free

@@ -83,3 +83,40 @@ def unlink(path: str) -> None:
         os.remove(path)
     except OSError:
         pass
+
+
+def install_seed(
+    name: str, label: str, verbosity: Verbosity, seeding: Optional[bool]
+) -> bool:
+    """Install the seed store's snapshot of singleton `name` into the cache, for
+    a mirror's cold start. Best-effort; returns whether one was installed.
+    `label` names the mirror in the log; `seeding` is this run's `--seed` /
+    `--no-seed`, if given."""
+    from ...config import service as service_config  # noqa: PLC0415
+
+    if not service_config.seeding_enabled(seeding):
+        return False
+    # Lazy: the seed consumer is gather-path only, and this keeps it off any
+    # path that merely reads.
+    from ...seed import fetch as seed_fetch  # noqa: PLC0415
+    from ...seed import format as seed_fmt  # noqa: PLC0415
+    from ...seed import generation as seed_generation  # noqa: PLC0415
+
+    seed_url = seed_generation.store_url()
+    if not seed_url:
+        return False
+    index = seed_fetch.load_index(seed_url)
+    entry = index.entry(name) if index else None
+    if entry is None:
+        return False
+    try:
+        seed_fetch.install(seed_url, entry)
+    except (seed_fetch.SeedFetchError, seed_fmt.SeedFormatError) as err:
+        log(f"{label}: seed failed ({err})", verbosity, LogLevel.PROGRESS)
+        return False
+    log(
+        f"{label}: seeded from {seed_url} ({entry.gathered})",
+        verbosity,
+        LogLevel.STATUS,
+    )
+    return True

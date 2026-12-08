@@ -1,17 +1,16 @@
 """`person_attendance`: which IETF plenaries a person was recorded at, and which
 meetings they registered for.
 
-Reads the records the `ietf` corpus carries (offline, so it works on a read-only
-replica). Where that corpus is not gathered and live lookups are enabled, it
-answers from the Datatracker instead, so a local user needs no gather.
+Reads the `_attendance` singleton (offline, so it works on a read-only replica).
+Where that record is not gathered yet and live lookups are enabled, it answers
+from the Datatracker instead.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
-from ..access_stamp import note_access
-from ..config.service import gather_enabled, gather_suggestion
+from ..config.service import gather_enabled
 from ..formats.meeting_registration import (
     MeetingRegistration,
     Registrant,
@@ -19,22 +18,17 @@ from ..formats.meeting_registration import (
     first_registered_meeting,
     registrations_for,
 )
-from ..formats.meeting_registration import load as load_registration
-from ..paths import plenary_attendance_path, registration_path
 from ..formats.plenary_attendance import (
     FIRST_RECORDED_MEETING,
-    PLENARY_GROUP,
     PlenaryAttendance,
     PlenarySession,
     find_people,
     recorded_sessions,
     sessions_attended,
 )
-from ..formats.plenary_attendance import load as load_plenary
-from ..store.corpus import VersionVanished, pin_corpus_version
+from ..singletons import attendance as mirror
+from ..store.singleton import ATTENDANCE, pins_singletons
 from .annotations import gated_read
-from .banners import freshness_line
-from .guards import _first_gather_guard, corpus_files_dir, resolve_current
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -44,14 +38,6 @@ if TYPE_CHECKING:
 _MAX_CANDIDATES = 15
 
 Registered = List[Tuple[MeetingRegistration, Registrant]]
-
-
-def _not_in_version() -> str:
-    return (
-        f"Not recorded in this version of the `{PLENARY_GROUP}` corpus (it was "
-        "gathered before this record was added) -- "
-        f"{gather_suggestion(PLENARY_GROUP, purpose='to add it', force=True)}."
-    )
 
 
 def _caveat(registration_from: Optional[str]) -> str:
@@ -69,33 +55,23 @@ def _caveat(registration_from: Optional[str]) -> str:
     )
 
 
-def _stored() -> (
-    Tuple[Optional[PlenaryAttendance], Optional[RegistrationRecord], Optional[str]]
-):
-    """`(plenary, registration, busy)` from the current `ietf` corpus version.
+def _stored() -> Tuple[Optional[PlenaryAttendance], Optional[RegistrationRecord]]:
+    """`(plenary, registration)` from the `_attendance` singleton; either is
+    None when it has not been gathered or published here."""
+    return mirror.load_plenary(), mirror.load_registration()
 
-    `(None, None, None)` when that corpus is not gathered here (or predates the
-    records). `busy` is the refusal message while the corpus's first gather is
-    still running, when the records may be half written."""
-    version = resolve_current(PLENARY_GROUP)
-    if version is None:
-        return None, None, None
-    for _attempt in range(2):
-        try:
-            with pin_corpus_version(PLENARY_GROUP, version):
-                note_access(PLENARY_GROUP)
-                busy = _first_gather_guard(PLENARY_GROUP)
-                if busy is not None:
-                    return None, None, busy
-                files = corpus_files_dir(PLENARY_GROUP)
-                return (
-                    load_plenary(plenary_attendance_path(files)),
-                    load_registration(registration_path(files)),
-                    None,
-                )
-        except VersionVanished as vanished:
-            version = vanished.new_version
-    return None, None, None
+
+def _age_line() -> str:
+    age = mirror.age_seconds()
+    if age is None:
+        return ""
+    days = int(age // 86400)
+    ago = (
+        f"{days} day{'s' if days != 1 else ''}"
+        if days
+        else f"{max(1, int(age // 3600))} hour(s)"
+    )
+    return f"_Attendance records last refreshed {ago} ago._"
 
 
 def _session_line(sess: PlenarySession) -> str:
@@ -125,7 +101,7 @@ def _render_history(
         "",
     ]
     if plenaries is None:
-        lines.extend(["## Plenaries", _not_in_version(), ""])
+        lines.extend(["## Plenaries", mirror.not_gathered(), ""])
     else:
         lines.append("## Plenaries")
         if plenaries:
@@ -135,7 +111,7 @@ def _render_history(
             lines.append(f"No plenary attendance is recorded{span}.")
         lines.append("")
     if registered is None:
-        lines.extend(["## Registration", _not_in_version(), ""])
+        lines.extend(["## Registration", mirror.not_gathered(), ""])
     else:
         lines.append("## Registration")
         if registered:
@@ -214,7 +190,7 @@ def _answer_from_records(
         if missing:
             labels = ", ".join(f"IETF {s.meeting}" for s in missing)
             body += f"\n\n_No plenary records yet for: {labels}._"
-    stamp = freshness_line(PLENARY_GROUP)
+    stamp = _age_line()
     return f"{stamp}\n\n{body}" if stamp else body
 
 
@@ -245,13 +221,14 @@ def _answer_live(query: str) -> str:
     if error:
         return error
     note = (
-        f"_The `{PLENARY_GROUP}` corpus is not gathered here, so this was answered "
-        "live from the Datatracker._\n\n"
+        "_The attendance record is not gathered here, so this was answered live "
+        "from the Datatracker._\n\n"
     )
     body = _render_history(name, pid, sessions, registered, None)
     return note + body + "\n\n" + live_lookup.age_stamp(fetched)
 
 
+@pins_singletons(ATTENDANCE)
 def tool_person_attendance(person: str) -> str:
     """Which IETF **plenary** sessions a person was recorded as attending,
     and which IETF meetings they **registered** for (onsite, remote or
@@ -264,9 +241,10 @@ def tool_person_attendance(person: str) -> str:
     match you get a candidate list with person ids — call again with the id;
     never guess between them.
 
-    Offline when the `ietf` corpus is gathered (it carries the records, so
-    this works on a read-only server). Otherwise, if live lookups are
-    enabled, it answers directly from the Datatracker with no gather.
+    Offline from a mirrored record, refreshed daily by `ietf-llm`
+    housekeeping, so it works on a read-only server. Where the record is not
+    gathered yet and live lookups are enabled, it answers directly from the
+    Datatracker.
 
     Plenary attendance only starts at **IETF 108 (July 2020)**, and
     registration at the meeting the answer names: for earlier meetings
@@ -280,18 +258,12 @@ def tool_person_attendance(person: str) -> str:
             "Provide a person's name (e.g. `Jane Doe`) or Datatracker person id "
             "(e.g. `103881`)."
         )
-    plenary, registration, busy = _stored()
-    if busy is not None and not gather_enabled():
-        return busy
+    plenary, registration = _stored()
     if plenary is not None or registration is not None:
         return _answer_from_records(plenary, registration, person)
     if gather_enabled():
         return _answer_live(person)
-    return (
-        f"Plenary attendance and registration are carried by the `{PLENARY_GROUP}` "
-        "corpus, which is not available here (or was gathered before they were "
-        f"added) — {gather_suggestion(PLENARY_GROUP, purpose='to gather it', force=True)}."
-    )
+    return mirror.not_gathered()
 
 
 def register(server: "MCPServer") -> None:

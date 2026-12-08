@@ -110,13 +110,34 @@ def _refresh_groups() -> None:
         raise PublishError("refresh of the chartered-group mirror failed")
 
 
+def _refresh_attendance() -> None:
+    """Bring the attendance record up to date with the writer the housekeeping
+    step runs, forced past its TTL and never seeded from the store it is about
+    to publish to."""
+    # Lazy: the gather path stays off the seed module's import.
+    from ..gather.sources.attendance import ensure_attendance_index  # noqa: PLC0415
+    from ..log import Verbosity  # noqa: PLC0415
+    from ..singletons import attendance as attendance_mirror  # noqa: PLC0415
+
+    ensure_attendance_index(Verbosity.STATUS, force=True, seed=False)
+    if (
+        attendance_mirror.load_plenary() is None
+        or attendance_mirror.load_registration() is None
+    ):
+        raise PublishError("refresh of the attendance record failed")
+
+
 def _default_gather(corpus: str, months: int) -> None:
     """Run an incremental gather of `corpus` via the normal CLI, so the publisher
     is not a second cache writer. Raises `PublishError` on a non-zero exit."""
     from ..singletons.groups import GROUPS_CORPUS  # noqa: PLC0415
+    from ..store.singleton import ATTENDANCE  # noqa: PLC0415
 
     if corpus == GROUPS_CORPUS:
         _refresh_groups()
+        return
+    if corpus == ATTENDANCE:
+        _refresh_attendance()
         return
     cmd = [sys.executable, "-m", "ietf_llm", corpus, "--months", str(months)]
     result = subprocess.run(cmd, check=False)  # nosec B603 — fixed argv, our CLI
