@@ -21,9 +21,9 @@ import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import freshness
-from ..atomicio import hold_dir, stage_split_dir, swap_dirs
+from ..atomicio import carry_over_file, hold_dir, stage_split_dir, swap_dirs
 from ..net import DEFAULT_HEADERS
-from ..paths import get_cache_dir, get_index_dir
+from ..paths import GATHER_STATUS_NAME, get_cache_dir, get_index_dir
 from ..tls import system_trust_context
 from . import format as fmt
 
@@ -229,6 +229,9 @@ def _install_tree(corpus: str, staging: str) -> None:
         if index_tmp is not None:
             swaps.append((index_dir, index_tmp))
         swaps.append((corpus_dir, staging))
+        # An older bundle can carry its producer's gather record; keep this
+        # host's own instead. Last before the swap, as in `seed_workspace`.
+        carry_over_file(GATHER_STATUS_NAME, corpus_dir, staging)
         swap_dirs(swaps)
     except OSError as err:
         raise SeedFetchError(f"cannot install {corpus_dir}: {err}") from err

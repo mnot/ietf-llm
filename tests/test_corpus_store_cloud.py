@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -757,6 +758,58 @@ def test_seed_workspace_replaces_stale_content(
     assert store.seed_workspace("tls", str(dest)) == "v1"
     assert (dest / "files" / "drafts" / "d.txt").read_text() == "v1draft"
     assert not (dest / "files" / "drafts" / "old.txt").exists()
+
+
+# --- the gather status record is per-host, not corpus content (issue #344)
+
+_RUNNING = '{"corpus": "tls", "state": "running", "pid": 1}'
+
+
+def test_publish_leaves_out_the_gather_status_record(tmp_path: Path) -> None:
+    store, _ = _store(tmp_path)
+    ws = Path(_workspace(tmp_path, "ws", "hi"))
+    (ws / "gather-status.json").write_text(_RUNNING)
+    store.publish("tls", str(ws), version="v1")
+    version = tmp_path / "bucket" / "corpora" / "tls" / "versions" / "v1"
+    assert "gather-status.json" not in (version / "manifest.json").read_text()
+    assert not (version / "gather-status.json").exists()
+
+
+def _publish_with_status(tmp_path: Path) -> CloudCorpusStore:
+    """A store whose current version carries a `running` status record, as one
+    published before the record was excluded does."""
+    store, _ = _store(tmp_path)
+    store.publish("tls", _versioned_workspace(tmp_path, "src", "draft", "IDX"), "v1")
+    version = tmp_path / "bucket" / "corpora" / "tls" / "versions" / "v1"
+    (version / "gather-status.json").write_text(_RUNNING)
+    manifest = json.loads((version / "manifest.json").read_text())
+    manifest["files"].append("gather-status.json")
+    (version / "manifest.json").write_text(json.dumps(manifest))
+    return store
+
+
+def test_seed_workspace_drops_a_published_status_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _publish_with_status(tmp_path)
+    monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "cache"))
+    dest = tmp_path / "cache" / "tls"
+    assert store.seed_workspace("tls", str(dest)) == "v1"
+    assert (dest / "files" / "drafts" / "d.txt").read_text() == "draft"
+    assert not (dest / "gather-status.json").exists()
+
+
+def test_seed_workspace_keeps_the_gathers_own_status_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _publish_with_status(tmp_path)
+    monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "cache"))
+    dest = tmp_path / "cache" / "tls"
+    dest.mkdir(parents=True)
+    own = '{"corpus": "tls", "state": "queued", "pid": 2}'
+    (dest / "gather-status.json").write_text(own)
+    assert store.seed_workspace("tls", str(dest)) == "v1"
+    assert (dest / "gather-status.json").read_text() == own
 
 
 def test_seed_workspace_rolls_back_index_when_workspace_swap_fails(
