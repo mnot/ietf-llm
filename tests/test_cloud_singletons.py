@@ -1019,6 +1019,29 @@ def test_init_drains_the_charter_backlog_on_cloud_only(
     assert seen == [sys.maxsize, gather_groups.CHARTER_BATCH]
 
 
+def test_the_seed_publisher_will_not_refresh_groups_on_cloud(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The seed publisher bundles the local cache. On cloud its group refresh would
+    publish into the bucket, and skip itself while another host holds the lease,
+    leaving whatever the scratch workspace holds to be bundled."""
+    from ietf_llm.seed import publish
+
+    def refresh(*_a: Any) -> None:
+        os.makedirs(group_reader.groups_files_dir(), exist_ok=True)
+        with open(
+            os.path.join(group_reader.groups_files_dir(), group_reader.GROUPS_FILE),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            json.dump([], handle)
+
+    monkeypatch.setattr(gather_groups, "_ensure", refresh)
+    with pytest.raises(publish.PublishError, match="cloud"):
+        publish._refresh_groups()
+    assert cloud.store.resolve_current(singleton.GROUPS) is None
+
+
 # --- a replica never downloads what it does not need, and downloads once --------------
 
 
