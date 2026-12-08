@@ -1,8 +1,9 @@
 """The control plane's calls end within a bounded time on a bucket that accepts
 connections and never answers (issue #498). The stores are built the way a
 cloud process builds them, against a local socket that holds every connection
-open; the control client's timeouts are shortened so each path should fail in
-well under a second, and the test's own bound catches one that hangs."""
+open; the control client's timeouts are shortened and botocore's retry backoff
+removed, so each path should fail in well under a second, and the test's own
+bound catches one that hangs."""
 
 from __future__ import annotations
 
@@ -13,14 +14,15 @@ from typing import Any, Callable, Iterator, List
 
 import pytest
 
+from botocore.retries.standard import ExponentialBackoff
+
 from ietf_llm.gather import lifecycle
 from ietf_llm.store import s3
 from ietf_llm.store.cloud import CloudCorpusStore, build_cloud_stores
 
-#: Three attempts at 0.1s each, plus botocore's backoff between them: well
-#: under a second with a 50ms backoff base, up to about 3.3s with the 1s base
-#: older botocore uses for every retry. A heartbeat beat makes two such calls.
-_BOUND_S = 10.0
+#: Three attempts at 0.1s each; a heartbeat beat makes two such calls. Room for
+#: a loaded runner, but short of the 9s the production timeouts would take.
+_BOUND_S = 5.0
 
 
 @pytest.fixture
@@ -56,6 +58,9 @@ def store(silent_endpoint: str, isolated_home: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("IETF_LLM_STORE_ENDPOINT_URL", silent_endpoint)
     monkeypatch.setattr(s3, "CONTROL_CONNECT_TIMEOUT_S", 0.1, raising=False)
     monkeypatch.setattr(s3, "CONTROL_READ_TIMEOUT_S", 0.1, raising=False)
+    # The backoff is a random sleep of up to 1s, then 2s, between attempts
+    # (botocore's default base), which would be most of each test's time.
+    monkeypatch.setattr(ExponentialBackoff, "delay_amount", lambda self, context: 0.0)
     corpus = build_cloud_stores().corpus
     assert isinstance(corpus, CloudCorpusStore)
     return corpus
