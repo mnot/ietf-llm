@@ -26,6 +26,11 @@ from conftest import write_cache_file
 _EVIL = r"(\w|\w)*X"
 _EVIL_TEXT = "a" * 40 + "!\n"
 
+#: Budget, slack or wait for a child that must finish. It costs nothing when
+#: the child is quick, and a loaded host can take seconds to start an
+#: interpreter.
+_ROOMY_S = 60.0
+
 posix_only = pytest.mark.skipif(
     not hasattr(signal, "SIGALRM"), reason="needs SIGALRM and /bin/sh"
 )
@@ -45,7 +50,9 @@ def test_the_alarm_backstop_ends_a_child_nobody_is_waiting_for(tmp_path: Path) -
         "files": [["evil.md", str(path)]],
         "keep": 1,
         "per_file_cap": None,
-        "budget": 0.2,
+        # A short budget lets a starved child soft-stop before it reaches the
+        # regex and exit 0; only the alarm should end it.
+        "budget": _ROOMY_S,
         "alarm_s": 1,
     }
     with subprocess.Popen(
@@ -57,7 +64,7 @@ def test_the_alarm_backstop_ends_a_child_nobody_is_waiting_for(tmp_path: Path) -
             assert proc.stdin is not None
             proc.stdin.write(json.dumps(request).encode())
             proc.stdin.close()
-            assert proc.wait(timeout=10) == -signal.SIGALRM
+            assert proc.wait(timeout=_ROOMY_S) == -signal.SIGALRM
         finally:
             proc.kill()
 
@@ -82,7 +89,7 @@ def test_malformed_child_output_is_scan_failed(
     ScanFailed, not a JSONDecodeError / KeyError surfacing as a tool error."""
     _stub_child(tmp_path, monkeypatch, script)
     with pytest.raises(regexscan.ScanFailed):
-        regexscan.run_bounded({"kind": "files"}, 5.0, ("hits",))
+        regexscan.run_bounded({"kind": "files"}, _ROOMY_S, ("hits",))
 
 
 @posix_only
@@ -143,6 +150,7 @@ def test_rfc_regex_soft_stop_between_sections(
         conn.close()
     monkeypatch.setattr(grep_rfc, "_RFC_SCAN_BUDGET_S", -1.0)
     monkeypatch.setattr(grep_rfc, "_RFC_SCAN_CHECK_EVERY", 1)
+    monkeypatch.setattr(regexscan, "KILL_SLACK_S", _ROOMY_S)
     out = tool_grep_corpus("rfcs", "cach.ng", regex=True)
     assert "INCOMPLETE SCAN" in out
     assert "1 of the corpus's section(s)" in out
