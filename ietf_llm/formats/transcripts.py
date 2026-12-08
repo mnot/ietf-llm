@@ -4,16 +4,17 @@ The transcripts we gather come from github.com/ietf-minutes/ietf-minutes-data,
 which also builds ietfminutes.org, and every transcript there is published. A
 WG's sessions at one IETF meeting share the page
 `/minutes/ietf<N>/<wg>-transcript.html`; an interim's sessions share one page
-per date, `/minutes/<YYYY-MM-DD>/<wg>-transcript.html`. A page shows its
-sessions in chronological order, one paragraph per line of the text we cache,
-`[00:03:27] **Speaker**: words` rendering as `[00:03:27] Speaker: words`.
+per date, `/minutes/<YYYY-MM-DD>/<wg>-transcript.html`. A page shows each
+session under its own header, one paragraph per line of the text we cache,
+`[00:03:27] **Speaker**: words` rendering as `[00:03:27] Speaker: words`. The
+sessions are usually, but not always, in time order.
 
 The pages carry no `id`s, so a chunk is anchored with a URL text directive
 (`#:~:text=`, WICG "URL Fragment Text Directives"). A browser scrolls to the
-directive's first match, which is judged against the sibling sessions on
-disk. A session with timestamps is anchored on a `[hh:mm:ss]` alone, one that
-occurs once on the page. A session without any is anchored on the shortest
-start of a paragraph whose first match on the page is that paragraph.
+directive's first match, and as the page's session order is not known, an
+anchor is only text that occurs once across the sibling sessions on disk. A
+session with timestamps is anchored on a `[hh:mm:ss]` alone; one without any
+on the shortest unique start of a paragraph.
 """
 
 from __future__ import annotations
@@ -75,7 +76,10 @@ _BLOCK_MARKER_RE = re.compile(r"^(?:\d+[.)]|[-+>#=]+)$")
 _MAX_WORDS = 16
 
 # How many paragraphs back a chunk without timestamps may be anchored when
-# its own paragraph cannot be; further back would land far from its text.
+# its own paragraph cannot be. It bounds paragraphs, not distance: a long
+# paragraph can put the anchor thousands of characters back. A longer run of
+# unanchorable paragraphs is a block the transcript repeats, which the bare
+# page cites more plainly than an anchor before the repeat.
 _MAX_FALLBACK = 5
 
 # `https://ietfminutes.org/minutes/<key>/<wg>[-transcript].html[#…]`, also
@@ -246,7 +250,7 @@ def _candidates(para: Paragraph) -> List[str]:
 
 
 def _session_files(directory: str, key: str) -> List[str]:
-    """Basenames of the sessions in `directory` on page `key`, in page order."""
+    """Basenames of the sessions in `directory` on page `key`, in time order."""
     try:
         names = os.listdir(directory)
     except OSError:
@@ -262,8 +266,9 @@ def _session_files(directory: str, key: str) -> List[str]:
 
 
 def page_sessions(files_dir: str, key: str) -> List[str]:
-    """Relpaths of the cached sessions on page `key`, in page order. An
-    interim date's sessions may sit under any meeting code."""
+    """Relpaths of the cached sessions on page `key`, in time order (which
+    the page may not follow). An interim date's sessions may sit under any
+    meeting code."""
     if _NUMBERED_CODE_RE.match(key):
         codes = [key]
     else:
@@ -291,13 +296,13 @@ def read_text(path: str) -> Optional[str]:
 
 
 class TranscriptPage:
-    """The text of one page, rebuilt from its cached sessions in page order,
+    """The text of one page, rebuilt from its cached sessions in time order,
     for placing and finding text directives. Matching is case- and
     accent-folded, as the directive spec's primary-level comparison is, so a
     browser-made directive (with words, prefix or suffix) also resolves."""
 
     def __init__(self, sessions: Sequence[Tuple[str, str]]) -> None:
-        # `sessions` is `(name, text)` in page order.
+        # `sessions` is `(name, text)` in time order.
         folded: List[str] = []
         self._stamps: Counter[str] = Counter()
         self._starts: List[int] = []
@@ -325,23 +330,30 @@ class TranscriptPage:
         return quote(stamp, safe="") if self._stamps[stamp] == 1 else None
 
     def text_directive(self, name: str, para: Paragraph) -> Optional[str]:
-        """The encoded `text=` value whose first match on the page is `para`
-        in session `name`, or None if no start of the paragraph is one."""
+        """The encoded `text=` value matching `para` in session `name` and
+        nowhere else on the page, or None if no start of the paragraph does."""
         target = self._offset.get((name, para.line))
         if target is None:
             return None
         for candidate in _candidates(para):
-            if self._text.find(_fold(candidate)) == target:
+            folded = _fold(candidate)
+            if (
+                self._text.find(folded) == target
+                and self._text.find(folded, target + 1) < 0
+            ):
                 return _encode(candidate)
         return None
 
-    def locate(self, directive: TextDirective) -> Optional[Tuple[str, int]]:
-        """`(name, line)` of the paragraph where `directive` first matches."""
+    def locate(self, directive: TextDirective) -> List[Tuple[str, int]]:
+        """`(name, line)` of each paragraph where `directive` matches, in
+        time order. Ours match once; a browser takes the first match in the
+        page's own order, which may differ."""
         start = _fold(directive.start)
         prefix = _fold(directive.prefix) if directive.prefix else None
         suffix = _fold(directive.suffix) if directive.suffix else None
+        found: List[Tuple[str, int]] = []
         if not start:
-            return None
+            return found
         pos = self._text.find(start)
         while pos >= 0:
             before = self._text[:pos].rstrip()
@@ -349,9 +361,11 @@ class TranscriptPage:
             if (prefix is None or before.endswith(prefix)) and (
                 suffix is None or directive.end is not None or after.startswith(suffix)
             ):
-                return self._where[bisect.bisect_right(self._starts, pos) - 1]
+                where = self._where[bisect.bisect_right(self._starts, pos) - 1]
+                if where not in found:
+                    found.append(where)
             pos = self._text.find(start, pos + 1)
-        return None
+        return found
 
 
 def load_page(
@@ -381,8 +395,8 @@ def chunk_urls(
 
     A session with timestamps anchors at the nearest paragraph at or before
     the chunk whose timestamp is unique on the page. One without any anchors
-    at the paragraph the chunk starts in by its text, or failing that at one
-    of the `_MAX_FALLBACK` paragraphs before it."""
+    at the paragraph the chunk starts in by text unique on the page, or
+    failing that at one of the `_MAX_FALLBACK` paragraphs before it."""
     key = page_key(relpath)
     if key is None:
         return [None] * len(first_lines)

@@ -44,6 +44,7 @@ import numpy as np
 
 from ..atomicio import file_lock
 from ..log import LogLevel, Verbosity, log
+from ..formats.transcripts import page_key
 from .chunking import CHUNKER_VERSION, _chunk_file, _eligible_files
 from .models import (
     DEFAULT_EMBED_MODEL,
@@ -217,6 +218,49 @@ def stale_files(wg: str, cache_dir: str, files: Iterable[str]) -> set[str]:
     }
 
 
+def _page_hashes(file_hashes: Dict[str, Optional[str]]) -> Dict[str, str]:
+    """For each transcript, a digest of the other cached sessions on its
+    ietfminutes.org page. Its citation anchors are unique across those
+    (`formats.transcripts`), so a sibling gathered, changed or dropped later
+    must re-plan it even though its own bytes are unchanged."""
+    pages: Dict[str, List[str]] = {}
+    for relpath in file_hashes:
+        key = page_key(relpath)
+        if key is not None:
+            pages.setdefault(key, []).append(relpath)
+    out: Dict[str, str] = {}
+    for relpaths in pages.values():
+        for relpath in relpaths:
+            digest = hashlib.sha256()
+            for other in sorted(relpaths):
+                if other != relpath:
+                    digest.update(f"{other}\0{file_hashes[other] or ''}\n".encode())
+            out[relpath] = digest.hexdigest()
+    return out
+
+
+def _meta_value(cur: sqlite3.Cursor, key: str) -> Optional[str]:
+    cur.execute("SELECT value FROM meta WHERE key=?", (key,))
+    row = cur.fetchone()
+    return str(row[0]) if row else None
+
+
+def _unchanged(
+    cur: sqlite3.Cursor,
+    relpath: str,
+    cur_hash: Optional[str],
+    page_hash: Optional[str],
+    already: "set[str]",
+) -> bool:
+    """Whether `relpath` is indexed as it is now: same bytes and, for a
+    transcript, the same sibling sessions."""
+    if relpath not in already or cur_hash is None:
+        return False
+    if _meta_value(cur, f"hash:{relpath}") != cur_hash:
+        return False
+    return page_hash is None or _meta_value(cur, f"page:{relpath}") == page_hash
+
+
 @dataclass
 class _FilePlan:
     """One changed file's embedding work, prepared on the main thread (DB
@@ -236,6 +280,8 @@ class _FilePlan:
     texts: List[str]
     reused: List[Optional[bytes]]
     hashes: List[str]
+    # `_page_hashes` value to stamp, for a transcript.
+    page_hash: Optional[str] = None
 
 
 def _embed_text_of(chunk: Any) -> str:
@@ -251,6 +297,7 @@ def _plan_file(
     path: str,
     cache_dir: str,
     file_hashes: Dict[str, Optional[str]],
+    page_hashes: Dict[str, str],
     already: "set[str]",
 ) -> Optional[_FilePlan]:
     """Skip-check (unchanged content already indexed) and chunk one file.
@@ -265,10 +312,9 @@ def _plan_file(
     relpath = os.path.relpath(path, cache_dir)
     hash_key = f"hash:{relpath}"
     cur_hash = file_hashes[relpath]
-    cur.execute("SELECT value FROM meta WHERE key=?", (hash_key,))
-    prev = cur.fetchone()
-    if relpath in already and prev and cur_hash is not None and prev[0] == cur_hash:
-        return None  # unchanged
+    page_hash = page_hashes.get(relpath)
+    if _unchanged(cur, relpath, cur_hash, page_hash, already):
+        return None
     chunks = _chunk_file(path, relpath, wg)
     if not chunks:
         return None
@@ -285,7 +331,9 @@ def _plan_file(
     texts = [
         _embed_text_of(c) for c, r in zip(chunks, reused, strict=True) if r is None
     ]
-    return _FilePlan(relpath, hash_key, cur_hash, chunks, texts, reused, hashes)
+    return _FilePlan(
+        relpath, hash_key, cur_hash, chunks, texts, reused, hashes, page_hash
+    )
 
 
 def _pack_usable(vec: Any, width: int) -> Optional[bytes]:
@@ -405,6 +453,11 @@ def _write_file(
             "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
             (plan.hash_key, plan.cur_hash),
         )
+        if plan.page_hash is not None:
+            cur.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+                (f"page:{plan.relpath}", plan.page_hash),
+            )
     reused = len(plan.chunks) - n_embed
     suffix = f" ({reused} reused)" if reused else ""
     log(
@@ -807,6 +860,7 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     file_hashes: Dict[str, Optional[str]] = {
         os.path.relpath(p, cache_dir): _file_hash(p) for p in files
     }
+    page_hashes = _page_hashes(file_hashes)
 
     # One-time migration: older indexes keyed incremental skips on file mtime
     # (`mtime:<relpath>` rows). The switch to content hashes makes those rows
@@ -828,11 +882,9 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
     pending_bytes = 0
     for path in files:
         relpath = os.path.relpath(path, cache_dir)
-        hash_key = f"hash:{relpath}"
-        cur_hash = file_hashes[relpath]
-        cur.execute("SELECT value FROM meta WHERE key=?", (hash_key,))
-        prev = cur.fetchone()
-        if relpath in already and prev and cur_hash is not None and prev[0] == cur_hash:
+        if _unchanged(
+            cur, relpath, file_hashes[relpath], page_hashes.get(relpath), already
+        ):
             continue
         pending += 1
         try:
@@ -924,7 +976,9 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
 
     def _plan_all() -> Iterator[_FilePlan]:
         for path in files:
-            plan = _plan_file(cur, wg, path, cache_dir, file_hashes, already)
+            plan = _plan_file(
+                cur, wg, path, cache_dir, file_hashes, page_hashes, already
+            )
             if plan is not None:
                 planned.append(plan.relpath)
                 yield plan

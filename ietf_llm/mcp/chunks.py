@@ -204,8 +204,16 @@ def _transcript_from_url(wg: str, url: str) -> Optional[str]:
     note = ""
     if ref.directive is not None and ref.transcript:
         found = load_page(files_dir, ref.key).locate(ref.directive)
-        if found is not None:
-            return with_freshness(wg, _transcript_excerpt(wg, url, *found))
+        if found:
+            excerpt = _transcript_excerpt(wg, url, *found[0])
+            if len(found) > 1:
+                excerpt = (
+                    f"_The link's text matches {len(found)} paragraphs; this is "
+                    "the earliest in time. A browser takes the first in the "
+                    "page's order, which is usually but not always the same._"
+                    f"\n\n{excerpt}"
+                )
+            return with_freshness(wg, excerpt)
         note = (
             "_The link's text directive matches nothing in the cached "
             "transcripts; the page's sessions are listed instead._\n\n"
@@ -225,8 +233,8 @@ def _transcript_from_url(wg: str, url: str) -> Optional[str]:
     return with_freshness(
         wg,
         f"# {url}\n\n{note}The page holds {len(sessions)} `{wg}` "
-        f"session{'s' if len(sessions) != 1 else ''} for {ref.key}, in page "
-        "order:\n\n"
+        f"session{'s' if len(sessions) != 1 else ''} for {ref.key}, in time "
+        "order (the page may show them in another):\n\n"
         + "\n".join(listing)
         + f"\n\nRead one with `read_file_section(corpus='{wg}', file=...)`. "
         "A link with a `#:~:text=` directive, as search hits carry, resolves "

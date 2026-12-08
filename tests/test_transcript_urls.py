@@ -134,22 +134,75 @@ def test_two_sessions_share_a_page(isolated_home: Path) -> None:
 
 
 def test_interim_pages_are_per_date(isolated_home: Path) -> None:
+    # One two-day cluster directory holds two date pages of two sessions each.
     cluster = MeetingCluster(
         code="interim20260414", start=datetime(2026, 4, 14), end=datetime(2026, 4, 15)
     )
     dest = _gather(
         {
-            "IETF-CFRG-20260414-1645.md": _said("00:00:10", "Alice", "Day one."),
-            "IETF-CFRG-20260415-1315.md": _said("00:00:10", "Alice", "Day two."),
+            "IETF-CFRG-20260414-0830.md": _said("00:00:10", "Alice", "Day one."),
+            "IETF-CFRG-20260414-1230.md": _said("00:00:20", "Alice", "Day one, later."),
+            "IETF-CFRG-20260415-0800.md": _said("00:00:10", "Alice", "Day two."),
+            "IETF-CFRG-20260415-1130.md": _said("00:00:10", "Bob", "Day two, later."),
         },
         [cluster],
     )
-    one = _chunks(dest, "meetings/interim20260414/transcripts/202604141645.md")
-    two = _chunks(dest, "meetings/interim20260414/transcripts/202604151315.md")
-    # Different dates are different pages, so the shared timestamp is unique
-    # on each.
-    assert one[0].url == f"{PAGE}/2026-04-14/cfrg-transcript.html#:~:text=%5B00%3A00%3A10%5D"
-    assert two[0].url == f"{PAGE}/2026-04-15/cfrg-transcript.html#:~:text=%5B00%3A00%3A10%5D"
+    tx = "meetings/interim20260414/transcripts"
+    day1a, day1b, day2a, day2b = (
+        _chunks(dest, f"{tx}/{name}.md")
+        for name in ("202604140830", "202604141230", "202604150800", "202604151130")
+    )
+    # Each session cites its own date's page. [00:00:10] is on both pages, so
+    # it anchors on day one, where it occurs once, but not on day two, where
+    # both sessions open with it.
+    assert day1a[0].url == f"{PAGE}/2026-04-14/cfrg-transcript.html#:~:text=%5B00%3A00%3A10%5D"
+    assert day1b[0].url == f"{PAGE}/2026-04-14/cfrg-transcript.html#:~:text=%5B00%3A00%3A20%5D"
+    assert day2a[0].url == day2b[0].url == f"{PAGE}/2026-04-15/cfrg-transcript.html"
+    # A date page lists only its own sessions, found in the cluster's dir.
+    listing = tool_get_by_url(WG, f"{PAGE}/2026-04-15/cfrg-transcript.html")
+    assert "2 `cfrg` sessions" in listing
+    assert f"{tx}/202604150800.md" in listing and f"{tx}/202604151130.md" in listing
+    assert "202604140830" not in listing
+
+
+def test_text_anchors_ignore_session_order(isolated_home: Path) -> None:
+    # The page may show 11:30 before 08:00, so a text anchor must be unique
+    # on the page, not merely first in time.
+    early = "**Alan:** Hello there.\n\n**Mo:** Next item."
+    late = "**Alan:** Hello world.\n\n**Mo:** Next item."
+    dest = _gather({"IETF125-CFRG-20260317-1130.md": late, "IETF125-CFRG-20260317-0800.md": early})
+    rel = "meetings/ietf125/transcripts/202603170800.md"
+    url = _chunks(dest, rel)[0].url
+    assert url == f"{PAGE}/ietf125/cfrg-transcript.html#:~:text=Alan%3A%20Hello%20there."
+    assert "_line:_" in tool_get_by_url(WG, url or "") and "matches 2" not in tool_get_by_url(WG, url or "")
+    # A link someone else made that matches both resolves to the earlier
+    # session, and says so.
+    both = tool_get_by_url(WG, f"{PAGE}/ietf125/cfrg-transcript.html#:~:text=Next%20item")
+    assert "matches 2 paragraphs" in both and f"`{rel}`" in both
+    assert "in time order" in tool_get_by_url(WG, f"{PAGE}/ietf125/cfrg-transcript.html")
+
+
+def test_a_new_sibling_replans_an_earlier_session(isolated_home: Path) -> None:
+    import sqlite3
+
+    from test_search_filters import _build_with_stub
+
+    from ietf_llm.embeddings.storage import _db_path
+
+    rel = "meetings/ietf127/transcripts/202611181930.md"
+
+    def urls() -> set:
+        with sqlite3.connect(_db_path(WG)) as conn:
+            return {r[0] for r in conn.execute("SELECT url FROM chunks WHERE file=?", (rel,))}
+
+    _gather({"IETF127-CFRG-20261118-1930.md": _said("00:01:00", "Alice", "Welcome.")})
+    _build_with_stub(WG, isolated_home)
+    assert urls() == {f"{PAGE}/ietf127/cfrg-transcript.html#:~:text=%5B00%3A01%3A00%5D"}
+    # A later gather brings a sibling repeating that timestamp; the first
+    # session's bytes are unchanged, but its anchor no longer is unique.
+    _gather({"IETF127-CFRG-20261120-0030.md": _said("00:01:00", "Bob", "Again.")})
+    _build_with_stub(WG, isolated_home)
+    assert urls() == {f"{PAGE}/ietf127/cfrg-transcript.html"}
 
 
 def test_meeting_without_a_cached_transcript(isolated_home: Path) -> None:
@@ -200,10 +253,10 @@ def test_session_without_timestamps_anchors_on_text(isolated_home: Path) -> None
         directive = _parse_directive(":~:text=" + (c.url or "").split("#:~:text=")[1])
         assert directive is not None
         # Each lands on the paragraph its chunk starts in.
-        assert page.locate(directive) == (rel, _expected_line(dest, rel, c))
+        assert page.locate(directive) == [(rel, _expected_line(dest, rel, c))]
     anchors = {c.url.split("#:~:text=")[1] for c in chunks if c.url}
     # `&`, `-` and `,` are encoded.
-    assert {"A%3A", "B%3A", "A%3A%20Point%202", "Point%200%20%26", "Re%2Dstated%2C"} <= anchors
+    assert {"A%3A%20Point%200", "A%3A%20Point%202", "Point%200%20%26", "Re%2Dstated%2C"} <= anchors
 
 
 def test_mixed_page_and_repeated_block(tmp_path: Path) -> None:
@@ -222,14 +275,15 @@ def test_mixed_page_and_repeated_block(tmp_path: Path) -> None:
     # "Ann: Hi." first matches in the timestamped session, so the second
     # paragraph falls back to the first.
     assert chunk_urls(str(tmp_path), rel, WG, plain, [1, 3]) == [f"{base}Sean%3A%20All%20right.%20Next."] * 2
-    # A repeated block defers to the last unrepeated paragraph within reach,
-    # and past `_MAX_FALLBACK` paragraphs cites the page alone.
-    block = [f"Line {n} said." for n in range(7)]
-    session = "\n\n".join(["Opening words.", *block, *block])
-    got = chunk_urls(str(tmp_path), rel, WG, session, [2 * k + 1 for k in range(15)])
-    assert got[1] == f"{base}Line" and got[2] == f"{base}Line%201"
-    assert got[8] == f"{base}Line%206" and got[12] == f"{base}Line%206"
-    assert got[13] == got[14] == f"{PAGE}/ietf125/cfrg-transcript.html"
+    # A repeated block occurs twice, so neither copy anchors: it defers to
+    # the last unique paragraph within reach, and past `_MAX_FALLBACK`
+    # paragraphs cites the page alone.
+    block = [f"Line {n} said." for n in range(4)]
+    session = "\n\n".join(["Opening words.", *block, *block, "Closing words."])
+    got = chunk_urls(str(tmp_path), rel, WG, session, [2 * k + 1 for k in range(10)])
+    assert got[0] == got[1] == got[5] == f"{base}Opening"
+    assert got[6] == got[8] == f"{PAGE}/ietf125/cfrg-transcript.html"
+    assert got[9] == f"{base}Closing"
 
 
 def test_parse_directive_and_page_url() -> None:
