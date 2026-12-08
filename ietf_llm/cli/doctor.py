@@ -10,6 +10,7 @@ replica's read-only role fails them by design.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -31,7 +32,13 @@ FAIL = "fail"
 SKIP = "skip"
 
 _PROVISION = "see 'What to provision' in docs/cloud.md"
+_PUT_FIX = (
+    "run doctor with the gather job's credentials, which need s3:PutObject (a "
+    "replica's read-only role cannot write); " + _PROVISION
+)
 _GIB = 1024**3
+#: Models loaded through sentence-transformers, which needs torch.
+_ON_DEVICE_PREFIX = "sentence-transformers/"
 
 
 @dataclass(frozen=True)
@@ -121,14 +128,21 @@ def _check_bucket(caps: Optional[StoreCapabilities]) -> List[Check]:
             ),
             *(Check(n, SKIP, "the credentials check failed") for n in names[1:]),
         ]
+    writes, write_refused = _check_conditional_writes(store)
+    if write_refused:
+        deletes = Check(names[2], SKIP, "the bucket refused the probe's write")
+    else:
+        deletes = _check_deletes(store)
     return [
         Check(names[0], PASS, f"listed {listed} corpora and read a pointer"),
-        _check_conditional_writes(store),
-        _check_deletes(store),
+        writes,
+        deletes,
     ]
 
 
-def _check_conditional_writes(store: CorpusStore) -> Check:
+def _check_conditional_writes(store: CorpusStore) -> Tuple[Check, bool]:
+    """The check, and whether the bucket refused the write for want of
+    permission, as a replica's read-only role does."""
     name = "conditional writes"
     fix = (
         "use a bucket that enforces If-None-Match and If-Match on PutObject; "
@@ -137,10 +151,35 @@ def _check_conditional_writes(store: CorpusStore) -> Check:
     try:
         problems = store.conditional_write_problems()
     except Exception as err:  # noqa: BLE001
-        return Check(name, FAIL, _describe(err), "grant s3:PutObject; " + _PROVISION)
+        if _auth_refused(err):
+            return Check(name, FAIL, _describe(err), _PUT_FIX), True
+        return (
+            Check(
+                name,
+                FAIL,
+                f"the bucket refused a conditional write, so it does not support "
+                f"them ({_describe(err)})",
+                fix,
+            ),
+            False,
+        )
+    if problems and all(p.startswith("inconclusive") for p in problems):
+        return (
+            Check(
+                name,
+                FAIL,
+                "; ".join(problems),
+                "run doctor again; a bucket may refuse every write in a race, "
+                "so this is not proof that it ignores conditional writes",
+            ),
+            False,
+        )
     if problems:
-        return Check(name, FAIL, "; ".join(problems), fix)
-    return Check(name, PASS, "If-None-Match and If-Match are enforced atomically")
+        return Check(name, FAIL, "; ".join(problems), fix), False
+    return (
+        Check(name, PASS, "If-None-Match and If-Match are enforced atomically"),
+        False,
+    )
 
 
 def _check_deletes(store: CorpusStore) -> Check:
@@ -152,7 +191,9 @@ def _check_deletes(store: CorpusStore) -> Check:
     try:
         problems = store.delete_problems()
     except Exception as err:  # noqa: BLE001
-        return Check(name, FAIL, _describe(err), fix)
+        return Check(
+            name, FAIL, _describe(err), _PUT_FIX if _auth_refused(err) else fix
+        )
     if problems:
         return Check(name, FAIL, "; ".join(problems), fix)
     return Check(name, PASS, "deleted an object and aborted a multipart upload")
@@ -216,6 +257,19 @@ def _check_embedding(*, call: bool) -> Check:
             "set IETF_LLM_EMBED_BASE_URL to the endpoint (e.g. https://host/v1); "
             "see docs/embeddings.md",
         )
+    if (
+        not remote
+        and model.startswith(_ON_DEVICE_PREFIX)
+        and importlib.util.find_spec("torch") is None
+    ):
+        return Check(
+            name,
+            FAIL,
+            f"{model} runs on this machine, but torch is not installed",
+            "install the 'local-embeddings' extra, set IETF_LLM_EMBED_MODEL to "
+            "an 'openai-embed/<model>' id with IETF_LLM_EMBED_BASE_URL, or set "
+            "IETF_LLM_NO_EMBED=1; see docs/embeddings.md",
+        )
     if not call:
         return Check(name, PASS, f"{model} is configured; --embed tries it")
     fix = (
@@ -239,6 +293,16 @@ def _embed_one(model: str) -> int:
     if not vector:
         raise RuntimeError(f"{model} returned an empty vector")
     return len(vector)
+
+
+def _auth_refused(err: BaseException) -> bool:
+    """Whether the store refused a request for want of credentials or
+    permission. Imported here: the s3 extra is optional."""
+    try:
+        from ..store.s3 import S3AuthError  # noqa: PLC0415
+    except ImportError:
+        return False
+    return isinstance(err, S3AuthError)
 
 
 def _describe(err: BaseException) -> str:

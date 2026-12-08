@@ -39,20 +39,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..last_run import declined
 from ..log import LogLevel, log
 from ..paths import checked_corpus
-from .capabilities import LeaseInfo, SlotInfo
+from .capabilities import PROBE_PREFIX, LeaseInfo, SlotInfo
 from .kv import ABSENT, ANY, KvStore, Record
 from .singleton import is_singleton
 
 _CORPORA = "corpora/"
 _SLOTS_KEY = "fleet/slots"
 _LAST_RUN_KEY = "fleet/last-run"
-#: Where `ietf-llm doctor` writes its throwaway probes: outside `corpora/` and
-#: `fleet/`, so no listing ever sees them.
-PROBE_PREFIX = "doctor/"
-#: Concurrent writers per race in that probe, and how long they wait for each
-#: other before the probe gives up.
+#: Concurrent writers per race in the conditional-write probe, how long they
+#: wait for each other before the probe gives up, and how many races with no
+#: winner it runs before calling the result inconclusive.
 _PROBE_WRITERS = 8
 _PROBE_BARRIER_S = 30.0
+_PROBE_RACES = 3
 #: Bounded retries for a multi-writer compare-and-swap loop: `fleet/slots`, the
 #: lease record and `fleet/last-run`.
 _CAS_RETRIES = 8
@@ -511,20 +510,37 @@ class KvControlPlane:
         with ThreadPoolExecutor(max_workers=_PROBE_WRITERS) as pool:
             return sum(pool.map(attempt, range(_PROBE_WRITERS)))
 
+    def _contest(self, key: str, expect: object, label: str) -> int:
+        """Winners of the first of up to `_PROBE_RACES` races that has any. A
+        correct bucket may refuse every overlapping write (S3 documents a 409
+        for that), so a race with no winner is run again rather than judged."""
+        for attempt in range(_PROBE_RACES):
+            winners = self._race(key, expect, f"{label}{attempt}")
+            if winners:
+                return winners
+        return 0
+
     def conditional_write_problems(self) -> List[str]:
         """Check that the KvStore enforces, atomically, the preconditions every
         compare-and-swap above depends on. Writes one throwaway key under
         `PROBE_PREFIX` and deletes it afterwards. Returns what it found wrong;
         empty when all hold. A bucket that ignores them, or checks them apart
         from the write, lets two hosts hold one lease (issue #533). Errors from
-        the store itself (credentials, permissions) propagate, except a refused
-        delete of the probe, which is logged."""
+        the store itself (credentials, permissions, a refused header) propagate,
+        except a refused delete of the probe, which is logged."""
         key = f"{PROBE_PREFIX}{uuid.uuid4().hex}/probe"
         problems: List[str] = []
+        # None while a race that raised may or may not have written the key.
+        landed: Optional[bool] = None
         try:
-            created = self._race(key, ABSENT, "create")
+            created = self._contest(key, ABSENT, "create")
+            landed = created > 0
             if created == 0:
-                return [f"a create-only write to a fresh key ({key}) was refused"]
+                return [
+                    f"inconclusive: no create-only write to a fresh key ({key}) "
+                    f"succeeded in {_PROBE_RACES} races of {_PROBE_WRITERS} "
+                    "concurrent writers"
+                ]
             if created > 1:
                 problems.append(
                     f"{created} of {_PROBE_WRITERS} concurrent create-only writes "
@@ -540,24 +556,35 @@ class KvControlPlane:
             record = self._kv.get(key)
             if record is None:
                 return problems + ["the probe object vanished after it was written"]
-            swapped = self._race(key, record[1], "swap")
-            if swapped != 1:
+            swapped = self._contest(key, record[1], "swap")
+            if swapped > 1:
                 problems.append(
                     f"{_PROBE_WRITERS} concurrent writes with the same If-Match "
-                    f"token gave {swapped} winner(s), not exactly one"
+                    f"token gave {swapped} winners, not exactly one"
+                )
+            elif swapped == 0:
+                problems.append(
+                    "inconclusive: no write with the current If-Match token "
+                    f"succeeded in {_PROBE_RACES} races of {_PROBE_WRITERS} "
+                    "concurrent writers"
                 )
         finally:
-            try:
-                self._kv.delete(key)
-            except Exception as err:  # noqa: BLE001
-                # A role without delete rights still has its writes judged;
-                # `delete_problems` is the check that reports the refusal.
+            if landed is not False:
+                self._delete_probe(key, report=bool(landed))
+        return problems
+
+    def _delete_probe(self, key: str, *, report: bool) -> None:
+        try:
+            self._kv.delete(key)
+        except Exception as err:  # noqa: BLE001
+            # A role without delete rights still has its writes judged;
+            # `delete_problems` is the check that reports the refusal.
+            if report:
                 log(
-                    f"store: could not delete the probe object {key}: "
-                    f"{type(err).__name__}: {err}",
+                    f"store: could not delete the probe object {key}, which is "
+                    f"left in the bucket: {type(err).__name__}: {err}",
                     level=LogLevel.WARN,
                 )
-        return problems
 
     def probe_reads(self) -> int:
         """List the corpora and read one pointer, the two reads every reader

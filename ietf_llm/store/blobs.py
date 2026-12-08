@@ -15,9 +15,11 @@ import os
 import shutil
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, List, TypeVar
+from typing import Callable, List, Optional, TypeVar
 
 from typing_extensions import override
+
+from .capabilities import PROBE_PREFIX
 
 _T = TypeVar("_T")
 
@@ -143,17 +145,34 @@ class BlobStore(ABC):
         (including `""`) raises ValueError."""
 
     def delete_problems(self, prefix: str) -> List[str]:
-        """Write one object under `prefix`, a throwaway prefix nothing else
-        uses, and delete it the way the version reaper does; return what the
-        store refused, empty when nothing was. A failed write propagates."""
-        key = f"{check_prefix(prefix)}probe"
-        self.put(key, b"ietf-llm doctor")
+        """Write one object under `prefix`, a throwaway prefix under
+        `PROBE_PREFIX`, and delete it the way the version reaper does; return
+        what the store refused, empty when nothing was. A failed write
+        propagates. Any other prefix raises ValueError: this deletes everything
+        under it."""
+        check_prefix(prefix)
+        if not prefix.startswith(PROBE_PREFIX) or prefix == PROBE_PREFIX:
+            raise ValueError(f"not a probe prefix under {PROBE_PREFIX}: {prefix!r}")
+        key = f"{prefix}probe"
+        refused: Optional[Exception] = None
         try:
-            self.delete_prefix(prefix)
-        except Exception as err:  # noqa: BLE001
-            return [f"deleting {key} was refused ({type(err).__name__}: {err})"]
+            self.put(key, b"ietf-llm doctor")
+        finally:
+            # Also after an interrupted or failed put, which may have landed.
+            try:
+                self.delete_prefix(prefix)
+            except Exception as err:  # noqa: BLE001
+                refused = err
+        if refused is not None:
+            return [
+                f"deleting {key} was refused ({type(refused).__name__}: "
+                f"{refused}); the probe object {key} is left in the bucket"
+            ]
         if self.exists(key):
-            return [f"{key} was still there after its delete was accepted"]
+            return [
+                f"{key} was still there after its delete was accepted, and is "
+                "left in the bucket"
+            ]
         return []
 
 

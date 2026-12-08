@@ -66,12 +66,13 @@ from ..paths import INDEX_FILE_NAMES, checked_corpus, get_index_dir
 from .blobs import BlobStore, blob_concurrency, parallel_each
 from .capabilities import (
     CLOUD,
+    PROBE_PREFIX,
     LeaseInfo,
     SingletonCheck,
     SlotInfo,
     VersionInfo,
 )
-from .control import PROBE_PREFIX, KvControlPlane, key_prefix
+from .control import KvControlPlane, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,

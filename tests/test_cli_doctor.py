@@ -22,6 +22,15 @@ from ietf_llm.store.corpus import get_corpus_store
 from ietf_llm.store.kv import ANY, InMemoryKvStore
 
 
+@pytest.fixture(autouse=True)
+def _remote_embedding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A remote model, so the embedding check does not depend on torch being
+    installed here."""
+    monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/bge")
+    monkeypatch.setenv("IETF_LLM_EMBED_BASE_URL", "https://embed.invalid/v1")
+    monkeypatch.delenv("IETF_LLM_NO_EMBED", raising=False)
+
+
 def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> "tuple[int, Dict[str, Any]]":
     cmd = parse_command(["doctor", "--json", *argv])
     assert cmd.doctor is not None
@@ -98,6 +107,13 @@ def _access_denied(operation: str) -> ClientError:
     return ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, operation)
 
 
+def _refuse(operation: str) -> Callable[..., Any]:
+    def call(**_kw: Any) -> Any:
+        raise _access_denied(operation)
+
+    return call
+
+
 def test_a_policy_without_delete_fails(
     cloud_replica: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -109,15 +125,9 @@ def test_a_policy_without_delete_fails(
         keys = [o["Key"] for o in kw["Delete"]["Objects"]]
         return {"Errors": [{"Key": k, "Code": "AccessDenied", "Message": "denied"} for k in keys]}
 
-    def refuse(operation: str) -> Callable[..., Any]:
-        def call(**_kw: Any) -> Any:
-            raise _access_denied(operation)
-
-        return call
-
     monkeypatch.setattr(client, "delete_objects", delete_objects)
-    monkeypatch.setattr(client, "delete_object", refuse("DeleteObject"))
-    monkeypatch.setattr(client, "abort_multipart_upload", refuse("AbortMultipartUpload"))
+    monkeypatch.setattr(client, "delete_object", _refuse("DeleteObject"))
+    monkeypatch.setattr(client, "abort_multipart_upload", _refuse("AbortMultipartUpload"))
     status, report = _run(capsys)
     assert status == 1
     statuses = _statuses(report)
@@ -233,3 +243,98 @@ def test_doctor_runs_through_ietf_llm_without_the_startup_refusal(
         cli_main.main()
     assert exc.value.code == 1
     assert "FAIL  configuration" in capsys.readouterr().out
+
+
+def _client() -> Any:
+    return get_corpus_store()._blobs._s3  # type: ignore[attr-defined]
+
+
+def test_a_replica_role_is_told_to_use_the_gather_credentials(
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A replica may write only `corpora/*/access`, and has no delete or multipart rights.
+    client = _client()
+    put = client.put_object
+
+    def put_object(**kw: Any) -> Any:
+        if not kw["Key"].endswith("/access"):
+            raise _access_denied("PutObject")
+        return put(**kw)
+
+    monkeypatch.setattr(client, "put_object", put_object)
+    monkeypatch.setattr(client, "delete_object", _refuse("DeleteObject"))
+    assert doctor.run(argparse.Namespace(embed=False, json=True)) == 1
+    captured = capsys.readouterr()
+    checks = {c["name"]: c for c in json.loads(captured.out)["checks"]}
+    assert checks["conditional writes"]["status"] == "fail"
+    assert "s3:PutObject" in checks["conditional writes"]["fix"]
+    assert checks["delete permissions"]["status"] == "skip"
+    # Nothing was written, so there is no probe to report as left behind.
+    assert "could not delete the probe object" not in captured.err
+
+
+def test_a_bucket_that_rejects_the_headers_does_not_support_conditional_writes(
+    cloud_replica: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = _client()
+    put = client.put_object
+
+    def put_object(**kw: Any) -> Any:
+        if "IfNoneMatch" in kw or "IfMatch" in kw:
+            raise ClientError({"Error": {"Code": "NotImplemented", "Message": "no"}}, "PutObject")
+        return put(**kw)
+
+    monkeypatch.setattr(client, "put_object", put_object)
+    status, report = _run(capsys)
+    assert status == 1
+    check = next(c for c in report["checks"] if c["name"] == "conditional writes")
+    assert check["status"] == "fail"
+    assert "does not support them" in check["detail"] and "NotImplemented" in check["detail"]
+    assert "If-None-Match and If-Match" in check["fix"] and "s3:PutObject" not in check["fix"]
+    assert _statuses(report)["delete permissions"] == "pass"
+
+
+def test_an_inconclusive_race_says_so(
+    tmp_path: Path, inject_cloud_store: Callable[[Any], None], capsys: pytest.CaptureFixture[str]
+) -> None:
+    class _RefusesConditionalWrites(InMemoryKvStore):
+        def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+            return super().put(key, value) if expect is ANY else None
+
+    inject_cloud_store(
+        CloudCorpusStore(
+            KvControlPlane(_RefusesConditionalWrites()),
+            FileBlobStore(str(tmp_path / "blobs")),
+            str(tmp_path / "scratch"),
+        )
+    )
+    status, report = _run(capsys)
+    assert status == 1
+    check = next(c for c in report["checks"] if c["name"] == "conditional writes")
+    assert check["detail"].startswith("inconclusive:")
+    assert check["fix"].startswith("run doctor again")
+
+
+def test_an_interrupted_multipart_probe_still_aborts_the_upload(cloud_replica: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client()
+
+    def list_multipart_uploads(**_kw: Any) -> Any:
+        raise ConnectionError("connection reset")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "list_multipart_uploads", list_multipart_uploads)
+        with pytest.raises(ConnectionError):
+            get_corpus_store().delete_problems()
+    uploads = boto3.client("s3").list_multipart_uploads(Bucket="test-bucket")
+    assert uploads.get("Uploads", []) == []
+    assert _bucket_keys() == []
+
+
+def test_an_on_device_model_without_torch_fails(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("IETF_LLM_EMBED_MODEL")
+    monkeypatch.setattr(doctor.importlib.util, "find_spec", lambda name: None)
+    check = doctor._check_embedding(call=False)
+    assert check.status == "fail" and "torch is not installed" in check.detail
+    assert "local-embeddings" in check.fix
+    monkeypatch.setattr(doctor.importlib.util, "find_spec", lambda name: object())
+    assert doctor._check_embedding(call=False).status == "pass"

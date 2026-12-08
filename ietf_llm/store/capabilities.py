@@ -25,6 +25,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, NamedTuple, Optional
 
+#: Where `ietf-llm doctor` writes its throwaway probes: outside `corpora/` and
+#: `fleet/`, so no listing ever sees them.
+PROBE_PREFIX = "doctor/"
+
 # --- capabilities -----------------------------------------------------------
 
 

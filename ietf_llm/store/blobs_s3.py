@@ -228,13 +228,16 @@ class S3BlobStore(BlobStore):
             self._s3.list_multipart_uploads(Bucket=bkt.bucket, Prefix=s3_key)
         except ClientError as err:
             problems.append(f"listing incomplete multipart uploads was refused ({err})")
-        try:
-            self._s3.abort_multipart_upload(
-                Bucket=bkt.bucket, Key=s3_key, UploadId=upload_id
-            )
-        except ClientError as err:
-            problems.append(
-                f"aborting the multipart upload to {s3_key} was refused ({err}); "
-                "it stays in the bucket until a lifecycle rule removes it"
-            )
+        finally:
+            # Once the upload exists, whatever happened to the listing.
+            try:
+                self._s3.abort_multipart_upload(
+                    Bucket=bkt.bucket, Key=s3_key, UploadId=upload_id
+                )
+            except ClientError as err:
+                problems.append(
+                    f"aborting the multipart upload to {s3_key} was refused "
+                    f"({err}); it stays in the bucket until a lifecycle rule "
+                    "removes it"
+                )
         return problems

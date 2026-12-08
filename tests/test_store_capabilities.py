@@ -4,6 +4,7 @@ inspection group the admin commands build on."""
 from __future__ import annotations
 
 import re
+import threading
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -11,7 +12,7 @@ from typing import List, Optional
 import pytest
 
 from ietf_llm.store import corpus as store_corpus
-from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.blobs import BlobDeleteError, FileBlobStore
 from ietf_llm.paths import get_cache_dir
 from ietf_llm.store.capabilities import CLOUD, LOCAL, LeaseInfo, VersionInfo
 from ietf_llm.store.cloud import CloudCorpusStore
@@ -175,7 +176,7 @@ def test_conditional_writes_fail_on_a_store_that_ignores_them() -> None:
     assert any("8 of 8 concurrent create-only" in p for p in problems)
     assert any("replaced an existing object" in p for p in problems)
     assert any("stale If-Match" in p for p in problems)
-    assert any("gave 8 winner(s)" in p for p in problems)
+    assert any("gave 8 winners" in p for p in problems)
     assert _probe_keys(kv) == []
 
 
@@ -203,9 +204,65 @@ def test_conditional_writes_fail_on_a_store_whose_checks_are_not_atomic() -> Non
 
 
 def test_conditional_writes_report_a_store_that_refuses_a_fresh_create() -> None:
-    problems = KvControlPlane(_RefusesEverything()).conditional_write_problems()
+    kv = _RefusesEverything()
+    problems = KvControlPlane(kv).conditional_write_problems()
     assert len(problems) == 1
-    assert "was refused" in problems[0]
+    # A bucket may refuse every racer with a 409, so this is not a verdict.
+    assert problems[0].startswith("inconclusive: no create-only write")
+    assert "in 3 races" in problems[0]
+
+
+class _RefusesTheFirstRaces(InMemoryKvStore):
+    """Refuses the first `n` conditional writes, as a bucket answering every
+    overlapping writer with 409 would, then enforces preconditions."""
+
+    def __init__(self, n: int) -> None:
+        super().__init__()
+        self._left = n
+        self._count_lock = threading.Lock()
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        with self._count_lock:
+            refuse = expect is not ANY and self._left > 0
+            self._left -= refuse
+        return None if refuse else super().put(key, value, expect=expect)
+
+
+def test_a_race_with_no_winner_is_run_again() -> None:
+    # The whole first create race (8 writers) loses; the second has one winner.
+    kv = _RefusesTheFirstRaces(8)
+    assert KvControlPlane(kv).conditional_write_problems() == []
+    assert _probe_keys(kv) == []
+
+
+def test_a_swap_race_that_never_has_a_winner_is_inconclusive() -> None:
+    class _RefusesSwaps(InMemoryKvStore):
+        def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+            if isinstance(expect, str) and value.startswith(b"swap"):
+                return None
+            return super().put(key, value, expect=expect)
+
+    problems = KvControlPlane(_RefusesSwaps()).conditional_write_problems()
+    assert problems == [
+        "inconclusive: no write with the current If-Match token succeeded in 3 "
+        "races of 8 concurrent writers"
+    ]
+
+
+def test_more_than_one_winner_fails_without_a_rerun() -> None:
+    kv = _IgnoresPreconditions()
+    races: List[str] = []
+    plane = KvControlPlane(kv)
+    original = plane._race
+
+    def race(key: str, expect: object, label: str) -> int:
+        races.append(label)
+        return original(key, expect, label)
+
+    plane._race = race  # type: ignore[method-assign]
+    problems = plane.conditional_write_problems()
+    assert races == ["create0", "swap0"]
+    assert any("8 of 8 concurrent create-only" in p for p in problems)
 
 
 def test_conditional_write_probe_errors_propagate() -> None:
@@ -226,3 +283,37 @@ def test_conditional_write_probe_errors_propagate() -> None:
 
     with pytest.raises(RuntimeError, match="unreachable"):
         KvControlPlane(_Down()).conditional_write_problems()
+
+
+# --- delete self-test ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("prefix", ["corpora/", "doctor/", "fleet/doctor/x/"])
+def test_delete_problems_refuses_a_prefix_outside_the_probe_one(tmp_path: Path, prefix: str) -> None:
+    blobs = FileBlobStore(str(tmp_path / "b"))
+    blobs.put("corpora/tls/pointer", b"v1")
+    with pytest.raises(ValueError, match="not a probe prefix"):
+        blobs.delete_problems(prefix)
+    assert blobs.exists("corpora/tls/pointer")
+
+
+def test_delete_problems_cleans_up_after_a_put_that_fails_late(tmp_path: Path) -> None:
+    class _FailsAfterWriting(FileBlobStore):
+        def put(self, key: str, data: bytes) -> None:
+            super().put(key, data)
+            raise ConnectionError("reply lost")
+
+    blobs = _FailsAfterWriting(str(tmp_path / "b"))
+    with pytest.raises(ConnectionError):
+        blobs.delete_problems("doctor/x/")
+    assert blobs.list_prefix("") == []
+
+
+def test_delete_problems_names_the_object_it_leaves(tmp_path: Path) -> None:
+    class _CannotDelete(FileBlobStore):
+        def delete_prefix(self, prefix: str) -> None:
+            raise BlobDeleteError("AccessDenied")
+
+    problems = _CannotDelete(str(tmp_path / "b")).delete_problems("doctor/x/")
+    assert len(problems) == 1
+    assert "the probe object doctor/x/probe is left in the bucket" in problems[0]
