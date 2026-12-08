@@ -192,7 +192,57 @@ def test_read_file_section_author_without_a_match(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "threads/t.md", _thread(["Alice Ng", "Bob Roe (Chair)"]))
     out = mcp.chunks.tool_read_file_section("wg", "threads/t.md", author="Zed")
     assert "No message" in out
-    assert "Alice Ng" in out and "Bob Roe (Chair)" in out
+    assert "Senders: Alice Ng, Bob Roe." in out
+
+
+def test_read_file_section_author_ignores_role_tags(isolated_home: Path) -> None:
+    write_cache_file(isolated_home, "wg", "threads/t.md", _thread(["Alice Ng", "Bob Roe (Chair)"]))
+    out = mcp.chunks.tool_read_file_section("wg", "threads/t.md", author="chair")
+    assert "No message" in out
+
+
+def test_read_file_section_author_names_whom_it_matched(isolated_home: Path) -> None:
+    senders = ["Martin Thomson (Editor)", "Bob Roe", "Martin Guy", "Martin Thomson (Editor)"]
+    write_cache_file(isolated_home, "wg", "threads/t.md", _thread(senders))
+    out = mcp.chunks.tool_read_file_section("wg", "threads/t.md", author="martin")
+    assert "3 of 4 messages from Martin Thomson, Martin Guy (sender matching `martin`)" in out
+
+
+def test_read_file_section_author_count_follows_start_line(isolated_home: Path) -> None:
+    senders = ["Alice Ng", "Bob Roe", "Alice Ng", "Bob Roe", "Alice Ng"]
+    write_cache_file(isolated_home, "wg", "threads/t.md", _thread(senders, body_lines=10))
+    # Line 45 is inside message [3]; [1] is skipped.
+    out = mcp.chunks.tool_read_file_section("wg", "threads/t.md", start_line=45, author="alice")
+    assert "from line 45 on: 2 of the 3 such messages" in out
+    assert "### [1] " not in out
+
+
+def test_read_file_section_author_line_cut_keeps_author(isolated_home: Path) -> None:
+    blob = "A" * (mcp.drafts.MAX_WINDOW_CHARS * 2)
+    text = (
+        "### [1] 2024-01-01 10:00 — Alice Ng\n\nshort\n" + blob + "\nmore\n\n"
+        "### [2] 2024-01-02 10:00 — Bob Roe\n\nbob says hi\n"
+    )
+    write_cache_file(isolated_home, "wg", "threads/t.md", text)
+    out = mcp.chunks.tool_read_file_section("wg", "threads/t.md", start_line=4, author="alice")
+    assert "…[line truncated]" in out
+    assert "`start_line=5, author='alice'`" in out
+    nxt = mcp.chunks.tool_read_file_section("wg", "threads/t.md", start_line=5, author="alice")
+    assert "more" in nxt and "bob says" not in nxt
+
+
+def test_read_file_section_author_drops_inter_message_heading(isolated_home: Path) -> None:
+    text = (
+        "# Issue #1: x\n\n## Description\n\n"
+        "### [1] 2024-01-01 10:00 — Alice Ng _(opened issue)_\n\nopening\n\n"
+        "## Comments\n\n"
+        "### [2] 2024-01-02 10:00 — Bob Roe\n\nbob says hi\n\n"
+        "### [3] 2024-01-03 10:00 — Alice Ng\n\nalice again\n"
+    )
+    write_cache_file(isolated_home, "wg", "issues/r/1.md", text)
+    out = mcp.chunks.tool_read_file_section("wg", "issues/r/1.md", author="alice")
+    assert "opening" in out and "alice again" in out
+    assert "## Comments" not in out and "bob says" not in out
 
 
 def test_read_file_section_author_on_a_file_without_messages(isolated_home: Path) -> None:

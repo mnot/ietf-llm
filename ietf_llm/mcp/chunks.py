@@ -461,10 +461,14 @@ def tool_read_file_section(
 
     `author="<substring>"` (thread, issue and PR files) returns only
     the messages whose sender's name contains it, case-insensitively,
-    in full -- "everything Alice said in this thread". Like
+    in full -- "everything Alice said in this thread" -- and names the
+    senders it matched. It matches the name only, not the role tag after
+    it, and not an email address: the files carry display names (a
+    sender without one appears as the address's local part). Like
     `search_corpus(author=)` it matches the **sender**: their messages
     keep the text they quote, and someone else quoting them is not
-    matched. `start_line` and `max_lines` still count lines of the file.
+    matched. `start_line` is still a line of the file; `max_lines` caps
+    the lines returned.
     """
     # Reading a digest file by line range works but is the wrong shape
     # for catalogue queries — nudge towards read_digest with filters.
@@ -497,8 +501,14 @@ def tool_read_file_section(
 class _Message(NamedTuple):
     line: int
     idx: str
-    sender: str
+    name: str  # the sender, without the role tag gather appends
     kept: bool  # passes the author filter; True when there is none
+
+
+# Writer headings that sit between messages but inside the preceding
+# message's span (issue / PR files: after the opener, before [2]).
+_INTER_MESSAGE_HEADINGS = frozenset({"## Comments", "## Discussion"})
+_ROLE_TAG_RE = re.compile(r"\s*\([^()]*\)$")
 
 
 def _message_header(text: str) -> Optional[Tuple[str, str]]:
@@ -507,7 +517,10 @@ def _message_header(text: str) -> Optional[Tuple[str, str]]:
     if not text.startswith("### ["):
         return None
     m = THREAD_MSG_HEADER_RE.match(text)
-    return (m.group("idx"), m.group("sender")) if m else None
+    if m is None:
+        return None
+    sender = m.group("sender")
+    return m.group("idx"), _ROLE_TAG_RE.sub("", sender) or sender
 
 
 def _message_list(msgs: List[_Message]) -> str:
@@ -576,8 +589,9 @@ def _read_section(  # noqa: PLR0912, PLR0915
                 kept = not needle or needle in header[1].casefold()
                 msgs.append(_Message(total, header[0], header[1], kept))
                 keep = kept
+            heading = text in _INTER_MESSAGE_HEADINGS
             if not cut:
-                if total < start or not keep:
+                if total < start or not keep or (needle and heading):
                     continue
                 sep = 1 if out else 0  # the join newline, not owed by the first
                 if len(out) < max_lines and len(text) + sep <= budget:
@@ -593,17 +607,13 @@ def _read_section(  # noqa: PLR0912, PLR0915
                     out.append(text[:budget] + " …[line truncated]")
                     end = total
                     line_cut = True
-            if msgs and msgs[-1].line <= end and text.strip():
+            if msgs and msgs[-1].line <= end and text.strip() and not heading:
                 cut_inside = True
     if needle and not out:
         return _no_author_match(msgs, author or "", start)
     body = "\n".join(out)
     if needle:
-        kept = sum(m.kept for m in msgs)
-        body = (
-            f"**Only the {kept} of {len(msgs)} messages whose sender matches "
-            f"`{author}`; the rest of the file is left out.**\n\n{body}"
-        )
+        body = f"{_filter_summary(msgs, author or '', start)}\n\n{body}"
     if not cut:
         return body
     pointer = _unread_messages(msgs, end, cut_inside, line_cut)
@@ -616,7 +626,8 @@ def _read_section(  # noqa: PLR0912, PLR0915
             "it cannot be reached with `start_line`."
         )
         if end < total:
-            notice += f" The lines after it start at `start_line={end + 1}`."
+            also = f", author={author!r}" if needle else ""
+            notice += f" The lines after it start at `start_line={end + 1}{also}`."
         notice += "**"
         if pointer:
             notice += f" In the thread, {pointer}."
@@ -638,13 +649,35 @@ def _no_author_match(msgs: List[_Message], author: str, start: int) -> str:
         return "`author=` filters messages, and this file has no message sections."
     if any(m.kept for m in msgs):
         return f"No message from a sender matching `{author}` at or after line {start}."
-    senders = list(dict.fromkeys(m.sender for m in msgs))
-    named = ", ".join(senders[:30])
-    if len(senders) > 30:
-        named += f" and {len(senders) - 30} more"
     return (
         f"No message in this file is from a sender matching `{author}`. "
-        f"Senders: {named}."
+        f"Senders: {_names(msgs, 30)}."
+    )
+
+
+def _names(msgs: List[_Message], limit: int) -> str:
+    names = list(dict.fromkeys(m.name for m in msgs))
+    shown = ", ".join(names[:limit])
+    return shown + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
+def _filter_summary(msgs: List[_Message], author: str, start: int) -> str:
+    """Whom `author` matched, and how many of their messages the read
+    covers when `start_line` skips some."""
+    kept = [m for m in msgs if m.kept]
+    before = [m for m in msgs if m.line <= start]
+    in_range = [m for m in kept if m.line > start or (before and m is before[-1])]
+    whom = f"{_names(in_range, 10)} (sender matching `{author}`)"
+    if len(in_range) == len(kept):
+        return (
+            f"**Only the {len(kept)} of {len(msgs)} "
+            f"{'message' if len(msgs) == 1 else 'messages'} from {whom}; "
+            "the rest of the file is left out.**"
+        )
+    return (
+        f"**Only messages from {whom} from line {start} on: {len(in_range)} of "
+        f"the {len(kept)} such messages among the file's {len(msgs)}; the rest "
+        "is left out.**"
     )
 
 
