@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterator
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError, NoCredentialsError
+from botocore.exceptions import ClientError, IncompleteReadError, NoCredentialsError
 from moto import mock_aws
 
 from ietf_llm.store.blobs import BlobDeleteError
@@ -258,3 +259,85 @@ def test_failed_put_file_skips_cleanup_for_small_files_and_auth_errors(
     with pytest.raises(S3AuthError):
         store.put_file("tls/v1/embeddings.db", str(_big_file(tmp_path)))
     assert paginated == [] and warnings_logged == []
+
+
+def _count_s3_calls(store: S3BlobStore) -> Counter[str]:
+    """Count the S3 operations `store` sends from here on, by name."""
+    seen: Counter[str] = Counter()
+    store._s3.meta.events.register(
+        "before-call.s3", lambda model, **_kw: seen.update([model.name])
+    )
+    return seen
+
+
+def test_materialise_prefix_fetches_a_small_object_with_one_get(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    # A version is thousands of small files: a HEAD before each GET doubles the
+    # round trips a cold stage costs (#546).
+    store = S3BlobStore("s3://test-bucket/base")
+    for i in range(5):
+        store.put(f"tls/v1/files/{i}.md", f"body {i}".encode())
+    calls = _count_s3_calls(store)
+    dest = tmp_path / "dest"
+    store.materialise_prefix("tls/v1/", str(dest))
+    assert calls == {"ListObjectsV2": 1, "GetObject": 5}
+    assert sorted(p.name for p in (dest / "files").iterdir()) == [f"{i}.md" for i in range(5)]
+    assert (dest / "files" / "3.md").read_bytes() == b"body 3"
+
+
+def test_materialise_prefix_stages_a_large_object_in_ranged_parts(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    src = _big_file(tmp_path, mib=17)
+    store.put_file("tls/v1/embeddings.db", str(src))
+    store.put("tls/v1/files/a.md", b"a")
+    calls = _count_s3_calls(store)
+    dest = tmp_path / "dest"
+    store.materialise_prefix("tls/v1/", str(dest))
+    assert (dest / "embeddings.db").read_bytes() == src.read_bytes()
+    assert (dest / "files" / "a.md").read_bytes() == b"a"
+    # `download_file` for the large one only: its HEAD, then three 8 MiB ranges.
+    assert calls == {"ListObjectsV2": 1, "HeadObject": 1, "GetObject": 4}
+    assert sorted(p.name for p in dest.iterdir()) == ["embeddings.db", "files"]
+
+
+def test_materialise_prefix_retries_a_cut_short_small_body(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    store = S3BlobStore("s3://test-bucket/base")
+    store.put("tls/v1/files/a.md", b"whole")
+    real_get = store._s3.get_object
+    attempts: list[int] = []
+
+    class _CutShort:
+        def read(self, *_a: object) -> bytes:
+            raise IncompleteReadError(actual_bytes=1, expected_bytes=5)
+
+    def flaky_get(**kwargs: Any) -> Dict[str, Any]:
+        attempts.append(1)
+        return {"Body": _CutShort()} if len(attempts) == 1 else real_get(**kwargs)
+
+    store._s3.get_object = flaky_get  # type: ignore[method-assign]
+    dest = tmp_path / "dest"
+    store.materialise_prefix("tls/v1/", str(dest))
+    assert len(attempts) == 2
+    assert [p.name for p in (dest / "files").iterdir()] == ["a.md"]
+    assert (dest / "files" / "a.md").read_bytes() == b"whole"
+
+
+def test_materialise_prefix_maps_a_vanished_small_object_to_file_not_found(
+    s3_bucket: None, tmp_path: Path
+) -> None:
+    # Reaped between the listing and the GET: the stage's caller re-resolves on
+    # FileNotFoundError.
+    store = S3BlobStore("s3://test-bucket/base")
+    store.put("tls/v1/files/a.md", b"a")
+
+    def gone(**_kw: object) -> None:
+        raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+
+    store._s3.get_object = gone  # type: ignore[method-assign]
+    with pytest.raises(FileNotFoundError):
+        store.materialise_prefix("tls/v1/", str(tmp_path / "dest"))

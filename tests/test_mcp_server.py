@@ -437,6 +437,7 @@ def test_offload_times_out_slow_calls(monkeypatch: object) -> None:
     assert anyio.run(run, fast) == "fast-result"
     out = anyio.run(run, slow)
     assert "timed out" in out.lower()
+    assert "corpus store" not in out  # nothing was staging
 
 
 def test_offload_timeout_disabled_by_zero(monkeypatch: object) -> None:
