@@ -2,8 +2,8 @@
 
 `S3BlobStore` implements the `BlobStore` interface against any S3-compatible
 service (AWS S3, Cloudflare R2, MinIO) using `boto3` (the `[s3]` extra). It
-shares one `S3Bucket` (`store.s3`) — and so one boto3 client, endpoint, and
-credential set — with the control plane's `S3KvStore`. Addressed by an
+shares one `S3Bucket` (`store.s3`) — and so one endpoint and credential set —
+with the control plane's `S3KvStore`. Addressed by an
 `IETF_LLM_STORE_URL` locator of the form `s3://<bucket>/<prefix>`; for a non-AWS
 endpoint (R2, MinIO) set `IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the
 standard AWS environment / instance-role chain (a secret — the environment
@@ -36,8 +36,9 @@ _MULTIPART_THRESHOLD = 8 * 1024 * 1024
 class S3BlobStore(BlobStore):
     """`BlobStore` over an S3-compatible bucket. Keys are stored under the
     bucket's prefix; the public key space is the same base-relative one as
-    `FileBlobStore`. Accepts a shared `S3Bucket` (so it uses the same client as
-    the control plane) or, for convenience, an `s3://` locator string."""
+    `FileBlobStore`. Accepts a shared `S3Bucket` (so it uses the same endpoint
+    and credentials as the control plane) or, for convenience, an `s3://`
+    locator string."""
 
     def __init__(self, bucket: Union[str, S3Bucket]) -> None:
         self._b = S3Bucket(bucket) if isinstance(bucket, str) else bucket
