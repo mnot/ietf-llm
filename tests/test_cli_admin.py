@@ -470,6 +470,44 @@ def test_unlock_refuses_a_lease_that_changed_while_asking(
     assert store._control.lease_holder("tls") == "host-a"
 
 
+def _lose_the_reply(monkeypatch: pytest.MonkeyPatch, store: CloudCorpusStore, suffix: str) -> None:
+    """Apply each conditional write to a key ending in `suffix`, then report it
+    refused: what botocore's retry of a write whose reply timed out sees."""
+    kv = store._control._kv
+    put = kv.put
+
+    def lossy(key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        token = put(key, value, expect=expect)
+        return None if key.endswith(suffix) and expect is not ANY else token
+
+    monkeypatch.setattr(kv, "put", lossy)
+
+
+def test_a_rollback_whose_reply_was_lost_still_reports_the_move(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = _writable(tmp_path)
+    _lose_the_reply(monkeypatch, store, "/pointer")
+    assert admin.rollback(store, "tls") == 0
+    assert f"tls: {_V1} is current (was {_V2})" in capsys.readouterr().out
+    assert store._control.resolve_current("tls") == _V1
+
+
+def test_an_unlock_whose_reply_was_lost_still_releases_the_slot(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = _writable(tmp_path)
+    assert store.acquire_lease("tls", "host-a:1:x", 600.0)
+    assert store.acquire_gather_slot("host-a:1:x:tls", "tls", 600.0, 3)
+    _lose_the_reply(monkeypatch, store, "/lease")
+    assert admin.unlock(store, "tls", yes=True) == 0
+    assert "lease released" in capsys.readouterr().out
+    assert store._control.lease_holder("tls") is None
+    assert store.gather_slots() == {}
+
+
 def test_unlock_and_rm_ask_first(
     tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

@@ -482,7 +482,7 @@ class LocalCorpusStore(CorpusStore):
 class ProcessStores:
     """The stores a process reaches corpora and per-WG config through. On the
     cloud backend both sit on one control plane over one `S3Bucket`, so the
-    process holds one boto3 client."""
+    process holds one pair of boto3 clients."""
 
     corpus: CorpusStore
     config: ConfigStore

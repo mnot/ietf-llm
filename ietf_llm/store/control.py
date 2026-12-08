@@ -366,7 +366,20 @@ class KvControlPlane:
         if stored != seen or held["expires_at"] == _RELEASED:
             return False
         held["expires_at"] = _RELEASED
-        return self._kv.put(_lease_key(corpus), _dumps(held), expect=token) is not None
+        if self._kv.put(_lease_key(corpus), _dumps(held), expect=token) is not None:
+            return True
+        # A transport retry of a stamp that landed fails its own precondition:
+        # `seen`'s lease, now released, says it did (or its owner released it
+        # meanwhile, which leaves the same state).
+        landed = self._kv.get(_lease_key(corpus))
+        if landed is None:
+            return False
+        now, _ = _loads(landed)
+        return (
+            now["owner"] == seen.owner
+            and float(now["acquired_at"]) == seen.acquired_at
+            and now["expires_at"] == _RELEASED
+        )
 
     # --- removing a corpus (`ietf-llm rm`, under its lease) -----------------
 
