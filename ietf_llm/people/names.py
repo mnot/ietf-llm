@@ -179,6 +179,18 @@ def _is_bot_login(login: str) -> bool:
     return bool(_BOT_LOGIN_RE.search(login)) or login.lower() in _BOT_LOGINS
 
 
+def _is_bot_key(key: str) -> bool:
+    # "Bot" alone could be a surname; the suffix rule wants a descriptive name.
+    return key.endswith(" bot") and len(key.split()) >= 3
+
+
+def is_bot_name(name: str) -> bool:
+    """True for a sender shown under a bot's name or login
+    (`Repository Activity Summary Bot`, `dependabot[bot]`), which is all a
+    gathered message header carries."""
+    return _is_bot_key(name_key(name)) or _is_bot_login(name.strip())
+
+
 def is_role_account(person: "Person") -> bool:
     """True for a function mailbox or bot rather than a human participant.
 
@@ -188,8 +200,7 @@ def is_role_account(person: "Person") -> bool:
     if person.roles or person.authored_documents or person.edited_documents:
         return False
     key = name_key(person.canonical_name)
-    # "Bot" alone could be a surname; the suffix rule wants a descriptive name.
-    if key in _ROLE_NAMES or (key.endswith(" bot") and len(key.split()) >= 3):
+    if key in _ROLE_NAMES or _is_bot_key(key):
         return True
     # Every address, not any: someone who also posts from a noreply@ mailbox
     # is still a person.

@@ -91,6 +91,7 @@ from .sources.github import (
 )
 from .sources.group_info import write_group_info
 from .sources.issue_files import write_issue_files
+from .sources.item_citations import build_item_citations
 from .sources.mail_threads import write_thread_files
 from .sources.mbox import sync_mailing_list, validate_list_names
 from .sources.meetings import process_attendance, process_meetings
@@ -1291,6 +1292,12 @@ def _message_citations(run: _Run) -> None:
     build_message_citations(run.cache_dir, verbose=run.verbosity)
 
 
+def _item_citations(run: _Run) -> None:
+    # Issue / PR references in message bodies resolved to the gathered
+    # issue and PR files → item_citations.md.
+    build_item_citations(run.cache_dir, verbose=run.verbosity)
+
+
 def _people(run: _Run) -> None:
     write_people_digest(run.args.wg, run.cache_dir, run.registry, verbose=run.verbosity)
 
@@ -1417,6 +1424,7 @@ STAGES: List[Stage] = [
     Stage("thread files", _always, _thread_files),
     Stage("citations", _always, _citations),
     Stage("message citations", _always, _message_citations),
+    Stage("item citations", _always, _item_citations),
     Stage("people", _always, _people),
     Stage("timeline", _always, _timeline),
     Stage("digests", _always, _digests),

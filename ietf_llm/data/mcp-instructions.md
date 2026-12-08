@@ -134,8 +134,13 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   what a finding in it means — say so rather than presenting it as a point
   among reviewed text.
 - **Issues / PRs / threads:** `get_issue` (verbatim — takes an issue OR a pull
-  request number; GitHub numbers them in one sequence), `find_replies`,
-  `find_citations`, `find_message_citations`, `tally_positions`.
+  request number; GitHub numbers them in one sequence; its first page ends
+  with the files that cite the item), `find_replies`, `find_citations`,
+  `find_message_citations`, `tally_positions`.
+- **Mail about an issue or PR:** `find_citations(corpus, "owner/repo#N")`
+  lists the threads, issues and PRs citing it, with context. A bare `#N` in
+  mail is credited only when it can mean one gathered item, so an old issue
+  cited by number alone can be missing; `grep_corpus` finds every mention.
 - **"Why does the text say this?"** The issue records the complaint; the **pull
   request** records the change made in response, the review it drew, and the
   issue it closed. `read_digest(corpus, kind="pulls")` is the catalogue —

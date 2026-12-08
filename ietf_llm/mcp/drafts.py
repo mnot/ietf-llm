@@ -4,6 +4,7 @@ get_issue, draft_status, review_record."""
 from __future__ import annotations
 
 import functools
+import itertools
 import os
 import re
 from typing import (
@@ -21,7 +22,22 @@ from ..config.service import gather_suggestion
 from ..log import LogLevel, log
 from ..formats.citations import normalize_draft_name
 from ..formats.documents_manifest import load_documents_manifest
-from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, pulls_dir
+from ..formats.item_refs import (
+    HEADER_LINES,
+    ITEM_CITATIONS_DIGEST,
+    SUBJECT_MARK,
+    parse_item_header,
+    read_item_section,
+)
+from ..paths import (
+    DIR_DRAFTS,
+    digest_path,
+    drafts_dir,
+    issue_path,
+    issues_dir,
+    pull_path,
+    pulls_dir,
+)
 from ..store.blobs import parallel_each
 from ..store.corpus import VersionVanished
 from .annotations import live_read, offline_read
@@ -447,9 +463,11 @@ def _read_file_window(
     max_lines: int,
     complete_at: Optional[int] = None,
     section_hint: str = "",
+    footer: str = "",
 ) -> str:
     """Return a bounded, header-stamped line window of `path`, banner-stamped
-    at both ends when it is partial.
+    at both ends when it is partial. `footer` follows the lines, inside the
+    closing banner and the character budget.
 
     Bounded by `max_lines` *and* `MAX_WINDOW_CHARS`, whichever binds first;
     the banner reports the cut that actually happened, so it never promises
@@ -477,7 +495,7 @@ def _read_file_window(
     satisfied = min(total, complete_at if complete_at is not None else total)
     end = min(total, start - 1 + max(1, max_lines))
     body: List[str] = []
-    budget = MAX_WINDOW_CHARS
+    budget = MAX_WINDOW_CHARS - len(footer)
     for offset, line in enumerate(lines[start - 1 : end]):
         if budget - len(line) < 0:
             if body:
@@ -495,9 +513,9 @@ def _read_file_window(
         budget -= len(line)
     header = f"# {os.path.basename(path)} (lines {start}–{end} of {total})\n\n"
     if end >= satisfied:
-        return header + "".join(body)
+        return header + "".join(body) + footer
     notice = truncation_notice(start, end, total, section_hint)
-    return f"{notice}\n\n{header}" + "".join(body) + f"\n{notice}\n"
+    return f"{notice}\n\n{header}" + "".join(body) + footer + f"\n{notice}\n"
 
 
 #: A section heading at column 0: `1.  Introduction`, `3.1.  Overview`,
@@ -761,13 +779,67 @@ def tool_get_issue(
     search snippet. Pass `repo` (owner/repo) to disambiguate when the
     corpus tracks several repos and the number is ambiguous. Page a long
     record with `start_line` (the truncation footer says where to resume).
+
+    The first page ends with **Cited in**: the threads, issues and PRs that
+    cite this item, by URL or by a `#N` that can only mean it
+    (`find_citations(corpus, "owner/repo#N")` gives each one's context).
     """
-    path, note = resolve_issue_file(corpus_files_dir(wg), str(number), repo)
+    cache = corpus_files_dir(wg)
+    path, note = resolve_issue_file(cache, str(number), repo)
     if path is None:
         return with_freshness(wg, note)
+    cited = _cited_in(wg, cache, path) if start_line <= 1 else ""
     return with_freshness(
-        wg, _read_file_window(path, start_line, min(max_lines, _ISSUE_MAX_LINES))
+        wg,
+        _read_file_window(
+            path, start_line, min(max_lines, _ISSUE_MAX_LINES), footer=cited
+        ),
     )
+
+
+#: Citing files `get_issue` lists before deferring to `find_citations`.
+_CITED_IN_FILES = 10
+
+_CITED_BULLET_RE = re.compile(r"^- `(?P<file>[^`]+)` (?P<where>\[[^\]]+\])")
+
+
+def _cited_in(wg: str, cache: str, path: str) -> str:
+    """The **Cited in** block for an issue / PR file, newest threads first,
+    from `digests/item_citations.md`; "" when nothing cites it."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            header = parse_item_header(itertools.islice(fh, HEADER_LINES))
+        with open(digest_path(cache, ITEM_CITATIONS_DIGEST), encoding="utf-8") as fh:
+            digest = fh.read()
+    except OSError:
+        return ""
+    if header is None or not stem.isdigit():
+        return ""
+    section = read_item_section(digest, header.repo, int(stem))
+    if section is None:
+        return ""
+    by_file: Dict[str, List[str]] = {}
+    for bullet in section.bullets:
+        match = _CITED_BULLET_RE.match(bullet)
+        if match:
+            by_file.setdefault(match.group("file"), []).append(match.group("where"))
+    threads = sorted((f for f in by_file if f.startswith("threads/")), reverse=True)
+    ordered = threads + sorted(f for f in by_file if not f.startswith("threads/"))
+    pointer = f'`find_citations("{wg}", "{section.ref}")`'
+    lines = [
+        "",
+        "## Cited in",
+        "",
+        f"_{len(section.bullets)} citation(s) from {len(by_file)} file(s); "
+        f"{pointer} gives each one's context. `{SUBJECT_MARK}`: the thread is "
+        "about this item._",
+        "",
+    ]
+    lines += [f"- `{f}` {', '.join(by_file[f])}" for f in ordered[:_CITED_IN_FILES]]
+    if len(ordered) > _CITED_IN_FILES:
+        lines.append(f"- … and {len(ordered) - _CITED_IN_FILES} more")
+    return "\n".join(lines) + "\n"
 
 
 #: What to call the per-stream state line, keyed by the doc's stream.
