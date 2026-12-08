@@ -85,6 +85,7 @@ EXEMPT: dict[str, str] = {
     "search_rfc_text": "RFC singleton (tests/test_cloud_singletons.py)",
     "search_groups": "needs the charter index (tests/test_cloud_singletons.py)",
     "find_efforts": "effort catalog singleton (tests/test_cloud_singletons.py)",
+    "person_attendance": "attendance singleton (tests/test_cloud_singletons.py)",
     "read_ietf_interpretation_norms": "static text, no corpus",
     "read_ietf_participation_norms": "static text, no corpus",
 }

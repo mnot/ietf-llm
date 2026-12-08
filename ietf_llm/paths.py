@@ -407,6 +407,18 @@ def attendance_data_path(cache_dir: str, code: str) -> str:
     return os.path.join(meeting_dir(cache_dir, code), "attendance.json")
 
 
+def plenary_attendance_path(files_dir: str) -> str:
+    """The IETF plenary attendance record in the `_attendance` singleton's
+    `files/` directory (`singletons.attendance`)."""
+    return os.path.join(files_dir, "plenary.json")
+
+
+def registration_path(files_dir: str) -> str:
+    """The IETF meeting registration record in the `_attendance` singleton's
+    `files/` directory (`singletons.attendance`)."""
+    return os.path.join(files_dir, "registration.json")
+
+
 def slides_dir(cache_dir: str, code: str) -> str:
     return os.path.join(meeting_dir(cache_dir, code), SUBDIR_SLIDES)
 

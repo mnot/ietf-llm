@@ -330,7 +330,7 @@ def _quiet_cli_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
         "ensure_rfc_index",
         "ensure_rfc_corpus",
         "ensure_catalog_index",
-        "ensure_groups_index",
+        "ensure_groups_index", "ensure_attendance_index",
         "sync_if_pristine",
     ):
         monkeypatch.setattr(cli_main, name, lambda *a, **k: None)
@@ -374,7 +374,7 @@ def test_cli_all_on_an_empty_real_cloud_store_runs_housekeeping(
 ) -> None:
     """A fresh bucket has no corpora: `--all` still exits 1, and (the gate being
     the real cloud store's `holds_singletons`, over moto) runs the housekeeping
-    that publishes the RFC, group and catalog data."""
+    that publishes the RFC, group, catalog and attendance data."""
     from ietf_llm.cli import main as cli_main
 
     ran: list[str] = []
@@ -382,7 +382,7 @@ def test_cli_all_on_an_empty_real_cloud_store_runs_housekeeping(
         "ensure_rfc_index",
         "ensure_rfc_corpus",
         "ensure_catalog_index",
-        "ensure_groups_index",
+        "ensure_groups_index", "ensure_attendance_index",
         "sync_if_pristine",
     ):
         monkeypatch.setattr(cli_main, name, lambda *a, _n=name, **k: ran.append(_n))
@@ -390,7 +390,7 @@ def test_cli_all_on_an_empty_real_cloud_store_runs_housekeeping(
     with pytest.raises(SystemExit) as exc:
         cli_main.main()
     assert exc.value.code == 1
-    assert len(ran) == 5
+    assert len(ran) == 6
 
 
 def test_cli_gather_refused_while_another_host_holds_the_lease(

@@ -151,7 +151,8 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
     (`start_gather` / `gather_status` / `stop_gather`), which write *and*
     reach upstream; the **live tools** `meeting_schedule`, `draft_status`,
     `review_record` (Datatracker) and `suggest_github_repos` (GitHub); and
-    the sometimes-live `overview(live=True)` and `get_rfc_info`, which
+    the sometimes-live `overview(live=True)`, `person_attendance` (when the
+    `_attendance` record isn't gathered) and `get_rfc_info`, which
     revalidates the `_rfc/` mirror on a stale miss. The seed catalogue lookup
     in `list_corpora` reaches the seed store, which is ours, and runs only
     with gather on because it suggests corpora to gather
