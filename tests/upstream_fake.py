@@ -19,11 +19,10 @@ from typing import Any, Callable, Dict, List, Optional, Union
 import pytest
 import requests
 
-from ietf_llm import datatracker_api
 from ietf_llm.gather.sources import author, datatracker, drafts, recent_drafts
 from ietf_llm.gather.sources.datatracker import _get_json as real_get_json
 from ietf_llm.gather.sources.http_cache import HttpCache
-from ietf_llm.net import transport
+from ietf_llm.net import datatracker as dt_client, transport
 from ietf_llm.paths import get_cache_dir
 
 #: What a route answers with. A dict or list is a 200 JSON body, a str a 200
@@ -123,7 +122,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Upstream:
 def forget_groups() -> None:
     """Drop the per-process group lookups, which would carry one test's answers
     into the next."""
-    datatracker_api.clear_group_caches()
+    dt_client.clear_group_caches()
 
 
 def files_dir(wg: str) -> str:

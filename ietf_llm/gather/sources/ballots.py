@@ -57,7 +57,12 @@ from ...atomicio import write_if_changed
 from ..digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
-from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects
+from ...net.datatracker import (
+    API_BASE,
+    API_PATH,
+    DatatrackerUnavailable,
+    iter_objects,
+)
 from ...paths import ballot_path, ballots_dir
 from .datatracker import (
     _get_json,
@@ -115,10 +120,10 @@ _BLOCKING = ("discuss", "block", "concern")
 #: inflates the tally and implies a balloter weighed in when they did not.
 _NO_POSITION = "norecord"
 
-_DOC_URL_RE = re.compile(r"/api/v1/doc/document/([^/]+)/?$")
-_POS_URL_RE = re.compile(r"/api/v1/name/ballotpositionname/([^/]+)/?$")
-_BALLOT_URL_RE = re.compile(r"/api/v1/doc/ballotdocevent/(\d+)/?$")
-_PERSON_URL_RE = re.compile(r"/api/v1/person/person/(\d+)/?$")
+_DOC_URL_RE = re.compile(API_PATH + r"/doc/document/([^/]+)/?$")
+_POS_URL_RE = re.compile(API_PATH + r"/name/ballotpositionname/([^/]+)/?$")
+_BALLOT_URL_RE = re.compile(API_PATH + r"/doc/ballotdocevent/(\d+)/?$")
+_PERSON_URL_RE = re.compile(API_PATH + r"/person/person/(\d+)/?$")
 
 
 @dataclass

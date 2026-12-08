@@ -12,10 +12,11 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from ietf_llm import config, datatracker_api, freshness
+from ietf_llm import config, freshness
 from ietf_llm import months as months_mod
 from ietf_llm.cli import main as main_mod
-from ietf_llm.datatracker_api import GroupLookup
+from ietf_llm.net import datatracker as datatracker_api
+from ietf_llm.net.datatracker import GroupLookup
 from ietf_llm.gather import sequencer
 from ietf_llm.gather.cli import parse_gather_argv
 from ietf_llm.gather.options import GatherOptions
@@ -142,17 +143,15 @@ def test_persisted_sources_count_on_rerun(
     )[:2] == (False, False)
 
 
-class _Resp:
-    def json(self) -> Dict[str, Any]:
-        return {"objects": [{"id": 1, "acronym": "httpbis"}], "meta": {}}
+_GROUP = {"objects": [{"id": 1, "acronym": "httpbis"}], "meta": {}}
 
 
 def _datatracker(monkeypatch: pytest.MonkeyPatch, *, up: List[bool]) -> None:
     """Stub the group endpoint: a response while `up[0]`, else a failed fetch
-    (`fetch_resource` returns None for a 5xx, a timeout or a block alike)."""
+    (`_fetch_object` returns None for a 5xx, a timeout or a block alike)."""
     datatracker_api.clear_group_caches()
     monkeypatch.setattr(
-        datatracker_api, "fetch_resource", lambda *a, **k: _Resp() if up[0] else None
+        datatracker_api, "_fetch_object", lambda *a, **k: _GROUP if up[0] else None
     )
 
 
@@ -174,14 +173,6 @@ def test_group_lookup_outage_is_not_a_custom_corpus(
     assert args.mailing_list is None
 
 
-class _BodyResp:
-    def __init__(self, body: Dict[str, Any]) -> None:
-        self._body = body
-
-    def json(self) -> Dict[str, Any]:
-        return self._body
-
-
 @pytest.mark.parametrize(
     "body", [{"detail": "throttled"}, {"objects": None, "meta": {}}, {"objects": []}]
 )
@@ -189,7 +180,7 @@ def test_malformed_group_reply_is_not_a_custom_corpus(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch, body: Dict[str, Any]
 ) -> None:
     datatracker_api.clear_group_caches()
-    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: _BodyResp(body))
+    monkeypatch.setattr(datatracker_api, "_fetch_object", lambda *a, **k: body)
     monkeypatch.setattr(
         sequencer,
         "validate_list_names",

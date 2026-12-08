@@ -2,10 +2,9 @@ import os
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...atomicio import atomic_open
-from ...datatracker_api import get_group_type
 from ...log import LogLevel, Verbosity, log
 from ...net import fetch_resource
-from ...net.datatracker import API_PATH
+from ...net.datatracker import API_PATH, get_group_type
 from .datatracker import _get_json
 
 #: Datatracker charter state `approved`; its URI ends in this id.

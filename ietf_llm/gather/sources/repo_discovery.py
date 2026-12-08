@@ -32,10 +32,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
 from ... import config
-from ...datatracker_api import get_group_resources
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
-from ...net.datatracker import DatatrackerUnavailable
+from ...net.datatracker import DatatrackerUnavailable, get_group_resources
 from ..options import GatherOptions
 from .drafts import get_wg_documents
 

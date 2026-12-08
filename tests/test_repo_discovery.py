@@ -418,10 +418,10 @@ def test_autotrack_keeps_oneshot_when_datatracker_resources_fail(
 ) -> None:
     """Datatracker down: the group's resources cannot be read. That is not
     "the group lists no repos", and must not write the run-once marker."""
-    from ietf_llm import datatracker_api
+    from ietf_llm.net import datatracker as datatracker_api
 
     datatracker_api.clear_group_caches()
-    monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
+    monkeypatch.setattr(datatracker_api, "_fetch_object", lambda *a, **k: None)
     args = _args()
     notes: list = []
     args = rd.autotrack_github(

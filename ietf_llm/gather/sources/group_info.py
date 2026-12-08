@@ -14,7 +14,7 @@ import os
 from typing import List
 
 from ...atomicio import write_if_changed
-from ...datatracker_api import (
+from ...net.datatracker import (
     get_group_area,
     get_group_name,
     get_group_resources,
@@ -33,19 +33,21 @@ def write_group_info(
 
     No-op (returns []) when the API yields no state, area, or
     resources — e.g. synthetic corpora, which have no group record. When the
-    resources cannot be read an existing file is kept as it is; a first
-    file is written without its Resources section.
+    resources or the area cannot be read an existing file is kept as it is; a
+    first file is written without them.
     """
     name = get_group_name(wg_name)
     state = get_group_state(wg_name)
     area = get_group_area(wg_name)
     resources = get_group_resources(wg_name)
-    if resources is None:
-        # Unreadable, not empty: rewriting would drop the Resources section
-        # the last good gather recorded. With no file yet, write the rest.
+    if resources is None or area is None:
+        # Unreadable, not empty: rewriting would drop the Resources section or
+        # Area line the last good gather recorded. With no file yet, write the
+        # rest.
         if os.path.exists(group_path(cache_dir)):
             return []
-        resources = ()
+        resources = resources or ()
+        area = area or ()
     if not (name or state or area or resources):
         return []
 
@@ -54,7 +56,7 @@ def write_group_info(
         lines.append(f"**Name:** {name}")
     if state:
         lines.append(f"**Status:** {state}")
-    if area:
+    if len(area) == 2:
         acronym, name = area
         if acronym and name:
             lines.append(f"**Area:** {name} ({acronym})")

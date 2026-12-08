@@ -138,6 +138,50 @@ def test_unavailable_is_a_request_exception() -> None:
     assert issubclass(DatatrackerUnavailable, requests.RequestException)
 
 
+def test_quiet_leaves_the_report_to_the_caller(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], isolated_home: Any
+) -> None:
+    # The groups singleton reports at PROGRESS, not as a warning.
+    assert isolated_home
+    monkeypatch.delenv("IETF_LLM_LOG_FORMAT", raising=False)
+    _answer(monkeypatch, _Resp(414))
+    with pytest.raises(DatatrackerUnavailable) as err:
+        dt_client.get_json("https://datatracker.ietf.org/api/v1/x/", quiet=True)
+    assert err.value.status == 414
+    assert capsys.readouterr().err == ""
+
+
+# --- group records ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("resp", [_Resp(404), _Resp(503), _Resp(200, [1])])
+def test_a_group_lookup_with_no_answer_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, resp: Any
+) -> None:
+    dt_client.clear_group_caches()
+    _answer(monkeypatch, resp)
+    assert dt_client.lookup_group("httpbis").unavailable
+    assert "httpbis" not in dt_client._group_cache
+
+
+def test_an_unreadable_parent_is_unavailable_not_no_area(monkeypatch: pytest.MonkeyPatch) -> None:
+    dt_client.clear_group_caches()
+
+    def get(url: str, **_kw: Any) -> _Resp:
+        if "acronym=" in url:
+            return _Resp(200, _page([{"id": 1, "parent": "/api/v1/group/group/2/"}]))
+        return _Resp(200, ["not", "a", "group"])
+
+    monkeypatch.setattr(dt_client, "governed_get", get)
+    assert dt_client.get_group_area("httpbis") is None
+    dt_client.clear_group_caches()
+    _answer(monkeypatch, _Resp(200, _page([{"id": 1}])))
+    assert dt_client.get_group_area("httpbis") == ()
+    dt_client.clear_group_caches()
+    _answer(monkeypatch, _Resp(503))
+    assert dt_client.get_group_area("httpbis") is None
+
+
 # --- gather callers: a malformed page is a failed read ----------------------
 #
 # These callers already read an error body as a failure; a page with rows but
