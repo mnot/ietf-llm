@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Optional
 
 from .. import config
 from ..freshness import _GATHER_SCOPE, local_last_gathered
+from .options import GatherOptions
 
 #: Default freshness-debounce window for re-gathers, in hours. A re-gather
 #: of a corpus last gathered within this window is skipped at the gather
@@ -207,9 +208,9 @@ _SOURCE_CHANGE_FLAGS = (
 
 
 def cli_debounce_skip(
-    args: Any, *, gathered_at: Optional[GatheredAt] = None
+    args: GatherOptions, *, gathered_at: Optional[GatheredAt] = None
 ) -> Optional[str]:
-    """The freshness-debounce skip message for a CLI gather `args` namespace,
+    """The freshness-debounce skip message for CLI gather `args`,
     or None to go ahead and gather.
 
     Bypassed (None) by `--force` and by any flag that makes the run more

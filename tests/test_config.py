@@ -8,15 +8,10 @@ Verifies the contract described in config.py:
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 
 from ietf_llm import config
-
-
-def _ns(**kwargs: object) -> argparse.Namespace:
-    return argparse.Namespace(**kwargs)
 
 
 def _config_file(home: Path, wg: str, scope: str) -> Path:
@@ -41,16 +36,17 @@ def test_load_malformed_returns_empty(isolated_home: Path) -> None:
 
 def test_merge_scalar_cli_overrides_persisted(isolated_home: Path) -> None:
     config.save("wg", "gather", {"months": 6})
-    args = _ns(months=12)
-    config.merge(args, "wg", "gather", scalars=("months",), lists=())
-    assert args.months == 12
+    args = {"months": 12}
+    merged = config.merge(args, "wg", "gather", scalars=("months",), lists=())
+    assert merged["months"] == 12
+    assert args == {"months": 12}  # the caller's values are left as they were
     assert config.load("wg", "gather")["months"] == 12
 
 
 def test_merge_scalar_uses_persisted_when_at_default(isolated_home: Path) -> None:
     config.save("wg", "gather", {"months": 6})
-    args = _ns(months=12)  # 12 is the declared default → treat as not supplied
-    config.merge(
+    args = {"months": 12}  # 12 is the declared default → treat as not supplied
+    merged = config.merge(
         args,
         "wg",
         "gather",
@@ -58,36 +54,37 @@ def test_merge_scalar_uses_persisted_when_at_default(isolated_home: Path) -> Non
         lists=(),
         defaults={"months": 12},
     )
-    assert args.months == 6
+    assert merged["months"] == 6
 
 
 def test_merge_scalar_uses_persisted_when_none(isolated_home: Path) -> None:
     config.save("wg", "gather", {"destination": "/old/path"})
-    args = _ns(destination=None)
-    config.merge(args, "wg", "gather", scalars=("destination",), lists=())
-    assert args.destination == "/old/path"
+    args = {"destination": None}
+    merged = config.merge(args, "wg", "gather", scalars=("destination",), lists=())
+    assert merged["destination"] == "/old/path"
 
 
 def test_merge_list_unions_cli_with_persisted(isolated_home: Path) -> None:
     config.save("wg", "gather", {"github": ["a/b", "c/d"]})
-    args = _ns(github=["e/f", "a/b"])  # 'a/b' overlaps
-    config.merge(args, "wg", "gather", scalars=(), lists=("github",))
-    assert args.github == ["a/b", "c/d", "e/f"]  # set-union, sorted
+    args = {"github": ["e/f", "a/b"]}  # 'a/b' overlaps
+    merged = config.merge(args, "wg", "gather", scalars=(), lists=("github",))
+    assert merged["github"] == ["a/b", "c/d", "e/f"]  # set-union, sorted
+    assert args["github"] == ["e/f", "a/b"]
     assert config.load("wg", "gather")["github"] == ["a/b", "c/d", "e/f"]
 
 
 def test_merge_list_handles_legacy_string_form(isolated_home: Path) -> None:
     # Older configs sometimes stored a list as a single string.
     config.save("wg", "gather", {"github": "a/b"})
-    args = _ns(github=["c/d"])
-    config.merge(args, "wg", "gather", scalars=(), lists=("github",))
-    assert args.github == ["a/b", "c/d"]
+    args = {"github": ["c/d"]}
+    merged = config.merge(args, "wg", "gather", scalars=(), lists=("github",))
+    assert merged["github"] == ["a/b", "c/d"]
 
 
 def test_merge_list_empty_returns_none(isolated_home: Path) -> None:
-    args = _ns(github=None)
-    config.merge(args, "wg", "gather", scalars=(), lists=("github",))
-    assert args.github is None
+    args = {"github": None}
+    merged = config.merge(args, "wg", "gather", scalars=(), lists=("github",))
+    assert merged["github"] is None
 
 
 def test_clear_removes_per_wg_dir(isolated_home: Path) -> None:
@@ -108,7 +105,7 @@ def test_merge_persists_only_non_default_values(isolated_home: Path) -> None:
     # If the user passes the default, we shouldn't pollute the persisted
     # config with it — that would prevent the default itself from ever
     # changing in a future version.
-    args = _ns(months=12)
+    args = {"months": 12}
     config.merge(
         args,
         "wg",

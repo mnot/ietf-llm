@@ -18,13 +18,13 @@ response) and `get_group_resources`; `discover_group_repos` is given
 
 from __future__ import annotations
 
-import argparse
 from typing import Any, Dict, Optional, Tuple
 
 import pytest
 
 import ietf_llm.gather.sources.repo_discovery as rd
 from ietf_llm import config
+from ietf_llm.gather.options import GatherOptions
 from ietf_llm.net.datatracker import DatatrackerUnavailable
 from ietf_llm.log import Verbosity
 
@@ -337,8 +337,8 @@ def test_format_appends_throttle_caveat() -> None:
 # --- autotrack_github -----------------------------------------------------
 
 
-def _args(wg: str = "fakewg", github: Optional[list] = None) -> argparse.Namespace:
-    return argparse.Namespace(wg=wg, github=github)
+def _args(wg: str = "fakewg", github: Optional[list] = None) -> GatherOptions:
+    return GatherOptions(wg=wg, github=github)
 
 
 def test_autotrack_folds_high_confidence_and_marks_done(
@@ -353,7 +353,7 @@ def test_autotrack_folds_high_confidence_and_marks_done(
     )
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )
@@ -402,7 +402,7 @@ def test_autotrack_does_not_burn_oneshot_when_incomplete(
     )
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )
@@ -424,7 +424,7 @@ def test_autotrack_keeps_oneshot_when_datatracker_resources_fail(
     monkeypatch.setattr(datatracker_api, "fetch_resource", lambda *a, **k: None)
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )
@@ -450,7 +450,7 @@ def test_autotrack_commits_when_incomplete_but_some_found(
     )
     args = _args()
     notes: list = []
-    rd.autotrack_github(
+    args = rd.autotrack_github(
         args, {}, group_backed=True, scope="gather", verbose=Verbosity.QUIET,
         note_fn=notes.append,
     )

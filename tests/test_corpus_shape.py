@@ -5,7 +5,7 @@ mailing-list corpus, or rejected as a typo — no --list-only flag.
 
 from __future__ import annotations
 
-import argparse
+import copy
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -13,15 +13,18 @@ from typing import Any, Dict, List, Optional
 import pytest
 
 from ietf_llm import config, datatracker_api, freshness
+from ietf_llm import months as months_mod
 from ietf_llm.cli import main as main_mod
 from ietf_llm.datatracker_api import GroupLookup
 from ietf_llm.gather import sequencer
+from ietf_llm.gather.cli import parse_gather_argv
+from ietf_llm.gather.options import GatherOptions
 from ietf_llm.gather.lifecycle import GatherOutcome
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_cache_dir, get_wg_file_cache_dir
 
 
-def _args(wg: str, **kw: Any) -> argparse.Namespace:
+def _args(wg: str, **kw: Any) -> GatherOptions:
     base: Dict[str, Any] = {
         "wg": wg,
         "mailing_list": None,
@@ -31,7 +34,7 @@ def _args(wg: str, **kw: Any) -> argparse.Namespace:
         "author": None,
     }
     base.update(kw)
-    return argparse.Namespace(**base)
+    return GatherOptions(**base)
 
 
 def _patch(
@@ -55,7 +58,7 @@ def _patch(
 def test_group_name_is_group_backed(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch(monkeypatch, is_group=True, is_list=False)
     args = _args("httpbis")
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, True)
+    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)[:2] == (False, True)
 
 
 def test_synthetic_name_is_custom_no_group_lookup(
@@ -67,7 +70,7 @@ def test_synthetic_name_is_custom_no_group_lookup(
         lambda wg: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
     args = _args("x-webbotauth")
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (True, False)
+    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)[:2] == (True, False)
 
 
 def test_non_group_name_that_is_a_list_becomes_list_corpus(
@@ -75,8 +78,9 @@ def test_non_group_name_that_is_a_list_becomes_list_corpus(
 ) -> None:
     _patch(monkeypatch, is_group=False, is_list=True)
     args = _args("last-call")
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, False)
-    assert args.mailing_list == ["last-call"]  # defaulted to the name
+    shape = sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    assert shape is not None and shape[:2] == (False, False)
+    assert shape[2].mailing_list == ["last-call"]  # defaulted to the name
 
 
 def test_typo_name_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,8 +96,9 @@ def test_explicit_sources_make_a_custom_corpus(
     # corpus; the name is not validated as a list and not rejected.
     _patch(monkeypatch, is_group=False, is_list=False)
     args = _args("mywatch", draft=["draft-foo-bar"])
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, False)
-    assert args.mailing_list is None  # untouched
+    shape = sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    assert shape is not None and shape[:2] == (False, False)
+    assert shape[2].mailing_list is None  # untouched
 
 
 def test_new_drafts_flag_is_custom_no_group_lookup(
@@ -106,8 +111,9 @@ def test_new_drafts_flag_is_custom_no_group_lookup(
         lambda wg: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
     args = _args("new-ids", new_drafts=True)
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, False)
-    assert args.mailing_list is None
+    shape = sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    assert shape is not None and shape[:2] == (False, False)
+    assert shape[2].mailing_list is None
 
 
 def test_author_flag_is_custom_no_group_lookup(
@@ -118,8 +124,9 @@ def test_author_flag_is_custom_no_group_lookup(
         lambda wg: (_ for _ in ()).throw(AssertionError("should not be called")),
     )
     args = _args("mnot", author="Mark Nottingham")
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, False)
-    assert args.mailing_list is None
+    shape = sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
+    assert shape is not None and shape[:2] == (False, False)
+    assert shape[2].mailing_list is None
 
 
 def test_persisted_sources_count_on_rerun(
@@ -132,7 +139,7 @@ def test_persisted_sources_count_on_rerun(
     persisted: Dict[str, Any] = {"mailing_list": ["somelist"]}
     assert sequencer._resolve_corpus_shape(
         args, persisted, Verbosity.QUIET
-    ) == (False, False)
+    )[:2] == (False, False)
 
 
 class _Resp:
@@ -200,7 +207,7 @@ def test_preflight_reports_unavailable_and_persists_nothing(
     _datatracker(monkeypatch, up=[False])
     config.save("httpbis", "gather", {"github": ["httpwg/http-extensions"]})
     before = config.load("httpbis", "gather")
-    args = main_mod.build_parser().parse_args(["httpbis"])
+    args = parse_gather_argv(["httpbis"])
     pre = sequencer.preflight(args, Verbosity.QUIET)
     assert pre.outcome is GatherOutcome.UNAVAILABLE
     assert config.load("httpbis", "gather") == before
@@ -214,10 +221,10 @@ def test_preflight_skips_a_fresh_corpus_during_an_outage(
     # the freshness window skips (exit 0) as it would with Datatracker up.
     _datatracker(monkeypatch, up=[False])
     freshness.record_gather("httpbis")
-    args = main_mod.build_parser().parse_args(["httpbis"])
+    args = parse_gather_argv(["httpbis"])
     pre = sequencer.preflight(args, Verbosity.QUIET)
     assert pre.outcome is GatherOutcome.SKIPPED
-    forced = main_mod.build_parser().parse_args(["httpbis", "--force"])
+    forced = parse_gather_argv(["httpbis", "--force"])
     assert (
         sequencer.preflight(forced, Verbosity.QUIET).outcome
         is GatherOutcome.UNAVAILABLE
@@ -241,7 +248,7 @@ def test_gathered_custom_corpus_proceeds_during_an_outage(
     persisted = {"mailing_list": ["last-call"]}
     assert sequencer._resolve_corpus_shape(
         _args("last-call"), persisted, Verbosity.QUIET
-    ) == (False, False)
+    )[:2] == (False, False)
 
 
 @pytest.mark.parametrize(
@@ -275,44 +282,132 @@ def test_group_lookup_failure_is_not_memoised(
     with pytest.raises(sequencer.GroupLookupUnavailable):
         sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)
     up[0] = True  # Datatracker recovers within the same process
-    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET) == (False, True)
+    assert sequencer._resolve_corpus_shape(args, {}, Verbosity.QUIET)[:2] == (False, True)
 
 
-def test_all_isolates_args_per_corpus(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Regression: `--all` must give each corpus its own args object. _gather_one
-    # -> config.merge mutates args in place (folding a corpus's persisted
-    # sources onto it), so a shared Namespace would leak corpus A's repos into
-    # corpus B's merge. Simulate that mutation and assert B starts clean.
-    monkeypatch.setattr(main_mod.cli_list, "all_corpora", lambda: ["aa", "bb"])
-    monkeypatch.setattr(main_mod, "ensure_rfc_index", lambda *a, **k: None)
-    monkeypatch.setattr(main_mod, "ensure_catalog_index", lambda *a, **k: None)
-    monkeypatch.setattr(main_mod, "sync_if_pristine", lambda *a, **k: None)
-    seen: List[tuple] = []
+def _quiet_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
+        "ensure_groups_index", "sync_if_pristine",
+    ):
+        monkeypatch.setattr(main_mod, name, lambda *a, **k: None)
 
-    def fake_gather_one(args: argparse.Namespace, _verbosity: Any, **_kw: Any) -> GatherOutcome:
-        seen.append((args.wg, list(args.github or [])))
-        # Stand in for config.merge folding this corpus's persisted repos.
-        args.github = list(args.github or []) + [f"{args.wg}/repo"]
+
+def _resolve_instead_of_gathering(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Dict[str, GatherOptions]:
+    """Run each gather only as far as resolving its options; returns them by
+    corpus as they are resolved."""
+    seen: Dict[str, GatherOptions] = {}
+
+    def resolve_only(
+        args: GatherOptions, verbosity: Verbosity, _progress: Any, note_fn: Any,
+        pre: sequencer.Preflight,
+    ) -> GatherOutcome:
+        seen[args.wg] = sequencer._resolve_options(
+            args, pre.persisted, pre.group_backed, verbosity, note_fn
+        )
         return GatherOutcome.GATHERED
 
-    monkeypatch.setattr(main_mod, "_gather_one", fake_gather_one)
-    monkeypatch.setattr(
-        main_mod,
-        "preflight",
-        lambda *a, **k: sequencer.Preflight(None, {}, False, True),
+    monkeypatch.setattr(sequencer, "_gather_stages", resolve_only)
+    return seen
+
+
+def test_all_does_not_leak_one_corpus_settings_into_the_next(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each corpus of an --all sweep starts from the same CLI options; folding
+    # aa's persisted config into them must not reach bb's run or bb's config.
+    _quiet_housekeeping(monkeypatch)
+    monkeypatch.setattr(main_mod.cli_list, "all_corpora", lambda: ["aa", "bb"])
+    monkeypatch.setattr(sequencer, "lookup_group", lambda wg: GroupLookup(None))
+    config.save(
+        "aa", "gather",
+        {"mailing_list": ["aa-list"], "months": 6, "include_related_drafts": True},
     )
-    monkeypatch.setattr(main_mod.sys, "argv", ["ietf-llm", "--all"])
+    config.save("bb", "gather", {"mailing_list": ["bb-list"]})
+    seen = _resolve_instead_of_gathering(monkeypatch)
+    monkeypatch.setattr(main_mod.sys, "argv", ["ietf-llm", "--all", "--quiet"])
     main_mod.main()
-    # Under the bug, bb would arrive carrying ["aa/repo"].
-    assert seen == [("aa", []), ("bb", [])]
+
+    aa, bb = seen["aa"], seen["bb"]
+    assert (aa.mailing_list, aa.months, aa.include_related_drafts) == (["aa-list"], 6, True)
+    assert (bb.mailing_list, bb.months, bb.include_related_drafts) == (
+        ["bb-list"], months_mod.DEFAULT_MONTHS, False,
+    )
+    saved = config.load("bb", "gather")
+    assert saved["mailing_list"] == ["bb-list"]
+    assert "months" not in saved and "include_related_drafts" not in saved
+
+
+def test_cli_status_records_a_bare_list_corpus_list(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `ietf-llm last-call` folds the name into mailing_list during preflight;
+    # the status record has to show it, as an MCP gather's does.
+    _quiet_housekeeping(monkeypatch)
+    _patch(monkeypatch, is_group=False, is_list=True)
+    specs: List[Dict[str, Any]] = []
+
+    def publish(*_a: Any, spec: Dict[str, Any], **_k: Any) -> GatherOutcome:
+        specs.append(spec)
+        return GatherOutcome.GATHERED
+
+    monkeypatch.setattr(main_mod.lifecycle, "gather_and_publish", publish)
+    monkeypatch.setattr(main_mod.sys, "argv", ["ietf-llm", "last-call", "--quiet"])
+    main_mod.main()
+    assert specs == [{
+        "corpus": "last-call",
+        "mailing_list": ["last-call"],
+        "months": months_mod.DEFAULT_MONTHS,
+    }]
+
+
+@pytest.mark.parametrize("argv", [["aa"], ["--all"]])
+def test_global_settings_are_resolved_once_per_run(
+    isolated_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: List[str],
+) -> None:
+    _quiet_housekeeping(monkeypatch)
+    monkeypatch.setattr(main_mod.cli_list, "all_corpora", lambda: ["aa", "bb"])
+    monkeypatch.setattr(sequencer, "lookup_group", lambda wg: GroupLookup(None))
+    for wg in ("aa", "bb"):
+        config.save(wg, "gather", {"mailing_list": [f"{wg}-list"]})
+    monkeypatch.setenv("IETF_LLM_EMBED_MODEL", "openai-embed/env")
+    seen = _resolve_instead_of_gathering(monkeypatch)
+    monkeypatch.setattr(
+        main_mod.sys, "argv", ["ietf-llm", *argv, "--embed-model", "openai-embed/cli"]
+    )
+    main_mod.main()
+    assert seen and all(o.embed_model == "openai-embed/env" for o in seen.values())
+    assert capsys.readouterr().err.count("Ignoring --embed-model") == 1
+    # Only the CLI value is remembered, not the env value or the defaults.
+    assert config.load_global() == {"embed_model": "openai-embed/cli"}
+
+
+def test_resolving_options_leaves_the_callers_options_alone(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        sequencer, "validate_github_repos", lambda names, verbose=None: list(names)
+    )
+    config.save("aa", "gather", {"github": ["o/saved"], "months": 6})
+    args = parse_gather_argv(["aa", "--github", "o/cli"])
+    before = copy.deepcopy(args)
+    resolved = sequencer._resolve_options(
+        args, config.load("aa", "gather"), False, Verbosity.QUIET, None
+    )
+    assert (resolved.github, resolved.months) == (["o/cli", "o/saved"], 6)
+    assert resolved.global_sources is not None
+    assert args == before
 
 
 # --- gather plan summary (shown at gather start) --------------------------
 
 
-def _plan_args(**kw: Any) -> argparse.Namespace:
+def _plan_args(**kw: Any) -> GatherOptions:
     base: Dict[str, Any] = {
         "months": 12,
         "new_drafts": False,
@@ -328,7 +423,7 @@ def _plan_args(**kw: Any) -> argparse.Namespace:
         "summarize": False,
     }
     base.update(kw)
-    return argparse.Namespace(**base)
+    return GatherOptions(wg="x", **base)
 
 
 def test_gather_plan_summary_lists_sources_and_scope() -> None:
@@ -361,11 +456,11 @@ def test_gather_plan_summary_annotates_config_source() -> None:
     # A surprising embed=off the user didn't ask for this run is traceable
     # to the global config; cli / default sources are left unannotated.
     out = sequencer._gather_plan_summary(
-        _plan_args(no_embed=True, _global_sources={"no_embed": "config"})
+        _plan_args(no_embed=True, global_sources={"no_embed": "config"})
     )
     assert "embed=off (from config)" in out
 
     plain = sequencer._gather_plan_summary(
-        _plan_args(no_embed=False, _global_sources={"no_embed": "default"})
+        _plan_args(no_embed=False, global_sources={"no_embed": "default"})
     )
     assert "embed=on" in plain and "(from" not in plain

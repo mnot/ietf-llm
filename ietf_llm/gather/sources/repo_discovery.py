@@ -23,10 +23,9 @@ per-repo contents/issues probe, and `GITHUB_TOKEN` is honoured. Anything
 dropped by a cap is logged, never silently truncated.
 """
 
-import argparse
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -37,6 +36,7 @@ from ...datatracker_api import get_group_resources
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get
 from ...net.datatracker import DatatrackerUnavailable
+from ..options import GatherOptions
 from .drafts import get_wg_documents
 
 #: How recently a repo must have been pushed to (and have issue activity) to
@@ -503,16 +503,16 @@ def print_discovery(wg: str, verbose: Verbosity = Verbosity.STATUS) -> int:
 
 
 def autotrack_github(
-    args: argparse.Namespace,
+    args: GatherOptions,
     persisted: Dict[str, Any],
     group_backed: bool,
     scope: str,
     verbose: Verbosity,
     note_fn: Optional[Callable[[str], None]] = None,
-) -> None:
-    """On a group-backed corpus's first gather with no `--github` set, fold
-    the high-confidence discovered repos into `args.github` so they're
-    tracked from the start.
+) -> GatherOptions:
+    """On a group-backed corpus's first gather with no `--github` set, return
+    `args` with the high-confidence discovered repos as its `github`, so
+    they're tracked from the start; otherwise `args` unchanged.
 
     Runs **once per corpus**: a `github_discovered` marker is written to the
     config afterwards, so a later gather never re-adds a repo the user has
@@ -543,15 +543,15 @@ def autotrack_github(
             note_fn(msg)
 
     if not group_backed:
-        return
+        return args
     # Skip when the user already controls the github set this run, has one
     # persisted, or discovery has already run once for this corpus.
     if args.github or persisted.get("github") or persisted.get("github_discovered"):
-        return
+        return args
 
     result = discover_group_repos(args.wg, verbose=verbose)
     if result.high_confidence:
-        args.github = list(result.high_confidence)
+        args = replace(args, github=list(result.high_confidence))
         _emit(
             f"Auto-tracked {len(result.high_confidence)} GitHub repo(s) from "
             f"discovery: {', '.join(result.high_confidence)}."
@@ -583,7 +583,8 @@ def autotrack_github(
                 "No GitHub repos were auto-tracked: "
                 f"{result.note or 'discovery was incomplete; it will retry.'}"
             )
-            return
+            return args
     marker_cfg = config.load(args.wg, scope)
     marker_cfg["github_discovered"] = True
     config.save(args.wg, scope, marker_cfg)
+    return args

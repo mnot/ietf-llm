@@ -88,7 +88,7 @@ def _stages(args, verbosity, progress, note_fn, pre):  # type: ignore[no-untyped
 dt_client.governed_get = _governed_get
 mbox._imap_sync_attempt = _attempt
 if not os.environ.get("FAKE_REAL_PREFLIGHT"):
-    sequencer.preflight = lambda *a, **k: sequencer.Preflight(None, {}, False, False)
+    sequencer.preflight = lambda a, *r, **k: sequencer.Preflight(None, {}, False, False, a)
 sequencer._gather_stages = _stages
 
 if __name__ == "__main__":

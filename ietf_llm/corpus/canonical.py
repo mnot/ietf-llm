@@ -19,6 +19,7 @@ from typing import Any, List, Optional, Tuple
 
 from .. import config
 from ..gather import debounce
+from ..gather.options import GatherOptions
 from ..paths import cached_wg_names, is_synthetic_wg
 
 SCOPE = "gather"
@@ -154,7 +155,7 @@ def canonicalize_skip(
 
 
 def cli_gather_skip(
-    args: Any,
+    args: GatherOptions,
     *,
     synthetic: bool,
     group_backed: bool,

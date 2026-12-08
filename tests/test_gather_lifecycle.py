@@ -20,7 +20,7 @@ import pytest
 from ietf_llm.cli import main as cli_main
 from ietf_llm.config import service as service_config
 from ietf_llm.gather import lifecycle, runner as gather_runner, sequencer
-from ietf_llm.gather.cli import build_parser
+from ietf_llm.gather.cli import build_parser, gather_options, parse_gather_argv
 from ietf_llm.gather.lifecycle import GatherBusy, GatherOutcome
 from ietf_llm.log import Verbosity
 from ietf_llm.store.corpus import GatherCacheRestoreError, LeaseLost, LocalCorpusStore
@@ -517,7 +517,7 @@ def test_preflight_unusable_name_creates_nothing(
     from ietf_llm.paths import get_cache_dir
 
     monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda *a, **k: None)
-    args = build_parser().parse_args(["zzqqxxtypo"])
+    args = parse_gather_argv(["zzqqxxtypo"])
     pre = sequencer.preflight(args, Verbosity.QUIET)
     assert pre.outcome is GatherOutcome.UNUSABLE
     assert not os.path.exists(os.path.join(get_cache_dir(), "zzqqxxtypo"))
@@ -529,9 +529,9 @@ def test_preflight_debounces_on_the_given_gather_time(
     # The cloud caller has no local sentinel yet (nothing is seeded), so the
     # time comes from the store: fresh -> skipped, stale -> proceed, none ->
     # proceed (a first gather is never debounced).
-    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda *a, **k: (False, True))
+    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda a, *r, **k: (False, True, a))
     def outcome(gathered_at: Any) -> Any:
-        args = build_parser().parse_args(["tls"])
+        args = parse_gather_argv(["tls"])
         return sequencer.preflight(args, Verbosity.QUIET, gathered_at=gathered_at).outcome
 
     assert outcome(_hours_ago(0.1)) is GatherOutcome.SKIPPED
@@ -542,8 +542,8 @@ def test_preflight_debounces_on_the_given_gather_time(
 def test_preflight_force_bypasses_the_debounce(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda *a, **k: (False, True))
-    args = build_parser().parse_args(["tls", "--force"])
+    monkeypatch.setattr(sequencer, "_resolve_corpus_shape", lambda a, *r, **k: (False, True, a))
+    args = parse_gather_argv(["tls", "--force"])
     pre = sequencer.preflight(args, Verbosity.QUIET, gathered_at=_hours_ago(0.1))
     assert pre.outcome is None
 
@@ -572,7 +572,7 @@ def _fake_preflight(
 
     def fake(args: argparse.Namespace, _v: Any, *, gathered_at: Any = None) -> Any:
         sources.append(gathered_at)
-        return sequencer.Preflight((outcomes or {}).get(args.wg), {}, False, True)
+        return sequencer.Preflight((outcomes or {}).get(args.wg), {}, False, True, args)
 
     monkeypatch.setattr(cli_main, "preflight", fake)
     return sources
@@ -798,7 +798,7 @@ def test_cli_all_idle_housekeeping_does_not_swallow_interrupts(
     monkeypatch.setattr(cli_main, "ensure_catalog_index", interrupt)
     _patch_store(monkeypatch, _CloudSpyStore())
     with pytest.raises(KeyboardInterrupt):
-        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+        cli_main._idle_housekeeping(gather_options(build_parser().parse_args(["--all"])), Verbosity.QUIET)
 
 
 def test_cli_all_idle_gate_does_not_swallow_interrupts(
@@ -809,7 +809,7 @@ def test_cli_all_idle_gate_does_not_swallow_interrupts(
 
     monkeypatch.setattr(cli_main, "get_corpus_store", interrupt)
     with pytest.raises(KeyboardInterrupt):
-        cli_main._idle_housekeeping(build_parser().parse_args(["--all"]), Verbosity.QUIET)
+        cli_main._idle_housekeeping(gather_options(build_parser().parse_args(["--all"])), Verbosity.QUIET)
 
 
 @pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)

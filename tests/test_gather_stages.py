@@ -5,15 +5,15 @@
 
 from __future__ import annotations
 
-import argparse
 from typing import Any, Dict, List
 
 import pytest
 
+from ietf_llm.gather.options import GatherOptions
 from ietf_llm.gather.stages import StageTracker, stage_plan
 
 
-def _args(**kw: Any) -> argparse.Namespace:
+def _args(**kw: Any) -> GatherOptions:
     base: Dict[str, Any] = {
         "github": None,
         "draft": None,
@@ -22,7 +22,7 @@ def _args(**kw: Any) -> argparse.Namespace:
         "no_embed": False,
     }
     base.update(kw)
-    return argparse.Namespace(**base)
+    return GatherOptions(wg="x", **base)
 
 
 # --- stage_plan -----------------------------------------------------------
