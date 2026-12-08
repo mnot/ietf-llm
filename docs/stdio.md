@@ -57,8 +57,6 @@ To update to the latest release:
 
    ```bash
    pipx upgrade ietf-llm
-   ```
-## Next steps
 
 - [Gathering](gathering.md): other kinds of corpus, refreshing, scheduling.
 - [Clients](clients.md): environment variables and WSL.
