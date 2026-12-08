@@ -48,5 +48,5 @@ Combinations that don't fit:
 - [Troubleshooting](troubleshooting.md): symptom, cause, fix.
 - [Reference](reference.md): every command, flag and environment variable.
 - [Seed store](seed-store.md): the public snapshots that make a first gather fast.
-- [Search from the command line](search-cli.md): `ietf-llm-search`, no MCP client needed.
+- [Search from the command line](search-cli.md): `ietf-llm search`, no MCP client needed.
 - [Architecture](architecture.md): the design, for contributors.

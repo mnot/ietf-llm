@@ -18,8 +18,8 @@ gathered on disk aren't uploaded, so gather each corpus into it.
 | Settings: `config.json`, and `<corpus>/gather.json` for each corpus's saved flags | `~/.config/ietf-llm/` | `IETF_LLM_CONFIG_DIR` |
 | Each corpus's `embeddings.db` (the search index) | beside the corpus | `IETF_LLM_INDEX_DIR` |
 
-`ietf-llm --list` shows what's cached. A read-only consumer (a server with gathering off,
-`ietf-llm-search`) needs the cache to exist and be readable; a gather needs it writable.
+`ietf-llm list` shows what's cached. A read-only consumer (a server with gathering off,
+`ietf-llm search`) needs the cache to exist and be readable; a gather needs it writable.
 
 ### Putting the index elsewhere
 

@@ -156,7 +156,7 @@ def debounce_reason(
 
     By default local-only: it guards a gather about to write the local
     workspace, so it reads what's actually there regardless of the ambient
-    `IETF_LLM_STORE_BACKEND` — a plain local `ietf-llm <wg>` run must not
+    `IETF_LLM_STORE_BACKEND` — a plain local `ietf-llm gather <wg>` run must not
     depend on cloud store config it has nothing to do with. A caller that
     decides *before* the workspace is seeded (the CLI pre-flight) passes the
     store's `gathered_at`, which on the cloud backend answers from the

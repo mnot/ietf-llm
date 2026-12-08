@@ -3,7 +3,7 @@
 A cross-corpus singleton, not a gathered Working Group: the catalog
 spans every active IETF/IRTF effort, so it lives at
 `~/.cache/ietf-llm/_catalog/` (leading underscore keeps it out of
-`list_corpora` / `ietf-llm --list`, which enumerate real corpora)
+`list_corpora` / `ietf-llm list`, which enumerate real corpora)
 rather than under a corpus name. On the cloud backend it is a published
 fleet singleton (`store.singleton`) and a reader gets the current version's
 directory from the store instead.
@@ -117,7 +117,7 @@ def _load() -> Optional[List[Dict[str, Any]]]:
 
 
 _NOT_GATHERED = (
-    "The effort catalog has not been gathered yet. Run `ietf-llm --init` "
+    "The effort catalog has not been gathered yet. Run `ietf-llm init` "
     "(about a 285 MB download) in a terminal to fetch it, then retry. "
     "Meanwhile `list_corpora` shows what is already cached here."
 )
@@ -125,7 +125,7 @@ _NOT_GATHERED = (
 _NOT_PUBLISHED = (
     "The effort catalog is not available: it has not been published to this "
     "deployment's store yet. Whoever runs the gathers publishes it with "
-    "`ietf-llm --init` (about a 285 MB download). Meanwhile `list_corpora` "
+    "`ietf-llm init` (about a 285 MB download). Meanwhile `list_corpora` "
     "shows what is already gathered."
 )
 
@@ -345,7 +345,7 @@ def render_efforts(
     if any_uncached:
         lines += [
             "",
-            "Gather the few that dominate the topic with `ietf-llm <acronym>` "
+            "Gather the few that dominate the topic with `ietf-llm gather <acronym>` "
             "(or `start_gather`), then query those — don't gather them all.",
         ]
     return "\n".join(lines)

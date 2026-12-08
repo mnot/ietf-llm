@@ -304,8 +304,25 @@ def add_gather_arguments(
     add_verbosity_arguments(parser)
 
 
-def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
-    """`--no-embed`, `--embed` and `--embed-model`."""
+def _persistence(save: bool, setting: str, flag: str) -> str:
+    """How long a global flag's value lasts: `init` (`save`) keeps it, a
+    gather uses it for that run and says how to keep it."""
+    if save:
+        return "Saved as the default for every corpus"
+    return (
+        f"This run only; `ietf-llm config set {setting}` "
+        f"(or `ietf-llm init {flag}`) saves it"
+    )
+
+
+def add_embed_arguments(parser: argparse.ArgumentParser, save: bool = False) -> None:
+    """`--no-embed`, `--embed` and `--embed-model`; `save` for `init`."""
+    defer = (
+        ""
+        if save
+        else "Use this to defer index work on the first gather, then re-run "
+        "without the flag later. "
+    )
     embed_group = parser.add_mutually_exclusive_group()
     embed_group.add_argument(
         "--no-embed",
@@ -315,9 +332,8 @@ def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Skip building the semantic search index. By default the "
         "index is built on every gather (incremental — only new / changed "
-        "files are re-embedded). Use this to defer index work on the "
-        "first gather, then re-run without the flag later. This run only; "
-        "`ietf-llm config set no_embed true` (or --init) saves it.",
+        f"files are re-embedded). {defer}"
+        f"{_persistence(save, 'no_embed true', '--no-embed')}.",
     )
     embed_group.add_argument(
         "--embed",
@@ -325,28 +341,27 @@ def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_const",
         const=False,
         help="Build the semantic search index, overriding a saved --no-embed "
-        "(the default behaviour otherwise). This run only; `ietf-llm config "
-        "set no_embed false` (or --init) saves it.",
+        "(the default behaviour otherwise). "
+        f"{_persistence(save, 'no_embed false', '--embed')}.",
     )
     parser.add_argument(
         "--embed-model",
         metavar="MODEL",
         help="Embedding model id. Defaults to a small local "
-        "sentence-transformers model with no API key. This run only; "
-        "`ietf-llm config set embed_model MODEL` (or --init) saves it.",
+        "sentence-transformers model with no API key. "
+        f"{_persistence(save, 'embed_model MODEL', '--embed-model MODEL')}.",
     )
 
 
-def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
-    """`--seed` and `--no-seed`."""
+def add_seed_arguments(parser: argparse.ArgumentParser, save: bool = False) -> None:
+    """`--seed` and `--no-seed`; `save` for `init`."""
     parser.add_argument(
         "--seed",
         dest="seed",
         action="store_true",
         default=None,
         help="Seed from the public seed store, overriding a saved --no-seed. "
-        "This run only; `ietf-llm config set seed_enabled true` (or --init) "
-        "saves it. See --no-seed.",
+        f"{_persistence(save, 'seed_enabled true', '--seed')}. See --no-seed.",
     )
     parser.add_argument(
         "--no-seed",
@@ -356,9 +371,9 @@ def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
         help="Don't seed from the public seed store, so the gather runs cold "
         "and offline. By default a gather of a covered corpus fetches a "
         "prebuilt snapshot over the network from the seed store "
-        "(IETF_LLM_SEED_URL) and freshens it. This run only; `ietf-llm config "
-        "set seed_enabled false` (or --init) saves it, which also stops "
-        "`list_corpora` looking the catalog up there (issue #182).",
+        "(IETF_LLM_SEED_URL) and freshens it. "
+        f"{_persistence(save, 'seed_enabled false', '--no-seed')}, which also "
+        "stops `list_corpora` looking the catalog up there (issue #182).",
     )
 
 

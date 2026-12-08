@@ -115,7 +115,7 @@ def read_index(seed_url: str, timeout: Optional[float] = None) -> fmt.Index:
 
     Most callers want `load_index`, which soft-fails. This one is for the caller
     that has to *report* why there is no index — a soft failure is unhelpful when
-    the whole job is telling the user what went wrong (`ietf-llm --init`)."""
+    the whole job is telling the user what went wrong (`ietf-llm init`)."""
     raw = _read_bytes(_child(seed_url, fmt.INDEX_NAME), timeout=timeout)
     return fmt.Index.from_json(_decode(raw, "index"))
 

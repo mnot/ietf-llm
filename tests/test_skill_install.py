@@ -219,7 +219,7 @@ def test_sync_notifies_when_user_edited(tmp_path: Path, monkeypatch, capsys) -> 
     edited.write_text("hand-edited by the user")
     skill_install.sync_if_pristine(Verbosity.STATUS)
     assert edited.read_text() == "hand-edited by the user"
-    assert "--install-skills" in capsys.readouterr().err
+    assert "ietf-llm skills install" in capsys.readouterr().err
 
 
 def test_sync_notifies_when_no_manifest(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -232,7 +232,7 @@ def test_sync_notifies_when_no_manifest(tmp_path: Path, monkeypatch, capsys) -> 
     edited.write_text("older content, no manifest")
     skill_install.sync_if_pristine(Verbosity.STATUS)
     assert edited.read_text() == "older content, no manifest"
-    assert "--install-skills" in capsys.readouterr().err
+    assert "ietf-llm skills install" in capsys.readouterr().err
 
 
 def test_sync_is_silent_when_quiet(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -358,7 +358,7 @@ def test_edited_copies_across_harnesses_report_as_one_line(
     # Each skill and each harness named once, not once per combination.
     for token in ("ietf-contributing", "ietf-interpreting", ".claude", ".gemini"):
         assert err.count(token) == 1, f"{token!r} appears more than once"
-    assert "--install-skills" in err
+    assert "ietf-llm skills install" in err
     # And nothing was overwritten.
     assert all(p.read_text() == "hand-edited by the user" for p in edited)
 

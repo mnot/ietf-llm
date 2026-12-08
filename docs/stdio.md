@@ -25,7 +25,7 @@ You need Python 3.10 or later. The gathered corpora are stored on local disk.
 3. Gather a group. Use any Working Group or Research Group shortname.
 
    ```bash
-   ietf-llm httpbis
+   ietf-llm gather httpbis
    ```
 
    A first gather takes a few minutes. It starts from a prebuilt snapshot where one exists
@@ -55,5 +55,5 @@ gathers. To use a bucket instead of local disk, see [Cloud deployment](cloud.md#
 
 - [Gathering](gathering.md): other kinds of corpus, refreshing, scheduling.
 - [Clients](clients.md): environment variables and WSL.
-- `ietf-llm --install-skills` installs the bundled IETF skills into the agent tools it finds.
+- `ietf-llm skills install` installs the bundled IETF skills into the agent tools it finds.
 - [Troubleshooting](troubleshooting.md).

@@ -1,7 +1,7 @@
 """Per-gather HTTP egress metrics — the gather/write side only.
 
 `gather` is the only part of ietf-llm that touches the network, and a
-single `ietf-llm <wg>` fans out into dozens of requests to datatracker
+single `ietf-llm gather <wg>` fans out into dozens of requests to datatracker
 (drafts / RFCs / ballots / charter / meetings / people), mailarchive,
 GitHub, and draft hosts. This module gives us visibility into how much
 upstream load we generate: a passive accumulator that `governed_get` in
@@ -16,7 +16,7 @@ hot loops.
 The current accumulator is **thread-local**: the MCP gather runner runs
 each corpus in its own daemon thread and can gather two corpora at once,
 so a process-global counter would cross-contaminate. The sequential
-`ietf-llm --all` path resets per corpus in the one thread. The CLI
+`ietf-llm refresh` path resets per corpus in the one thread. The CLI
 prints `summary_line()` at the end of a run and `persist()` stashes the
 same numbers in `<wg>/gather-metrics.json` (next to the `last-gathered`
 sentinel, one level above `files/`, so it's neither indexed nor
@@ -256,7 +256,7 @@ _state = threading.local()
 def reset() -> HttpMetrics:
     """Start a fresh accumulator for the current thread and return it.
 
-    Called at the top of each gather so `--all` (sequential, one thread)
+    Called at the top of each gather so `refresh` (sequential, one thread)
     reports per-corpus numbers rather than a running total."""
     metrics = HttpMetrics()
     _state.metrics = metrics

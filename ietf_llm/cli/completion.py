@@ -53,7 +53,7 @@ def print_completion_snippet(shell: str) -> int:
     Routed through `ietf-llm` itself (not argcomplete's own
     `register-python-argcomplete` script) because under `pipx` only
     this package's declared entry points are on PATH — a dependency's
-    scripts aren't exposed. `eval "$(ietf-llm --completion zsh)"`
+    scripts aren't exposed. `eval "$(ietf-llm completion zsh)"`
     works regardless of how the package was installed.
     """
     try:

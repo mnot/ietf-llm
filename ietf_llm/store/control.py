@@ -10,7 +10,7 @@ Layout (keys in the shared object store):
     corpora/<name>/access           last read-path access time (last-writer-wins)
     corpora/<name>/config/<scope>   per-WG config JSON      (last-writer-wins)
     fleet/slots                     cross-corpora gather semaphore (compare-and-swap)
-    fleet/last-run                  latest `--all` sweep record (compare-and-swap)
+    fleet/last-run                  latest `refresh` sweep record (compare-and-swap)
     fleet/singletons/<name>/...     the same per-corpus keys, for a fleet singleton
                                     (see `store.singleton`), plus `checked`
 
@@ -508,7 +508,7 @@ class KvControlPlane:
                 result.append((name, record[0].decode("utf-8")))
         return result
 
-    # --- the last `--all` sweep (fleet-visible, later finisher wins) -------
+    # --- the last `refresh` sweep (fleet-visible, later finisher wins) -------
 
     def set_last_run(self, run: Dict[str, Any]) -> Optional[str]:
         """Store `run`, or return why it was not stored (see `last_run.declined`).

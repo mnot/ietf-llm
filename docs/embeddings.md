@@ -40,8 +40,8 @@ export IETF_LLM_EMBED_BASE_URL=https://your-endpoint/v1
 export IETF_LLM_EMBED_TOKEN=...
 ```
 
-Then gather as usual (`ietf-llm httpbis`). `ietf-llm` reads the token only from the environment,
-and never writes it to disk. A GUI client doesn't inherit your shell's exports, so a stdio server
+Then gather as usual (`ietf-llm gather httpbis`). `ietf-llm` reads the token only from the
+environment, and never writes it to disk. A GUI client doesn't inherit your shell's exports, so a stdio server
 gets these through the client's `env` setting, which puts the token in plain text in that config
 file ([Clients](clients.md#environment-variables)). For a service, use an env file, a unit's
 `EnvironmentFile=` or the platform's secret store. For an endpoint that needs more than a bearer
@@ -92,15 +92,15 @@ request through Workers AI's OpenAI-compatible endpoint can ask for CLS pooling 
 The embedding model, whether to embed, and the summariser apply to every corpus. They resolve in
 this order: environment, CLI flag, `~/.config/ietf-llm/config.json`, default. A flag on a corpus run
 applies to that run only; `ietf-llm config set embed_model ...` (or
-`ietf-llm --init --embed-model ...`) saves it to that file, and `ietf-llm config show` lists what's
+`ietf-llm init --embed-model ...`) saves it to that file, and `ietf-llm config show` lists what's
 in force. The environment wins even over an explicit flag.
 `--no-embed` skips the index entirely, which suits a corpus you only search with `grep_corpus`;
 `--embed` undoes it.
 
 ## Summaries (optional)
 
-`ietf-llm <corpus> --summarize` adds a one-line summary to each issue and thread in the digests.
-By default it goes through Simon Willison's [`llm`](https://llm.datasette.io/), so any provider with
+`ietf-llm gather <corpus> --summarize` adds a one-line summary to each issue and thread in the
+digests. By default it goes through Simon Willison's [`llm`](https://llm.datasette.io/), so any provider with
 an `llm` plugin works, configured on the gathering host. To call a chat-completions endpoint
 directly, set `IETF_LLM_SUMMARIZE_MODEL=openai-summarize/<model>` with
 `IETF_LLM_SUMMARIZE_BASE_URL` and `IETF_LLM_SUMMARIZE_TOKEN`. Summaries are plain text in the cache,

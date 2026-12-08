@@ -3,7 +3,7 @@
 Housekeeping (RFC index and text, effort catalog, chartered-group mirror) runs
 only from the CLI. The `start_gather` child runs the gather stages alone, so
 "any gather" or "the next time you run `ietf-llm <corpus>`" is advice a stdio
-user who gathers through the assistant cannot act on. `ietf-llm --init` is the
+user who gathers through the assistant cannot act on. `ietf-llm init` is the
 one command that does the housekeeping without a corpus.
 """
 
@@ -41,7 +41,7 @@ def test_local_hint_names_init_and_init_runs_the_writer(
     writer: str,
 ) -> None:
     text = message()
-    assert "`ietf-llm --init`" in text
+    assert "`ietf-llm init`" in text
     assert "any gather" not in text
     assert "next time you run" not in text
 
@@ -56,7 +56,7 @@ def test_local_hint_names_init_and_init_runs_the_writer(
         monkeypatch.setattr(
             cli_main, name, lambda *_a, _name=name, **_k: calls.append(_name)
         )
-    monkeypatch.setattr(sys, "argv", ["ietf-llm", "--init"])
+    monkeypatch.setattr(sys, "argv", ["ietf-llm", "init"])
     with pytest.raises(SystemExit) as exc:
         cli_main.main()
     assert exc.value.code == 0
@@ -75,6 +75,6 @@ def test_cloud_hint_names_init_not_any_gather(
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
     text = message()
     assert "published" in text
-    assert "`ietf-llm --init`" in text
+    assert "`ietf-llm init`" in text
     assert "285 MB" in text
     assert "any gather" not in text

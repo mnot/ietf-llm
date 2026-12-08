@@ -2,7 +2,7 @@
 
 Not gathered Working Groups but fleet-wide indexes that span *every* effort,
 each mirrored to a leading-underscore dir under the cache root (kept out of
-`list_corpora` / `ietf-llm --list`) and read here on the offline read path:
+`list_corpora` / `ietf-llm list`) and read here on the offline read path:
 
   catalog.py  — the active-effort catalog (`_catalog/`), behind `find_efforts`
   rfcs.py     — the RFC-series index (`_rfc/`), behind `search_rfc_index` / `get_rfc_info`

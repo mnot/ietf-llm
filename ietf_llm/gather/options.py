@@ -3,7 +3,7 @@
 `GatherOptions` is built from the parsed CLI arguments (`gather.cli`), then
 resolved against the corpus's persisted config and the global settings by the
 sequencer. It is frozen: each step returns a new value rather than changing the
-one it was given, so options shared by every corpus of an `--all` sweep cannot
+one it was given, so options shared by every corpus of a `refresh` sweep cannot
 carry one corpus's settings into the next.
 """
 

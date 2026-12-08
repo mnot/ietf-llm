@@ -23,7 +23,7 @@ to the embedding endpoint, so an outage there doesn't flap readiness. The JSON b
 - `corpora`: `count`, `tracked`, and `oldest` and `newest` as `{corpus, last_gathered, age_seconds}`.
   A stale corpus on an otherwise healthy replica shows up in `oldest`, which on cloud can overstate
   an unread corpus's age by up to an hour;
-- `last_run`, the latest `ietf-llm --all`, or `null` if none has finished: `started_at`, `ended_at`,
+- `last_run`, the latest `ietf-llm refresh`, or `null` if none has finished: `started_at`, `ended_at`,
   `age_seconds`, `version`, counts of corpora `gathered`, `fresh` (not due), `busy` (held by another
   gatherer), `retired` (by `--used-within`) and `failed`, the names in `busy_corpora` and
   `failed_corpora`, and `exit_status` (1 for any failure, and for an empty store). It never affects
@@ -34,14 +34,14 @@ to the embedding endpoint, so an outage there doesn't flap readiness. The JSON b
 - `tool_errors_total` and `tool_timeouts_total`, per tool, against `tool_requests_total`;
 - `embed_errors_total`, for a remote endpoint;
 - `store_errors_total`, for the bucket;
-- `fleet_last_run_age_seconds`, the time since the last `--all` finished, for a gather job that
+- `fleet_last_run_age_seconds`, the time since the last `refresh` finished, for a gather job that
   stopped;
 - `fleet_last_run_failed` and `fleet_last_run_busy`, the corpora that run failed or skipped because
   another gatherer held them, and `fleet_last_run_exit_status`.
 
 Alert on the run's age rather than on `corpus_last_gathered_age_seconds`: `--used-within` lets an
 unread corpus go stale on purpose, so a corpus's age can't tell a stopped job from a retired corpus.
-Each finished `--all` writes the record (`fleet/last-run` in the bucket, `_last-run.json` in the
+Each finished `refresh` writes the record (`fleet/last-run` in the bucket, `_last-run.json` in the
 cache directory on a single host), including runs with nothing to gather, and a server re-reads it
 every minute. The gauges are absent until a run has finished, so alert on that too. A record
 dated more than five minutes ahead of the server's clock (a gather host whose clock runs fast) is
@@ -162,7 +162,7 @@ Measure resident size with your corpora loaded, then add room for:
    group metadata). Existing caches keep the old content until then:
 
    ```bash
-   ietf-llm --all
+   ietf-llm refresh
    ```
 
    On the cloud backend, replicas see the new content only after the gather publishes it.
@@ -186,16 +186,16 @@ Changes to how tools render results need no re-gather.
 To restore:
 
 - **Local:** copy the settings and `imap-cache/` back, then gather each corpus that has saved flags
-  by name. `--all` won't find them, since it looks for gathered files.
+  by name. `refresh` won't find them, since it looks for gathered files.
   [Back up the mail cache](http-server.md#back-up-the-mail-cache) has the commands.
-- **Cloud:** pause the scheduled `--all` and make sure no gather is running, copy the prefix back
+- **Cloud:** pause the scheduled `refresh` and make sure no gather is running, copy the prefix back
   with its keys unchanged, then run `ietf-llm status`. Each corpus should show a version. One
   showing `none (N stored, no pointer)` lost its pointer in the copy; `ietf-llm rollback NAME`
   points it at its newest complete version. Restored data gets no grace period: a version's age
-  comes from its id, so it is already old. `--all` still leaves it alone, because it never deletes
+  comes from its id, so it is already old. `refresh` still leaves it alone, because it never deletes
   a corpus that has a complete version (one with a manifest); it logs a warning naming `rollback`
   and `rm` instead. A copy that runs in parallel (rclone, `aws s3 sync`) can land the versions
-  before the pointers, which is why `--all` should stay paused until it finishes.
+  before the pointers, which is why `refresh` should stay paused until it finishes.
 
 ## Recover
 
@@ -203,7 +203,7 @@ Gathers on the cloud backend run under a one-hour lease per corpus, renewed whil
 publish is all or nothing, so a failed gather leaves the previous version serving, and recovery is
 usually a re-run:
 
-- **Another host holds the lease** (a CLI gather exits non-zero, `--all` skips the corpus,
+- **Another host holds the lease** (a CLI gather exits non-zero, `refresh` skips the corpus,
   `start_gather` says *already running*): wait, and poll `gather_status`.
 - **A gatherer died** (`gather_status` shows `interrupted`, which appears once the lease lapses, up to
   an hour after the last renewal): re-run.
@@ -232,7 +232,7 @@ the rollback.
 
 A first gather that failed leaves keys but no published version (`ietf-llm status` shows `none (N
 stored, no pointer)`), and each bucket listing then costs an extra request for that corpus.
-`ietf-llm --all` removes them, as `rm` would, once the newest version and the lease are more than a
+`ietf-llm refresh` removes them, as `rm` would, once the newest version and the lease are more than a
 day old. It skips a corpus whose lease is live, and holds the lease while it deletes. It also skips,
 with a warning, one that has a complete version, which a gather killed just before publishing can
 leave. To remove them

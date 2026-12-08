@@ -4,50 +4,63 @@ For tasks, start at the [docs index](README.md).
 
 | Command | Job |
 |---|---|
-| `ietf-llm` | Gather, refresh and search corpora, and set a machine up |
-| `ietf-llm-search` | Semantic search over a gathered corpus, on stdout; the same as `ietf-llm`'s `search` |
+| `ietf-llm` | Gather, refresh and search corpora, set a machine up, and inspect the store |
+| `ietf-llm-search` | The same as `ietf-llm search` |
 | `ietf-llm-mcp` | The MCP server, over stdio or HTTP. It takes only `--help` and `--version`, and ignores other arguments with a warning; see [environment variables](#environment-variables) |
 
 ## ietf-llm
 
 ```bash
 ietf-llm COMMAND [OPTIONS]
-ietf-llm [OPTIONS] [NAME]
 ```
 
-| Command | Job | Flag form |
-|---|---|---|
-| `gather NAME...` | Gather each corpus in turn, with the same options. One failing doesn't stop the rest; the exit status is non-zero if any failed | `ietf-llm NAME` |
-| `refresh` | Refresh every corpus, with each one's saved flags. Takes `--used-within` and the gather options except `--clear-cache` and `--clear-config` | `--all` |
-| `list` | List cached corpora | `--list` |
-| `init` | Set a machine up without gathering. Takes `--seed`, `--no-seed`, `--embed`, `--no-embed`, `--embed-model`, `-q` and `-v` | `--init` |
-| `search NAME "QUERY"` | Semantic search, with the [`ietf-llm-search`](#ietf-llm-search) options | `ietf-llm-search` |
-| `skills install` | Install the bundled IETF skills | `--install-skills` |
-| `completion SHELL` | Print a completion script | `--completion SHELL` |
-| `doctor` | Check the configuration, the bucket, the scratch or cache dir and the embedding model, each as pass, fail with the fix, or skip; non-zero exit on any failure. `--embed` also calls the embedding model, `--json` prints JSON | |
-| `status` | Show what the store holds for each corpus, and the fleet state; `--json` for scripts. See [Inspect the store](operating.md#inspect-the-store) | |
-| `versions NAME` | List a corpus's stored versions; `--json` for scripts | |
-| `rollback NAME` | Make an earlier stored version current. Takes `--to VERSION` and `--force`. See [Recover](operating.md#recover) | |
-| `unlock NAME` | Release a gather lease whose holder died, and its gather slot. Asks first; `--yes` for scripts | |
-| `rm NAME` | Delete everything the cloud store holds for a corpus. Asks first; `--yes` for scripts | |
-| `config show` | List every setting with its value and where it comes from (environment, `config.json` or default), secrets hidden; `--json` for scripts | |
-| `config set KEY VALUE`, `config unset KEY` | Save or remove a [global setting](#environment-variables) in `config.json`; the environment still wins | |
+| Command | Job |
+|---|---|
+| `gather NAME...` | Gather each corpus in turn, with the same options. One failing doesn't stop the rest; the exit status is non-zero if any failed |
+| `refresh` | Refresh every corpus the store knows about, with each one's saved flags. Takes `--used-within` and the gather options except `--clear-cache` and `--clear-config`. Exits non-zero if any corpus failed. On the cloud backend it also publishes the RFC, group and catalogue data, even with nothing to gather |
+| `list` | List cached corpora with kind, status, last-gathered date and subject |
+| `init` | Set a machine up without gathering: install the RFC-series, chartered-group and catalogue data (the RFC full text is about 285 MB) and sync the bundled skills. Takes `--seed`, `--no-seed`, `--embed`, `--no-embed`, `--embed-model`, `-q` and `-v` |
+| `search NAME "QUERY"` | Semantic search over a gathered corpus, on stdout; see [below](#ietf-llm-search) |
+| `skills install` | Install the bundled IETF skills into each supported agent tool found (Claude Code, Codex, Gemini CLI, opencode), overwriting existing copies |
+| `completion SHELL` | Print a completion script (`bash`, `zsh` or `fish`) |
+| `doctor` | Check the configuration, the bucket, the scratch or cache dir and the embedding model, each as pass, fail with the fix, or skip; non-zero exit on any failure. `--embed` also calls the embedding model, `--json` prints JSON |
+| `status` | Show what the store holds for each corpus, and the fleet state; `--json` for scripts. See [Inspect the store](operating.md#inspect-the-store) |
+| `versions NAME` | List a corpus's stored versions; `--json` for scripts |
+| `rollback NAME` | Make an earlier stored version current. Takes `--to VERSION` and `--force`. See [Recover](operating.md#recover) |
+| `unlock NAME` | Release a gather lease whose holder died, and its gather slot. Asks first; `--yes` for scripts |
+| `rm NAME` | Delete everything the cloud store holds for a corpus. Asks first; `--yes` for scripts |
+| `config show` | List every setting with its value and where it comes from (environment, `config.json` or default), secrets hidden; `--json` for scripts |
+| `config set KEY VALUE`, `config unset KEY` | Save or remove a [global setting](#environment-variables) in `config.json`; the environment still wins |
 
 ```bash
 ietf-llm gather httpbis tls --force
 ietf-llm refresh --used-within 30
 ```
 
-The flag form still works. A first argument that names a command runs it; any other is a corpus, so
-a corpus named like a command (`list` is a concluded working group, `status` a concluded BoF) needs
-`ietf-llm gather list`, or `ietf-llm --discover-github -- list`. Options may come before or after a
-command's name, but they must be ones that command takes; `gather` also takes them between names.
-`ietf-llm COMMAND --help` lists a command's options.
+Options may come before or after a command's name, but they must be ones that command takes;
+`gather` also takes them between names. `ietf-llm COMMAND --help` lists a command's options.
 
 `NAME` is a Working Group, Research Group, editorial group or BoF shortname (`httpbis`), a mailing
 list archived at mailarchive.ietf.org (`last-call`), or a label for a custom corpus (an `x-` prefix
-skips the group lookup). Sources and scope flags are saved per corpus, so a later `ietf-llm NAME`
-reuses them.
+skips the group lookup). Sources and scope flags are saved per corpus, so a later
+`ietf-llm gather NAME` reuses them.
+
+### The flag form
+
+The flags that came before the commands still work:
+
+| Flag form | Command |
+|---|---|
+| `ietf-llm NAME` | `ietf-llm gather NAME` |
+| `ietf-llm --all` | `ietf-llm refresh` |
+| `ietf-llm --list` | `ietf-llm list` |
+| `ietf-llm --init` | `ietf-llm init` |
+| `ietf-llm --install-skills` | `ietf-llm skills install` |
+| `ietf-llm --completion SHELL` | `ietf-llm completion SHELL` |
+
+A first argument that names a command runs it; any other is a corpus. So a corpus named like a
+command (`list` is a concluded working group, `status` a concluded BoF) needs `ietf-llm gather list`,
+or `ietf-llm --discover-github -- list`.
 
 ### Sources
 
@@ -64,7 +77,7 @@ reuses them.
 
 ### Scope, index and disk
 
-The embedding, summary and seeding flags apply to this run only. `config set` (or `--init`, for the
+The embedding, summary and seeding flags apply to this run only. `config set` (or `init`, for the
 embedding and seeding flags) makes them the default for every corpus; see
 [Embeddings](embeddings.md#where-the-setting-lives).
 
@@ -85,23 +98,20 @@ embedding and seeding flags) makes them the default for every corpus; see
 
 | Option | Meaning |
 |---|---|
-| `--all` | Refresh every corpus the store knows about, with each one's saved flags. Takes no `NAME`; refuses `--clear-cache` and `--clear-config`. Exits non-zero if any corpus failed. On the cloud backend it also publishes the RFC, group and catalogue data, even with nothing to gather |
-| `--used-within DAYS` | With `--all`, only corpora read through the MCP tools in the last `DAYS` days. A corpus never read counts from its first gather. Refused with `IETF_LLM_RECORD_ACCESS=off`; skips nothing, with a warning, if no corpus has a recorded read |
+| `--used-within DAYS` | With `refresh`, only corpora read through the MCP tools in the last `DAYS` days. A corpus never read counts from its first gather. Refused with `IETF_LLM_RECORD_ACCESS=off`; skips nothing, with a warning, if no corpus has a recorded read |
 | `--clear-cache` | Wipe a corpus's gathered files, index and cached mail, and (cloud) the stored copies, then re-download. Mail older than `--months` can't be fetched again |
 | `--clear-config` | Clear a corpus's saved flags, and the creation and last-read times `--used-within` counts from |
-| `--init` | Set a machine up without gathering: install the RFC-series, chartered-group and catalogue data (the RFC full text is about 285 MB) and sync the bundled skills |
-| `--install-skills` | Install the bundled IETF skills into each supported agent tool found (Claude Code, Codex, Gemini CLI, opencode), overwriting existing copies |
-| `--list` | List cached corpora with kind, status, last-gathered date and subject |
-| `--discover-github NAME` | Print the GitHub repositories recommended for a group, and the matching `--github` flags. Writes nothing |
-| `--completion SHELL` | Print a completion script (`bash`, `zsh` or `fish`) |
+| `--discover-github NAME` | Print the GitHub repositories recommended for a group, and the matching `--github` flags. Writes nothing. It has no command form: `ietf-llm --discover-github NAME` |
 | `-q`, `--quiet` / `-v`, `--verbose` | Only errors / detailed progress |
 | `--version` | Print the version |
 
-## ietf-llm-search
+## ietf-llm search
 
 ```bash
-ietf-llm-search [OPTIONS] NAME "QUERY"
+ietf-llm search [OPTIONS] NAME "QUERY"
 ```
+
+`ietf-llm-search` takes the same arguments.
 
 | Option | Meaning |
 |---|---|
@@ -116,13 +126,13 @@ ietf-llm-search [OPTIONS] NAME "QUERY"
 Add one line to your shell's rc file. It completes commands, flags and cached corpus names.
 
 ```bash
-eval "$(ietf-llm --completion zsh)"
+eval "$(ietf-llm completion zsh)"
 ```
 
 For bash use `bash` in place of `zsh`, in `~/.bashrc`. For fish, in `~/.config/fish/config.fish`:
 
 ```fish
-ietf-llm --completion fish | source
+ietf-llm completion fish | source
 ```
 
 ## Environment variables

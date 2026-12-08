@@ -358,7 +358,7 @@ class Publishing(ABC):
 
 class GatherCoordination:
     """What keeps gathers from colliding: the per-corpus lease, the fleet-wide
-    slot semaphore, gather status, and the record of the last `--all` sweep."""
+    slot semaphore, gather status, and the record of the last `refresh` sweep."""
 
     # --- write-side gather lease (default: no-op single writer) -----------
 
@@ -440,17 +440,17 @@ class GatherCoordination:
         `capabilities.shares_gather_status`."""
         raise NotImplementedError("gather status is not kept in the store")
 
-    # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
+    # --- the last `refresh` sweep (`last_run`; the fleet dead-man's switch) ---
 
     def record_last_run(self, run: Dict[str, Any]) -> Optional[str]:
-        """Store `run`, the record of an `--all` sweep that just finished, or
+        """Store `run`, the record of a `refresh` sweep that just finished, or
         return why it was not stored (`last_run.declined`, or a lost write
         race). Written only by the sweep. Default no-op; each backend
         overrides."""
         return None
 
     def last_run(self) -> Optional[Dict[str, Any]]:
-        """The latest `--all` sweep record, or None if none is stored."""
+        """The latest `refresh` sweep record, or None if none is stored."""
         return None
 
 
@@ -460,7 +460,7 @@ class AccessLog:
 
     def record_access(self, corpus: str) -> None:
         """Record that a reader resolved `corpus` just now, so a refresh cron
-        (`--all --used-within N`) can tell active corpora from zombies.
+        (`refresh --used-within N`) can tell active corpora from zombies.
 
         Best-effort — the caller (`access_stamp.note_access`) swallows failures, so a
         read never fails on a stamp write. Default no-op; each backend overrides:

@@ -40,7 +40,7 @@ metered embedding call. Keep it behind a proxy you control.
 3. Gather the corpora to serve, which writes the cache the server reads.
 
    ```bash
-   ietf-llm httpbis
+   ietf-llm gather httpbis
    ```
 
 4. Start the server. `ietf-llm-mcp` takes only `--help` and `--version`, and ignores other
@@ -74,7 +74,7 @@ metered embedding call. Keep it behind a proxy you control.
    [systemd timer](#run-it-under-systemd). The server picks up new data without a restart.
 
    ```bash
-   ietf-llm --all --used-within 30
+   ietf-llm refresh --used-within 30
    ```
 
    Cron doesn't read your shell profile: load the step 2 file before the command.
@@ -147,7 +147,7 @@ Type=oneshot
 User=ietf-llm
 StateDirectory=ietf-llm
 EnvironmentFile=/etc/ietf-llm.env
-ExecStart=/opt/ietf-llm/bin/ietf-llm --all --used-within 30
+ExecStart=/opt/ietf-llm/bin/ietf-llm refresh --used-within 30
 Nice=10
 TimeoutStopSec=60
 ```
@@ -178,7 +178,7 @@ exist), then start the timer:
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now ietf-llm-mcp.service
-sudo -H -u ietf-llm sh -c 'set -a; . /etc/ietf-llm.env; exec /opt/ietf-llm/bin/ietf-llm httpbis'
+sudo -H -u ietf-llm sh -c 'set -a; . /etc/ietf-llm.env; exec /opt/ietf-llm/bin/ietf-llm gather httpbis'
 sudo systemctl enable --now ietf-llm-gather.timer
 ```
 
@@ -248,7 +248,7 @@ sudo systemctl enable --now ietf-llm-backup.timer
 Each message is written to the cache whole, so a backup can run during a sweep.
 
 To restore onto a new host, set it up as above without starting any units, then restore, fix the
-ownership and gather. `--all` finds corpora by their gathered files, which aren't in the backup, so
+ownership and gather. `refresh` finds corpora by their gathered files, which aren't in the backup, so
 the loop gathers each corpus that has saved flags. That includes any whose cache you deleted and
 whose settings you didn't, so first delete the config directory of any corpus you don't want back.
 Every gather threads all the mail in the cache, restored and new.
@@ -256,7 +256,7 @@ Every gather threads all the mail in the cache, restored and new.
 ```bash
 sudo sh -c 'set -a; . /etc/ietf-llm-backup.env; exec restic restore latest --target /'
 sudo chown -R ietf-llm: /var/lib/ietf-llm
-sudo -H -u ietf-llm sh -c 'set -a; . /etc/ietf-llm.env; for f in "$IETF_LLM_CONFIG_DIR"/*/gather.json; do /opt/ietf-llm/bin/ietf-llm "$(basename "$(dirname "$f")")"; done'
+sudo -H -u ietf-llm sh -c 'set -a; . /etc/ietf-llm.env; for f in "$IETF_LLM_CONFIG_DIR"/*/gather.json; do /opt/ietf-llm/bin/ietf-llm gather "$(basename "$(dirname "$f")")"; done'
 sudo systemctl enable --now ietf-llm-mcp.service ietf-llm-gather.timer ietf-llm-backup.timer
 ```
 

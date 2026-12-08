@@ -1,6 +1,6 @@
 """The operator's commands for the store: `ietf-llm status` and `versions`,
 which only read, and `rollback`, `unlock` and `rm`, which change it; and
-`reap_pointerless`, the `rm` that `--all` runs on failed first gathers.
+`reap_pointerless`, the `rm` that `refresh` runs on failed first gathers.
 
 Everything goes through the configured `CorpusStore` (its `Inspection` and
 `Administration` groups and the read accessors), never the bucket directly, so
@@ -41,7 +41,7 @@ _SINGLETONS = (RFC_META, RFC_TEXT, CATALOG, GROUPS, ATTENDANCE)
 ADMIN_LEASE_TTL = 600.0
 
 #: How long a pointerless corpus's newest version and its lease must have been
-#: idle before `--all` deletes it: far longer than any gather runs.
+#: idle before `refresh` deletes it: far longer than any gather runs.
 REAP_AFTER = 86400.0
 
 
@@ -484,7 +484,7 @@ def reap_pointerless(
 ) -> List[str]:
     """Delete, as `rm` does, each corpus with stored versions and no pointer (a
     first gather that failed after uploading) whose newest version and lease are
-    both more than `after` seconds old. Run by `--all`. Returns the names
+    both more than `after` seconds old. Run by `refresh`. Returns the names
     removed; a corpus that fails is logged and the rest carry on.
 
     The checks are made again under the corpus's lease, since a gather may have

@@ -252,7 +252,7 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     slowest gather step, and an MCP-initiated gather stays lean. It is
     CLI/env-only — set `IETF_LLM_SUMMARIZE` (and optionally
     `IETF_LLM_SUMMARIZE_MODEL`) on the gather host, or run
-    `ietf-llm <corpus> --summarize`.
+    `ietf-llm gather <corpus> --summarize`.
 
     Args:
         corpus: Corpus name — a WG/RG/BoF shortname, a mailing-list

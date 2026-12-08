@@ -123,7 +123,7 @@ def resolve_global_settings(
 ) -> GatherOptions:
     """`args` with the global settings resolved (env > CLI > global config >
     default). A CLI value, `--seed` / `--no-seed` included, applies to this
-    run only, unless `save` (`--init`) writes it to the global config. Options
+    run only, unless `save` (`init`) writes it to the global config. Options
     already resolved are returned as they are, so the CLI can resolve once and
     a gather won't repeat it."""
     if args.global_sources is not None:
@@ -941,7 +941,7 @@ def _gather_one(
     Runs `preflight` first unless the caller already did (the CLI does, ahead
     of its lease), then merges the WG's persisted config (so per-WG --github
     lists etc. apply) and walks the gather stages in order. Leaves `args` as
-    it was, so one value can seed every corpus of an --all sweep. Returns
+    it was, so one value can seed every corpus of a `refresh` sweep. Returns
     `GATHERED` when the stages ran, `SKIPPED`
     when the freshness debounce or a reuse hint left the cache as it was
     (success, but nothing new to publish), `UNUSABLE` if the corpus

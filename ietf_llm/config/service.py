@@ -27,7 +27,7 @@ The **seed store** (issue #182) has two consumer knobs. `seed_url` is *where* â€
 static mirror a local gather seeds a corpus from before freshening (unrelated to
 the cloud `store_url` above); an empty / `off` / `none` value disables it. `seed_enabled`
 is *whether* â€” a persistent on/off toggle, default **on** (opt-out), that
-`--init --no-seed` / `--init --seed` flip via `set_seeding_enabled` (on a
+`init --no-seed` / `init --seed` flip via `set_seeding_enabled` (on a
 gather the flags apply to that run only). Kept separate so turning
 seeding off does not clobber a configured URL. Both use disable semantics the
 generic `_resolve` cannot express, so `seed_url()` / `seeding_enabled()` implement
@@ -265,7 +265,7 @@ def seeding_enabled(run: Optional[bool] = None) -> bool:
 
 def set_seeding_enabled(enabled: bool) -> None:
     """Persist the seeding on/off toggle to the global config (`seed_enabled`), as
-    `--init --no-seed` / `--init --seed` do. Env `IETF_LLM_SEED_ENABLED` still
+    `init --no-seed` / `init --seed` do. Env `IETF_LLM_SEED_ENABLED` still
     overrides a persisted value at read time."""
     data = dict(fs.load_global())
     data[SEED_ENABLED[1]] = enabled
@@ -390,7 +390,7 @@ def gather_suggestion(corpus: str, *, purpose: str = "", force: bool = False) ->
     phrased for the environment.
 
     With in-session gather enabled it names the `start_gather` tool;
-    otherwise the `ietf-llm <corpus>` shell command. `purpose` is an
+    otherwise the `ietf-llm gather <corpus>` shell command. `purpose` is an
     optional trailing clause (`"to refresh"`, `"to gather it"`); `force=True`
     adds the `force` argument for a deliberate re-gather of an already-cached
     corpus (no-op on the shell form, where the bare command re-gathers).
@@ -399,5 +399,5 @@ def gather_suggestion(corpus: str, *, purpose: str = "", force: bool = False) ->
         arg = ", force=True" if force else ""
         cmd = f'call `start_gather(corpus="{corpus}"{arg})`'
     else:
-        cmd = f"run `ietf-llm {corpus}`"
+        cmd = f"run `ietf-llm gather {corpus}`"
     return f"{cmd} {purpose}".rstrip() if purpose else cmd

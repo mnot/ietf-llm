@@ -157,7 +157,7 @@ def _inflight_refresh_note(wg: str) -> Optional[str]:
     Network-free: keys off `local_inflight`, the in-process job registry, so it
     adds no control-plane round-trip to the read path. Best-effort, and
     deliberately in-process-scoped: a gather running in a *separate* process (a
-    `ietf-llm <corpus>` CLI run sharing the same cache, or another cloud host)
+    `ietf-llm gather <corpus>` CLI run sharing the same cache, or another cloud host)
     writes a status record that `gather_status` reports, but reading that file
     on every response is not worth flagging the rare case, so it is unflagged
     here.

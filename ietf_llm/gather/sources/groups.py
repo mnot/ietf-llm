@@ -565,7 +565,7 @@ def ensure_groups_index(
     publishes what it changes (`singleton_sync`), so the fleet shares one mirror
     and a replica needs no housekeeping of its own. The charter backlog then
     drains one batch per daily refresh rather than one per quarter hour, except
-    under `force` (`--init`), which fetches the whole backlog.
+    under `force` (`init`), which fetches the whole backlog.
     """
     if force and holds_singletons():
         batch = sys.maxsize

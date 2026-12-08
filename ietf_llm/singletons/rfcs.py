@@ -2,7 +2,7 @@
 
 A cross-corpus singleton, not a gathered Working Group: the RFC series
 spans everything, so it lives at `~/.cache/ietf-llm/_rfc/` (leading
-underscore keeps it out of `list_corpora` / `ietf-llm --list`, which
+underscore keeps it out of `list_corpora` / `ietf-llm list`, which
 enumerate real corpora) rather than under a corpus name. On the cloud
 backend it is a published fleet singleton (`store.singleton`) and a reader
 gets the current version's directory from the store instead.
@@ -278,14 +278,14 @@ def _read_json(root: str, name: str) -> Dict[str, Any]:
 
 
 _NOT_GATHERED = (
-    "The RFC index has not been gathered yet. Run `ietf-llm --init` (about "
+    "The RFC index has not been gathered yet. Run `ietf-llm init` (about "
     "a 285 MB download) in a terminal to fetch it, then retry."
 )
 
 _NOT_PUBLISHED = (
     "The RFC index is not available: it has not been published to this "
     "deployment's store yet. Whoever runs the gathers publishes it with "
-    "`ietf-llm --init` (about a 285 MB download), and it appears here within "
+    "`ietf-llm init` (about a 285 MB download), and it appears here within "
     "a few seconds of that."
 )
 
@@ -389,7 +389,7 @@ def no_such_rfc(number: str) -> str:
     return (
         f"{message} — but the local RFC index was last refreshed "
         f"{_format_age(age)} ago, so an RFC published since then would be "
-        "missing from it. Re-gather (`ietf-llm <corpus>`, any corpus) to "
+        "missing from it. Re-gather (`ietf-llm gather <corpus>`, any corpus) to "
         "refresh the index and retry before concluding it doesn't exist."
     )
 

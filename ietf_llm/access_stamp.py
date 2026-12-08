@@ -1,7 +1,7 @@
 """Read-path access stamping.
 
 When a reader resolves a corpus through the MCP read tools, we record that the
-corpus was used, so a refresh cron (`ietf-llm --all --used-within N`) can
+corpus was used, so a refresh cron (`ietf-llm refresh --used-within N`) can
 re-gather only corpora that are actually being read and let unused ones go
 stale — keeping a deployment fresh without perpetuating zombie corpora.
 

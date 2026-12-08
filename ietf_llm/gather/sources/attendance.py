@@ -2,7 +2,7 @@
 registration (`singletons.attendance` reads it).
 
 Housekeeping, like the other singleton mirrors: it runs after every gather and
-for `--init`, whatever corpus was gathered, and does nothing while the record is
+for `init`, whatever corpus was gathered, and does nothing while the record is
 younger than `ATTENDANCE_TTL_SECONDS`. A machine with no record yet first
 installs the seed store's snapshot, then refreshes on top of it, which fetches
 only the meetings and plenaries the snapshot had not settled rather than every

@@ -395,7 +395,7 @@ def tool_overview(wg: str, live: bool = False) -> str:
         deeper = (
             f'`start_gather(corpus="{wg}", months=N)`'
             if gather_enabled()
-            else f"`ietf-llm {wg} --months N`"
+            else f"`ietf-llm gather {wg} --months N`"
         )
         # A source absent from the inventory gathered nothing — which is not the
         # same as the effort not having one. The gather records *why* per source
@@ -695,7 +695,7 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
     ):
         return (
             "No gathered corpus has a topic map yet — routing centroids populate "
-            "at gather time. Re-gather a corpus (`ietf-llm <name>`), then retry. "
+            "at gather time. Re-gather a corpus (`ietf-llm gather <name>`), then retry. "
             "Meanwhile `find_efforts(topic)` discovers efforts to gather and "
             "`list_corpora` shows what is cached."
         )

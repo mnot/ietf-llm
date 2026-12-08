@@ -121,7 +121,7 @@ def _body_note(number: str) -> str:
         "- Body: **not reachable from here.** Everything above is catalogue "
         "metadata, not the document text — do not characterise what this RFC "
         "says from it. Quote it from the Text link above, or install the RFC "
-        "full-text corpus (any `ietf-llm <corpus>` run pulls it) and re-run."
+        "full-text corpus (any `ietf-llm gather <corpus>` run pulls it) and re-run."
     )
 
 

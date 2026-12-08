@@ -174,8 +174,8 @@ def build_command_parser() -> argparse.ArgumentParser:
         "285 MB), and sync the bundled skills. Every gather does this as "
         "housekeeping; this is for a machine that never gathers.",
     )
-    add_seed_arguments(init)
-    add_embed_arguments(init)
+    add_seed_arguments(init, save=True)
+    add_embed_arguments(init, save=True)
     add_verbosity_arguments(init)
 
     search = _add(

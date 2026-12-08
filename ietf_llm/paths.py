@@ -160,7 +160,7 @@ def cached_wg_names() -> List[str]:
     `files/` subdir under the cache root, sorted. Skips dot- and
     underscore-prefixed entries (machinery like `_github-users.json`).
 
-    Shared by `ietf-llm --all` / `--list` and the shell-completion
+    Shared by `ietf-llm refresh` / `list` and the shell-completion
     completer for the `wg` positional, so they can't drift.
     """
     root = get_cache_dir()

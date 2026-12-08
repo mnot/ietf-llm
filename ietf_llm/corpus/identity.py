@@ -1,4 +1,4 @@
-"""Corpus identity helpers shared by the CLI (`--list`) and the MCP
+"""Corpus identity helpers shared by the CLI (`list`) and the MCP
 server (`list_corpora`).
 
 A cached corpus is one of:
@@ -13,7 +13,7 @@ A cached corpus is one of:
                     without a fetch.
 
 `kind_status` classifies from on-disk artifacts only — no network — so
-both `ietf-llm --list` and the MCP discovery tool can describe a corpus
+both `ietf-llm list` and the MCP discovery tool can describe a corpus
 cheaply and identically.
 """
 
@@ -94,7 +94,7 @@ def status_cell(kind: str, status: str) -> str:
     `group.md` predates the status field. A non-group corpus has no group
     state at all — the cell says so explicitly rather than rendering an
     empty `—` that a reader could mistake for an active effort. Shared by
-    `ietf-llm --list` (`cli.list`) and the MCP `list_corpora` so both
+    `ietf-llm list` (`cli.list`) and the MCP `list_corpora` so both
     describe a corpus identically.
     """
     if status:
@@ -125,7 +125,7 @@ def describe(wg: str) -> str:
     """A brief, network-free 'what this corpus is about' line.
 
     Drawn from on-disk metadata and the persisted gather config, so the
-    CLI (`--list`) and the MCP discovery tool can tell the consumer the
+    CLI (`list`) and the MCP discovery tool can tell the consumer the
     *subject* of a corpus — the group's name, the list it follows, the
     person whose drafts it tracks — not just its kind. Degrades on older
     caches (a group with no stored name falls back to its shortname; an

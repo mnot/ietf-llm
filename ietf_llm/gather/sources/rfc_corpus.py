@@ -183,7 +183,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     Returns None when the corpus is installed and current, and otherwise a
     short reason why it is not. Every way this can decline is quiet by design —
     it runs as housekeeping after an unrelated gather, where a store that is
-    disabled or unreachable is not that gather's problem — but `--init` exists
+    disabled or unreachable is not that gather's problem — but `init` exists
     precisely to say what state the machine is in, and "not installed" with no
     reason sends the user looking in the wrong place. So the reason is
     *returned* rather than logged: the caller that cares prints it.
@@ -195,7 +195,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     if not service_config.seeding_enabled(seeding):
         return (
             "seeding is disabled (`--no-seed`, or IETF_LLM_SEED_ENABLED=off); "
-            "re-enable it and install in one go with `ietf-llm --init --seed`"
+            "re-enable it and install in one go with `ietf-llm init --seed`"
         )
     # Lazy for the same reason as the block below.
     from ...seed import generation as seed_generation  # noqa: PLC0415

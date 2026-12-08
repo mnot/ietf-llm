@@ -1,4 +1,4 @@
-"""The record of the latest `ietf-llm --all` sweep: when it ran and what it did.
+"""The record of the latest `ietf-llm refresh` sweep: when it ran and what it did.
 
 One small JSON object, written by the sweep at the end of each run and read by
 the serve side, so an operator can alert when scheduled sweeps stop (a
@@ -13,7 +13,7 @@ grow on purpose. The cloud backend keeps it at the control-plane key
                            dropped by --used-within, and failed
     busy_corpora,          the names behind the busy and failed counts
     failed_corpora
-    exit_status            what `ietf-llm --all` exited with (1 for an empty
+    exit_status            what `ietf-llm refresh` exited with (1 for an empty
                            store or any failure)
 """
 
