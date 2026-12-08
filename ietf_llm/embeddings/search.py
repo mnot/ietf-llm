@@ -54,6 +54,7 @@ from .models import (
     query_prefix,
 )
 from .oai_compat import UpstreamRateLimited
+from .query_model import query_model_for
 from .snippet import make_snippet
 from .storage import (
     FLOAT32_CODEC,
@@ -1602,19 +1603,35 @@ def _rank(
 
 
 def embed_query(
-    model_id: str, query: str, verbose: Verbosity = Verbosity.STATUS
+    model_id: str,
+    query: str,
+    verbose: Verbosity = Verbosity.STATUS,
+    *,
+    corpus: Optional[str] = None,
+    query_model: Optional[str] = None,
 ) -> Optional["np.ndarray[Any, np.dtype[np.float32]]"]:
-    """Embed and L2-normalise `query` with `model_id` (instruction prefix
-    applied), or None if the model can't load or the embed fails."""
-    model = _get_embed_model(model_id, verbose)
+    """Embed and L2-normalise `query` for an index recorded with `model_id`
+    (instruction prefix applied), or None if the model can't load or the
+    embed fails.
+
+    Given the `corpus` whose index that is, the query is embedded with
+    `IETF_LLM_QUERY_MODEL` instead once that model has been checked against
+    the index (`query_model.query_model_for`). The instruction prefix still
+    follows the index's model: the check established they are the same model,
+    and an endpoint may serve it under a name the prefix match misses.
+
+    A caller that has already resolved the query model (so it can group
+    corpora by it) passes it as `query_model`."""
+    # bge retrieval models want their instruction on the query side only.
+    # Empty string for models that take no instruction.
+    prefix = query_prefix(model_id)
+    if query_model is None and corpus is not None:
+        query_model = query_model_for(corpus, model_id, verbose)
+    model = _get_embed_model(query_model or model_id, verbose)
     if model is None:
         return None
     try:
-        # bge retrieval models want their instruction on the query side only.
-        # Empty string for models that take no instruction.
-        q_vec = np.asarray(
-            list(model.embed(query_prefix(model_id) + query)), dtype=np.float32
-        )
+        q_vec = np.asarray(list(model.embed(prefix + query)), dtype=np.float32)
     except Exception as err:  # noqa: BLE001
         # Same provider-variability story as build_index().
         log(
@@ -1719,7 +1736,7 @@ def search(  # noqa: PLR0913, PLR0917
             )
 
         if q_vec is None or q_model != indexed_model:
-            q_vec = embed_query(indexed_model, query, verbose)
+            q_vec = embed_query(indexed_model, query, verbose, corpus=wg)
             if q_vec is None:
                 return []
 

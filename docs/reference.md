@@ -196,6 +196,7 @@ instance role).
 | `IETF_LLM_NO_EMBED` | off | Skip building the search index |
 | `IETF_LLM_EMBED_DEVICE` | `cpu`, or `cuda` if present | `cpu`, `mps` or `cuda` for the on-device model |
 | `IETF_LLM_QUERY_PREFIX` | on | Prepend the bge query instruction to search queries |
+| `IETF_LLM_QUERY_MODEL` | unset | Model to embed queries with for an index built by another, once checked against it |
 | `IETF_LLM_EMBED_BASE_URL` | unset | Remote endpoint base URL, such as `https://host/v1` |
 | `IETF_LLM_EMBED_TOKEN` | unset | Bearer token for it. Environment only |
 | `IETF_LLM_EMBED_HEADERS` | unset | Extra request headers, as a JSON object |

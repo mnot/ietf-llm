@@ -33,6 +33,7 @@ from ..log import LogLevel, log
 from ..paths import get_index_dir
 from ..store.corpus import store_capabilities
 from . import debug_log, shutdown
+from ..embeddings.query_model import summary as query_model_summary
 from .env import log_verbosity
 from .guards import gathered_times, store_last_run, list_wgs, resolve_current
 
@@ -347,6 +348,9 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
         "gathers_inflight": serve_metrics.gathers_inflight(),
         # Reported, never judged: a stopped sweep leaves what is staged servable.
         "last_run": _last_run_summary(),
+        # Reported, never judged: a refused or failed stand-in model leaves
+        # only the searches that need it unavailable.
+        "query_model": query_model_summary(),
     }
     try:
         sweep = _freshness_sweep()
@@ -693,6 +697,7 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
         "gather": "on" if gather_enabled() else "off",
         "embed_backend": backend,
         "embed_model": model,
+        "query_model": env_get("IETF_LLM_QUERY_MODEL", "").strip() or "index",
         "no_embed": "yes" if _effective_no_embed() else "no",
         "index_dir": get_index_dir(),
         "index_immutable": "yes" if index_immutable_enabled() else "no",
@@ -752,6 +757,16 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
             f"Embedding model {model} is remote but IETF_LLM_EMBED_BASE_URL "
             f"is not set: search_corpus would fail at request time. Set the "
             f"endpoint base URL (e.g. https://host/v1)."
+        )
+    query_model = env_get("IETF_LLM_QUERY_MODEL", "").strip()
+    if (
+        is_remote_embed_model(query_model)
+        and not env_get("IETF_LLM_EMBED_BASE_URL", "").strip()
+    ):
+        errors.append(
+            f"IETF_LLM_QUERY_MODEL={query_model} is remote but "
+            "IETF_LLM_EMBED_BASE_URL is not set. Set the endpoint base URL "
+            "(e.g. https://host/v1)."
         )
 
     # 2. Exposure without auth: warn loudly, never block. Binding wide

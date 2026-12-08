@@ -15,10 +15,17 @@ import anyio
 from .. import __version__
 from ..config import check as config_check
 from ..config.service import gather_enabled, set_deployment_mode, set_gather_default
-from ..embeddings import _get_embed_model, is_remote_embed_model
+from ..embeddings import _get_embed_model, index_model, is_remote_embed_model
+from ..embeddings.query_model import (
+    configured_query_model,
+    query_model_for,
+    set_log_verbosity,
+)
 from ..embeddings.storage import _open_ro
 from ..log import LogLevel, Verbosity, graceful_keyboard_interrupt, log
 from ..paths import get_index_dir
+from ..store.corpus import store_capabilities
+from ..store.singleton import GROUPS, RFC_TEXT, pins_singletons
 from . import (
     attendance,
     chunks,
@@ -40,7 +47,7 @@ from . import (
     topic,
 )
 from .common import strip_frontmatter
-from .env import resolve_transport
+from .env import log_verbosity, resolve_transport
 from .http_app import index_immutable_enabled, run_http
 from .session import session_section
 
@@ -163,6 +170,58 @@ def _prewarm_embedding_model_async() -> None:
         target=_worker,
         name="ietf-llm-prewarm",
         daemon=True,
+    ).start()
+
+
+def _startup_check_corpora() -> "list[str]":
+    """Indexes the startup query-model check may read, in order. The charter
+    index is small; the RFC index (about 650 MB) only where it is already on
+    disk, since a cloud replica would otherwise download it at boot."""
+    if store_capabilities().stages_versions:
+        return [GROUPS]
+    return [GROUPS, RFC_TEXT]
+
+
+def _check_query_model_at_startup() -> None:
+    """Check `IETF_LLM_QUERY_MODEL` against the first of those indexes that
+    exists, so a mismatch or an unreachable endpoint is logged (and shows in
+    `/health`) at boot rather than on the first search that needs it. One
+    index decides for every index recorded with the same model."""
+    for name in _startup_check_corpora():
+        if pins_singletons(name)(_check_query_model_on)(name):
+            return
+
+
+def _check_query_model_on(name: str) -> bool:
+    """Run the check against the `name` index; False when there is none."""
+    model = index_model(name)
+    if model is None:
+        return False
+    query_model_for(name, model, log_verbosity())
+    return True
+
+
+def _check_query_model_async() -> None:
+    """Start the startup query-model check in a daemon thread. It calls the
+    embedding endpoint, which is our own infrastructure rather than upstream,
+    and never gates readiness: a search arriving first waits for the same
+    check, and a failed one is retried later."""
+    if configured_query_model() is None:
+        return
+
+    def _worker() -> None:
+        try:
+            _check_query_model_at_startup()
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"IETF_LLM_QUERY_MODEL startup check failed: "
+                f"{type(err).__name__}: {err}",
+                log_verbosity(),
+                level=LogLevel.WARN,
+            )
+
+    threading.Thread(
+        target=_worker, name="ietf-llm-query-model-check", daemon=True
     ).start()
 
 
@@ -459,6 +518,10 @@ def main() -> None:
     _register_tools(server)
 
     _prewarm_embedding_model_async()
+    # Searches embed quietly; a stand-in model's verdict follows the server's
+    # own log level so an operator sees it whichever path decides it.
+    set_log_verbosity(log_verbosity)
+    _check_query_model_async()
     if transport == "http":
         # Shared-server deployment: standard MCP Streamable HTTP. The
         # threaded-writer transport below is stdio-specific.

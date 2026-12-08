@@ -357,6 +357,17 @@ SETTINGS: Tuple[Setting, ...] = (
         section="Embeddings",
     ),
     Setting(
+        env="IETF_LLM_QUERY_MODEL",
+        kind="str",
+        scope="serve",
+        default="unset",
+        description=(
+            "Model to embed queries with for an index built by another, "
+            "once checked against it"
+        ),
+        section="Embeddings",
+    ),
+    Setting(
         env="IETF_LLM_EMBED_BASE_URL",
         kind="str",
         scope="both",

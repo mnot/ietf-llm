@@ -73,7 +73,7 @@ def run(args: argparse.Namespace) -> int:
 
     verbosity = Verbosity.QUIET if args.quiet else Verbosity.STATUS
     model = index_model(args.wg)
-    q_vec = embed_query(model, args.query, verbosity) if model else None
+    q_vec = embed_query(model, args.query, verbosity, corpus=args.wg) if model else None
     if model is not None and q_vec is None:
         print(f"(the query could not be embedded with `{model}`)", file=sys.stderr)
         return 1
