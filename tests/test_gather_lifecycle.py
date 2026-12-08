@@ -890,7 +890,7 @@ def test_cli_single_corpus_still_raises(
 
 
 def test_cli_gather_several_carries_on_past_a_failure(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # `gather aa bb cc` is the shell loop it replaces: a fault in one corpus is
     # logged, the rest still run with the shared flags, and the exit is non-zero.
@@ -914,6 +914,9 @@ def test_cli_gather_several_carries_on_past_a_failure(
     assert exc.value.code == 1
     assert seen == [("aa", True), ("bb", True), ("cc", True)]
     assert store.calls.count("publish") == 2
+    # Closes like a sweep, naming what failed.
+    err = capsys.readouterr().err
+    assert "Gather finished: 2 gathered" in err and "1 failed (aa)" in err
 
 
 def test_cli_gather_several_exits_zero_when_all_gather(

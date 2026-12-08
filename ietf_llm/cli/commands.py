@@ -12,7 +12,7 @@ import argparse
 import os
 import shlex
 from dataclasses import dataclass, field, replace
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, cast
 
 from .. import __version__
 from ..gather.cli import (
@@ -72,26 +72,43 @@ def parse_command(argv: Sequence[str]) -> Command:
     """The `Command` that `ietf-llm` with arguments `argv` runs. Exits through
     `argparse` on a usage error, `--help` or `--version`."""
     flags = build_parser()
-    at = _first_positional(argv, flags)
+    parser = build_command_parser()
+    subcommands = _subcommands(parser)
+    at = _first_positional(argv, flags, subcommands.values())
     if at is not None and argv[at] in SUBCOMMANDS:
-        # Options may come before the subcommand's name, as with a corpus.
-        parser = build_command_parser()
-        return _from_subcommand(
-            parser.parse_args([argv[at], *argv[:at], *argv[at + 1 :]])
-        )
+        sub = subcommands[argv[at]]
+        # Options may come before the name, as with a corpus; they are the
+        # subcommand's own.
+        rest = [*argv[:at], *argv[at + 1 :]]
+        if argv[at] == "gather":
+            # `nargs="+"` alone refuses a name after an option.
+            return _from_subcommand(sub.parse_intermixed_args(rest))
+        return _from_subcommand(sub.parse_args(rest))
     if at is None and any(arg in ("-h", "--help") for arg in argv):
-        build_command_parser().parse_args(["--help"])
+        parser.parse_args(["--help"])
     return _from_flags(flags, flags.parse_args(argv))
+
+
+def _subcommands(
+    parser: argparse.ArgumentParser,
+) -> Dict[str, argparse.ArgumentParser]:
+    """`parser`'s subcommand parsers, by name."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return dict(cast(Dict[str, argparse.ArgumentParser], action.choices))
+    return {}
 
 
 def build_command_parser() -> argparse.ArgumentParser:
     """The parser for the subcommand form."""
     parser = argparse.ArgumentParser(
         prog="ietf-llm",
-        description="Gather, refresh and search the public record of IETF " "efforts.",
+        description="Gather, refresh and search the public record of IETF efforts.",
         epilog="`ietf-llm NAME [OPTIONS]` still gathers NAME, and the flags "
-        "--all, --list, --init, --install-skills and --completion still work. "
-        "A corpus named like a command is gathered with `ietf-llm gather NAME`.",
+        "--all, --list, --init, --install-skills, --completion SHELL and "
+        "--discover-github NAME still work. A corpus named like a command is "
+        "gathered with `ietf-llm gather NAME`, and given to --discover-github "
+        "after `--`.",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
@@ -126,6 +143,9 @@ def build_command_parser() -> argparse.ArgumentParser:
     )
     add_used_within(refresh)
     add_gather_arguments(refresh, per_corpus=False)
+    # Accepted only to explain the refusal.
+    for flag in ("--clear-cache", "--clear-config"):
+        refresh.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
 
     _add(
         commands,
@@ -191,6 +211,9 @@ def _add(
     parser: argparse.ArgumentParser = commands.add_parser(
         name, help=summary, description=description or summary
     )
+    parser.add_argument(
+        "--version", action="version", version=f"ietf-llm {__version__}"
+    )
     parser.set_defaults(action=command or name, parser=parser)
     return parser
 
@@ -206,6 +229,8 @@ def _verbosity(args: argparse.Namespace) -> Verbosity:
 def _from_subcommand(args: argparse.Namespace) -> Command:
     parser: argparse.ArgumentParser = args.parser
     action: str = args.action
+    if action == "refresh":
+        _refuse_clearing(parser, args, "refresh")
     if action in ("gather", "refresh"):
         error = months_request_error(args.months, args.force, args.new_drafts)
         if error:
@@ -243,17 +268,8 @@ def _from_flags(  # noqa: PLR0911
 
     if args.all and args.wg:
         parser.error("--all is mutually exclusive with a positional NAME argument")
-    if args.all and args.clear_config:
-        parser.error(
-            "--clear-config is refused with --all (too easy to nuke "
-            "every corpus's config by accident); clear one corpus at a time"
-        )
-    if args.all and args.clear_cache:
-        parser.error(
-            "--clear-cache is refused with --all (it would discard every "
-            "corpus's cached mail, which cannot be downloaded again once it "
-            "is older than --months); clear one corpus at a time"
-        )
+    if args.all:
+        _refuse_clearing(parser, args, "--all")
     if not args.all and not args.wg and not args.init_machine:
         parser.error(
             "a corpus name is required (unless using --init, --install-skills "
@@ -285,16 +301,47 @@ def _from_flags(  # noqa: PLR0911
     )
 
 
+def _refuse_clearing(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, mode: str
+) -> None:
+    """Refuse a refresh of every corpus that would clear each one."""
+    if args.clear_config:
+        parser.error(
+            f"--clear-config is refused with {mode} (too easy to nuke "
+            "every corpus's config by accident); clear one corpus at a time"
+        )
+    if args.clear_cache:
+        parser.error(
+            f"--clear-cache is refused with {mode} (it would discard every "
+            "corpus's cached mail, which cannot be downloaded again once it "
+            "is older than --months); clear one corpus at a time"
+        )
+
+
+def _takes_value(
+    parsers: Iterable[argparse.ArgumentParser],
+) -> Dict[str, bool]:
+    """Whether each option of `parsers` takes a value, nested subcommands'
+    included."""
+    out: Dict[str, bool] = {}
+    for parser in parsers:
+        for action in parser._actions:
+            out.update({option: action.nargs != 0 for option in action.option_strings})
+        out.update(_takes_value(_subcommands(parser).values()))
+    return out
+
+
 def _first_positional(
-    argv: Sequence[str], parser: argparse.ArgumentParser
+    argv: Sequence[str],
+    flags: argparse.ArgumentParser,
+    subcommands: Iterable[argparse.ArgumentParser] = (),
 ) -> Optional[int]:
-    """The index in `argv` of the first positional argument, skipping the
-    values of `parser`'s options; None if there is none before a `--`."""
-    takes_value = {
-        option: action.nargs != 0
-        for action in parser._actions
-        for option in action.option_strings
-    }
+    """The index in `argv` of the first positional argument, skipping option
+    values; None if there is none before a `--`. An option is measured by the
+    flag form's parser, or failing that by a subcommand's, since it may come
+    before that subcommand's name."""
+    own = _takes_value([flags])
+    takes_value = {**_takes_value(subcommands), **own}
     skip = False
     for i, arg in enumerate(argv):
         if skip:
@@ -304,7 +351,7 @@ def _first_positional(
         elif arg.startswith("-") and arg != "-":
             if "=" not in arg:
                 # argparse accepts a unique prefix of a long option.
-                matches = [o for o in takes_value if o.startswith(arg)]
+                matches = [o for o in own if o.startswith(arg)]
                 exact = arg if arg in takes_value else None
                 option = exact or (matches[0] if len(matches) == 1 else None)
                 skip = bool(option and takes_value[option])
@@ -332,9 +379,10 @@ def completion_parser() -> argparse.ArgumentParser:
     if words and not typed[-1:].isspace():
         words = words[:-1]  # the word being completed
     flags = build_parser()
-    at = _first_positional(words[1:], flags)
+    parser = build_command_parser()
+    at = _first_positional(words[1:], flags, _subcommands(parser).values())
     if at is not None and words[1:][at] in SUBCOMMANDS:
-        return build_command_parser()
+        return parser
     for action in flags._actions:
         if action.dest == "wg":
             set_wg_completer(action, _command_or_corpus)

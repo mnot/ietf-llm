@@ -28,7 +28,9 @@ def gather_options(args: argparse.Namespace) -> GatherOptions:
 
 
 def parse_gather_argv(argv: List[str]) -> GatherOptions:
-    """`GatherOptions` from a CLI-style argv, parsed exactly as `main()` does."""
+    """`GatherOptions` from a flag-form argv (`NAME [OPTIONS]`), parsed by
+    `build_parser`. Unlike `ietf-llm`, it neither routes on subcommand names
+    nor applies the CLI's checks on combinations of flags."""
     return gather_options(build_parser().parse_args(argv))
 
 

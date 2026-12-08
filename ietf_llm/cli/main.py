@@ -243,21 +243,29 @@ def _gather(args: GatherOptions, verbosity: Verbosity) -> Optional[GatherOutcome
         return None
 
 
-def _record_sweep(tally: SweepTally, verbosity: Verbosity, exit_status: int) -> None:
-    """Log and store what an `--all` sweep did, for the dead-man's switch on
-    the serve side. A store that refuses the write must not change the exit
-    status the sweep has earned."""
+def _log_finished(
+    what: str, tally: SweepTally, verbosity: Verbosity, exit_status: int
+) -> Dict[str, Any]:
+    """Log the closing line of a run over several corpora; returns its record."""
     run = tally.finish(exit_status)
     busy = f" ({', '.join(tally.busy)})" if tally.busy else ""
     failed = f" ({', '.join(tally.failed)})" if tally.failed else ""
     log(
-        f"Sweep finished: {run['gathered']} gathered, {run['fresh']} not due, "
+        f"{what} finished: {run['gathered']} gathered, {run['fresh']} not due, "
         f"{run['busy']} busy{busy}, {run['retired']} retired, "
         f"{run['failed']} failed{failed}",
         verbosity,
         level=LogLevel.STATUS,
-        fields={"event": "sweep_finished", **run},
+        fields={"event": f"{what.lower()}_finished", **run},
     )
+    return run
+
+
+def _record_sweep(tally: SweepTally, verbosity: Verbosity, exit_status: int) -> None:
+    """Log and store what an `--all` sweep did, for the dead-man's switch on
+    the serve side. A store that refuses the write must not change the exit
+    status the sweep has earned."""
+    run = _log_finished("Sweep", tally, verbosity, exit_status)
     try:
         why = get_corpus_store().record_last_run(run)
     except Exception as exc:  # noqa: BLE001
@@ -279,7 +287,7 @@ def _gather_named(gathers: List[GatherOptions], verbosity: Verbosity) -> bool:
     would; a single name raises as it always has."""
     if len(gathers) == 1:
         return _gather(gathers[0], verbosity) in (None, *_FAILED_OUTCOMES)
-    failed = False
+    tally = SweepTally()
     for one in gathers:
         # One corpus's host cool-down must not fail every corpus after it.
         http_governor.clear_cooldowns()
@@ -292,8 +300,11 @@ def _gather_named(gathers: List[GatherOptions], verbosity: Verbosity) -> bool:
                 level=LogLevel.ERROR,
             )
             log(traceback.format_exc(), verbosity, level=LogLevel.PROGRESS)
-            outcome = None
-        failed = failed or outcome in (None, *_FAILED_OUTCOMES)
+            tally.failed.append(one.wg)
+        else:
+            tally.note(one.wg, None if outcome is None else outcome.value)
+    failed = bool(tally.busy or tally.failed)
+    _log_finished("Gather", tally, verbosity, 1 if failed else 0)
     return failed
 
 

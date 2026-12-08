@@ -31,8 +31,10 @@ ietf-llm refresh --used-within 30
 ```
 
 The flag form still works. A first argument that names a command runs it; any other is a corpus, so
-a corpus named like a command (`list` is a concluded working group) needs `ietf-llm gather list`.
-`ietf-llm COMMAND --help` lists a command's options.
+a corpus named like a command (`list` is a concluded working group) needs `ietf-llm gather list`, or
+`ietf-llm --discover-github -- list`. Options may come before or after a command's name, but they must
+be ones that command takes; `gather` also takes them between names. `ietf-llm COMMAND --help` lists a
+command's options.
 
 `NAME` is a Working Group, Research Group, editorial group or BoF shortname (`httpbis`), a mailing
 list archived at mailarchive.ietf.org (`last-call`), or a label for a custom corpus (an `x-` prefix

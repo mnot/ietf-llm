@@ -13,6 +13,7 @@ from typing import Any, List
 
 import pytest
 
+from ietf_llm import __version__
 from ietf_llm.cli import commands
 from ietf_llm.cli.commands import SUBCOMMANDS, Command, parse_command
 from ietf_llm.cli.completion import wg_completer
@@ -167,6 +168,31 @@ def test_other_actions_and_their_aliases_agree(old: List[str], new: List[str]) -
 def test_options_may_come_before_the_subcommand() -> None:
     assert parse_command(["--force", "gather", "tls"]) == parse_command(["gather", "tls", "--force"])
     assert parse_command(["--months", "3", "gather", "tls"]).options.months == 3
+    assert parse_command(["-q", "refresh"]).verbosity is Verbosity.QUIET
+    # An option only the subcommand takes is still measured for its value.
+    cmd = parse_command(["-k", "5", "search", "httpbis", "caching"])
+    assert cmd.search is not None and (cmd.search.top, cmd.search.query) == (5, "caching")
+
+
+def test_options_before_a_subcommand_are_its_own(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parse_command(["-v", "list"])
+    assert exc.value.code == 2
+    assert "unrecognized arguments: -v" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--version", "gather", "x"], ["list", "--version"], ["--version"]])
+def test_version_works_with_every_form(argv: List[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parse_command(argv)
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip().endswith(__version__)
+
+
+def test_gather_takes_options_between_names() -> None:
+    mixed = parse_command(["gather", "httpbis", "--force", "tls", "--months", "3", "quic"])
+    assert mixed == parse_command(["gather", "httpbis", "tls", "quic", "--force", "--months", "3"])
+    assert mixed.corpora == ("httpbis", "tls", "quic")
 
 
 def test_a_corpus_named_like_a_subcommand_is_gathered_through_gather() -> None:
@@ -229,6 +255,22 @@ def test_top_level_help_lists_the_subcommands(capsys: pytest.CaptureFixture[str]
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert all(name in out for name in SUBCOMMANDS)
+    assert "--discover-github" in out
+
+
+@pytest.mark.parametrize("flag", ["--clear-cache", "--clear-config"])
+def test_refresh_explains_why_it_refuses_clearing(
+    flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        parse_command(["refresh", flag])
+    assert exc.value.code == 2
+    assert f"{flag} is refused with refresh" in capsys.readouterr().err
+
+
+def test_discover_github_reaches_a_corpus_named_like_a_subcommand() -> None:
+    cmd = parse_command(["--discover-github", "--", "list"])
+    assert cmd.action == "discover-github" and cmd.corpora == ("list",)
 
 
 def test_a_corpus_help_is_still_the_flag_form(capsys: pytest.CaptureFixture[str]) -> None:
