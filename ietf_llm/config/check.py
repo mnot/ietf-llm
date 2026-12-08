@@ -53,7 +53,9 @@ def _name(key: Tuple[str, str], source: Optional[str]) -> str:
 def _unset(key: Tuple[str, str], source: Optional[str]) -> str:
     """What to do to remove a setting, given where its value came from."""
     return (
-        f"remove {key[1]} from config.json" if source == "config" else f"unset {key[0]}"
+        f"run `ietf-llm config unset {key[1]}`"
+        if source == "config"
+        else f"unset {key[0]}"
     )
 
 

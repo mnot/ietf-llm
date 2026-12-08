@@ -761,9 +761,9 @@ def test_cli_all_idle_on_cloud_runs_housekeeping_unforced(
     assert _idle_run(monkeypatch, _CloudSpyStore(), argv + ["--embed-model", "m1"], corpora) == code
     assert [c[0] for c in calls] == _HOUSEKEEPING
     by_name = {name: (a, k) for name, a, k in calls}
-    assert by_name["ensure_rfc_corpus"][1] == {}  # no `interval=0.0`
+    assert by_name["ensure_rfc_corpus"][1] == {"seeding": None}  # no `interval=0.0`
     groups_kw = by_name["ensure_groups_index"][1]
-    assert groups_kw == {"force": False, "embed_model": "m1", "embed": True}
+    assert groups_kw == {"force": False, "embed_model": "m1", "embed": True, "seeding": None}
 
 
 @pytest.mark.parametrize(("argv", "corpora", "code"), _IDLE_PATHS)
@@ -818,13 +818,15 @@ def test_cli_all_idle_honours_no_seed(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
     argv: List[str], corpora: List[str], code: int,
 ) -> None:
-    # In a gather `preflight` persists --no-seed before the tail housekeeping;
-    # an idle run reaches no preflight, so it must do the same itself.
+    # --no-seed reaches the housekeeping that installs from the seed store,
+    # and applies to this run only.
     monkeypatch.delenv("IETF_LLM_SEED_ENABLED", raising=False)
-    _record_housekeeping(monkeypatch)
-    assert service_config.seeding_enabled()
+    calls = _record_housekeeping(monkeypatch)
     assert _idle_run(monkeypatch, _CloudSpyStore(), argv + ["--no-seed"], corpora) == code
-    assert not service_config.seeding_enabled()
+    by_name = {name: k for name, _a, k in calls}
+    assert by_name["ensure_rfc_corpus"]["seeding"] is False
+    assert by_name["ensure_groups_index"]["seeding"] is False
+    assert service_config.seeding_enabled()
 
 
 def test_cli_all_unusable_exits_nonzero_after_the_sweep(

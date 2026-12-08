@@ -30,6 +30,8 @@ ietf-llm [OPTIONS] [NAME]
 | `rollback NAME` | Make an earlier stored version current. Takes `--to VERSION` and `--force`. See [Recover](operating.md#recover) | |
 | `unlock NAME` | Release a gather lease whose holder died, and its gather slot. Asks first; `--yes` for scripts | |
 | `rm NAME` | Delete everything the cloud store holds for a corpus. Asks first; `--yes` for scripts | |
+| `config show` | List every setting with its value and where it comes from (environment, `config.json` or default), secrets hidden; `--json` for scripts | |
+| `config set KEY VALUE`, `config unset KEY` | Save or remove a [global setting](#environment-variables) in `config.json`; the environment still wins | |
 
 ```bash
 ietf-llm gather httpbis tls --force
@@ -62,7 +64,8 @@ reuses them.
 
 ### Scope, index and disk
 
-The embedding and summary settings apply to every corpus, not only this one; see
+The embedding, summary and seeding flags apply to this run only. `config set` (or `--init`, for the
+embedding and seeding flags) makes them the default for every corpus; see
 [Embeddings](embeddings.md#where-the-setting-lives).
 
 | Option | Meaning |
@@ -73,7 +76,7 @@ The embedding and summary settings apply to every corpus, not only this one; see
 | `--no-embed`, `--embed` | Skip, or restore, the search index |
 | `--rebuild-embeddings` | Drop and re-embed everything rather than updating |
 | `--summarize`, `--summarize-model MODEL` | Add one-line summaries to the digests, with this model |
-| `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on (remembered) |
+| `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on |
 | `--refresh-base` | Re-pull the seed snapshot even when a local copy exists |
 | `--no-raw`, `--github-label`, `--exclude-github-label` | No effect; accepted for one release. Gathers no longer write the `raw/` text dumps, the only thing the label flags filtered, and the next gather of a corpus deletes its old `files/raw/` directory |
 | `--no-pdf` | Delete slide PDFs after extracting their text. On automatically for MCP gathers and the cloud backend |

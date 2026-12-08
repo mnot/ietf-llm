@@ -383,8 +383,8 @@ def test_global_settings_are_resolved_once_per_run(
     main_mod.main()
     assert seen and all(o.embed_model == "openai-embed/env" for o in seen.values())
     assert capsys.readouterr().err.count("Ignoring --embed-model") == 1
-    # Only the CLI value is remembered, not the env value or the defaults.
-    assert config.load_global() == {"embed_model": "openai-embed/cli"}
+    # A corpus run's flag applies to that run only.
+    assert config.load_global() == {}
 
 
 def test_resolving_options_leaves_the_callers_options_alone(

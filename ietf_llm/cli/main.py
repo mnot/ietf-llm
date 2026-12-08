@@ -23,7 +23,6 @@ from ..gather.lifecycle import GatherBusy, GatherOutcome
 from ..gather.options import GatherOptions
 from ..gather.sequencer import (
     _gather_one,
-    _persist_seed_toggle,
     embed_settings,
     preflight,
     resolve_global_settings,
@@ -41,6 +40,7 @@ from . import admin as cli_admin
 from . import doctor
 from . import list as cli_list
 from . import search as cli_search
+from . import settings as cli_settings
 from .commands import completion_parser, parse_command
 from .completion import maybe_autocomplete, print_completion_snippet
 from .skill_install import install_skills, sync_if_pristine
@@ -101,6 +101,7 @@ def _housekeeping(
     embed_model: Optional[str] = None,
     embed: bool = True,
     guarded: bool = False,
+    seeding: Optional[bool] = None,
 ) -> Optional[str]:
     """Refresh the mirrors and skills a gather keeps current.
 
@@ -112,6 +113,7 @@ def _housekeeping(
 
     `guarded` logs and swallows an exception from any one step so the later
     steps still run, for a caller that must not change its exit status.
+    `seeding` is this run's `--seed` / `--no-seed`, if given.
 
     Returns why the RFC full-text corpus was not installed, if it was not, for
     `--init` to report.
@@ -133,14 +135,23 @@ def _housekeeping(
 
     step("rfc index", lambda: ensure_rfc_index(verbosity))
     if forced:
-        reason = step("rfc corpus", lambda: ensure_rfc_corpus(verbosity, interval=0.0))
+        reason = step(
+            "rfc corpus",
+            lambda: ensure_rfc_corpus(verbosity, interval=0.0, seeding=seeding),
+        )
     else:
-        reason = step("rfc corpus", lambda: ensure_rfc_corpus(verbosity))
+        reason = step(
+            "rfc corpus", lambda: ensure_rfc_corpus(verbosity, seeding=seeding)
+        )
     step("catalog", lambda: ensure_catalog_index(verbosity))
     step(
         "groups",
         lambda: ensure_groups_index(
-            verbosity, force=forced, embed_model=embed_model, embed=embed
+            verbosity,
+            force=forced,
+            embed_model=embed_model,
+            embed=embed,
+            seeding=seeding,
         ),
     )
     step("skills", lambda: sync_if_pristine(verbosity))
@@ -163,8 +174,6 @@ def _idle_housekeeping(args: GatherOptions, verbosity: Verbosity) -> None:
     try:
         if not get_corpus_store().holds_singletons():
             return
-        # `preflight` does this for a gather; an idle run reaches no preflight.
-        _persist_seed_toggle(args)
         model, embed = embed_settings(args)
     except Exception as exc:  # noqa: BLE001
         log(
@@ -173,7 +182,9 @@ def _idle_housekeeping(args: GatherOptions, verbosity: Verbosity) -> None:
             level=LogLevel.ERROR,
         )
         return
-    _housekeeping(verbosity, embed_model=model, embed=embed, guarded=True)
+    _housekeeping(
+        verbosity, embed_model=model, embed=embed, guarded=True, seeding=args.seed
+    )
 
 
 #: The source flags a status record's `spec` carries, mirroring what
@@ -335,6 +346,10 @@ def main() -> None:  # noqa: PLR0912
     if cmd.action == "doctor" and cmd.admin is not None:
         sys.exit(doctor.run(cmd.admin))
 
+    # Ahead of the check too: `config set` is how a bad setting gets fixed.
+    if cmd.action == "config" and cmd.admin is not None:
+        sys.exit(cli_settings.run(cmd.admin))
+
     config_check.enforce(config_check.check())
 
     if cmd.admin is not None:
@@ -344,12 +359,11 @@ def main() -> None:  # noqa: PLR0912
     options = cmd.options
 
     if cmd.action == "init":
-        # The toggle first, so `init --seed` re-enables seeding and then acts
-        # on it. Otherwise the one remedy for the state `init` most often has
-        # to report — seeding turned off — is a gather, which is exactly what
-        # the user of this command does not have a corpus for.
-        _persist_seed_toggle(options)
-        model, embed = embed_settings(options)
+        # Saves the flags first, so `init --seed` re-enables seeding and then
+        # acts on it. Otherwise the one remedy for the state `init` most often
+        # has to report — seeding turned off — is a gather, which is exactly
+        # what the user of this command does not have a corpus for.
+        model, embed = embed_settings(options, save=True)
         reason = _housekeeping(verbosity, forced=True, embed_model=model, embed=embed)
         if verbosity is not Verbosity.QUIET:
             _init_report(reason)
@@ -430,7 +444,7 @@ def main() -> None:  # noqa: PLR0912
         failed = _gather_named(replace(cmd, options=options).gathers(), verbosity)
 
     model, embed = embed_settings(options)
-    _housekeeping(verbosity, embed_model=model, embed=embed)
+    _housekeeping(verbosity, embed_model=model, embed=embed, seeding=options.seed)
     if tally is not None:
         _record_sweep(tally, verbosity, 1 if failed else 0)
     if failed:

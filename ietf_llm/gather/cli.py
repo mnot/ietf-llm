@@ -233,12 +233,15 @@ def add_gather_arguments(
         action="store_true",
         default=None,
         help="Add LLM-generated one-line summaries to digest files. "
-        "Requires the `llm` package (https://llm.datasette.io/).",
+        "Requires the `llm` package (https://llm.datasette.io/). This run "
+        "only; `ietf-llm config set summarize true` saves it.",
     )
     parser.add_argument(
         "--summarize-model",
         metavar="MODEL",
-        help="Model id for --summarize (defaults to `llm`'s configured default).",
+        help="Model id for --summarize (defaults to `llm`'s configured "
+        "default). This run only; `ietf-llm config set summarize_model MODEL` "
+        "saves it.",
     )
     add_embed_arguments(parser)
     parser.add_argument(
@@ -313,22 +316,24 @@ def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
         help="Skip building the semantic search index. By default the "
         "index is built on every gather (incremental — only new / changed "
         "files are re-embedded). Use this to defer index work on the "
-        "first gather, then re-run without the flag later. This setting is "
-        "remembered globally; clear it with --embed.",
+        "first gather, then re-run without the flag later. This run only; "
+        "`ietf-llm config set no_embed true` (or --init) saves it.",
     )
     embed_group.add_argument(
         "--embed",
         dest="no_embed",
         action="store_const",
         const=False,
-        help="Build the semantic search index, overriding a remembered "
-        "--no-embed in the global config (the default behaviour otherwise).",
+        help="Build the semantic search index, overriding a saved --no-embed "
+        "(the default behaviour otherwise). This run only; `ietf-llm config "
+        "set no_embed false` (or --init) saves it.",
     )
     parser.add_argument(
         "--embed-model",
         metavar="MODEL",
         help="Embedding model id. Defaults to a small local "
-        "sentence-transformers model with no API key.",
+        "sentence-transformers model with no API key. This run only; "
+        "`ietf-llm config set embed_model MODEL` (or --init) saves it.",
     )
 
 
@@ -339,20 +344,21 @@ def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
         dest="seed",
         action="store_true",
         default=None,
-        help="Re-enable seeding from the public seed store (persists across "
-        "gathers). Undoes a previous --no-seed. See --no-seed.",
+        help="Seed from the public seed store, overriding a saved --no-seed. "
+        "This run only; `ietf-llm config set seed_enabled true` (or --init) "
+        "saves it. See --no-seed.",
     )
     parser.add_argument(
         "--no-seed",
         dest="seed",
         action="store_false",
         default=None,
-        help="Stop seeding from the public seed store, and remember it: this "
-        "persists across gathers until you pass --seed (issue #182). By default "
-        "a gather of a covered corpus fetches a prebuilt snapshot over the "
-        "network from the seed store (IETF_LLM_SEED_URL) and freshens it, and "
-        "`list_corpora` looks the catalog up there; --no-seed turns both off so "
-        "gathers run fully cold and offline.",
+        help="Don't seed from the public seed store, so the gather runs cold "
+        "and offline. By default a gather of a covered corpus fetches a "
+        "prebuilt snapshot over the network from the seed store "
+        "(IETF_LLM_SEED_URL) and freshens it. This run only; `ietf-llm config "
+        "set seed_enabled false` (or --init) saves it, which also stops "
+        "`list_corpora` looking the catalog up there (issue #182).",
     )
 
 

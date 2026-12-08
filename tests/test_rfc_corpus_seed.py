@@ -389,6 +389,23 @@ def test_init_seed_re_enables_seeding_before_installing(
     assert service_config.seeding_enabled()  # and it persisted
 
 
+def test_init_saves_the_embed_flags(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys as _sys
+
+    from ietf_llm import config
+    from ietf_llm.cli import main as cli_main
+
+    monkeypatch.setattr(cli_main, "_housekeeping", lambda v, forced=False, **_kw: None)
+    monkeypatch.setattr(
+        _sys, "argv", ["ietf-llm", "--init", "--no-embed", "--embed-model", "openai-embed/m"]
+    )
+    with pytest.raises(SystemExit):
+        cli_main.main()
+    assert config.load_global() == {"embed_model": "openai-embed/m", "no_embed": True}
+
+
 def test_init_without_the_flag_leaves_the_toggle_alone(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -416,7 +433,7 @@ def test_housekeeping_hands_back_the_corpus_reason(
     monkeypatch.setattr(cli_main, "ensure_groups_index", lambda v, **kw: None)
     monkeypatch.setattr(cli_main, "sync_if_pristine", lambda v: None)
     monkeypatch.setattr(
-        cli_main, "ensure_rfc_corpus", lambda v, interval=None: "no store"
+        cli_main, "ensure_rfc_corpus", lambda v, interval=None, seeding=None: "no store"
     )
     assert cli_main._housekeeping(Verbosity.QUIET, forced=True) == "no store"
 

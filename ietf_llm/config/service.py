@@ -27,7 +27,8 @@ The **seed store** (issue #182) has two consumer knobs. `seed_url` is *where* â€
 static mirror a local gather seeds a corpus from before freshening (unrelated to
 the cloud `store_url` above); an empty / `off` / `none` value disables it. `seed_enabled`
 is *whether* â€” a persistent on/off toggle, default **on** (opt-out), that
-`--no-seed` / `--seed` flip via `set_seeding_enabled`. Kept separate so turning
+`--init --no-seed` / `--init --seed` flip via `set_seeding_enabled` (on a
+gather the flags apply to that run only). Kept separate so turning
 seeding off does not clobber a configured URL. Both use disable semantics the
 generic `_resolve` cannot express, so `seed_url()` / `seeding_enabled()` implement
 them directly.
@@ -204,14 +205,17 @@ def _seed_value(raw: str) -> Optional[str]:
     return None if value.lower() in _SEED_DISABLED else value
 
 
-def seeding_enabled() -> bool:
+def seeding_enabled(run: Optional[bool] = None) -> bool:
     """Whether seeding from the seed store is on (issue #182). Default **on**
-    (opt-out); `--no-seed` / `--seed` persist the flip via `set_seeding_enabled`.
-    Resolves env `IETF_LLM_SEED_ENABLED` > global `seed_enabled` > default, reading
-    `0`/`false`/`no`/`off` (case-insensitive) as off."""
+    (opt-out). Resolves env `IETF_LLM_SEED_ENABLED` > `run` (this run's
+    `--seed` / `--no-seed`, None when neither was given) > global
+    `seed_enabled` > default, reading `0`/`false`/`no`/`off` (case-insensitive)
+    as off."""
     raw = registry.env_get(SEED_ENABLED[0])
     if raw is not None and raw.strip():
         return raw.strip().lower() not in ("0", "false", "no", "off")
+    if run is not None:
+        return run
     value = fs.load_global().get(SEED_ENABLED[1])
     if isinstance(value, bool):
         return value
@@ -221,8 +225,8 @@ def seeding_enabled() -> bool:
 
 
 def set_seeding_enabled(enabled: bool) -> None:
-    """Persist the seeding on/off toggle to the global config (`seed_enabled`), so
-    `--no-seed` / `--seed` stick across gathers. Env `IETF_LLM_SEED_ENABLED` still
+    """Persist the seeding on/off toggle to the global config (`seed_enabled`), as
+    `--init --no-seed` / `--init --seed` do. Env `IETF_LLM_SEED_ENABLED` still
     overrides a persisted value at read time."""
     data = dict(fs.load_global())
     data[SEED_ENABLED[1]] = enabled
