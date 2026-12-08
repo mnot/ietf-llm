@@ -1,0 +1,45 @@
+# Project-specific: not managed by pyproject-tmpl. test.yml caches the venv on
+# the hash of pyproject.toml, so it only re-resolves dependencies when that file
+# changes, and an upstream release that breaks us goes unseen until a fresh
+# install hits it (issue #204). This job resolves from scratch -- no venv cache,
+# no pip cache -- within the declared version ranges, on the newest Python in
+# test.yml's matrix. A failure here means an upstream release broke us.
+name: Fresh dependencies
+
+on:
+  schedule:
+  - cron: '37 4 * * 1'
+  workflow_dispatch:
+  # Runs the job on the PR that changes this file, so a change to it is proven.
+  pull_request:
+    branches: [ main ]
+    paths:
+    - '.github/workflows/fresh-deps.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      PIP_NO_CACHE_DIR: '1'
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: 'true'
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.14"
+    - name: Set up venv
+      run: make venv
+    # Names the upstream releases in play when this fails.
+    - name: Show resolved versions
+      run: .venv/bin/pip freeze --exclude-editable
+    - name: Typecheck
+      run: make typecheck
+    - name: Lint
+      run: make lint
+    - name: Test
+      run: make test
