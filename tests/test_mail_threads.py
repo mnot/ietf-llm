@@ -509,6 +509,75 @@ def test_elide_quotes_keeps_inline_reply_after_attribution_and_snip_line() -> No
         assert "If they migrated keys" in result, filler
 
 
+def test_elide_quotes_keeps_inline_reply_with_pipe_quoting() -> None:
+    # Pine/Alpine quote with `| `, nesting older quotes as `| >`. The shape of
+    # v6ops 42014, abridged: the replies between the pipe runs must survive.
+    text = (
+        "Nick- thx for the followup.  See inline:\n\n"
+        "On Sat, 8 Aug 2026, Nick Hilliard wrote:\n\n"
+        "| Leonard Giuliano wrote on 07/08/2026 22:27:\n"
+        "| > details, but thanks to RFC8815, it has been greatly simplified\n"
+        "| > enabling PIM-SSM plus an extra NLRI for the BGP session.\n"
+        "| \n"
+        "| yep, SSM is a huge improvement over ASM.\n"
+        "| My concern as a current IXP operator is igmp exposure.\n\n"
+        "Strictly speaking, you probably don't need IGMP on the IXP fabric.\n\n"
+        "| > Well, I suspect the viewers of the fight may have disagreed.\n"
+        "| \n"
+        "| yep, multicast certainly works in controlled environments.\n"
+        "| Once you get past this, the picture involves broken CPE.\n\n"
+        "AMT certainly helps with this.\n"
+    )
+    result = elide_quotes(text)
+    assert "quoted reply trail elided" not in result
+    assert "Strictly speaking, you probably don't need IGMP" in result
+    assert "AMT certainly helps with this." in result
+    assert "On Sat, 8 Aug 2026, Nick Hilliard wrote:" in result
+    assert "> [6 quoted lines elided]" in result
+    assert "> [4 quoted lines elided]" in result
+    assert "yep, SSM" not in result
+
+
+def test_elide_quotes_leaves_pipe_lines_alone_without_pipe_attribution() -> None:
+    # `|` also prefixes spec excerpts and markdown tables. With no attribution
+    # introducing `|` quoting, those lines are the author's and stay put --
+    # even beside an ordinary `>`-quoted reply.
+    excerpt = (
+        "|   Given an ASCII string input_string that represents the chosen\n"
+        "|   header's field-value, return the parsed header value.\n"
+        "|   Parsers MUST combine all instances of the field.\n"
+    )
+    table = "| Identifier | Full Name |\n| --- | --- |\n| LEI | Legal Entity Identifier |\n"
+    for body in (excerpt, table):
+        text = (
+            "On Tue, 10 Jun 2026, Pat <pat@example.org> wrote:\n"
+            "> a\n> b\n> c\n\n"
+            "Section 4 says:\n\n" + body + "\nI think that is wrong.\n"
+        )
+        result = elide_quotes(text)
+        assert body.rstrip("\n") in result
+        assert "I think that is wrong." in result
+        assert "> [3 quoted lines elided]" in result
+
+
+def test_elide_quotes_keeps_authors_pipe_lines_above_pipe_quoting() -> None:
+    # `|` quoting starts at the attribution that introduces it: the author's
+    # own table and ABNF above it are not quotes, nor are table rows below it.
+    table = "| Field | Value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n"
+    abnf = "|   string = DQUOTE *char DQUOTE\n|   char   = unescaped / escape\n|   escape = \"\\\"\n"
+    text = (
+        "Here is the table:\n\n" + table + "\nand the grammar:\n\n" + abnf + "\n"
+        "On Sat, 8 Aug 2026, Nick Hilliard wrote:\n\n"
+        "| the original, line one\n| line two\n| line three\n\n"
+        "| x | y |\n| - | - |\n| 1 | 2 |\n"
+    )
+    result = elide_quotes(text)
+    assert table.rstrip("\n") in result
+    assert abnf.rstrip("\n") in result
+    assert "> [3 quoted lines elided]" in result
+    assert "| x | y |\n| - | - |\n| 1 | 2 |" in result
+
+
 def test_elide_quotes_cuts_unmarked_trail_that_has_nested_quotes_later() -> None:
     # A top-post whose pasted original has no `>` markers but itself contains
     # older `>` quoting further down. The attribution is followed by a long

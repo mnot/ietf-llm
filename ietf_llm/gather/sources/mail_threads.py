@@ -366,10 +366,39 @@ _SNIP_LINE_RE = re.compile(
 #: How many such lines may follow the attribution before the `>` quote.
 _ATTRIBUTION_SNIP_LINES = 2
 
+#: A Pine/Alpine quote line: `| `, `|>` or a bare `|` in the first column.
+#: Spec excerpts and markdown tables start with `|` too, so these count as
+#: quotes only below an attribution that introduces them.
+_PIPE_QUOTE_RE = re.compile(r"^\|(?:[\s>]|$)")
+
+#: A markdown table row or separator, which closes with a `|` of its own.
+_TABLE_ROW_RE = re.compile(r"^\|.*\|\s*$")
+
+
+def _is_pipe_quote(line: str) -> bool:
+    """Whether `line` has a `|` quote prefix and is not a table row."""
+    return bool(_PIPE_QUOTE_RE.match(line)) and not _TABLE_ROW_RE.match(line)
+
+
+def _quote_after(lines: List[str], i: int) -> Optional[str]:
+    """The first `>`- or `|`-quoted line after index `i`, allowing a snip line
+    or two in between, or None if another unquoted line comes first."""
+    snips = 0
+    for line in lines[i + 1 :]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(">") or _is_pipe_quote(line):
+            return line
+        snips += 1
+        if snips > _ATTRIBUTION_SNIP_LINES or not _SNIP_LINE_RE.match(stripped):
+            return None
+    return None
+
 
 def _is_marked_quote_after(lines: List[str], i: int) -> bool:
-    """Whether `>`-quoted text follows index `i`, allowing a snip line or two
-    in between. An attribution followed by `>`-prefixed quoting is an inline /
+    """Whether quoted text follows index `i` (see `_quote_after`). An
+    attribution followed by `>`- or `|`-prefixed quoting is an inline /
     bottom-posted reply (the dominant IETF style): the per-line run-collapse
     already keeps the author's own interleaved prose and collapses only the
     quoted runs, so the whole trail must NOT be cut. The trail-cut is for the
@@ -377,17 +406,26 @@ def _is_marked_quote_after(lines: List[str], i: int) -> bool:
     prior message with no per-line signal to collapse on. Any other unquoted
     line before the first `>` means this is such a paste, whose own older
     `>` quoting sits further down."""
-    snips = 0
-    for line in lines[i + 1 :]:
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith(">"):
-            return True
-        snips += 1
-        if snips > _ATTRIBUTION_SNIP_LINES or not _SNIP_LINE_RE.match(stripped):
-            return False
-    return False
+    return _quote_after(lines, i) is not None
+
+
+def _pipe_quoting_start(lines: List[str]) -> int:
+    """Index of the first attribution that introduces `|`-prefixed quoting,
+    or `len(lines)` if none does."""
+    return next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if _is_attribution(line.strip())
+            and _is_pipe_quote(_quote_after(lines, i) or "")
+        ),
+        len(lines),
+    )
+
+
+def _is_quote_line(line: str, pipe: bool) -> bool:
+    """Whether `line` is quoted: `>`-prefixed, or `|`-prefixed when `pipe`."""
+    return line.lstrip().startswith(">") or (pipe and _is_pipe_quote(line))
 
 
 def _is_trail_boundary(lines: List[str], i: int) -> bool:
@@ -433,12 +471,13 @@ def _has_prose(lines: List[str]) -> bool:
     footer = next((i for i, ln in enumerate(lines) if _LIST_FOOTER_RE.match(ln)), None)
     if footer is not None and (end is None or footer < end):
         end = footer
+    pipe_start = _pipe_quoting_start(lines)
     return any(
         re.search(r"\w", ln)
-        and not ln.lstrip().startswith(">")
+        and not _is_quote_line(ln, i > pipe_start)
         and not _is_attribution(ln.strip())
         and not _URL_ONLY_RE.match(ln.strip())
-        for ln in lines[:end]
+        for i, ln in enumerate(lines[:end])
     )
 
 
@@ -534,6 +573,8 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
     messages, which the thread file already carries as their own sections, so
     nothing is lost. An attribution followed by `>`-prefixed quoting is an
     inline reply, not a top-post trail, so it is left to the run-collapse.
+    Pine-style `|` quoting is treated as `>` below the attribution that
+    introduces it, except for markdown table rows.
 
     Inline OpenPGP armor (a clear-signed message's header and signature
     block) is stripped up front — it is not human-readable and only clutters
@@ -565,6 +606,7 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
     if cut is not None:
         trail_marker = f"[{len(lines) - cut} lines of quoted reply trail elided]"
         lines = lines[:cut]
+    pipe_start = _pipe_quoting_start(lines)
 
     out: List[str] = []
     run: List[str] = []
@@ -586,8 +628,8 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
             out.extend(run)
         run.clear()
 
-    for line in lines:
-        if line.lstrip().startswith(">"):
+    for i, line in enumerate(lines):
+        if _is_quote_line(line, i > pipe_start):
             pending_blanks.clear()  # interior blanks: drop, keep the run whole
             run.append(line)
             continue
