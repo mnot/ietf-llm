@@ -11,9 +11,9 @@ from ..config.service import gather_suggestion
 from ..formats.citations import normalize_draft_name
 from ..paths import digest_path
 from .annotations import offline_read
-from .banners import _with_freshness
-from .drafts import _MAX_WINDOW_CHARS, _fitting_globs, _partial_notice
-from .guards import _files_dir, _requires_corpus
+from .banners import with_freshness
+from .drafts import MAX_WINDOW_CHARS, fitting_globs, partial_notice
+from .guards import corpus_files_dir, requires_corpus
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 _SOURCE_ORDER = ("issues", "pulls", "threads")
 
 
-@_requires_corpus
+@requires_corpus
 def tool_find_citations(
     wg: str, draft_name: str, file_pattern: Optional[str] = None
 ) -> str:
@@ -59,10 +59,10 @@ def tool_find_citations(
     # `gather.sources.citations.scan_citations`. A citation is one distinct
     # source (thread, issue or PR), however often it names the draft, and the
     # name is normalised as the scanner does (lowercase, version stripped).
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     citations_md = digest_path(cache, "citations")
     if not os.path.isfile(citations_md):
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No citations digest for {wg}. Either no thread / issue "
             "files reference any drafts, or this corpus was gathered with "
@@ -82,7 +82,7 @@ def tool_find_citations(
     )
     match = section_re.search(text)
     if match is None:
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No citations recorded for `{normalised}` in {wg}. "
             "(The scanner only sees draft references in cached thread "
@@ -94,16 +94,16 @@ def tool_find_citations(
     if file_pattern is not None:
         bullets = [b for b in bullets if _bullet_matches(b, file_pattern)]
         if not bullets:
-            return _with_freshness(
+            return with_freshness(
                 wg,
                 f"No citations of `{normalised}` in {wg} from a file matching "
                 f"`{file_pattern}`. Paths start `issues/`, `pulls/` or `threads/`.",
             )
     title = f"# Citations for `{normalised}` in {wg}\n"
     body = "\n".join(bullets)
-    if len(title) + 1 + len(body) > _MAX_WINDOW_CHARS:
-        return _with_freshness(wg, _cap_citations(title, bullets))
-    return _with_freshness(wg, f"{title}\n{body}")
+    if len(title) + 1 + len(body) > MAX_WINDOW_CHARS:
+        return with_freshness(wg, _cap_citations(title, bullets))
+    return with_freshness(wg, f"{title}\n{body}")
 
 
 def _bullet_file(bullet: str) -> str:
@@ -131,7 +131,7 @@ def _cap_citations(title: str, bullets: List[str]) -> str:
         key=lambda n: (_SOURCE_ORDER.index(n) if n in _SOURCE_ORDER else 9, n),
     )
     globs = {
-        name: _fitting_globs([(_bullet_file(b), len(b) + 1) for b in by_source[name]])
+        name: fitting_globs([(_bullet_file(b), len(b) + 1) for b in by_source[name]])
         for name in names
     }
 
@@ -148,7 +148,7 @@ def _cap_citations(title: str, bullets: List[str]) -> str:
                 for glob, _count, _size in globs[name]
                 if any(fnmatch.fnmatchcase(f, glob) for f in omitted)
             ][:2]
-        return _partial_notice(
+        return partial_notice(
             f"citations shown per source, newest kept ({', '.join(parts)})",
             "Reach the rest by passing one of "
             + (", ".join(examples) or "`file_pattern=`")
@@ -157,7 +157,7 @@ def _cap_citations(title: str, bullets: List[str]) -> str:
 
     # The banner is sized for the case where nothing is kept, its longest form.
     reserve = 2 * len(notice({name: 0 for name in names})) + len(title) + 6
-    remaining = _MAX_WINDOW_CHARS - reserve
+    remaining = MAX_WINDOW_CHARS - reserve
     kept_lines: Dict[str, int] = {}
     pending = sorted(names, key=lambda n: sum(len(b) + 1 for b in by_source[n]))
     for position, name in enumerate(pending):
@@ -254,7 +254,7 @@ def _parse_message_citations(
     return resolved, external
 
 
-@_requires_corpus
+@requires_corpus
 def tool_find_message_citations(
     wg: str, file: str, chunk_idx: Optional[int] = None
 ) -> str:
@@ -285,10 +285,10 @@ def tool_find_message_citations(
     `w3.org/mid` Message-ID), so real targets can show as external on
     a list that stamps the opposite scheme from what bodies cite.
     """
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     md = digest_path(cache, "message_citations")
     if not os.path.isfile(md):
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No message-citations digest for {wg}. Either no thread / "
             "issue files cite an archive permalink, or this corpus was "
@@ -312,7 +312,7 @@ def tool_find_message_citations(
 
     if not inbound and not out_resolved and not out_external:
         scope = f" [chunk {chunk_idx}]" if chunk_idx is not None else ""
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No message citations recorded for `{target}`{scope} in {wg} "
             "— it neither cites an archive permalink nor is cited by one "
@@ -344,7 +344,7 @@ def tool_find_message_citations(
             hint = f" {edge['hint']}" if edge["hint"] else ""
             lines.append(f"- → external {edge['url']}{hint} — _{edge['ctx']}_")
         lines.append("")
-    return _with_freshness(wg, "\n".join(lines))
+    return with_freshness(wg, "\n".join(lines))
 
 
 def register(server: "MCPServer") -> None:

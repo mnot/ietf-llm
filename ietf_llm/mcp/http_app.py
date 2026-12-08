@@ -31,8 +31,8 @@ from ..log import LogLevel, log
 from ..paths import get_index_dir
 from ..store.corpus import store_capabilities
 from . import debug_log, shutdown
-from .env import _log_verbosity
-from .guards import _gathered_times, _last_run, _list_wgs, _resolve_current
+from .env import log_verbosity
+from .guards import gathered_times, store_last_run, list_wgs, resolve_current
 
 #: How long a freshness sweep is reused. Probes arrive every few seconds from
 #: each load balancer and scraper; on the cloud backend an uncached sweep is an S3
@@ -133,9 +133,9 @@ def _refresh_sweep(stale: "Optional[_Sweep]") -> _Sweep:
     """Run the sweep (holding `_refresh_lock`); on failure remember the error and
     serve `stale` if there is one."""
     try:
-        times = _gathered_times()
+        times = gathered_times()
         if times is None:
-            wgs = _list_wgs()
+            wgs = list_wgs()
             tracked = serve_metrics.timed_store(
                 "freshness_sweep",
                 lambda: [
@@ -237,7 +237,7 @@ def _last_run_record() -> "Optional[Dict[str, Any]]":
     if cached is not None and time.monotonic() - cached[0] < _LAST_RUN_TTL:
         return cached[1]
     try:
-        record = _last_run()
+        record = store_last_run()
     except Exception as err:  # noqa: BLE001
         _note_failure("sweep record read", err)
         record = cached[1] if cached is not None else None
@@ -303,7 +303,7 @@ def _cloud_probe(sample: "Optional[str]") -> str:
     if sample is None:
         return "no-corpora"
     try:
-        _resolve_current(sample)
+        resolve_current(sample)
     except Exception as err:  # noqa: BLE001
         _note_failure("readiness pointer read", err)
         return "failed"
@@ -616,7 +616,7 @@ def _log_refusal(scope: Any, status: int) -> None:
         f"refused {scope.get('path', '')} with {status}: {header.title()} "
         f"{value!r} is not allowed. {setting} replaces the whole list, so to "
         f"allow it list it with every other value clients use ({keep}).",
-        _log_verbosity(),
+        log_verbosity(),
         level=LogLevel.WARN,
         fields={
             "event": "request_refused",
@@ -651,7 +651,7 @@ def _effective_no_embed() -> bool:
     return bool(config.load_global().get("no_embed", False))
 
 
-def _index_immutable_enabled() -> bool:
+def index_immutable_enabled() -> bool:
     """Whether IETF_LLM_INDEX_IMMUTABLE is set (matches storage's predicate)."""
     return os.environ.get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
         "1",
@@ -709,10 +709,10 @@ def _serve_posture(host: str, port: int) -> "Dict[str, str]":
         "embed_model": model,
         "no_embed": "yes" if _effective_no_embed() else "no",
         "index_dir": get_index_dir(),
-        "index_immutable": "yes" if _index_immutable_enabled() else "no",
+        "index_immutable": "yes" if index_immutable_enabled() else "no",
         "store_backend": store_backend,
         "host_allowlist": ",".join(lists[0]) if lists else "off",
-        "log_level": _log_verbosity().name.lower(),
+        "log_level": log_verbosity().name.lower(),
     }
 
 
@@ -734,7 +734,7 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
     remote = is_remote_embed_model(model)
 
     # 1a. gather must write the index; immutable says the mount is read-only.
-    if gather and _index_immutable_enabled():
+    if gather and index_immutable_enabled():
         errors.append(
             "IETF_LLM_ENABLE_GATHER=1 and IETF_LLM_INDEX_IMMUTABLE=1 "
             "contradict: gather must write the index, but immutable marks "
@@ -798,7 +798,7 @@ def _serve_config_problems(host: str) -> config_check.ConfigProblems:
 
     # 2b. The telemetry file keeps raw exception text, argv and paths; it is
     # written here even though `get_session_log` is not offered on HTTP.
-    if debug_log._is_enabled_env():
+    if debug_log.is_enabled_env():
         warnings.append(
             "IETF_LLM_DEBUG_LOG is set: the telemetry file under the cache "
             "_debug/ directory holds unredacted exception text and server "
@@ -876,7 +876,7 @@ def _serve_and_release(app: Any, host: str, port: int) -> None:
         sys.exit(_UVICORN_STARTUP_FAILURE)
 
 
-def _run_http(server: Any) -> None:
+def run_http(server: Any) -> None:
     """Serve the MCP server over Streamable HTTP (R8).
 
     Binds to IETF_LLM_MCP_HOST / IETF_LLM_MCP_PORT (defaults

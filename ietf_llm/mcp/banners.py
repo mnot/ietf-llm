@@ -15,8 +15,8 @@ from ..embeddings import probe_index
 from ..freshness import last_gathered
 from ..paths import valid_corpus_name
 from ..people.positions import file_supports_tally
-from .guards import _digest_path, _files_dir
-from .session import _stage_phrase, _store_is_local
+from .guards import corpus_digest_path, corpus_files_dir
+from .session import stage_phrase, store_is_local
 
 #: Cache older than this prompts the warning. Picked to be long enough
 #: that day-to-day reading doesn't constantly nag, but short enough that
@@ -82,7 +82,7 @@ def freshness_line(wg: str, threshold_days: int = STALE_AFTER_DAYS) -> Optional[
     return f"_{wg} corpus gathered {date} ({_humanize_age(age_days)})._"
 
 
-def _index_rebuilding_note(wg: str) -> Optional[str]:
+def index_rebuilding_note(wg: str) -> Optional[str]:
     """Caveat for an empty index-backed read when a gather is running and the
     index cannot be served yet (absent / mid-rebuild), else None.
 
@@ -94,14 +94,14 @@ def _index_rebuilding_note(wg: str) -> Optional[str]:
     status = gather_runner.local_inflight(wg)
     if not status or probe_index(wg):
         return None
-    phrase = _stage_phrase(status) or "in progress"
+    phrase = stage_phrase(status) or "in progress"
     return (
         f"the search index for '{wg}' is being rebuilt ({phrase}) and isn't ready "
         f'yet — retry once `gather_status(corpus="{wg}")` reports `done`'
     )
 
 
-def _timeout_inflight_note(
+def timeout_inflight_note(
     fn: Callable[..., str], args: "tuple[Any, ...]"
 ) -> Optional[str]:
     """A clearer read-timeout message when the slow call was a per-corpus read
@@ -124,7 +124,7 @@ def _timeout_inflight_note(
     status = gather_runner.local_inflight(corpus)
     if not status:
         return None
-    phrase = _stage_phrase(status) or "in progress"
+    phrase = stage_phrase(status) or "in progress"
     return (
         f"(The read timed out because a gather for '{corpus}' is still running "
         f"({phrase}) — not because the server is unresponsive. "
@@ -134,7 +134,7 @@ def _timeout_inflight_note(
 
 def _banner_stage(status: Dict[str, Any]) -> str:
     """The stage as the banner shows it, `stage 5/19: mail`. The banner already
-    sits in parentheses, so `_stage_phrase`'s own `(name)` would nest."""
+    sits in parentheses, so `stage_phrase`'s own `(name)` would nest."""
     idx = status.get("stage_index") or 0
     total = status.get("stage_total")
     stage = status.get("stage")
@@ -169,7 +169,7 @@ def _inflight_refresh_note(wg: str) -> Optional[str]:
         return None
     where = _banner_stage(status)
     poll = f'poll `gather_status(corpus="{wg}")`'
-    if _store_is_local():
+    if store_is_local():
         search = (
             "search uses the previous index until it is swapped"
             if probe_index(wg)
@@ -188,7 +188,7 @@ def _inflight_refresh_note(wg: str) -> Optional[str]:
     )
 
 
-def _with_freshness(
+def with_freshness(
     wg: str, body: str, *, sources: "coverage.Sources | None" = None
 ) -> str:
     """Prepend the freshness line (gather date, escalating to a refresh
@@ -208,7 +208,7 @@ def _with_freshness(
     the call that surfaced the file in the first place.
     """
     try:
-        window = coverage.window_line(wg, _files_dir(wg), sources=sources)
+        window = coverage.window_line(wg, corpus_files_dir(wg), sources=sources)
     except OSError:
         window = None
     head = "\n".join(
@@ -221,11 +221,11 @@ def _with_freshness(
     return f"{head}\n\n{body}"
 
 
-def _thread_sizes(wg: str) -> Dict[str, Tuple[str, str]]:
+def thread_sizes(wg: str) -> Dict[str, Tuple[str, str]]:
     """`{file: (msgs, participants)}` from the threads digest, so the
     read_topic thread map can show real thread size, not just how many
     chunks matched the query. Empty when there's no threads digest."""
-    path = _digest_path(wg, "threads")
+    path = corpus_digest_path(wg, "threads")
     if not path:
         return {}
     try:
@@ -276,7 +276,7 @@ def _biggest_grounding_thread(
     digest; only thread/issue files count, deduped, and an unparseable size
     cell reads as 0 (so a malformed digest row fails the threshold rather
     than crashing)."""
-    sizes = _thread_sizes(wg)
+    sizes = thread_sizes(wg)
     if not sizes:
         return None
     seen: set[str] = set()
@@ -296,7 +296,7 @@ def _biggest_grounding_thread(
     return best
 
 
-def _grounding_frame(wg: str, files: List[str]) -> str:
+def grounding_frame(wg: str, files: List[str]) -> str:
     """Interpretive frame prepended to narrative / search output when results
     touch a thread big enough to mislead. It states the principle *inline* —
     narrative is what was said, not what was decided; IETF consensus is
@@ -324,8 +324,8 @@ def _grounding_frame(wg: str, files: List[str]) -> str:
     )
 
 
-def _participation_nudge(files: "str | List[str]") -> str:
-    """The write-side mirror of `_grounding_frame`.
+def participation_nudge(files: "str | List[str]") -> str:
+    """The write-side mirror of `grounding_frame`.
 
     The read tools surface quotable raw material — thread / issue messages.
     The instant a caller has that in hand is the moment a drafting decision
@@ -352,7 +352,7 @@ def _participation_nudge(files: "str | List[str]") -> str:
     )
 
 
-def _append_participation_nudge(
+def append_participation_nudge(
     files: "str | List[str]", body: str, *, enabled: bool = True
 ) -> str:
     """Append the write-side nudge as a footer to `body`, when one fires and
@@ -361,5 +361,5 @@ def _append_participation_nudge(
     a single one at its own boundary instead."""
     if not enabled:
         return body
-    nudge = _participation_nudge(files)
+    nudge = participation_nudge(files)
     return f"{body}\n\n---\n\n{nudge}" if nudge else body

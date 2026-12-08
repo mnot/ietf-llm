@@ -157,7 +157,7 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
     boundary intact.
 - **The cache is reached through a `CorpusStore` seam** (`ietf_llm/store/`):
   read tools resolve a corpus's files dir via `get_corpus_store().local_cache_dir`
-  (the `_files_dir` / `_corpus_exists` boundary in `mcp`, which also keeps
+  (the `corpus_files_dir` / `corpus_exists` boundary in `mcp`, which also keeps
   the read-only existence check above), and a gather publishes via
   `store.publish`. The default `local` backend is today's filesystem — no
   behaviour change. The opt-in `cloud` backend (`IETF_LLM_STORE_BACKEND=cloud`,

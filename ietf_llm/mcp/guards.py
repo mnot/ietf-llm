@@ -1,5 +1,5 @@
 """Corpus guards and store reads for the MCP tools: resolving a corpus's files
-and digests, and `@_requires_corpus`, which refuses an unknown corpus or one
+and digests, and `@requires_corpus`, which refuses an unknown corpus or one
 whose first gather is still running and pins one version for the call."""
 
 from __future__ import annotations
@@ -17,16 +17,16 @@ from ..embeddings import probe_index
 from ..freshness import seed_source
 from ..paths import digest_path, readable_corpus_name
 from ..store.corpus import VersionVanished, get_corpus_store, pin_corpus_version
-from .session import _gather_elapsed, _gather_status_call, _stage_phrase
+from .session import gather_elapsed, gather_status_call, stage_phrase
 
 
-def _list_wgs() -> List[str]:
+def list_wgs() -> List[str]:
     return serve_metrics.timed_store(
         "list_corpora", lambda: get_corpus_store().list_corpora()
     )
 
 
-def _gathered_times() -> Optional[Dict[str, Optional[datetime.datetime]]]:
+def gathered_times() -> Optional[Dict[str, Optional[datetime.datetime]]]:
     """Every corpus's gather time from one store listing, or None when the
     backend has no such bulk answer (the caller then asks per corpus). Timed as
     `list_corpora` only when it answered, so a backend that returns None adds
@@ -44,21 +44,21 @@ def _gathered_times() -> Optional[Dict[str, Optional[datetime.datetime]]]:
     return times
 
 
-def _resolve_current(wg: str) -> Optional[str]:
+def resolve_current(wg: str) -> Optional[str]:
     return serve_metrics.timed_store(
         "resolve_current", lambda: get_corpus_store().resolve_current(wg)
     )
 
 
-def _last_run() -> Optional[Dict[str, Any]]:
+def store_last_run() -> Optional[Dict[str, Any]]:
     return serve_metrics.timed_store("last_run", lambda: get_corpus_store().last_run())
 
 
-def _files_dir(wg: str) -> str:
+def corpus_files_dir(wg: str) -> str:
     """The local `files/` directory for `wg`'s current version, via the corpus
     store — which materialises a cloud version onto local scratch, or returns
     the live cache dir for the local backend. Every read tool is guarded by
-    `_requires_corpus`, so the corpus is known to exist by the time this is
+    `requires_corpus`, so the corpus is known to exist by the time this is
     called; a None here means it vanished mid-request and is a real error.
 
     The version is resolved per call. Pinning one version across all of a
@@ -74,14 +74,14 @@ def _files_dir(wg: str) -> str:
     return cache
 
 
-def _materialised_files_dir(wg: str) -> Optional[str]:
+def materialised_files_dir(wg: str) -> Optional[str]:
     """`wg`'s `files/` dir if it is already local, else None — never fetches.
 
-    The non-forcing counterpart to `_files_dir`: on the cloud backend that one
+    The non-forcing counterpart to `corpus_files_dir`: on the cloud backend that one
     materialises a version's blobs onto scratch, so calling it across every
     gathered corpus turns a cheap sweep into downloading the whole fleet. A
     discovery path that visits many corpora uses this and degrades to "not
-    here" for anything unstaged. Identical to `_files_dir` on the local
+    here" for anything unstaged. Identical to `corpus_files_dir` on the local
     backend, where there is nothing to materialise.
     """
     return serve_metrics.timed_store(
@@ -89,7 +89,7 @@ def _materialised_files_dir(wg: str) -> Optional[str]:
     )
 
 
-def _list_corpus_files(wg: str, subdir: str) -> List[str]:
+def list_corpus_files(wg: str, subdir: str) -> List[str]:
     """Names of the files directly inside `files/<subdir>` of `wg`'s current
     version, without staging it (the listing counterpart of the store's
     `has_file`). For a sweep across corpora that wants to stage only the hit."""
@@ -98,9 +98,9 @@ def _list_corpus_files(wg: str, subdir: str) -> List[str]:
     )
 
 
-def _safe_path(wg: str, file: str) -> Optional[str]:
+def safe_path(wg: str, file: str) -> Optional[str]:
     """Resolve `file` inside the corpus's file cache; refuse path escapes."""
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     candidate = os.path.realpath(os.path.join(cache, file))
     if not candidate.startswith(os.path.realpath(cache) + os.sep):
         return None
@@ -109,31 +109,30 @@ def _safe_path(wg: str, file: str) -> Optional[str]:
     return candidate
 
 
-_DIGEST_KINDS = ("index", "issues", "pulls", "threads", "people", "timeline")
+DIGEST_KINDS = ("index", "issues", "pulls", "threads", "people", "timeline")
 
 
-def _digest_path(wg: str, kind: str) -> Optional[str]:
-    if kind not in _DIGEST_KINDS:
+def corpus_digest_path(wg: str, kind: str) -> Optional[str]:
+    if kind not in DIGEST_KINDS:
         return None
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     path = digest_path(cache, kind)
     return path if os.path.isfile(path) else None
 
 
 def _available_digest_kinds(wg: str) -> List[str]:
     """The digest kinds this corpus actually has on disk."""
-    cache = _files_dir(wg)
-    return [k for k in _DIGEST_KINDS if os.path.isfile(digest_path(cache, k))]
+    cache = corpus_files_dir(wg)
+    return [k for k in DIGEST_KINDS if os.path.isfile(digest_path(cache, k))]
 
 
-def _missing_digest_message(wg: str, kind: str) -> str:
+def missing_digest_message(wg: str, kind: str) -> str:
     """Explain a missing digest by what the corpus *has*, not the
     universal kind list — so a valid-but-ungathered kind (e.g. `issues`
     for a corpus with no GitHub repos) reads as absent, not invalid."""
-    if kind not in _DIGEST_KINDS:
+    if kind not in DIGEST_KINDS:
         return (
-            f"Unknown digest kind '{kind}'. "
-            f"Valid kinds: {', '.join(_DIGEST_KINDS)}."
+            f"Unknown digest kind '{kind}'. " f"Valid kinds: {', '.join(DIGEST_KINDS)}."
         )
     available = _available_digest_kinds(wg)
     if not available:
@@ -183,16 +182,17 @@ def unknown_corpus_message(corpus: str) -> str:
     )
 
 
-def _corpus_exists(wg: str) -> bool:
+def corpus_exists(wg: str) -> bool:
     """True if `wg` has a cache directory. Read-only: unlike
     `get_wg_file_cache_dir`, it never creates one — so a typo'd corpus
-    name is not silently materialised by a query."""
+    name is not silently materialised by a query. Unlike the store's
+    `corpus_exists`, it first refuses a name `readable_corpus_name` rejects."""
     return readable_corpus_name(wg) and serve_metrics.timed_store(
         "corpus_exists", lambda: get_corpus_store().corpus_exists(wg)
     )
 
 
-def _requires_corpus(fn: Callable[..., str]) -> Callable[..., str]:
+def requires_corpus(fn: Callable[..., str]) -> Callable[..., str]:
     """Guard a `tool_*(wg, ...)` so an unknown corpus returns a clear message —
     rather than creating a junk cache dir and rendering a hollow result from it.
 
@@ -277,17 +277,17 @@ def _first_gather_guard(wg: str) -> Optional[str]:
     gather in progress. `gathered_at` answers "was the current version actually
     gathered" without requiring local staging (the cloud backend derives it from
     the version token itself, cheaply, since `resolve_current` was just warmed
-    by this same request in `_requires_corpus`)."""
+    by this same request in `requires_corpus`)."""
     from ..gather import runner as gather_runner  # noqa: PLC0415
 
     status = gather_runner.local_inflight(wg)
     if not status:
         return None
-    phrase = _stage_phrase(status) or "starting"
+    phrase = stage_phrase(status) or "starting"
     total = status.get("stage_total")
     idx = status.get("stage_index") or 0
     left = f", {total - idx} stage(s) left" if total and idx else ""
-    elapsed = _gather_elapsed(status)
+    elapsed = gather_elapsed(status)
     so_far = f", {elapsed} so far" if elapsed else ""
     if get_corpus_store().gathered_at(wg) is not None:
         # A seed without its index installs a `last-gathered`, so the corpus
@@ -299,7 +299,7 @@ def _first_gather_guard(wg: str) -> Optional[str]:
             f"'{wg}' was seeded from the public seed store without its index, "
             f"and the index is still being built ({phrase}{left}{so_far}); the "
             "corpus is not queryable yet. Tell the user and offer to check "
-            f"back once it reports `done`. Call {_gather_status_call(wg)} and "
+            f"back once it reports `done`. Call {gather_status_call(wg)} and "
             "retry once it reports `done`."
         )
     return (
@@ -307,7 +307,7 @@ def _first_gather_guard(wg: str) -> Optional[str]:
         "the corpus is not queryable yet — its search index and digests are built "
         "in the final stages. This is a one-time cold fetch that could take a few "
         "minutes; tell the user that and offer to check back once it reports "
-        f"`done`, rather than waiting silently. Call {_gather_status_call(wg)} "
+        f"`done`, rather than waiting silently. Call {gather_status_call(wg)} "
         "and retry once it reports `done`."
     )
 

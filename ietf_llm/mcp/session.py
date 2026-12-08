@@ -9,10 +9,10 @@ from typing import Any, Dict, Optional
 
 from ..config.service import deployment_mode, gather_enabled
 from ..store.corpus import store_capabilities
-from .env import _gather_max_wait
+from .env import gather_max_wait
 
 
-def _regather_call(wg: str) -> str:
+def regather_call(wg: str) -> str:
     """The in-session re-gather call used in index / rebuild hints: `force`,
     since the corpus is already cached and a fresh gather rebuilds the search
     index in its final stages. Distinct from `gather_suggestion`'s shell form,
@@ -20,7 +20,7 @@ def _regather_call(wg: str) -> str:
     return f'`start_gather(corpus="{wg}", force=True)`'
 
 
-def _stage_phrase(status: Optional[Dict[str, Any]]) -> Optional[str]:
+def stage_phrase(status: Optional[Dict[str, Any]]) -> Optional[str]:
     """`stage N/M (name)` for a running gather status, or None before any stage
     is entered. Shared by the still-running / timeout / refusal messages so they
     all name the same point in the pipeline (`stage_index` starts at 0)."""
@@ -36,7 +36,7 @@ def _stage_phrase(status: Optional[Dict[str, Any]]) -> Optional[str]:
     return None
 
 
-def _store_is_local() -> bool:
+def store_is_local() -> bool:
     """True on the default filesystem backend, where a gather writes straight
     into the live cache; False on the cloud backend, where readers see the last
     published version until a gather publishes."""
@@ -47,7 +47,7 @@ def _regather_read_clause() -> str:
     """What a reader sees while a *re*-gather runs, for the backend in use.
     Shared by the session instructions and mirrored in the `start_gather`
     docstring, so the two cannot disagree."""
-    if _store_is_local():
+    if store_is_local():
         return (
             "files are updated in place, so counts and file lists can change "
             "between calls, while search uses the previous index until it is "
@@ -56,7 +56,7 @@ def _regather_read_clause() -> str:
     return "readers keep seeing the last published version until the gather publishes"
 
 
-def _deployment_phrase() -> str:
+def deployment_phrase() -> str:
     """One clause stating this server's topology (only) — fixed for its lifetime.
     The gather-cost implication lives in `_gather_cost_clause`, since it only
     applies when gather is actually available (a read-only server has no cost to
@@ -80,14 +80,14 @@ def _gather_cost_clause() -> str:
 def _capability_phrase() -> str:
     """One terse clause stating whether in-session gather + live Datatracker
     lookups are available here (they share one gate). The how-to lives in the
-    guidance paragraph of `_session_section`, mode-composed so a read-only
+    guidance paragraph of `session_section`, mode-composed so a read-only
     server never names `start_gather` and a stdio server never names cloud."""
     if gather_enabled():
         return "in-session gather and live Datatracker lookups are available here"
     return "read-only (in-session gather and live Datatracker lookups are off)"
 
 
-def _gather_brief() -> str:
+def gather_brief() -> str:
     """The gather half of `_capability_phrase`, trimmed for the `list_corpora`
     footer (which only needs the add-a-corpus decision, not the live-tool
     detail); carries the topology-scoped cost only when gather is available."""
@@ -103,7 +103,7 @@ def _gather_brief() -> str:
     )
 
 
-def _session_section() -> str:
+def session_section() -> str:
     """The whole mode-specific region of the `instructions` field, injected at
     `{{SESSION}}` and composed once at startup. States deployment + capability as
     facts, then a single guidance paragraph written for the actual mode — so a
@@ -113,11 +113,11 @@ def _session_section() -> str:
     facts = (
         "Fixed for this server's lifetime — read these here, don't infer them "
         "from the tool descriptions below:\n\n"
-        f"- **Deployment:** {_deployment_phrase()}.\n"
+        f"- **Deployment:** {deployment_phrase()}.\n"
         f"- **Capability:** {_capability_phrase()}."
     )
     if gather_enabled():
-        cap = _gather_max_wait()
+        cap = gather_max_wait()
         blocks = (
             f"the call itself blocks for a bounded wait, up to ~{max(1, int(cap))}s, "
             "before it even returns"
@@ -137,7 +137,7 @@ def _session_section() -> str:
             "the stage and elapsed time; the corpus is queryable once "
             "`gather_status` reports `done`, and reads refuse until then (a "
             f"re-gather stays readable: {_regather_read_clause()}); poll "
-            f"{_gather_status_call('…')} and keep the user posted rather than "
+            f"{gather_status_call('…')} and keep the user posted rather than "
             "going silent. For live, daily-changing facts use `draft_status` / "
             "`meeting_schedule`; otherwise the offline "
             "`list_drafts` / `list_meetings` / `read_minutes`."
@@ -153,12 +153,12 @@ def _session_section() -> str:
     return f"{facts}\n\n{guidance}"
 
 
-def _gather_status_call(corpus: str) -> str:
+def gather_status_call(corpus: str) -> str:
     """The `gather_status(...)` call to suggest for polling, carrying a `wait=`
     that matches the current cap — or no `wait` at all when blocking is disabled
     (`IETF_LLM_GATHER_MAX_WAIT=0`), so we never nudge the model toward a wait the
     server will ignore. Used wherever a message tells the client how to poll."""
-    cap = _gather_max_wait()
+    cap = gather_max_wait()
     if cap <= 0:
         return f'`gather_status(corpus="{corpus}")`'
     return f'`gather_status(corpus="{corpus}", wait={max(1, int(cap))})`'
@@ -175,7 +175,7 @@ def _parse_iso(value: Any) -> "Optional[datetime.datetime]":
         return None
 
 
-def _gather_elapsed(status: Dict[str, Any]) -> str:
+def gather_elapsed(status: Dict[str, Any]) -> str:
     """`45s` / `3m12s` between start and finish (or now, if running)."""
     started = _parse_iso(status.get("started"))
     if started is None:

@@ -55,7 +55,7 @@ def test_draft_authors_accepts_versioned_name(_seeded):
 
 
 def test_draft_authors_unknown_draft(monkeypatch):
-    monkeypatch.setattr(mcp.drafts, "_list_wgs", lambda: [])
+    monkeypatch.setattr(mcp.drafts, "list_wgs", lambda: [])
     out = mcp.drafts.tool_draft_authors("draft-ietf-xtest-missing")
     assert "No cached copy" in out
 
@@ -109,13 +109,13 @@ def test_a_failing_corpus_does_not_fail_the_lookup(isolated_home, monkeypatch):
     write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-03.txt")
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-bar-00.txt")
     write_cache_file(isolated_home, "xbad", "drafts/draft-ietf-xtest-foo-09.txt")
-    real = mcp.drafts._list_corpus_files
+    real = mcp.drafts.list_corpus_files
 
     def _flaky(wg: str, subdir: str):
         if wg in ("xbad", "xtest"):
             raise RuntimeError("boom")
         return real(wg, subdir)
 
-    monkeypatch.setattr(mcp.drafts, "_list_corpus_files", _flaky)
+    monkeypatch.setattr(mcp.drafts, "list_corpus_files", _flaky)
     path = mcp.drafts._find_latest_draft_file("draft-ietf-xtest-foo")
     assert path is not None and path.endswith("xother/files/drafts/draft-ietf-xtest-foo-03.txt")

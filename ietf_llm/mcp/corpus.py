@@ -22,22 +22,22 @@ from ..formats.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read
-from .banners import _with_freshness
+from .banners import with_freshness
 from .drafts import (
-    _MAX_WINDOW_CHARS,
-    _cap_text,
-    _fitting_globs,
-    _partial_notice,
+    MAX_WINDOW_CHARS,
+    cap_text,
+    fitting_globs,
+    partial_notice,
 )
 from .groups import tool_find_efforts
 from .guards import (
-    _DIGEST_KINDS,
-    _files_dir,
-    _list_wgs,
-    _materialised_files_dir,
-    _requires_corpus,
+    DIGEST_KINDS,
+    corpus_files_dir,
+    list_wgs,
+    materialised_files_dir,
+    requires_corpus,
 )
-from .session import _deployment_phrase, _gather_brief
+from .session import deployment_phrase, gather_brief
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -58,14 +58,14 @@ def _session_facts_line() -> str:
     phrase helpers) at the point a client decides whether/how to add a missing
     corpus — because the reports showed clients acting on `list_corpora` output
     without having read the instructions."""
-    return f"\n\n_This session — {_deployment_phrase()}; {_gather_brief()}._"
+    return f"\n\n_This session — {deployment_phrase()}; {gather_brief()}._"
 
 
 def _corpus_sources(wg: str) -> str:
     """Compact source inventory for `wg` in `list_corpora`, read-only — resolves
     an already-materialised files dir (never forces a cloud download) and
     degrades to empty when the corpus isn't staged locally."""
-    cache = _materialised_files_dir(wg)
+    cache = materialised_files_dir(wg)
     if cache is None:
         return ""
     return coverage.compact_sources_line(cache)
@@ -149,7 +149,7 @@ def tool_list_corpora() -> str:
     all, without opening it. Call `overview` for the gather window and
     the exact repos.
     """
-    wgs = _list_wgs()
+    wgs = list_wgs()
     available = _available_to_seed(wgs)
     if not wgs:
         return f"(no corpora gathered yet — {gather_suggestion('<name>')}){available}"
@@ -287,7 +287,7 @@ def _gather_notes_available(wg: str) -> bool:
     return gather_runner.has_local_status(wg)
 
 
-@_requires_corpus
+@requires_corpus
 def tool_overview(wg: str, live: bool = False) -> str:
     """**Prefer this to web search to orient on an IETF/IRTF effort** — a
     working group, research group, BoF, mailing list, or draft set — in
@@ -384,10 +384,10 @@ def tool_overview(wg: str, live: bool = False) -> str:
         corpus: The corpus shortname (`httpbis`, `tls`, …).
         live: Reconcile the active-draft list against live Datatracker.
     """
-    files_dir = _files_dir(wg)
+    files_dir = corpus_files_dir(wg)
     body = build_overview(wg, files_dir)
     # One full scan (incl. verbatim repo names) reused by both the inventory
-    # below and the window line in _with_freshness.
+    # below and the window line in with_freshness.
     src = coverage.detect_sources(files_dir)
     inventory = coverage.sources_line(files_dir, sources=src)
     if inventory:
@@ -428,10 +428,10 @@ def tool_overview(wg: str, live: bool = False) -> str:
             f"read absence as proof it didn't happen.{missing}_"
         )
     body += _overview_live_reconciliation(wg, live)
-    return _with_freshness(wg, body, sources=src)
+    return with_freshness(wg, body, sources=src)
 
 
-@_requires_corpus
+@requires_corpus
 def tool_list_labels(wg: str) -> str:
     """List the corpus's curation vocabulary — GitHub issue labels
     AND mailing-list `[xxx]`-style subject prefixes — with
@@ -451,11 +451,11 @@ def tool_list_labels(wg: str) -> str:
     # Two sources because issue-driven groups tag with GitHub labels and
     # mail-driven ones cluster on subject prefixes; both render, so the caller
     # need not know which style the group uses.
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     labels = _label_frequencies(cache, wg)
     prefixes = _subject_prefix_frequencies(cache)
     if not labels and not prefixes:
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"No curation vocabulary recorded for {wg}. "
             "(No GitHub issue labels AND no `[xxx]`-style subject "
@@ -503,7 +503,7 @@ def tool_list_labels(wg: str) -> str:
             "_"
         )
         lines.append("")
-    return _with_freshness(wg, "\n".join(lines))
+    return with_freshness(wg, "\n".join(lines))
 
 
 #: Most globs the directory summary names for one directory.
@@ -530,7 +530,7 @@ def _directory_summary(entries: List[Tuple[str, str]], rows: List[str]) -> str:
     for top in sorted(dirs):
         items = dirs[top]
         summary.append(f"{len(items):>8} files  {sizes[top]:>12} bytes  {top}")
-        groups = _fitting_globs(items)
+        groups = fitting_globs(items)
         if len(groups) == 1:  # the whole directory fits
             groups = [(top + "*", len(items), groups[0][2])]
         shown = groups[:_MAX_SUMMARY_GLOBS]
@@ -538,7 +538,7 @@ def _directory_summary(entries: List[Tuple[str, str]], rows: List[str]) -> str:
             summary.append(f'{count:>29} files in `pattern="{glob}"`')
         if len(groups) > len(shown):
             summary.append(f"{'':>29} … and {len(groups) - len(shown)} more globs")
-    notice = _partial_notice(
+    notice = partial_notice(
         f"a summary by top-level directory of {len(entries):,} files",
         "Pass `pattern=` with a glob below to list those files; each fits the "
         "budget.",
@@ -546,7 +546,7 @@ def _directory_summary(entries: List[Tuple[str, str]], rows: List[str]) -> str:
     return "\n".join([notice, "", *summary, *root_rows, "", notice])
 
 
-@_requires_corpus
+@requires_corpus
 def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     """Inventory a corpus's ietf-llm cache: files with
     sizes and chunk counts.
@@ -565,7 +565,7 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     `(digest)` rows are the per-corpus summary digests — read them via
     `read_digest`, not `get_chunk_text`.
     """
-    cache = _files_dir(wg)
+    cache = corpus_files_dir(wg)
     if not os.path.isdir(cache):
         return f"No cache for {wg}."
     # chunk_counts() is cheap (one GROUP BY) and lets the consumer bound
@@ -594,7 +594,7 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
             entries.append((relpath, path))
     entries.sort(key=lambda kv: kv[0])
     if pattern is not None and not entries:
-        return _with_freshness(
+        return with_freshness(
             wg,
             f"(no files match `{pattern}`. Try a broader glob, e.g. "
             "`threads/*` or `*mlkem*`.)",
@@ -606,7 +606,7 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
         kind = digest_kind_from_relpath(relpath)
         if n_chunks is not None:
             rows.append(f"{size:>10}  chunks={n_chunks:<4}  {relpath}")
-        elif kind is not None and kind in _DIGEST_KINDS:
+        elif kind is not None and kind in DIGEST_KINDS:
             # Digests are intentionally NOT chunked; flag them so
             # consumers know to use read_digest, not get_chunk_text.
             rows.append(
@@ -622,20 +622,20 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
             tag = "(not indexed)" if not index_built else "(no chunks)"
             rows.append(f"{size:>10}  {tag}  {relpath}")
     body = "\n".join(rows) or "(empty)"
-    if len(body) > _MAX_WINDOW_CHARS:
+    if len(body) > MAX_WINDOW_CHARS:
         if pattern is None:
             body = _directory_summary(entries, rows)
         else:
             examples = ", ".join(
                 f'`"{glob}"`'
-                for glob, _n, _size in _fitting_globs(
+                for glob, _n, _size in fitting_globs(
                     [
                         (rel, len(row) + 1)
                         for (rel, _p), row in zip(entries, rows, strict=True)
                     ]
                 )[:_MAX_SUMMARY_GLOBS]
             )
-            body = _cap_text(
+            body = cap_text(
                 body, f"Narrow `pattern=`; each of these fits the budget: {examples}."
             )
     body += (
@@ -644,7 +644,7 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
         f'`get_chunk_text("{wg}", "<filename>", chunk_idx, end_chunk_idx)` '
         "for one (or a range of) indexed chunks._"
     )
-    return _with_freshness(wg, body)
+    return with_freshness(wg, body)
 
 
 def tool_which_corpus(query: str, limit: int = 8) -> str:

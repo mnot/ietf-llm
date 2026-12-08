@@ -18,14 +18,14 @@ from ..embeddings import (
 from ..log import Verbosity
 from .annotations import offline_read
 from .banners import (
-    _grounding_frame,
-    _index_rebuilding_note,
-    _with_freshness,
+    grounding_frame,
+    index_rebuilding_note,
+    with_freshness,
     staleness_warning,
 )
-from .common import _date_refusal
-from .guards import _corpus_exists, _requires_corpus
-from .session import _regather_call
+from .common import date_refusal
+from .guards import corpus_exists, requires_corpus
+from .session import regather_call
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -40,7 +40,7 @@ _MAX_SEARCH_K = 100
 # --- Tool implementations (plain functions, also usable for unit tests) -----
 
 
-def _empty_search_message(
+def empty_search_message(
     wg: str,
     what: str,
     filters: "List[Tuple[str, Optional[str]]]",
@@ -56,12 +56,12 @@ def _empty_search_message(
     ("no results for 'q'"); `filters` are the optional facets the caller passed,
     as `(name, value)` pairs, unset ones being falsy; `scope` is an extra
     clause for a tool that narrows the search implicitly."""
-    rebuilding = _index_rebuilding_note(wg)
+    rebuilding = index_rebuilding_note(wg)
     if rebuilding is not None:
         return f"(no results yet — {rebuilding})"
     if not probe_index(wg):
         no_index = (
-            f"the corpus may have no search index — re-gather it with {_regather_call(wg)}"
+            f"the corpus may have no search index — re-gather it with {regather_call(wg)}"
             if gather_enabled()
             else f"has `ietf-llm {wg} --embed` been run?"
         )
@@ -237,7 +237,7 @@ def _render_hits(hits: List[Any], k: int, group_by: Optional[str]) -> str:
 # no follow-up tool calls.
 
 
-@_requires_corpus
+@requires_corpus
 def tool_search(  # noqa: PLR0913, PLR0917
     wg: str,
     query: str,
@@ -348,7 +348,7 @@ def tool_search(  # noqa: PLR0913, PLR0917
         mailing-list and GitHub chunks have dates; windowed draft
         chunks are excluded when either bound is set.
     """
-    date_error = _date_refusal(since, until)
+    date_error = date_refusal(since, until)
     if date_error:
         return date_error
     # Clamp k to a sane range so a huge value can't return thousands of
@@ -382,9 +382,9 @@ def tool_search(  # noqa: PLR0913, PLR0917
         verbose=Verbosity.QUIET,
     )
     if not hits:
-        return _with_freshness(
+        return with_freshness(
             wg,
-            _empty_search_message(
+            empty_search_message(
                 wg,
                 f"no results for {query!r}",
                 [
@@ -423,16 +423,16 @@ def tool_search(  # noqa: PLR0913, PLR0917
     # `group_by="file"` mode the rendered rows collapse to files, so the named
     # thread may not be a displayed row — harmless, the frame is valid for the
     # result set either way.
-    frame = _grounding_frame(wg, [h.file for h in hits[:k]])
+    frame = grounding_frame(wg, [h.file for h in hits[:k]])
     body = _render_hits(hits, k, group_by) + note
-    return _with_freshness(wg, f"{frame}\n{body}" if frame else body)
+    return with_freshness(wg, f"{frame}\n{body}" if frame else body)
 
 
 def _related_refusal(since: Optional[str], until: Optional[str]) -> Optional[str]:
-    return _date_refusal(since, until)
+    return date_refusal(since, until)
 
 
-@_requires_corpus
+@requires_corpus
 def tool_find_related(  # noqa: PLR0913, PLR0917
     wg: str,
     file: str,
@@ -515,17 +515,17 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
         verbose=Verbosity.QUIET,
     )
     if not hits:
-        rebuilding = _index_rebuilding_note(wg)
+        rebuilding = index_rebuilding_note(wg)
         if rebuilding is not None:
-            return _with_freshness(wg, f"(no related chunks yet — {rebuilding})")
+            return with_freshness(wg, f"(no related chunks yet — {rebuilding})")
         seed = f"no chunk {chunk_idx} in {file}"
         if not probe_index(wg):
             no_index = (
-                f"no search index, or {seed} — re-gather with {_regather_call(wg)}"
+                f"no search index, or {seed} — re-gather with {regather_call(wg)}"
                 if gather_enabled()
                 else f"{seed}, or `ietf-llm {wg} --embed` has not been run"
             )
-            return _with_freshness(wg, f"(no related chunks — {no_index})")
+            return with_freshness(wg, f"(no related chunks — {no_index})")
         active = [
             f"{name}={value!r}"
             for name, value in (
@@ -542,7 +542,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
             if active
             else f"the index has {seed}"
         )
-        return _with_freshness(
+        return with_freshness(
             wg, f"(no related chunks — the search index is present, but {reason})"
         )
     dropped = 0
@@ -556,7 +556,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
             "a versioned `file_pattern` (e.g. `drafts/%-04.txt`), for older "
             "revisions._"
         )
-    return _with_freshness(wg, _render_hits(hits, k, group_by) + note)
+    return with_freshness(wg, _render_hits(hits, k, group_by) + note)
 
 
 #: Upper bound on how many corpora one `search_corpora` call will fan
@@ -627,7 +627,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     scope a single corpus for those. Read-only; requires each corpus's
     embedding index.
     """
-    date_error = _date_refusal(since, until)
+    date_error = date_refusal(since, until)
     if date_error:
         return date_error
     requested = _dedup_corpus_names(corpora or [])
@@ -644,9 +644,9 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
         dropped_for_cap = requested[_MAX_SEARCH_CORPORA:]
         requested = requested[:_MAX_SEARCH_CORPORA]
     # Read-only existence check first, so a typo'd name is reported rather
-    # than materialising a junk cache (see `_corpus_exists`).
-    unknown = [c for c in requested if not _corpus_exists(c)]
-    known = [c for c in requested if _corpus_exists(c)]
+    # than materialising a junk cache (see `corpus_exists`).
+    unknown = [c for c in requested if not corpus_exists(c)]
+    known = [c for c in requested if corpus_exists(c)]
     # Clamp k to the same sane range as single-corpus search.
     try:
         k = max(1, min(int(k), _MAX_SEARCH_K))

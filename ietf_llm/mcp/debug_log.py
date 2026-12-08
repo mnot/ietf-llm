@@ -19,12 +19,12 @@ session. Most MCP clients (Claude Desktop, Claude Code, Cursor, Zed)
 let you set env vars per-server in their config.
 
 Events emitted per request:
-    offload_start    — _offload entered (tool dispatched off the loop)
+    offload_start    — offload_tool entered (tool dispatched off the loop)
     thread_started   — worker thread picked up the call
                        (gap from offload_start = anyio pool queue wait)
     thread_returned  — tool function returned cleanly
     thread_error     — tool function raised
-    offload_end      — _offload about to return (always emitted via finally)
+    offload_end      — offload_tool about to return (always emitted via finally)
 
 Plus periodic `heartbeat` events from a daemon thread so an idle
 process is distinguishable from a wedged one, and a `session_start`
@@ -74,7 +74,7 @@ MAX_TAIL_EVENTS = 1000
 _TAIL_BLOCK = 65536
 
 
-def _is_enabled_env() -> bool:
+def is_enabled_env() -> bool:
     return os.environ.get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
 
 
@@ -87,7 +87,7 @@ def init() -> None:
     global _fd, _path, _enabled, _heartbeat_thread  # noqa: PLW0603
     if _enabled:
         return
-    if not _is_enabled_env():
+    if not is_enabled_env():
         return
     try:
         base = Path(get_cache_dir()) / "_debug"

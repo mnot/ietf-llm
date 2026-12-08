@@ -223,7 +223,7 @@ def _fuse(
 
 def _is_cached(acronym: str) -> bool:
     """True if this effort has been gathered. Read-only existence check
-    (mirrors the MCP server's `_corpus_exists`) — never creates a dir, so the
+    (mirrors the MCP server's `corpus_exists`) — never creates a dir, so the
     tag can't materialise a junk cache. Asks the store, not the local cache
     directory, which holds nothing on a cloud replica."""
     return singleton.corpus_published(acronym)

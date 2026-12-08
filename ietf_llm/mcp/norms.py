@@ -6,7 +6,7 @@ from importlib import resources
 from typing import TYPE_CHECKING
 
 from .annotations import offline_read
-from .common import _strip_frontmatter
+from .common import strip_frontmatter
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ def _read_bundled_skill_body(skill: str) -> str:
     skill a Claude/Codex/Gemini/opencode user sees and the tool output."""
     try:
         path = resources.files("ietf_llm").joinpath(f"data/skills/{skill}/SKILL.md")
-        return _strip_frontmatter(path.read_text(encoding="utf-8"))
+        return strip_frontmatter(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError):
         return (
             f"(the {skill} skill is missing from the installed package — "

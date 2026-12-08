@@ -29,7 +29,7 @@ def test_resolve_transport(monkeypatch, value, expected):
         monkeypatch.delenv("IETF_LLM_MCP_TRANSPORT", raising=False)
     else:
         monkeypatch.setenv("IETF_LLM_MCP_TRANSPORT", value)
-    assert mcp.env._resolve_transport() == expected
+    assert mcp.env.resolve_transport() == expected
 
 
 class _FakeServer:
@@ -52,7 +52,7 @@ def test_run_http_binds_configured_host_port(monkeypatch):
     monkeypatch.setenv("IETF_LLM_MCP_HOST", "0.0.0.0")
     monkeypatch.setenv("IETF_LLM_MCP_PORT", "9001")
     srv = _FakeServer()
-    mcp.http_app._run_http(srv)
+    mcp.http_app.run_http(srv)
     assert captured["host"] == "0.0.0.0"
     assert captured["port"] == 9001
     # The served app is the streamable-HTTP app (now carrying /health).
@@ -67,7 +67,7 @@ def test_run_http_defaults(monkeypatch):
     )
     monkeypatch.delenv("IETF_LLM_MCP_HOST", raising=False)
     monkeypatch.delenv("IETF_LLM_MCP_PORT", raising=False)
-    mcp.http_app._run_http(_FakeServer())
+    mcp.http_app.run_http(_FakeServer())
     assert captured == {"host": "127.0.0.1", "port": 8000}
 
 
@@ -78,5 +78,5 @@ def test_run_http_bad_port_falls_back(monkeypatch):
         lambda app, host, port, **kw: captured.update(port=port),
     )
     monkeypatch.setenv("IETF_LLM_MCP_PORT", "notanint")
-    mcp.http_app._run_http(_FakeServer())
+    mcp.http_app.run_http(_FakeServer())
     assert captured == {"port": 8000}

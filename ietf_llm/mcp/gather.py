@@ -12,13 +12,13 @@ from ..paths import valid_corpus_name
 from ..redact import redact_record
 from . import debug_log
 from .annotations import cache_write, live_read, offline_read
-from .env import _gather_max_wait, _tool_timeout_seconds
-from .guards import _corpus_exists
+from .env import gather_max_wait, tool_timeout_seconds
+from .guards import corpus_exists
 from .session import (
-    _gather_elapsed,
-    _gather_status_call,
-    _stage_phrase,
-    _store_is_local,
+    gather_elapsed,
+    gather_status_call,
+    stage_phrase,
+    store_is_local,
 )
 from .wire import register_tool
 
@@ -67,14 +67,14 @@ def tool_get_session_log(
     return json.dumps(payload, indent=2, default=str)
 
 
-# The cap on how long the gather tools block is `_gather_max_wait()` (in
+# The cap on how long the gather tools block is `gather_max_wait()` (in
 # `common`, from `IETF_LLM_GATHER_MAX_WAIT`, default ~10s) — one knob for both
 # tools. `start_gather` blocks up to it by default (the gather-then-read
 # convenience); `gather_status` is immediate by default but clamps a requested
 # `wait` to it. A tool call left outstanding much beyond ~10s degrades some MCP
 # clients (Claude Desktop; confirmed with the stdio reader instrumentation), so
 # the default is short; `0` disables blocking entirely (both tools return at
-# once). The budget is additionally clamped under the `_offload` deadline (below)
+# once). The budget is additionally clamped under the `offload_tool` deadline (below)
 # so the wait loop returns its own "still running, poll" message rather than the
 # generic tool-timeout firing first.
 _GATHER_WAIT_MARGIN = 15.0
@@ -92,7 +92,7 @@ def _gather_wait_budget(requested: Optional[float], elapsed: float = 0.0) -> flo
 
     `None` → the default budget (block up to the cap); `<= 0` → don't wait
     (fire-and-forget). A positive request is honoured but clamped to the
-    `_gather_max_wait()` cap (`IETF_LLM_GATHER_MAX_WAIT`; a long blocking tool
+    `gather_max_wait()` cap (`IETF_LLM_GATHER_MAX_WAIT`; a long blocking tool
     call degrades some clients, and `0` disables blocking so this returns 0) and
     to leave headroom under `IETF_LLM_TOOL_TIMEOUT`, so the wait loop always gets
     to return its own progress reply instead of the offload deadline cancelling
@@ -105,12 +105,12 @@ def _gather_wait_budget(requested: Optional[float], elapsed: float = 0.0) -> flo
     a slow pre-wait phase can't push the wait past the deadline it is meant to
     stay under (the clamp shrinks, to 0 if no headroom is left).
     """
-    cap = _gather_max_wait()
+    cap = gather_max_wait()
     base = cap if requested is None else float(requested)
     if base <= 0:
         return 0.0
     base = min(base, cap)
-    timeout = _tool_timeout_seconds()
+    timeout = tool_timeout_seconds()
     if timeout > 0:
         base = min(base, max(0.0, timeout - elapsed - _GATHER_WAIT_MARGIN))
     return base
@@ -120,7 +120,7 @@ def _await_gather(corpus: str, budget: float) -> Optional[Dict[str, Any]]:
     """Poll the gather status until it is terminal or `budget` seconds elapse;
     return the last status seen (or None if none is recorded).
 
-    Runs inside the `_offload` worker thread, so the blocking `time.sleep` is
+    Runs inside the `offload_tool` worker thread, so the blocking `time.sleep` is
     off the event loop and the server stays responsive to other requests.
     """
     from ..gather import runner as gather_runner  # noqa: PLC0415
@@ -329,8 +329,8 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
         final = _await_gather(corpus, budget)
         if final and final.get("state") in _TERMINAL_GATHER_STATES:
             return _format_waited_result(final, corpus)
-        phrase = _stage_phrase(final)
-        elapsed = _gather_elapsed(final) if final else ""
+        phrase = stage_phrase(final)
+        elapsed = gather_elapsed(final) if final else ""
         where = "; ".join(p for p in (phrase, elapsed) if p)
         at = f" ({where})" if where else ""
         return (
@@ -338,7 +338,7 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
             f"topic-map tail is the slow part, so it could take a few more "
             f"minutes. Tell the user and offer to check back once `gather_status` "
             f"reports `done`; reads before then are stale or partial. Block with "
-            f"{_gather_status_call(corpus)} rather than reading now. "
+            f"{gather_status_call(corpus)} rather than reading now. "
             f"{out}"
         )
     return out
@@ -393,7 +393,7 @@ def _format_start_result(result: Dict[str, Any], corpus: str) -> str:  # noqa: P
             f"it starts when a slot frees. Poll "
             f'`gather_status(corpus="{corpus}")`.{stop_hint}'
         )
-    first = not _corpus_exists(corpus)
+    first = not corpus_exists(corpus)
     timing = (
         "a first gather is quicker if the corpus is covered by the public seed "
         "store (its text is reconstituted from a prebuilt snapshot, then "
@@ -540,7 +540,7 @@ def _stop_effect() -> str:
     """What a stopped gather leaves behind, for the backend in use. Local: the
     gather writes into the live cache, so a stop only ends the process and
     whatever it already wrote stays. Cloud: nothing is visible until publish."""
-    if _store_is_local():
+    if store_is_local():
         return (
             "Files the gather already wrote stay in place (it writes into the "
             "live cache); the search index stays the previous one."
@@ -574,7 +574,7 @@ def _format_stop_result(result: Dict[str, Any], corpus: str) -> str:
 
 
 def _cancelled_effect() -> str:
-    if _store_is_local():
+    if store_is_local():
         return "files already written stay in place, search index unchanged"
     return "partial gather discarded"
 
@@ -610,7 +610,7 @@ def _format_gather_status(status: Dict[str, Any]) -> str:
     # An interrupted gather never finished, so its start->now span isn't a
     # meaningful "elapsed" (it would grow on every poll); omit it.
     if state != "interrupted":
-        elapsed = _gather_elapsed(status)
+        elapsed = gather_elapsed(status)
         if elapsed:
             parts.append(elapsed)
     if state == "interrupted":

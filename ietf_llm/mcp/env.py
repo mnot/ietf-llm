@@ -9,8 +9,8 @@ from typing import Dict
 from ..log import Verbosity
 
 
-def _tool_timeout_seconds() -> float:
-    """Per-call deadline for `_offload`, from `IETF_LLM_TOOL_TIMEOUT`
+def tool_timeout_seconds() -> float:
+    """Per-call deadline for `offload_tool`, from `IETF_LLM_TOOL_TIMEOUT`
     (seconds; default 120; non-positive disables)."""
     try:
         return float(os.environ.get("IETF_LLM_TOOL_TIMEOUT", "120"))
@@ -25,7 +25,7 @@ def _tool_timeout_seconds() -> float:
 _GATHER_WAIT_MAX_DEFAULT = 10.0
 
 
-def _gather_max_wait() -> float:
+def gather_max_wait() -> float:
     """Cap (seconds) on how long `start_gather` / `gather_status` block, from
     `IETF_LLM_GATHER_MAX_WAIT` (default `_GATHER_WAIT_MAX_DEFAULT`).
 
@@ -41,7 +41,7 @@ def _gather_max_wait() -> float:
         return _GATHER_WAIT_MAX_DEFAULT
 
 
-def _resolve_transport() -> str:
+def resolve_transport() -> str:
     """Return the selected MCP transport: 'http' or 'stdio' (default).
 
     stdio stays the default for local use; the shared-server deployment
@@ -66,7 +66,7 @@ _LOG_LEVEL_NAMES: "Dict[str, Verbosity]" = {
 }
 
 
-def _log_verbosity() -> Verbosity:
+def log_verbosity() -> Verbosity:
     """Resolve the verbosity the serve path logs at.
 
     `IETF_LLM_LOG_LEVEL` (quiet / status / verbose) is the explicit override.
@@ -81,4 +81,4 @@ def _log_verbosity() -> Verbosity:
     raw = os.environ.get("IETF_LLM_LOG_LEVEL", "").strip().lower()
     if raw in _LOG_LEVEL_NAMES:
         return _LOG_LEVEL_NAMES[raw]
-    return Verbosity.STATUS if _resolve_transport() == "http" else Verbosity.QUIET
+    return Verbosity.STATUS if resolve_transport() == "http" else Verbosity.QUIET

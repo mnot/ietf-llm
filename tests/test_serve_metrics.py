@@ -2,7 +2,7 @@
 
 Covers the in-memory registry (per-tool RED + embed backend), the
 Prometheus text exposition (histogram cumulativity, error counters,
-label escaping), the two instrumented chokepoints (`_offload` and the
+label escaping), the two instrumented chokepoints (`offload_tool` and the
 remote `_embed_batch`) actually recording, and that the route emits the
 metric families plus a per-corpus freshness gauge derived from the
 last-gathered sentinels.
@@ -187,8 +187,8 @@ def test_timed_store_records_success_and_error():
 def test_serve_boundary_records_store_op(isolated_home):
     # Going through the serve read boundary records the store op it invoked.
     _seed_corpus("tls", "2025-01-01T00:00:00Z")
-    assert "tls" in mcp.guards._list_wgs()
-    assert mcp.guards._corpus_exists("tls")
+    assert "tls" in mcp.guards.list_wgs()
+    assert mcp.guards.corpus_exists("tls")
     body = serve_metrics.render()
     assert _metric_value(
         body, 'ietf_llm_store_requests_total{op="list_corpora"}'
@@ -258,7 +258,7 @@ def test_offload_records_tool_metric():
     def my_tool() -> str:
         return "ok"
 
-    result = asyncio.run(mcp.offload._offload(my_tool))
+    result = asyncio.run(mcp.offload.offload_tool(my_tool))
     assert result == "ok"
     body = serve_metrics.render()
     assert _metric_value(
@@ -274,7 +274,7 @@ def test_offload_records_error_on_raise():
         raise ValueError("nope")
 
     with pytest.raises(ValueError):
-        asyncio.run(mcp.offload._offload(boom))
+        asyncio.run(mcp.offload.offload_tool(boom))
     body = serve_metrics.render()
     assert _metric_value(body, 'ietf_llm_tool_errors_total{tool="boom"}') == 1
 
@@ -288,7 +288,7 @@ def test_offload_records_timeout_as_timeout_and_error(monkeypatch):
         _time.sleep(0.5)
         return "too late"
 
-    result = asyncio.run(mcp.offload._offload(slow))
+    result = asyncio.run(mcp.offload.offload_tool(slow))
     assert "timed out" in result.lower()
     body = serve_metrics.render()
     assert _metric_value(body, 'ietf_llm_tool_errors_total{tool="slow"}') == 1
@@ -300,7 +300,7 @@ def test_offload_exception_is_error_but_not_timeout():
         raise ValueError("nope")
 
     with pytest.raises(ValueError):
-        asyncio.run(mcp.offload._offload(boom))
+        asyncio.run(mcp.offload.offload_tool(boom))
     body = serve_metrics.render()
     assert _metric_value(body, 'ietf_llm_tool_errors_total{tool="boom"}') == 1
     assert _metric_value(body, 'ietf_llm_tool_timeouts_total{tool="boom"}') == 0

@@ -33,8 +33,8 @@ def test_read_tools_serve_cloud_backend(cloud_replica: Path, isolated_home: Path
     _publish_tls(get_corpus_store(), isolated_home / "cloud")
 
     # Existence + enumeration resolve through the cloud control plane...
-    assert mcp.guards._corpus_exists("tls") is True
-    assert mcp.guards._list_wgs() == ["tls"]
+    assert mcp.guards.corpus_exists("tls") is True
+    assert mcp.guards.list_wgs() == ["tls"]
     # ...and a read tool materialises the version onto scratch and lists its
     # published files through the existing path helpers.
     out = mcp.corpus.tool_list_files("tls")
@@ -65,7 +65,7 @@ def test_list_corpora_never_materialises_a_seeded_corpus(
 ) -> None:
     """`list_corpora`'s `_seed_marker` column reads `freshness.seed_source`
     for every corpus in the sweep. Like `_corpus_sources` (its neighbour,
-    which deliberately uses the non-fetching `_materialised_files_dir`), it
+    which deliberately uses the non-fetching `materialised_files_dir`), it
     must never turn a listing into a per-corpus blob download just to show a
     'seeded <date>' tag (issue #223's read-side fix, R18's no-upstream-call
     invariant)."""
@@ -157,12 +157,12 @@ def test_tool_call_retries_when_pinned_version_is_reaped(
 
 
 def test_files_dir_raises_without_current_version(cloud_replica: Path) -> None:
-    # An empty cloud store: no corpus has a current version. _files_dir
-    # surfaces the error rather than fabricating a path (the _requires_corpus
+    # An empty cloud store: no corpus has a current version. corpus_files_dir
+    # surfaces the error rather than fabricating a path (the requires_corpus
     # guard normally prevents a tool from ever reaching it for an absent corpus).
-    assert mcp.guards._corpus_exists("ghost") is False
+    assert mcp.guards.corpus_exists("ghost") is False
     with pytest.raises(FileNotFoundError):
-        mcp.guards._files_dir("ghost")
+        mcp.guards.corpus_files_dir("ghost")
 
 
 _DRAFT_TEXT = """\
