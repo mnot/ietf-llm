@@ -50,8 +50,15 @@ HTTPS (a web server, S3 or R2, GitHub Pages).
    files `Cache-Control: public, max-age=31536000, immutable`, and `index.json` and `manifest.json` a
    TTL of a few minutes, since only those change.
 
+   Copy `manifest.json` and `index.json` last. They name the bundles, and rsync puts each file in
+   place as soon as it arrives, so a single pass can serve a manifest before its bundle. From the
+   checkout, `make sync-seeds SEED_STORE=~/seed-store SEED_DEST=host:/var/www/seed/` runs:
+
    ```bash
-   rsync -a --exclude .publish.lock ~/seed-store/ host:/var/www/seed/
+   rsync -a --exclude .publish.lock --exclude manifest.json --exclude index.json \
+     ~/seed-store/ host:/var/www/seed/
+   rsync -a --include '*/' --include manifest.json --include index.json --exclude '*' \
+     ~/seed-store/ host:/var/www/seed/
    ```
 
 3. Point clients at it.
