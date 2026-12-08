@@ -164,7 +164,7 @@ def test_a_group_lookup_with_no_answer_is_unavailable(
     assert "httpbis" not in dt_client._group_cache
 
 
-def test_an_unreadable_parent_is_no_area(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_unreadable_parent_is_unavailable_not_no_area(monkeypatch: pytest.MonkeyPatch) -> None:
     dt_client.clear_group_caches()
 
     def get(url: str, **_kw: Any) -> _Resp:
@@ -173,6 +173,12 @@ def test_an_unreadable_parent_is_no_area(monkeypatch: pytest.MonkeyPatch) -> Non
         return _Resp(200, ["not", "a", "group"])
 
     monkeypatch.setattr(dt_client, "governed_get", get)
+    assert dt_client.get_group_area("httpbis") is None
+    dt_client.clear_group_caches()
+    _answer(monkeypatch, _Resp(200, _page([{"id": 1}])))
+    assert dt_client.get_group_area("httpbis") == ()
+    dt_client.clear_group_caches()
+    _answer(monkeypatch, _Resp(503))
     assert dt_client.get_group_area("httpbis") is None
 
 

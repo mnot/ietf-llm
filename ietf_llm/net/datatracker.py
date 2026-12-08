@@ -452,25 +452,28 @@ def get_group_name(wg_name: str) -> Optional[str]:
     return (group.get("name") or "").strip() or None
 
 
-def get_group_area(wg_name: str) -> Optional[Tuple[str, str]]:
-    """The group's parent area as `(acronym, name)`, or None.
+def get_group_area(wg_name: str) -> Optional[Union[Tuple[str, str], Tuple[()]]]:
+    """The group's parent area as `(acronym, name)`.
 
     Resolves the `parent` link on the group record (e.g. httpbis →
-    `('wit', 'Web and Internet Transport')`). Returns None for groups
-    with no parent or when the lookup fails.
+    `('wit', 'Web and Internet Transport')`). `()` means the group has no
+    parent area (or Datatracker has no such group); None means the group or
+    its parent could not be read, which is not the same answer.
     """
-    group = fetch_group_object(wg_name)
-    if not group:
+    group, failed = _lookup_group(wg_name)
+    if failed:
         return None
+    if not group:
+        return ()
     parent_uri = group.get("parent")
     if not parent_uri:
-        return None
+        return ()
     parent = _fetch_object(f"{SITE}{parent_uri}?format=json")
     if parent is None:
         return None
     acronym = parent.get("acronym") or ""
     name = parent.get("name") or ""
-    return (acronym, name) if (acronym or name) else None
+    return (acronym, name) if (acronym or name) else ()
 
 
 def get_wg_title(wg_name: str) -> str:

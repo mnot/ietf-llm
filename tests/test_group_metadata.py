@@ -14,6 +14,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 import pytest
+import requests
 
 from ietf_llm import log
 from ietf_llm.net import datatracker as datatracker_api
@@ -334,6 +335,58 @@ def test_write_group_info_keeps_file_when_resources_unreadable(
     monkeypatch.setattr(group_info, "get_group_resources", lambda wg: None)
     assert group_info.write_group_info("httpbis", str(tmp_path), log.Verbosity.QUIET) == []
     assert "https://github.com/httpwg/" in open(path, encoding="utf-8").read()
+
+
+class _Reply:
+    def __init__(self, status: int, body: Any) -> None:
+        self.status_code = status
+        self._body = body
+        self.headers: Dict[str, str] = {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code), response=self)  # type: ignore[arg-type]
+
+    def json(self) -> Any:
+        return self._body
+
+
+_HTTPBIS = {
+    "id": 1718,
+    "name": "HTTP",
+    "state": "/api/v1/name/groupstatename/active/",
+    "parent": "/api/v1/group/group/2412/",
+}
+
+
+def _datatracker_with_parent(parent: _Reply) -> Any:
+    def get(url: str, **_kw: Any) -> _Reply:
+        if "acronym=" in url:
+            return _Reply(200, {"objects": [_HTTPBIS], "meta": {}})
+        if "/group/groupextresource/" in url:
+            return _Reply(200, {"objects": [], "meta": {}})
+        return parent
+
+    return get
+
+
+@pytest.mark.parametrize("parent", [_Reply(503, None), _Reply(200, ["not", "a", "group"])])
+def test_write_group_info_keeps_the_area_when_the_parent_is_unreadable(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, parent: _Reply,
+) -> None:
+    from ietf_llm.gather.sources import group_info
+    from ietf_llm.paths import group_path
+
+    good = _Reply(200, {"acronym": "wit", "name": "Web and Internet Transport"})
+    datatracker_api.clear_group_caches()
+    monkeypatch.setattr(datatracker_api, "governed_get", _datatracker_with_parent(good))
+    assert group_info.write_group_info("httpbis", str(tmp_path), log.Verbosity.QUIET)
+    datatracker_api.clear_group_caches()
+    monkeypatch.setattr(datatracker_api, "governed_get", _datatracker_with_parent(parent))
+    group_info.write_group_info("httpbis", str(tmp_path), log.Verbosity.QUIET)
+    text = open(group_path(str(tmp_path)), encoding="utf-8").read()
+    assert "**Area:** Web and Internet Transport (wit)" in text
+    datatracker_api.clear_group_caches()
 
 
 def test_write_group_info_first_file_without_resources_when_unreadable(
