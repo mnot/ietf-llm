@@ -560,6 +560,24 @@ def test_elide_quotes_leaves_pipe_lines_alone_without_pipe_attribution() -> None
         assert "> [3 quoted lines elided]" in result
 
 
+def test_elide_quotes_keeps_authors_pipe_lines_above_pipe_quoting() -> None:
+    # `|` quoting starts at the attribution that introduces it: the author's
+    # own table and ABNF above it are not quotes, nor are table rows below it.
+    table = "| Field | Value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n"
+    abnf = "|   string = DQUOTE *char DQUOTE\n|   char   = unescaped / escape\n|   escape = \"\\\"\n"
+    text = (
+        "Here is the table:\n\n" + table + "\nand the grammar:\n\n" + abnf + "\n"
+        "On Sat, 8 Aug 2026, Nick Hilliard wrote:\n\n"
+        "| the original, line one\n| line two\n| line three\n\n"
+        "| x | y |\n| - | - |\n| 1 | 2 |\n"
+    )
+    result = elide_quotes(text)
+    assert table.rstrip("\n") in result
+    assert abnf.rstrip("\n") in result
+    assert "> [3 quoted lines elided]" in result
+    assert "| x | y |\n| - | - |\n| 1 | 2 |" in result
+
+
 def test_elide_quotes_cuts_unmarked_trail_that_has_nested_quotes_later() -> None:
     # A top-post whose pasted original has no `>` markers but itself contains
     # older `>` quoting further down. The attribution is followed by a long
