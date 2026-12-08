@@ -10,10 +10,10 @@ from __future__ import annotations
 import os
 from typing import Dict, List, Tuple
 
-from ..atomicio import atomic_open
-from ..datatracker_api import get_wg_title
-from ..log import LogLevel, Verbosity, log
-from ..paths import (
+from ...atomicio import atomic_open
+from ...datatracker_api import get_wg_title
+from ...log import LogLevel, Verbosity, log
+from ...paths import (
     DIR_DIGESTS,
     DIR_DRAFTS,
     DIR_GITHUB,

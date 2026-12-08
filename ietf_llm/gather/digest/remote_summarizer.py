@@ -14,8 +14,8 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from ..embeddings import oai_compat
-from ..log import LogLevel, Verbosity, log
+from ...embeddings import oai_compat
+from ...log import LogLevel, Verbosity, log
 
 #: Protocol-neutral prefix selecting the OpenAI-compatible chat backend,
 #: parallel to embeddings' ``openai-embed/``. The id after the prefix is

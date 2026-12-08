@@ -18,7 +18,7 @@ from ..digest.overview import (
 )
 from ..embeddings import chunk_counts
 from ..freshness import seed_source
-from ..gather.sources.github import label_descriptions
+from ..formats.github import label_descriptions
 from ..paths import digest_kind_from_relpath, github_dir
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read

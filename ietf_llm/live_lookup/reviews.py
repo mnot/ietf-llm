@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..gather.sources.citations import normalize_draft_name
+from ..formats.citations import normalize_draft_name
 from ..net.datatracker import API_BASE
 from .cache import (
     LiveUnavailable,

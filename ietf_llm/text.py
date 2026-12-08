@@ -6,7 +6,7 @@ mail-derived data, `_parse_date` is just RFC 5322 with tz normalisation,
 `_short_addr` is a display helper. Promoting them out of `digest/` lets
 non-digest consumers (e.g. `mail_threads`) use them without dragging the
 digest package's other dependencies along (and avoids a circular import
-when `digest/threads.py` consumes `mail_threads.build_threads()`).
+when `gather/digest/threads.py` consumes `mail_threads.build_threads()`).
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def _short_addr(from_header: str) -> str:
 
 
 # Lines the readers treat as structure: a message-section header (looser than
-# `mail_threads.THREAD_MSG_HEADER_RE`, so it need not track it) and the per-message
+# `formats.mail_threads.THREAD_MSG_HEADER_RE`, so it need not track it) and the per-message
 # `_Archived-At:_` citation line.
 _STRUCTURAL_LINE_RE = re.compile(r"^(?=### \[\d|_Archived-At:_)", re.MULTILINE)
 _CR_RE = re.compile(r"\r\n?")

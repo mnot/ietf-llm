@@ -17,9 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from ..gather.sources.documents_manifest import skip_embed_draft_names
-from ..gather.sources.drafts import normalize_draft_name
-from ..gather.sources.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.documents_manifest import skip_embed_draft_names
+from ..formats.drafts import normalize_draft_name
+from ..formats.mail_threads import THREAD_MSG_HEADER_RE
 
 # Character budget per embedded chunk. The embedding model only embeds the
 # first ~512 tokens of whatever text it's given; anything past that is silently

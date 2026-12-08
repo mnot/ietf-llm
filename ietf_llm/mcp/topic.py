@@ -6,7 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..embeddings import get_messages, search
-from ..gather.sources.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.mail_threads import THREAD_MSG_HEADER_RE
 from ..log import Verbosity
 from ..people.positions import (
     extract_chair_statements,

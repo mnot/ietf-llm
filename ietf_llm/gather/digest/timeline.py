@@ -39,24 +39,24 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from ..atomicio import atomic_open
-from ..gather.sources.ballots import _cutoff as _ballot_cutoff
-from ..gather.sources.ballots import (
+from ...atomicio import atomic_open
+from ..sources.ballots import _cutoff as _ballot_cutoff
+from ..sources.ballots import (
     ballot_events,
     fetch_ballots,
     write_ballot_files,
 )
-from ..gather.sources.datatracker_history import (
+from ..sources.datatracker_history import (
     fetch_doc_events,
     fetch_group_events,
 )
-from ..gather.sources.github import iter_issue_archives
-from ..gather.sources.mail_threads import Thread, build_threads, thread_slug
-from ..gather.sources.session_polls import discover_local_polls
-from ..gather.sources.transcript_context import transcript_context
-from ..log import LogLevel, Verbosity, log
-from ..net import http_metrics
-from ..paths import (
+from ...formats.github import iter_issue_archives
+from ..sources.mail_threads import Thread, build_threads, thread_slug
+from ..sources.session_polls import discover_local_polls
+from ..sources.transcript_context import transcript_context
+from ...log import LogLevel, Verbosity, log
+from ...net import http_metrics
+from ...paths import (
     DIR_MEETINGS,
     digest_fingerprint,
     digest_kinds_path,
@@ -65,8 +65,8 @@ from ..paths import (
     minutes_path,
     remove_stale_digest,
 )
-from ..people import Registry
-from ..people.names import is_decorated
+from ...people import Registry
+from ...people.names import is_decorated
 from .events import Event
 
 # --- Sources ---------------------------------------------------------------

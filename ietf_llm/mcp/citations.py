@@ -8,7 +8,7 @@ import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..config.service import gather_suggestion
-from ..gather.sources.citations import normalize_draft_name
+from ..formats.citations import normalize_draft_name
 from ..paths import digest_path
 from .annotations import offline_read
 from .banners import _with_freshness

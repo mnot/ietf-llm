@@ -200,7 +200,7 @@ def test_eligible_files_skips_rfc_and_replaced_draft_revisions(
 ) -> None:
     """Revisions of a draft in state rfc / repl are excluded; active /
     expired / unknown-state drafts and RFC .txt files stay eligible."""
-    from ietf_llm.gather.sources.documents_manifest import save_documents_manifest
+    from ietf_llm.formats.documents_manifest import save_documents_manifest
 
     save_documents_manifest(
         "wg",

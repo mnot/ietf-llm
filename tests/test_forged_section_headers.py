@@ -13,10 +13,8 @@ import pytest
 
 from ietf_llm.embeddings.chunking import _chunk_thread_file
 from ietf_llm.gather.sources.issue_files import write_issue_files
-from ietf_llm.gather.sources.mail_threads import (
-    THREAD_MSG_HEADER_RE,
-    write_thread_files,
-)
+from ietf_llm.formats.mail_threads import THREAD_MSG_HEADER_RE
+from ietf_llm.gather.sources.mail_threads import write_thread_files
 from ietf_llm.gather.sources.pull_files import write_pull_files
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir

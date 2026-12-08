@@ -11,9 +11,9 @@ from typing import Any
 import pytest
 
 import ietf_llm.net.http_metrics as http_metrics
-from ietf_llm.digest import timeline
+from ietf_llm.gather.digest import timeline
 from ietf_llm.people import Registry
-from ietf_llm.digest.timeline import _meeting_label, build_events, write_timeline_digest
+from ietf_llm.gather.digest.timeline import _meeting_label, build_events, write_timeline_digest
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
 
@@ -382,7 +382,7 @@ def test_event_kind_filter_is_exact_on_a_written_digest(
     # mail titles that contain other kinds' marker phrases.
     from datetime import datetime, timezone
 
-    from ietf_llm.digest.events import Event
+    from ietf_llm.gather.digest.events import Event
     from ietf_llm.digest.query import query_digest
     from ietf_llm.paths import digest_path
 
@@ -432,7 +432,7 @@ def test_event_kind_filter_ignores_a_sidecar_that_no_longer_matches(
 ) -> None:
     from datetime import datetime, timezone
 
-    from ietf_llm.digest.events import Event
+    from ietf_llm.gather.digest.events import Event
     from ietf_llm.digest.query import query_digest
     from ietf_llm.paths import digest_kinds_path, digest_path
 
@@ -457,7 +457,7 @@ def test_an_empty_timeline_removes_its_kinds_sidecar(
     import os
     from datetime import datetime, timezone
 
-    from ietf_llm.digest.events import Event
+    from ietf_llm.gather.digest.events import Event
     from ietf_llm.paths import digest_kinds_path, digest_path
 
     event = Event(when=datetime(2026, 1, 1, tzinfo=timezone.utc), kind="meeting", title="x")
@@ -475,7 +475,7 @@ def test_stale_sidecar_with_the_same_row_count_is_ignored(
 ) -> None:
     from datetime import datetime, timezone
 
-    from ietf_llm.digest.events import Event
+    from ietf_llm.gather.digest.events import Event
     from ietf_llm.digest.query import query_digest
     from ietf_llm.paths import digest_kinds_path, digest_path
 
@@ -506,7 +506,7 @@ def test_hostile_titles_keep_rows_and_kinds_aligned_across_years(
 ) -> None:
     from datetime import datetime, timezone
 
-    from ietf_llm.digest.events import Event
+    from ietf_llm.gather.digest.events import Event
     from ietf_llm.digest.query import query_digest
     from ietf_llm.paths import digest_path
 

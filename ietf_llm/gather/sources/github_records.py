@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ...atomicio import write_if_changed
 from ...log import LogLevel, Verbosity, log
-from .github_schema import archive_slug, load_archive
+from ...formats.github_schema import archive_slug, load_archive
 
 
 def last_comment_quote(

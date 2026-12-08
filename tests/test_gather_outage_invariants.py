@@ -24,7 +24,7 @@ from dulwich import porcelain
 from conftest import write_eml
 from ietf_llm.gather.sequencer import _gather_dynamic_drafts
 from ietf_llm.gather.sources import drafts, mbox, transcripts
-from ietf_llm.gather.sources.documents_manifest import (
+from ietf_llm.formats.documents_manifest import (
     load_documents_manifest,
     save_documents_manifest,
 )

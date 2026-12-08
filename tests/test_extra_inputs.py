@@ -15,7 +15,7 @@ import requests
 
 from ietf_llm import config
 from ietf_llm.gather.sources import datatracker, github
-from ietf_llm.gather.sources.drafts import normalize_draft_name
+from ietf_llm.formats.drafts import normalize_draft_name
 from ietf_llm.gather.sources.github import normalize_repo_short, validate_github_repos
 from ietf_llm.gather.sources.mbox import normalize_list_name
 from ietf_llm.log import Verbosity

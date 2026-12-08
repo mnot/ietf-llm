@@ -224,5 +224,8 @@ new generation, which strands no existing client. The RFC full text has its own 
   behind the gather gate. Every tool needs a title and the behaviour hints from `mcp/annotations.py`,
   and a tool marked read-only must be.
 - A **cache path** is a helper in `paths.py`; the layout is defined nowhere else.
+- A **helper both gather and the readers need** (a file name, a manifest loader, a header regex)
+  goes in `formats/`, which imports nothing from `gather/`. `tests/test_layers.py` fails when
+  read-side code imports `gather/` outside its commented allow-list.
 
 `make test lint typecheck` is the gate; `CLAUDE.md` has the rest of the working conventions.

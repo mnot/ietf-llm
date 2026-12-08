@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -444,6 +446,26 @@ def test_revalidation_is_gated_off_without_gather(
     out = mcp_rfcs._render_rfc_live("400")
     assert calls == []
     assert "No such RFC" in out and "last refreshed" in out
+
+
+_GATED_PROBE = r"""
+import sys
+from ietf_llm.mcp import rfcs as mcp_rfcs
+mcp_rfcs.is_stale_miss = lambda number: True
+mcp_rfcs._render_rfc_live("400")
+print("\n".join(m for m in sys.modules if m.startswith("ietf_llm.gather")))
+"""
+
+
+def test_stale_miss_without_gather_loads_no_gather_module(isolated_home: Path) -> None:
+    # A fresh process: this one has already imported gather.sources.rfcs.
+    env = {**os.environ, "IETF_LLM_ENABLE_GATHER": "0"}
+    proc = subprocess.run(
+        [sys.executable, "-c", _GATED_PROBE],
+        capture_output=True, text=True, check=False, env=env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not proc.stdout.split(), proc.stdout
 
 
 def test_failed_revalidation_falls_back_to_the_honest_miss(

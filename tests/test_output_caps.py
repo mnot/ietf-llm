@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ietf_llm import mcp
-from ietf_llm.digest import generate_digests
+from ietf_llm.gather.digest import generate_digests
 from ietf_llm.digest.query import query_digest
 from ietf_llm.gather.sources.citations import (
     Citation,

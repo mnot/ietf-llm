@@ -259,7 +259,7 @@ def test_timeline_emits_poll_event_per_cached_file(
     # Consumer-facing payoff: a cached polls file becomes a `poll`
     # event in the timeline, linkable from a `read_digest` call with
     # event_kind="poll".
-    from ietf_llm.digest.timeline import build_events
+    from ietf_llm.gather.digest.timeline import build_events
     from ietf_llm.people import Registry
 
     cache = Path(get_wg_file_cache_dir("httpbis"))

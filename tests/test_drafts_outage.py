@@ -16,7 +16,7 @@ import pytest
 from ietf_llm.gather.sources import datatracker, drafts as drafts_mod
 from ietf_llm.net.datatracker import DatatrackerUnavailable
 from ietf_llm.gather.sources import meetings, session_polls
-from ietf_llm.gather.sources.documents_manifest import (
+from ietf_llm.formats.documents_manifest import (
     load_workspace_manifest,
     save_documents_manifest,
 )

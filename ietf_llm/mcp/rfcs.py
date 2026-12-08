@@ -7,6 +7,7 @@ import re
 from typing import TYPE_CHECKING, Dict, Optional, Tuple
 
 from .. import serve_metrics
+from ..config.service import gather_enabled
 from ..log import LogLevel, log
 from ..paths import DIR_DRAFTS
 from ..store.blobs import parallel_each
@@ -173,7 +174,8 @@ def _render_rfc_live(number: str) -> str:
     fetch is throttled or fails, `render_rfc` still reports the stale miss
     honestly rather than as a bare negative.
     """
-    if is_stale_miss(number):
+    # Gated here too, so a gather-off server never imports the gather module.
+    if gather_enabled() and is_stale_miss(number):
         from ..gather.sources.rfcs import revalidate_index  # noqa: PLC0415
 
         revalidate_index()

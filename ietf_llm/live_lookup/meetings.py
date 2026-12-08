@@ -16,8 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
-from ..gather.sources.meetings import _uri_id
-from ..net.datatracker import API_BASE, SITE
+from ..net.datatracker import API_BASE, SITE, _uri_id
 from .cache import (
     LiveUnavailable,
     _cached_json,

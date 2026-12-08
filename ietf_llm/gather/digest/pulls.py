@@ -15,12 +15,12 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..atomicio import atomic_open
-from ..gather.sources.github_schema import archive_slug, load_archive
-from ..gather.sources.pull_files import _closes
-from ..log import LogLevel, Verbosity, log
-from ..paths import digest_path, github_dir, pull_path, remove_stale_digest
-from ..people import Registry
+from ...atomicio import atomic_open
+from ...formats.github_schema import archive_slug, load_archive
+from ..sources.pull_files import _closes
+from ...log import LogLevel, Verbosity, log
+from ...paths import digest_path, github_dir, pull_path, remove_stale_digest
+from ...people import Registry
 from .helpers import _state_is_open
 from .summarizer import SUMMARY_COLUMN, _Summarizer
 

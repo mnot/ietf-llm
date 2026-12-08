@@ -26,7 +26,7 @@ from ...log import LogLevel, Verbosity, log
 from ...net.datatracker import API_BASE, iter_objects
 from ...paths import drafts_dir
 from .datatracker import _get_json
-from .drafts import normalize_draft_name
+from ...formats.drafts import normalize_draft_name
 
 _SUBMIT_API = f"{API_BASE}/submit/submission/"
 
