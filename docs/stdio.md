@@ -51,8 +51,17 @@ You need Python 3.10 or later. The gathered corpora are stored on local disk.
 Gather more groups the same way, or ask the assistant to; a stdio server lets the client start
 gathers. To use a bucket instead of local disk, see [Cloud deployment](cloud.md#from-a-stdio-client).
 
-## Next steps
+## Updating the software
 
+To update to the latest release:
+
+   ```bash
+   pipx upgrade ietf-llm
+
+Note that your client will need to restart (or start a new session, in some cases) to use
+the new server.
+
+## Next Steps
 - [Gathering](gathering.md): other kinds of corpus, refreshing, scheduling.
 - [Clients](clients.md): environment variables and WSL.
 - `ietf-llm skills install` installs the bundled IETF skills into the agent tools it finds.
