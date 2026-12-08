@@ -1367,6 +1367,23 @@ class CloudCorpusStore(CorpusStore):
         self._control.set_gather_status(corpus, json.dumps(status, sort_keys=True))
 
     @override
+    def versioned_gather_status(
+        self, corpus: str
+    ) -> Optional[Tuple[Dict[str, Any], str]]:
+        record = self._control.status_record(corpus)
+        if record is None:
+            return None
+        data: Dict[str, Any] = json.loads(record[0])
+        return data, record[1]
+
+    @override
+    def swap_gather_status(
+        self, corpus: str, status: Dict[str, Any], token: str
+    ) -> bool:
+        payload = json.dumps(status, sort_keys=True)
+        return self._control.set_gather_status(corpus, payload, expect=token)
+
+    @override
     def list_gather_statuses(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
         for _corpus, raw in self._control.list_gather_statuses():

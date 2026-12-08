@@ -233,6 +233,15 @@ def test_stop_gather_not_running(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "nothing to stop" in out and "done" in out
 
 
+def test_stop_gather_contended(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gather_runner, "request_stop",
+        lambda corpus, token: {"stopped": False, "reason": "contended", "corpus": corpus},
+    )
+    out = mcp.gather.tool_stop_gather("tls", "tok")
+    assert "not recorded" in out and "stop_gather" in out
+
+
 def test_stop_gather_rejects_unsafe_name(monkeypatch: pytest.MonkeyPatch) -> None:
     called = False
 

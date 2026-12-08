@@ -23,7 +23,7 @@ from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 #: Where `ietf-llm doctor` writes its throwaway probes: outside `corpora/` and
 #: `fleet/`, so no listing ever sees them.
@@ -409,6 +409,23 @@ class GatherCoordination:
         keeps status in per-corpus files, which `gather_runner.all_statuses`
         enumerates by walking the cache."""
         return []
+
+    def versioned_gather_status(
+        self, corpus: str
+    ) -> Optional[Tuple[Dict[str, Any], str]]:
+        """The fleet-visible status as stored (no liveness relabel) and a token
+        for `swap_gather_status`. Default None, as `get_gather_status`: the
+        local backend keeps status in a file."""
+        return None
+
+    def swap_gather_status(
+        self, corpus: str, status: Dict[str, Any], token: str
+    ) -> bool:
+        """Record `status` only if the stored record still carries `token`;
+        False when another write has landed since it was read. Default: an
+        unconditional `put_gather_status`, which reports True."""
+        self.put_gather_status(corpus, status)
+        return True
 
     # --- the last `--all` sweep (`last_run`; the fleet dead-man's switch) ---
 

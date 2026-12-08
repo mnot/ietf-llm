@@ -6,6 +6,7 @@ act on it."""
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,11 @@ import pytest
 from ietf_llm.gather import lifecycle, runner as gather_runner, sequencer
 from ietf_llm.gather.lifecycle import GatherOutcome, LeaseWatch
 from ietf_llm.log import Verbosity
+from ietf_llm.store.blobs import FileBlobStore
+from ietf_llm.store.cloud import CloudCorpusStore
+from ietf_llm.store.control import KvControlPlane
 from ietf_llm.store.corpus import LeaseLost, LocalCorpusStore
+from ietf_llm.store.kv import ANY, InMemoryKvStore
 
 
 class _Store(LocalCorpusStore):
@@ -649,8 +654,93 @@ def test_stop_for_a_job_on_another_host_writes_the_flag_only_to_a_live_record(
     # The job finishes between the check and the write: leave the record alone.
     racing = _Fleet(["running", "cancelled"])
     _patch_store(monkeypatch, racing)
-    assert gather_runner.request_stop("tls", "tok")["stopped"]
+    assert gather_runner.request_stop("tls", "tok") == {
+        "stopped": False, "reason": "not running", "corpus": "tls", "state": "cancelled"}
     assert racing.statuses == []
+
+
+class _FinishBeforeStopKv(InMemoryKvStore):
+    """Lands `finish` on the status key just before the next write to it, as
+    the owning host finishing between the stopper's read and its put."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.finish: Optional[bytes] = None
+
+    def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        if key.endswith("/status") and self.finish is not None:
+            finish, self.finish = self.finish, None
+            super().put(key, finish)
+        return super().put(key, value, expect=expect)
+
+
+def _cloud_with_running_gather(tmp_path: Path, kv: InMemoryKvStore) -> CloudCorpusStore:
+    store = CloudCorpusStore(KvControlPlane(kv), FileBlobStore(str(tmp_path / "bucket")), str(tmp_path / "scratch"))
+    assert store.acquire_lease("tls", "other-host", 1000.0)
+    store.put_gather_status("tls", {
+        "corpus": "tls", "state": "running", "cancel_requested": False,
+        "cancel_token_sha256": gather_runner._hash_token("tok")})
+    return store
+
+
+def test_cross_host_stop_does_not_overwrite_a_gather_that_finished_first(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kv = _FinishBeforeStopKv()
+    store = _cloud_with_running_gather(tmp_path, kv)
+    _patch_store(monkeypatch, store)
+    done = {"corpus": "tls", "state": "done", "cancel_requested": False, "cancel_token_sha256": None}
+    kv.finish = json.dumps(done, sort_keys=True).encode("utf-8")
+    result = gather_runner.request_stop("tls", "tok")
+    assert store.gather_status_record("tls") == done
+    assert result == {"stopped": False, "reason": "not running", "corpus": "tls", "state": "done"}
+
+
+def test_cross_host_stop_retries_over_a_progress_write(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kv = _FinishBeforeStopKv()
+    store = _cloud_with_running_gather(tmp_path, kv)
+    _patch_store(monkeypatch, store)
+    progress = {"corpus": "tls", "state": "running", "stage": "drafts", "cancel_requested": False,
+                "cancel_token_sha256": gather_runner._hash_token("tok")}
+    kv.finish = json.dumps(progress, sort_keys=True).encode("utf-8")
+    assert gather_runner.request_stop("tls", "tok")["stopped"] is True
+    stored = store.gather_status_record("tls")
+    assert stored is not None
+    # The flag went onto the owner's newer record, not the copy read before it.
+    assert stored["cancel_requested"] is True and stored["stage"] == "drafts"
+
+
+def test_cross_host_stop_gives_up_when_every_swap_loses(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Losing(InMemoryKvStore):
+        def put(self, key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+            if key.endswith("/status") and expect is not ANY:
+                return None
+            return super().put(key, value, expect=expect)
+
+    store = _cloud_with_running_gather(tmp_path, _Losing())
+    _patch_store(monkeypatch, store)
+    assert gather_runner.request_stop("tls", "tok") == {"stopped": False, "reason": "contended", "corpus": "tls"}
+    stored = store.gather_status_record("tls")
+    assert stored is not None and stored["cancel_requested"] is False
+
+
+def test_cross_host_stop_leaves_a_newer_gather_alone(
+    isolated_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A new gather of the corpus, started between the check and the write, has
+    # its own token: the old one must not stop it.
+    kv = _FinishBeforeStopKv()
+    store = _cloud_with_running_gather(tmp_path, kv)
+    _patch_store(monkeypatch, store)
+    newer = {"corpus": "tls", "state": "queued", "cancel_requested": False,
+             "cancel_token_sha256": gather_runner._hash_token("new")}
+    kv.finish = json.dumps(newer, sort_keys=True).encode("utf-8")
+    assert gather_runner.request_stop("tls", "tok")["reason"] == "not running"
+    assert store.gather_status_record("tls") == newer
 
 
 @pytest.mark.usefixtures("gather_in_process")

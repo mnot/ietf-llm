@@ -570,6 +570,11 @@ def _format_stop_result(result: Dict[str, Any], corpus: str) -> str:
             "was not stopped. Use the token returned by the `start_gather` call "
             "that began it."
         )
+    if reason == "contended":
+        return (
+            f"The stop for '{corpus}' was not recorded: the gather kept updating "
+            "its status while the stop was being written. Call `stop_gather` again."
+        )
     return f"'{corpus}' is not a valid corpus name."
 
 

@@ -135,6 +135,8 @@ _heartbeat_thread: "Optional[threading.Thread]" = None
 #: which the worker polls — best-effort cross-host (see `request_stop`).
 _cancel_tokens: Dict[str, str] = {}
 _cancel_events: Dict[str, threading.Event] = {}
+#: Compare-and-swap attempts for a cross-host stop's write of the flag.
+_STOP_RETRIES = 8
 #: Each in-flight gather's view of its lease, keyed by corpus, guarded by
 #: `_registry_lock`. The shared heartbeat feeds it; the job's worker reads
 #: `lost` to stop (and not publish) once another host has taken the corpus.
@@ -430,7 +432,9 @@ def request_stop(corpus: str, token: str) -> Dict[str, Any]:
 
     Returns `{"stopped": True, "corpus": ...}` when accepted, else
     `{"stopped": False, "reason": ...}`: `"invalid name"`, `"not running"` (no
-    active gather), or `"bad token"` (missing or incorrect token)."""
+    active gather), `"bad token"` (missing or incorrect token), or `"contended"`
+    (cross-host only: the owner kept rewriting its status record, so the flag
+    was not set in `_STOP_RETRIES` tries)."""
     if not valid_corpus_name(corpus):
         return {"stopped": False, "reason": "invalid name", "corpus": corpus}
     status = read_status(corpus)
@@ -458,20 +462,49 @@ def request_stop(corpus: str, token: str) -> Dict[str, Any]:
     if event is not None:
         event.set()
         return {"stopped": True, "corpus": corpus, "state": status.get("state")}
-    # Another host (cloud backend) owns the job, so the published flag is the only
-    # channel. Re-read just before writing and leave a record that has gone
-    # terminal alone. This narrows, but does not close, the window in which the
-    # owner's terminal write lands between our read and our put (the put is
-    # unconditional); closing it needs a compare-and-swap on the status key.
+    return _flag_stop(corpus, str(expected))
+
+
+def _flag_stop(corpus: str, token_hash: str) -> Dict[str, Any]:
+    """`request_stop` for a job this host does not run: set `cancel_requested`
+    on the stored record of the gather whose token hashes to `token_hash`.
+
+    Another host (cloud backend) owns the job, so the published flag is the only
+    channel. The owner writes the record unconditionally; this write is a
+    compare-and-swap, so an owner write landing between our read and our put
+    (its terminal record above all) is never replaced by our older copy."""
     from ..store import corpus as corpus_store  # noqa: PLC0415
 
     store = corpus_store.get_corpus_store()
-    # The stored record, not `read_status`: its overlay must never be written back.
-    latest = _read_stored_status(corpus)
-    if latest is not None and latest.get("state") in ("queued", "running"):
+    for _ in range(_STOP_RETRIES):
+        # The stored record, not `read_status`: its overlay must never be
+        # written back.
+        versioned = store.versioned_gather_status(corpus)
+        if versioned is None:
+            # Status is a file on this host, so a plain write.
+            latest, version = _read_stored_status(corpus), None
+        else:
+            latest, version = versioned
+        if (
+            latest is None
+            or latest.get("state") not in ("queued", "running")
+            or latest.get("cancel_token_sha256") != token_hash
+        ):
+            return {
+                "stopped": False,
+                "reason": "not running",
+                "corpus": corpus,
+                "state": latest.get("state") if latest else None,
+            }
         latest["cancel_requested"] = True
-        _write_status(store, latest)
-    return {"stopped": True, "corpus": corpus, "state": status.get("state")}
+        if version is None:
+            _write_status(store, latest)
+        else:
+            latest["updated"] = _now_iso()
+            if not store.swap_gather_status(corpus, latest, version):
+                continue
+        return {"stopped": True, "corpus": corpus, "state": latest.get("state")}
+    return {"stopped": False, "reason": "contended", "corpus": corpus}
 
 
 def shutdown(timeout: Optional[float] = None) -> None:
