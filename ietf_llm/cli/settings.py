@@ -2,32 +2,20 @@
 
 `show` lists every setting in `config.registry` with the value in force and
 where it comes from: the environment, the global config file, or the default.
-`set` and `unset` edit the global config file, the only place a corpus run's
-flags no longer write.
+Switches and the global settings are shown as `config.values` parses them,
+since that is what their readers see. `set` and `unset` edit the global config
+file, the only place a corpus run's flags no longer write.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from ..config import fs, registry
+from ..config import fs, registry, values
 from ..config.registry import Setting
-
-_TRUE = ("1", "true", "yes", "on")
-_FALSE = ("0", "false", "no", "off")
-
-#: The smallest value each numeric key's reader accepts; below it, the reader
-#: falls back to the default.
-_MINIMUM = {
-    "resolve_ttl": 0,
-    "gather_stall_s": 0,
-    "gather_max_inflight": 1,
-    "retain_versions": 1,
-}
 
 #: Settings whose empty value means something, and what.
 _EMPTY = {"IETF_LLM_SEED_URL": "(empty: seeding off)"}
@@ -73,43 +61,58 @@ def show_report() -> Dict[str, Any]:
 
 
 def _entry(setting: Setting, saved: Dict[str, Any]) -> Dict[str, Any]:
-    raw = registry.env_get(setting.env)
+    entry: Dict[str, Any] = {"env": setting.env, "key": setting.key}
+    ignored: List[str] = []
     stored = saved.get(setting.key) if setting.key is not None else None
-    if raw is not None and raw.strip():
-        source, value = "env", raw
-    elif raw is not None and setting.env in _EMPTY:
-        source, value = "env", _EMPTY[setting.env]
-    elif _counts(setting, stored):
-        source, value = "config", _text(stored).strip() or _EMPTY[setting.env]
-    else:
-        source, value = "default", setting.default.replace("`", "")
+    layers = [("env", setting.env, registry.env_get(setting.env))]
+    if setting.key is not None:
+        layers.append(("config", f"{setting.key} in config.json", stored))
+    source, value = "default", setting.default.replace("`", "")
+    for layer, where, raw in layers:
+        shown, problem = _shown(setting, raw)
+        if problem is not None:
+            ignored.append(f"{where}={raw!r} ({problem})")
+        elif shown is not None:
+            source, value = layer, shown
+            break
     if setting.secret and source != "default":
         value = "(set, hidden)"
-    return {
-        "env": setting.env,
-        "key": setting.key,
-        "value": value,
-        "source": source,
-        "scope": setting.scope,
-        "secret": setting.secret,
-    }
+    entry.update(value=value, source=source, scope=setting.scope, secret=setting.secret)
+    if ignored and not setting.secret:
+        entry["ignored"] = ignored
+    return entry
 
 
-def _counts(setting: Setting, stored: Any) -> bool:
-    """Whether a value from the config file is in force: a blank string is
-    read as unset, except where empty means something."""
-    if stored is None:
-        return False
-    blank = isinstance(stored, str) and not stored.strip()
-    return not blank or setting.env in _EMPTY
+def _shown(setting: Setting, raw: Any) -> Tuple[Optional[str], Optional[str]]:
+    """How `show` prints `raw` for `setting` -- None when it leaves the
+    setting unset -- or why the setting's reader ignores it."""
+    if isinstance(raw, str) and not raw.strip() and setting.env in _EMPTY:
+        return _EMPTY[setting.env], None
+    if setting.kind != "bool" and setting.key is None:
+        # Read by its own reader, so shown as given.
+        text = raw.strip() if isinstance(raw, str) else None
+        return text or None, None
+    try:
+        value = values.parse(setting, raw)
+    except ValueError as exc:
+        return None, str(exc)
+    return (None if value is None else values.text(value)), None
 
 
 def render(report: Dict[str, Any]) -> str:
     rows = [
-        [e["env"], e["key"] or "-", e["value"], e["source"]] for e in report["settings"]
+        [e["env"], e["key"] or "-", _with_ignored(e), e["source"]]
+        for e in report["settings"]
     ]
     table = _table(["setting", "config key", "value", "source"], rows)
     return f"config file: {report['config_file']}\n{table}"
+
+
+def _with_ignored(entry: Dict[str, Any]) -> str:
+    ignored = entry.get("ignored")
+    if not ignored:
+        return str(entry["value"])
+    return f"{entry['value']} (ignoring {'; '.join(ignored)})"
 
 
 def set_value(key: str, raw: str) -> str:
@@ -166,39 +169,25 @@ def _setting(key: str) -> Setting:
 
 
 def _parse(setting: Setting, raw: str) -> Any:
-    """`raw` as the global config file holds it for `setting`: a bool for a
-    switch, otherwise the string itself, checked as a number where one is
-    expected. The numeric settings are read back as strings."""
+    """`raw` as the global config file holds it for `setting`, refused where
+    `config.values` would ignore it: a JSON boolean for a switch, otherwise
+    the stripped string."""
     text = raw.strip()
     key = setting.key
-    if setting.kind == "bool":
-        if text.lower() in _TRUE:
-            return True
-        if text.lower() in _FALSE:
-            return False
-        raise ValueError(f"{key} takes true or false, not {raw!r}")
-    if setting.kind in ("int", "float"):
-        _check_number(setting, text, raw)
-    elif not text and setting.env not in _EMPTY:
+    if not text and setting.env in _EMPTY:
+        return text
+    try:
+        value = values.parse(setting, text)
+    except ValueError as exc:
+        raise ValueError(f"{key} can't be {raw!r}: {exc}") from None
+    if value is None:
         raise ValueError(
             f"{key} can't be empty; `ietf-llm config unset {key}` restores "
             "the default"
         )
     if key == "store_backend" and text not in ("local", "cloud"):
         raise ValueError(f"store_backend takes local or cloud, not {raw!r}")
-    return text
-
-
-def _check_number(setting: Setting, text: str, raw: str) -> None:
-    key = str(setting.key)
-    what = "an integer" if setting.kind == "int" else "a number"
-    try:
-        number = int(text) if setting.kind == "int" else float(text)
-    except ValueError:
-        raise ValueError(f"{key} takes {what}, not {raw!r}") from None
-    low = _MINIMUM.get(key, 0)
-    if not math.isfinite(number) or number < low:
-        raise ValueError(f"{key} takes {what} of at least {low}, not {raw!r}")
+    return value if isinstance(value, bool) else text
 
 
 def _overridden(setting: Setting) -> str:
@@ -209,9 +198,7 @@ def _overridden(setting: Setting) -> str:
 
 
 def _text(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return str(value)
+    return values.text(value)
 
 
 def _table(header: Sequence[str], rows: List[List[str]]) -> str:

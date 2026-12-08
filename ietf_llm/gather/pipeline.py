@@ -40,7 +40,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from ..config import service as service_config
-from ..config.registry import env_get
+from ..config.values import switch
 from ..log import Verbosity
 from .lifecycle import GatherOutcome
 
@@ -117,12 +117,7 @@ def _gather_in_process() -> bool:
     Off in production (a child isolates a CPU-heavy stage from the server); on
     under `IETF_LLM_GATHER_INPROCESS` for tests that stub the pipeline by
     monkeypatch — invisible across a process boundary."""
-    return env_get("IETF_LLM_GATHER_INPROCESS", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    return switch("IETF_LLM_GATHER_INPROCESS", False)
 
 
 def run_pipeline(

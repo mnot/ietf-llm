@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
-from ..config.registry import env_get
+from ..config.values import switch
 from ..paths import get_cache_dir
 
 _counter = itertools.count(1)
@@ -68,15 +68,13 @@ def set_writer_state_getter(getter: Callable[[], Any]) -> None:
     _writer_state_getter = getter
 
 
-_TRUTHY = {"1", "true", "yes", "on"}
-
 #: Most events `read_tail` returns, and so the most it reads.
 MAX_TAIL_EVENTS = 1000
 _TAIL_BLOCK = 65536
 
 
 def is_enabled_env() -> bool:
-    return env_get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
+    return switch("IETF_LLM_DEBUG_LOG", False)
 
 
 def init() -> None:

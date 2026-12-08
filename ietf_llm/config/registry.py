@@ -7,10 +7,11 @@ environment tables in `docs/reference.md` are generated from this table
 (`make env-docs`).
 
 This is the only module that reads an `IETF_LLM_*` name from the environment:
-everything else calls `env_get` / `env_present` with a registered name and
-parses the raw value itself, so each setting keeps its own parsing and
-precedence. `tests/test_config_registry.py` enforces both. Stdlib only, so the
-leaves below `config` (`log`, `paths`) can use it.
+everything else calls `env_get` / `env_present` with a registered name, and
+`config.values` parses switches, the global-config settings and their numbers
+by `kind`, so every reader of one accepts the same values.
+`tests/test_config_registry.py` enforces both. Stdlib only, so the leaves below
+`config` (`log`, `paths`) can use it.
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ SECTIONS: Tuple[str, ...] = (
 class Setting:
     """One `IETF_LLM_*` setting. `default` and `description` are Markdown, as
     the docs table shows them; `section` is None for a setting kept out of the
-    tables (test and maintainer switches, retired names)."""
+    tables (test and maintainer switches, retired names). `minimum` is the
+    smallest value a number parsed by `config.values` takes."""
 
     env: str
     kind: Kind
@@ -46,6 +48,7 @@ class Setting:
     section: Optional[str]
     key: Optional[str] = None
     secret: bool = False
+    minimum: Optional[float] = None
 
 
 SETTINGS: Tuple[Setting, ...] = (
@@ -192,7 +195,8 @@ SETTINGS: Tuple[Setting, ...] = (
         kind="str",
         scope="serve",
         default="`status` on HTTP, `quiet` on stdio",
-        description="`quiet`, `status` or `verbose`",
+        description="`quiet` (or `0`), `status` (or `1`), or `verbose` (or `2` or "
+        "`progress`)",
         section="MCP server",
     ),
     Setting(
@@ -296,6 +300,7 @@ SETTINGS: Tuple[Setting, ...] = (
         ),
         section="Locations and storage",
         key="resolve_ttl",
+        minimum=0,
     ),
     Setting(
         env="IETF_LLM_RETAIN_VERSIONS",
@@ -303,6 +308,7 @@ SETTINGS: Tuple[Setting, ...] = (
         scope="gather",
         default="`2`",
         description="Published versions kept after a publish (minimum 1)",
+        minimum=1,
         section="Locations and storage",
         key="retain_versions",
     ),
@@ -346,7 +352,7 @@ SETTINGS: Tuple[Setting, ...] = (
         kind="bool",
         scope="serve",
         default="on",
-        description="`off` stops prepending the bge query instruction to search queries",
+        description="Prepend the bge query instruction to search queries",
         section="Embeddings",
     ),
     Setting(
@@ -498,6 +504,7 @@ SETTINGS: Tuple[Setting, ...] = (
         scope="gather",
         default="`3`",
         description="Gathers at once, per host and (cloud) across the fleet",
+        minimum=1,
         section="Gathering",
         key="gather_max_inflight",
     ),
@@ -512,6 +519,7 @@ SETTINGS: Tuple[Setting, ...] = (
         ),
         section="Gathering",
         key="gather_stall_s",
+        minimum=0,
     ),
     Setting(
         env="IETF_LLM_GATHER_QUEUE_MAX",
@@ -565,7 +573,8 @@ SETTINGS: Tuple[Setting, ...] = (
         kind="str",
         scope="both",
         default="`https://seed-store.mnot.net/`",
-        description="Seed store base URL; empty or `off` disables",
+        description="Seed store base URL; `off`, `none` or empty (unlike other "
+        "settings) disables",
         section="Gathering",
         key="seed_url",
     ),
@@ -607,10 +616,11 @@ SETTINGS: Tuple[Setting, ...] = (
     ),
     Setting(
         env="IETF_LLM_MCP_STATELESS",
-        kind="bool",
+        kind="str",
         scope="serve",
         default="unset",
-        description="Retired: the HTTP transport is always stateless; setting it warns",
+        description="Retired: the HTTP transport is always stateless; any value "
+        "warns",
         section=None,
     ),
 )

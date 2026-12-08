@@ -30,11 +30,10 @@ import threading
 import time
 from typing import Dict
 
-from .config.registry import env_get
+from .config.values import switch
 from .store.corpus import get_corpus_store
 
 _RECORD_ACCESS_ENV = "IETF_LLM_RECORD_ACCESS"
-_FALSY = ("0", "false", "no", "off")
 
 #: Per-process debounce window: stamp a corpus at most once per this many
 #: seconds. Coarse on purpose — the only consumer filters by whole days.
@@ -46,9 +45,9 @@ _lock = threading.Lock()
 
 
 def record_access_enabled() -> bool:
-    """False only when `IETF_LLM_RECORD_ACCESS` is explicitly falsy; default
-    on. The opt-out for a deployment that wants a zero-write read path."""
-    return env_get(_RECORD_ACCESS_ENV, "").strip().lower() not in _FALSY
+    """`IETF_LLM_RECORD_ACCESS`, default on. The opt-out for a deployment
+    that wants a zero-write read path."""
+    return switch(_RECORD_ACCESS_ENV, True)
 
 
 def note_access(corpus: str) -> None:

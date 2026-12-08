@@ -23,8 +23,6 @@ from __future__ import annotations
 import shlex
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional
 
-from . import registry
-
 if TYPE_CHECKING:
     from .store import ConfigStore
 
@@ -83,13 +81,6 @@ def save_global(data: Mapping[str, Any]) -> None:
     fs.save_global(data)
 
 
-def _coerce_env(raw: str, default: Any) -> Any:
-    """Coerce an environment string to the type of `default` (bool or str)."""
-    if isinstance(default, bool):
-        return raw.strip().lower() in ("1", "true", "yes", "on")
-    return raw.strip()
-
-
 def flag_for(name: str, value: Any) -> str:
     """The CLI flag that sets option `name` to `value`: `--no-embed` /
     `--embed` for `no_embed`, `--seed` / `--no-seed` for `seed`, and
@@ -137,9 +128,12 @@ def merge_global(
     ``None`` as the unset sentinel (so a flag like ``--embed`` can carry an
     explicit ``False`` distinct from the declared default). Returns the
     resolved values and where each came from (``env`` / ``cli`` / ``config``
-    / ``default``), for callers that want to explain a value.
+    / ``default``), for callers that want to explain a value. The environment
+    and the config file are parsed by `config.values`, as every other reader
+    of these settings parses them.
     """
     from ..log import LogLevel, Verbosity, log  # noqa: PLC0415
+    from . import values as parsed  # noqa: PLC0415
 
     verbosity = Verbosity.QUIET if quiet else Verbosity.STATUS
     persisted = load_global()
@@ -149,13 +143,13 @@ def merge_global(
     for name, env_var, default in spec:
         cli_val = values.get(name)
         cli_supplied = cli_val is not None
-        saved = persisted.get(name, default)
+        config_val = parsed.from_config(env_var, persisted)
+        saved = default if config_val is None else config_val
         if cli_supplied and save:
             persisted[name] = cli_val
             write = True
-        env_raw = registry.env_get(env_var)
-        if env_raw is not None and env_raw.strip():
-            env_val = _coerce_env(env_raw, default)
+        env_val = parsed.from_env(env_var)
+        if env_val is not None:
             if cli_supplied and cli_val != env_val:
                 log(
                     f"Ignoring --{name.replace('_', '-')}={cli_val}; "
@@ -174,8 +168,8 @@ def merge_global(
                     verbosity,
                     level=LogLevel.STATUS,
                 )
-        elif name in persisted:
-            resolved[name] = persisted[name]
+        elif config_val is not None:
+            resolved[name] = config_val
             sources[name] = "config"
         else:
             resolved[name] = default

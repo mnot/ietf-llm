@@ -127,13 +127,16 @@ ietf-llm --completion fish | source
 
 ## Environment variables
 
-Switches take `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`.
+Switches take `1`, `true`, `yes` or `on`, and `0`, `false`, `no` or `off`, in any case. An empty
+value counts as unset, except for `IETF_LLM_SEED_URL`. A switch or global setting with a value it
+can't take is also treated as unset, with a warning.
 
 The embedding, summariser and seed settings, and the cloud store settings other than the endpoint,
 can also go in `~/.config/ietf-llm/config.json`, under the lower-case name without the prefix
 (`embed_model`, `no_embed`, `summarize`, `summarize_model`, `seed_enabled`, `seed_url`,
 `store_backend`, `store_url`, `scratch_dir`, `resolve_ttl`, `retain_versions`,
-`gather_max_inflight`, `gather_stall_s`). The environment wins.
+`gather_max_inflight`, `gather_stall_s`), where a number can be a JSON number or a string.
+The environment wins.
 
 ### MCP server
 
@@ -155,7 +158,7 @@ can also go in `~/.config/ietf-llm/config.json`, under the lower-case name witho
 | `IETF_LLM_GROUPS_MIN_SCORE` | `0.62` | Similarity floor for charter matches in `search_groups` and `find_efforts` |
 | `IETF_LLM_RECORD_ACCESS` | on | `off` stops recording which corpora are read (what `--used-within` uses) |
 | `IETF_LLM_LOG_FORMAT` | `text` | `json` for one structured record per line |
-| `IETF_LLM_LOG_LEVEL` | `status` on HTTP, `quiet` on stdio | `quiet`, `status` or `verbose` |
+| `IETF_LLM_LOG_LEVEL` | `status` on HTTP, `quiet` on stdio | `quiet` (or `0`), `status` (or `1`), or `verbose` (or `2` or `progress`) |
 | `IETF_LLM_DEBUG_LOG` | off | Per-request timing in `_debug/` under the cache, and a `get_session_log` tool on stdio. On HTTP only the file is written, unredacted |
 
 <!-- /env-table -->
@@ -192,7 +195,7 @@ instance role).
 | `IETF_LLM_EMBED_MODEL` | `sentence-transformers/BAAI/bge-small-en-v1.5` | Model id; `openai-embed/<model>` selects a remote endpoint |
 | `IETF_LLM_NO_EMBED` | off | Skip building the search index |
 | `IETF_LLM_EMBED_DEVICE` | `cpu`, or `cuda` if present | `cpu`, `mps` or `cuda` for the on-device model |
-| `IETF_LLM_QUERY_PREFIX` | on | `off` stops prepending the bge query instruction to search queries |
+| `IETF_LLM_QUERY_PREFIX` | on | Prepend the bge query instruction to search queries |
 | `IETF_LLM_EMBED_BASE_URL` | unset | Remote endpoint base URL, such as `https://host/v1` |
 | `IETF_LLM_EMBED_TOKEN` | unset | Bearer token for it. Environment only |
 | `IETF_LLM_EMBED_HEADERS` | unset | Extra request headers, as a JSON object |
@@ -234,7 +237,7 @@ instance role).
 | `IETF_LLM_HTTP_MAX_PER_HOST` | `6` | Concurrent gather requests per upstream host |
 | `IETF_LLM_HTTP_MAX_DATATRACKER` | `2` | Concurrent gather requests to the Datatracker |
 | `IETF_LLM_SEED_ENABLED` | on | Seeding on or off |
-| `IETF_LLM_SEED_URL` | `https://seed-store.mnot.net/` | Seed store base URL; empty or `off` disables |
+| `IETF_LLM_SEED_URL` | `https://seed-store.mnot.net/` | Seed store base URL; `off`, `none` or empty (unlike other settings) disables |
 | `IETF_LLM_SEED_STALE_DAYS` | `60` | Days behind the snapshot before a gather re-seeds |
 | `IETF_LLM_SYSTEM_TRUST_STORE` | on | `off` verifies TLS against bundled certificates instead of the OS store, for an image without `ca-certificates` |
 

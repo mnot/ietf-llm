@@ -98,14 +98,14 @@ def test_set_says_when_the_environment_wins(
     ("key", "value", "message"),
     [
         ("nope", "1", "unknown key 'nope'"),
-        ("no_embed", "maybe", "no_embed takes true or false"),
-        ("retain_versions", "2.5", "retain_versions takes an integer"),
-        ("gather_stall_s", "soon", "gather_stall_s takes a number"),
-        ("resolve_ttl", "nan", "resolve_ttl takes a number of at least 0"),
-        ("gather_stall_s", "inf", "gather_stall_s takes a number of at least 0"),
-        ("resolve_ttl", "-1", "resolve_ttl takes a number of at least 0"),
-        ("gather_max_inflight", "0", "gather_max_inflight takes an integer of at least 1"),
-        ("retain_versions", "-2", "retain_versions takes an integer of at least 1"),
+        ("no_embed", "maybe", "no_embed can't be 'maybe': a switch takes 1, true"),
+        ("retain_versions", "2.5", "retain_versions can't be '2.5': not an integer"),
+        ("gather_stall_s", "soon", "gather_stall_s can't be 'soon': not a number"),
+        ("resolve_ttl", "nan", "not a finite number"),
+        ("gather_stall_s", "inf", "not a finite number"),
+        ("resolve_ttl", "-1", "resolve_ttl can't be '-1': below the minimum, 0"),
+        ("gather_max_inflight", "0", "below the minimum, 1"),
+        ("retain_versions", "-2", "below the minimum, 1"),
         ("embed_model", "", "embed_model can't be empty"),
         ("summarize_model", "  ", "summarize_model can't be empty"),
         ("store_backend", "s3", "store_backend takes local or cloud"),
@@ -123,14 +123,14 @@ def test_run_exit_status(isolated_home: Path, capsys: pytest.CaptureFixture[str]
     assert settings.run(ok) == 0
     bad = argparse.Namespace(config_command="set", key="summarize", value="x", json=False)
     assert settings.run(bad) == 2
-    assert "ietf-llm config set: summarize takes true or false" in capsys.readouterr().err
+    assert "ietf-llm config set: summarize can't be 'x'" in capsys.readouterr().err
     show = argparse.Namespace(config_command="show", json=True)
     assert settings.run(show) == 0
     rows = _by_env(json.loads(capsys.readouterr().out))
     assert rows["IETF_LLM_SUMMARIZE"] == {
         "env": "IETF_LLM_SUMMARIZE",
         "key": "summarize",
-        "value": "true",
+        "value": "on",
         "source": "config",
         "scope": "gather",
         "secret": False,
@@ -247,17 +247,41 @@ def test_show_reports_an_empty_seed_url(
     )
 
 
-def test_show_reports_a_switch_as_given(
+def test_show_reports_a_switch_as_its_reader_reads_it(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # QUERY_PREFIX is off only for `off`: `0` leaves the prefix on. `show`
-    # reports the value as given rather than reading it as a switch.
     from ietf_llm.embeddings.models import query_prefix
 
-    monkeypatch.setenv("IETF_LLM_QUERY_PREFIX", "0")
+    monkeypatch.setenv("IETF_LLM_QUERY_PREFIX", " No ")
+    assert query_prefix("BAAI/bge-small-en-v1.5") == ""
+    row = _by_env(settings.show_report())["IETF_LLM_QUERY_PREFIX"]
+    assert (row["value"], row["source"]) == ("off", "env")
+    monkeypatch.setenv("IETF_LLM_QUERY_PREFIX", "sometimes")
     assert query_prefix("BAAI/bge-small-en-v1.5") != ""
     row = _by_env(settings.show_report())["IETF_LLM_QUERY_PREFIX"]
-    assert (row["value"], row["source"]) == ("0", "env")
+    assert (row["value"], row["source"]) == ("on", "default")
+    assert row["ignored"] == [
+        "IETF_LLM_QUERY_PREFIX='sometimes' (a switch takes 1, true, yes or on, "
+        "or 0, false, no or off)"
+    ]
+    assert "on (ignoring IETF_LLM_QUERY_PREFIX='sometimes'" in settings.render(
+        settings.show_report()
+    )
+
+
+def test_show_reads_numbers_and_switches_from_the_file(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("IETF_LLM_RESOLVE_TTL", "IETF_LLM_RETAIN_VERSIONS", "IETF_LLM_NO_EMBED"):
+        monkeypatch.delenv(name, raising=False)
+    config.save_global({"resolve_ttl": 2.5, "retain_versions": 0, "no_embed": "Yes"})
+    rows = _by_env(settings.show_report())
+    assert (rows["IETF_LLM_RESOLVE_TTL"]["value"], rows["IETF_LLM_RESOLVE_TTL"]["source"]) == ("2.5", "config")
+    assert rows["IETF_LLM_RETAIN_VERSIONS"]["source"] == "default"
+    assert rows["IETF_LLM_RETAIN_VERSIONS"]["ignored"] == [
+        "retain_versions in config.json=0 (below the minimum, 1)"
+    ]
+    assert rows["IETF_LLM_NO_EMBED"]["value"] == "on"
 
 
 def test_quiet_hides_the_run_only_notes(
