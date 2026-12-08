@@ -14,12 +14,16 @@ features. See `docs/architecture.md`.
 from __future__ import annotations
 
 import os
+import shutil
+import uuid
 from functools import partial
-from typing import Dict, List, Union, cast
+from typing import Dict, List, Tuple, Union, cast
 
 from typing_extensions import override
 
+from boto3.s3.transfer import TransferConfig
 from botocore.exceptions import ClientError
+from s3transfer.utils import S3_RETRYABLE_DOWNLOAD_ERRORS
 
 from ..log import LogLevel, Verbosity, log
 from .blobs import BlobDeleteError, BlobStore, _safe_key, check_prefix, parallel_each
@@ -28,9 +32,12 @@ from .s3 import NOT_FOUND, S3AuthError, S3Bucket
 # Re-exported for callers / tests that import it from here.
 __all__ = ["S3AuthError", "S3BlobStore"]
 
-#: boto3's default `TransferConfig.multipart_threshold`; `upload_file` sends
-#: smaller files as a single PutObject, so there is nothing to abort.
-_MULTIPART_THRESHOLD = 8 * 1024 * 1024
+#: The settings `upload_file` / `download_file` run with: boto3's defaults.
+_TRANSFER = TransferConfig()
+
+#: Below this, `upload_file` sends a file as a single PutObject (so there is
+#: nothing to abort) and `download_file` fetches it with a single GetObject.
+_MULTIPART_THRESHOLD = _TRANSFER.multipart_threshold
 
 
 class S3BlobStore(BlobStore):
@@ -82,7 +89,7 @@ class S3BlobStore(BlobStore):
             # Credentials are the problem, so the cleanup calls would be refused too.
             raise
         except BaseException:
-            if size > _MULTIPART_THRESHOLD:
+            if size >= _MULTIPART_THRESHOLD:
                 self._abort_multipart(s3_key)
             raise
 
@@ -125,6 +132,36 @@ class S3BlobStore(BlobStore):
                 raise FileNotFoundError(key) from err
             raise
 
+    def _get_small_file(self, key: str, dest: str) -> None:
+        """`get_file` for an object a listing has shown to be below
+        `_MULTIPART_THRESHOLD`: `download_file` would fetch it with the same one
+        GetObject, but only after a HeadObject to learn its size. Written to a
+        temporary name and renamed, as `download_file` does, and a body read cut
+        short is retried as `download_file` retries it."""
+        bkt = self._b
+        tmp = f"{dest}.{uuid.uuid4().hex[:8]}"
+        for attempt in range(1, _TRANSFER.num_download_attempts + 1):
+            try:
+                obj = bkt.call(
+                    "read an object",
+                    lambda: self._s3.get_object(Bucket=bkt.bucket, Key=bkt.key(key)),
+                )
+            except ClientError as err:
+                if str(err.response.get("Error", {}).get("Code")) in NOT_FOUND:
+                    raise FileNotFoundError(key) from err
+                raise
+            try:
+                with open(tmp, "wb") as handle:
+                    shutil.copyfileobj(obj["Body"], handle)
+                os.replace(tmp, dest)
+                return
+            except S3_RETRYABLE_DOWNLOAD_ERRORS:
+                if attempt == _TRANSFER.num_download_attempts:
+                    raise
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+
     def exists(self, key: str) -> bool:
         bkt = self._b
         try:
@@ -139,17 +176,21 @@ class S3BlobStore(BlobStore):
             raise
 
     def list_prefix(self, prefix: str) -> List[str]:
+        return [key for key, _size in self._list_sized(prefix)]
+
+    def _list_sized(self, prefix: str) -> List[Tuple[str, int]]:
+        """`list_prefix` with each object's size, which the listing carries."""
         bkt = self._b
         check_prefix(prefix, allow_empty=True)
 
-        def _list() -> List[str]:
-            keys: List[str] = []
+        def _list() -> List[Tuple[str, int]]:
+            keys: List[Tuple[str, int]] = []
             paginator = self._s3.get_paginator("list_objects_v2")
             for page in paginator.paginate(
                 Bucket=bkt.bucket, Prefix=bkt.prefixed(prefix)
             ):
                 for obj in page.get("Contents", []):
-                    keys.append(bkt.strip(obj["Key"]))
+                    keys.append((bkt.strip(obj["Key"]), int(obj["Size"])))
             return sorted(keys)
 
         return bkt.call("list objects", _list)
@@ -175,18 +216,25 @@ class S3BlobStore(BlobStore):
 
     def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
         strip = check_prefix(prefix)
-        keys = self.list_prefix(prefix)
+        keys = self._list_sized(prefix)
         # Key names come from the bucket, which a gather host (not this reader)
         # can write to: check every one before any directory is made or object
         # fetched, so a hostile key fails the whole version and nothing lands
         # outside `dest_dir`.
-        for key in keys:
+        for key, _size in keys:
             _safe_key(key[len(strip) :])
 
-        def _fetch(key: str) -> None:
+        def _fetch(item: Tuple[str, int]) -> None:
+            key, size = item
             dest = os.path.join(dest_dir, key[len(strip) :])
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            self.get_file(key, dest)
+            # Below `download_file`'s own threshold it would make this same one
+            # GET, after a HEAD that doubles the round trips of a version's many
+            # small files; above it (the embeddings DB) its ranged GETs pay.
+            if size < _MULTIPART_THRESHOLD:
+                self._get_small_file(key, dest)
+            else:
+                self.get_file(key, dest)
 
         # Per-object GETs over the network: fan out so a version's hundreds of
         # blobs don't download one-round-trip-at-a-time (the cold-replica

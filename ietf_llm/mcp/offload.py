@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import functools
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import anyio
 from anyio.lowlevel import RunVar
@@ -15,6 +15,7 @@ from ..config.registry import env_get
 from ..embeddings import IndexUnreadable
 from ..log import LogLevel, Verbosity, log
 from ..redact import redact_userinfo
+from ..store.corpus import watch_staging
 from . import debug_log
 from .banners import timeout_inflight_note
 from .env import log_verbosity, tool_timeout_seconds
@@ -103,6 +104,7 @@ async def _run_offloaded(
     # See ietf_llm/mcp/debug_log.py.
     req_id = debug_log.next_id()
     t0 = time.monotonic()
+    staging_now: List[str] = []
     debug_log.log_event(
         req_id,
         "offload_start",
@@ -118,7 +120,8 @@ async def _run_offloaded(
             queue_wait=round(time.monotonic() - t0, 6),
         )
         try:
-            result = fn(*args, **kwargs)
+            with watch_staging(staging_now):
+                result = fn(*args, **kwargs)
         except IndexUnreadable as exc:
             # Present but unreadable: a clear message, not "no index".
             debug_log.log_event(
@@ -207,6 +210,13 @@ async def _run_offloaded(
         Verbosity.STATUS,
         level=LogLevel.ERROR,
     )
+    staged = list(staging_now)
+    if staged:
+        return (
+            f"(Tool timed out after {int(timeout)}s: this server is still fetching "
+            f"'{staged[-1]}' from the corpus store. The fetch continues in the "
+            "background; retry shortly.)"
+        )
     inflight = timeout_inflight_note(fn, args)
     if inflight is not None:
         return inflight

@@ -87,6 +87,7 @@ from .corpus import (
     clean_relpath,
     pinned_version,
     pinned_versions_in_use,
+    staging,
 )
 from .kv import ABSENT, KvStore
 from .singleton import is_singleton, publishable
@@ -419,7 +420,7 @@ class CloudCorpusStore(CorpusStore):
             return dest_root
         # One download per version per process: concurrent first reads wait for
         # the first rather than each fetching (and writing) their own copy.
-        with _stage_lock(dest_root):
+        with staging(corpus), _stage_lock(dest_root):
             if not os.path.isdir(dest_root):
                 self._materialise_version(corpus, version, dest_root)
         return dest_root
