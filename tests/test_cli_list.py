@@ -248,9 +248,10 @@ def test_record_created_stamps_once(isolated_home: Path) -> None:
     freshness.record_created("tls")
     assert freshness.corpus_created("tls") is not None
     # A later gather leaves both the stamp and the rest of the config alone.
-    config.save("tls", "gather", {"created": _ago(40), "months": 3})
+    earlier = {"created": _ago(40), "months": 3}
+    config.save("tls", "gather", earlier)
     freshness.record_created("tls")
-    assert config.load("tls", "gather") == {"created": _ago(40), "months": 3}
+    assert config.load("tls", "gather") == earlier
 
 
 def test_simulated_daily_cron_retires_a_never_read_corpus(

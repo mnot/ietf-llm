@@ -1,0 +1,46 @@
+# Project-specific: not managed by pyproject-tmpl. Builds the reference image
+# (Dockerfile) and runs `make image-check` on it: no torch installed, and healthy
+# and answering /health from a read-only root filesystem. The build installs every
+# dependency from scratch, so this runs only when the files that decide the image
+# change, plus weekly for anything else (server start-up code, an upstream
+# release). image.yml runs the same check before it pushes a release, so a broken
+# image is never published; this job finds the break before a release does.
+name: Container image
+
+on:
+  schedule:
+  - cron: '17 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+    branches: [ main ]
+    paths:
+    - 'Dockerfile'
+    - '.dockerignore'
+    - 'pyproject.toml'
+    - 'MANIFEST.in'
+    - 'Makefile'
+    - '.github/workflows/image-check.yml'
+  # Also on main, for a change pushed there without a pull request. Keep the list
+  # the same as the one above.
+  push:
+    branches: [ main ]
+    paths:
+    - 'Dockerfile'
+    - '.dockerignore'
+    - 'pyproject.toml'
+    - 'MANIFEST.in'
+    - 'Makefile'
+    - '.github/workflows/image-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build and check the image
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    # The runner ships Docker; the check needs nothing else.
+    - name: Build and check the image
+      run: make image-check
