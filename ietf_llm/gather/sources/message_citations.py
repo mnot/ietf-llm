@@ -53,6 +53,11 @@ from ...paths import (
     threads_dir,
 )
 from ...formats.mail_threads import THREAD_MSG_HEADER_RE
+from ...formats.thread_provenance import (
+    CitationEdge,
+    opening_citations,
+    opens_with_reply,
+)
 
 # Archive permalinks, as they appear both on `_Archived-At:_` lines (the
 # resolver index) and inline in bodies (the citations we scan). Trailing
@@ -156,6 +161,25 @@ def _chunk_for_offset(sections: List["re.Match[str]"], offset: int) -> int:
     return chunk_idx
 
 
+def _index_thread(relpath: str, text: str, index: Dict[str, MessageRef]) -> None:
+    """Add one thread file's messages to `index`, keyed by Archived-At."""
+    sections = list(THREAD_MSG_HEADER_RE.finditer(text))
+    for i, sec in enumerate(sections):
+        end = sections[i + 1].start() if i + 1 < len(sections) else len(text)
+        block = text[sec.start() : end]
+        archived = _ARCHIVED_AT_RE.search(block)
+        if not archived:
+            continue
+        subject = _SUBJECT_RE.search(block)
+        index[canonical_archive_url(archived.group(1))] = MessageRef(
+            file=relpath,
+            chunk_idx=int(sec.group("idx")),
+            sender=sec.group("sender").strip(),
+            date=sec.group("date") or "",
+            subject=subject.group(1).strip() if subject else "",
+        )
+
+
 def build_resolver(cache_dir: str) -> Dict[str, MessageRef]:
     """Map `canonical_archive_url(Archived-At) → MessageRef` for every
     gathered thread message. Only threads carry `_Archived-At:_` lines;
@@ -171,33 +195,17 @@ def build_resolver(cache_dir: str) -> Dict[str, MessageRef]:
             if not name.endswith(".md"):
                 continue
             path = os.path.join(dirpath, name)
-            relpath = os.path.relpath(path, cache_dir)
-            text = _read(path)
-            sections = list(THREAD_MSG_HEADER_RE.finditer(text))
-            for i, sec in enumerate(sections):
-                end = sections[i + 1].start() if i + 1 < len(sections) else len(text)
-                block = text[sec.start() : end]
-                archived = _ARCHIVED_AT_RE.search(block)
-                if not archived:
-                    continue
-                subject = _SUBJECT_RE.search(block)
-                index[canonical_archive_url(archived.group(1))] = MessageRef(
-                    file=relpath,
-                    chunk_idx=int(sec.group("idx")),
-                    sender=sec.group("sender").strip(),
-                    date=sec.group("date") or "",
-                    subject=subject.group(1).strip() if subject else "",
-                )
+            _index_thread(os.path.relpath(path, cache_dir), _read(path), index)
     return index
 
 
-def _scan_file(
-    path: str, relpath: str, resolver: Dict[str, MessageRef]
+def _scan_text(
+    text: str, relpath: str, resolver: Dict[str, MessageRef]
 ) -> List[MessageCitation]:
-    """Scan one thread / issue file for archive-URL citations, deduped
-    per (file, chunk_idx, url). A URL that resolves to the *same*
+    """Scan one thread / issue file's text for archive-URL citations,
+    deduped per (file, chunk_idx, url). A URL that resolves to the *same*
     message it appears in is dropped (a stray self-reference)."""
-    cleaned = _strip_for_scan(_read(path))
+    cleaned = _strip_for_scan(text)
     sections = list(_SECTION_RE.finditer(cleaned))
     seen: set[Tuple[str, int, str]] = set()
     out: List[MessageCitation] = []
@@ -237,7 +245,7 @@ def scan_message_citations(
     n_files = 0
     for path, relpath in iter_thread_issue_md_files(cache_dir):
         n_files += 1
-        out.extend(_scan_file(path, relpath, resolver))
+        out.extend(_scan_text(_read(path), relpath, resolver))
     out.sort(key=lambda c: (c.src_file, c.src_chunk_idx, c.url))
     n_resolved = sum(1 for c in out if c.target)
     log(
@@ -349,4 +357,21 @@ def build_message_citations(
     no archive-URL citations were found."""
     return write_message_citations_digest(
         cache_dir, scan_message_citations(cache_dir, verbose=verbose), verbose=verbose
+    )
+
+
+def thread_openings(threads: Dict[str, str]) -> Dict[str, str]:
+    """`opening_citations` over thread files given as `{relpath: text}`, for
+    the gather to write into their headers before they reach disk. Issue and
+    PR files are left out: no opener is one, and only threads are cited."""
+    resolver: Dict[str, MessageRef] = {}
+    for relpath in sorted(threads):
+        _index_thread(relpath, threads[relpath], resolver)
+    edges = [
+        CitationEdge(c.src_file, c.src_chunk_idx, c.target.file if c.target else None)
+        for relpath, text in threads.items()
+        for c in _scan_text(text, relpath, resolver)
+    ]
+    return opening_citations(
+        edges, lambda relpath: opens_with_reply(threads[relpath].splitlines())
     )

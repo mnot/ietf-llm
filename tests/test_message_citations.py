@@ -8,15 +8,21 @@ the resolver/citation graph, render the digest, and read it back through
 from __future__ import annotations
 from ietf_llm import mcp
 
+import os
 from pathlib import Path
 
+from ietf_llm.gather.sources.mail_threads import write_thread_files
 from ietf_llm.gather.sources.message_citations import (
+    build_message_citations,
     canonical_archive_url,
     scan_message_citations,
     write_message_citations_digest,
 )
+from ietf_llm.log import Verbosity
+from ietf_llm.paths import get_wg_file_cache_dir
 
 from conftest import write_cache_file
+from test_mail_threads import _write_eml
 
 _AURL = "https://mailarchive.ietf.org/arch/msg/tls/TOKENA"
 _EXT = "https://mailarchive.ietf.org/arch/msg/uta/EXTERNALTOK"
@@ -261,3 +267,39 @@ def test_reply_opener_is_not_a_split(isolated_home: Path) -> None:
     })
     assert _OPENS not in _cites("b-reply.md")
     assert _OPENED not in _cites("a-one.md")
+
+
+def test_thread_header_carries_provenance(isolated_home: Path) -> None:
+    # Writer to reader: gather writes the link into both thread headers, and
+    # the tool, reading the digest built from those files, names the same
+    # thread. An opener that also cites an ungathered message gets neither.
+    def mail(uid: int, subject: str, day: int, body: str) -> None:
+        _write_eml(
+            isolated_home, "wg", uid, subject=subject, sender=f"P{uid} <p{uid}@x>",
+            date=f"Mon, {day:02d} Mar 2026 10:00:00 +0000", message_id=f"<m{uid}@x>",
+            body=body, archived_at=f"{_MSG}T{uid}",
+        )
+
+    mail(1, "Origin", 2, "start here")
+    mail(2, "Split", 9, f"Moving [1] to a separate thread.\n\n[1] {_MSG}T1\n")
+    mail(3, "Complaint", 16, f"see {_MSG}T1 and {_EXT}")
+    cache = get_wg_file_cache_dir("wg")
+    paths = write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    build_message_citations(cache, verbose=Verbosity.QUIET)
+    origin, split = "threads/2026-03-02-origin.md", "threads/2026-03-09-split.md"
+    complaint = "threads/2026-03-16-complaint.md"
+
+    head = mcp.chunks.tool_read_file_section("wg", split, max_lines=8)
+    assert f"**Opens by citing:** `{origin}`" in head
+    assert "Opened by citing this" not in head
+    assert f"**Opened by citing this:** `{split}`" in mcp.chunks.tool_read_file_section("wg", origin)
+    assert "citing" not in mcp.chunks.tool_read_file_section("wg", complaint)
+    assert f"`{origin}` [chunk 1]" in _section(_cites("2026-03-09-split.md"), _OPENS)
+    assert f"`{split}`" in _section(_cites("2026-03-02-origin.md"), _OPENED)
+    assert "complaint" not in _section(_cites("2026-03-02-origin.md"), _OPENED)
+
+    # The header holds no archive URL, so re-gathering finds the same graph
+    # and leaves every file as it was.
+    before = {p: os.stat(p).st_mtime_ns for p in paths}
+    write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    assert {p: os.stat(p).st_mtime_ns for p in paths} == before

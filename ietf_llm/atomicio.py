@@ -663,6 +663,11 @@ def sweep_abandoned_dirs(
     return removed, errors
 
 
+def normalise_newlines(content: str) -> str:
+    """`content` with CRLF and lone CR line endings made LF."""
+    return content.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def write_if_changed(path: str, content: str) -> bool:
     """Write `content` to `path` only if it differs from what's there
     (or the file is missing). Returns True if a write happened.
@@ -687,7 +692,7 @@ def write_if_changed(path: str, content: str) -> bool:
     forever. Normalising both the stored bytes and the comparison to LF
     fixes that and keeps the corpus single-newline.
     """
-    normalised = content.replace("\r\n", "\n").replace("\r", "\n")
+    normalised = normalise_newlines(content)
     data = normalised.encode("utf-8")
     try:
         with open(path, "rb") as fh:

@@ -50,9 +50,10 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from ...atomicio import write_if_changed
+from ...atomicio import normalise_newlines, write_if_changed
+from ...formats.thread_provenance import opened_by
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_cache_dir, thread_path, threads_dir
 from ...people import Registry
@@ -65,6 +66,7 @@ from ...text import (
     single_line,
 )
 from .mbox import extract_text_content
+from .message_citations import thread_openings
 
 
 @dataclass
@@ -1085,8 +1087,11 @@ def _quoted_parent_body(msg: Message, body_of: Dict[str, str]) -> Optional[str]:
     return body_of.get(parent_id)
 
 
-def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str:
-    """Build the per-thread markdown document."""
+def _thread_parts(
+    thread: Thread, registry: Optional["Registry"] = None
+) -> Tuple[str, str]:
+    """The per-thread markdown document, split after the header fields so
+    provenance lines can go in once every thread is rendered."""
     first, last = thread.span
     span_text = (
         f"{first.strftime('%Y-%m-%d')} → {last.strftime('%Y-%m-%d')}"
@@ -1140,6 +1145,8 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
         + ", ".join(participants_detail)
         + "  "
     )
+    head = "\n".join(parts)
+    parts = []
     # Elide once: the gloss below is gated on what the rendered bodies
     # actually contain, and the message sections reuse the same text.
     body_of = {msg.message_id: msg.body for msg in thread.members}
@@ -1179,7 +1186,26 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
         # already strips the implicit one.
         parts.append(bodies[idx - 1])
         parts.append("")
-    return "\n".join(parts) + "\n"
+    return head, "\n".join(parts) + "\n"
+
+
+def _provenance_lines(opens: Optional[str], opened: Sequence[str]) -> List[str]:
+    """Header fields linking a thread to the one it opens by citing and to
+    those that open by citing it (`formats.thread_provenance`)."""
+    lines: List[str] = []
+    if opens:
+        lines.append(f"**Opens by citing:** `{opens}`  ")
+    if opened:
+        lines.append(
+            "**Opened by citing this:** " + ", ".join(f"`{f}`" for f in opened) + "  "
+        )
+    return lines
+
+
+def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str:
+    """Build the per-thread markdown document, without provenance lines."""
+    head, rest = _thread_parts(thread, registry)
+    return f"{head}\n{rest}"
 
 
 def write_thread_files(
@@ -1213,6 +1239,7 @@ def write_thread_files(
     changed: List[str] = []
     expected: set[str] = set()
     used_slugs: Dict[str, int] = {}
+    rendered: Dict[str, Tuple[str, str]] = {}
     for thread in threads:
         slug = _thread_slug_for(thread)
         # Disambiguate collisions deterministically.
@@ -1222,7 +1249,23 @@ def write_thread_files(
         path = thread_path(cache_dir, slug)
         expected.add(os.path.basename(path))
         all_paths.append(path)
-        if write_if_changed(path, _render_thread(thread, registry)):
+        rendered[path] = _thread_parts(thread, registry)
+
+    # The provenance lines need every thread's citations, so they are worked
+    # out from the renders (newlines as stored) before anything is written.
+    relpaths = {path: os.path.relpath(path, cache_dir) for path in all_paths}
+    opening = thread_openings(
+        {
+            relpaths[path]: normalise_newlines(f"{head}\n{rest}")
+            for path, (head, rest) in rendered.items()
+        }
+    )
+    followers = opened_by(opening)
+    for path in all_paths:
+        head, rest = rendered[path]
+        rel = relpaths[path]
+        lines = _provenance_lines(opening.get(rel), followers.get(rel, []))
+        if write_if_changed(path, "\n".join([head, *lines, rest])):
             changed.append(path)
 
     # Remove orphans — thread files from a previous gather whose thread
