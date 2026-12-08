@@ -114,14 +114,25 @@ _cache_lock = threading.Lock()
 #: `posted_drafts` page can be about 1 MB.
 _STALE_HORIZON = 24 * 3600.0
 
+#: The most entries kept in process; the oldest fetches go first. The horizon
+#: bounds age, not number, and each `posted_drafts` range is its own entry.
+#: A `draft_status` call adds about six entries (state objects are shared), so
+#: a 30-draft agenda session fits without evicting its own fresh entries.
+_MAX_ENTRIES = 256
+
 
 def _remember(url: str, entry: _CacheEntry, ttl: float) -> None:
-    """Cache `entry`, dropping entries past the stale horizon. Call with
-    `_cache_lock` held."""
+    """Cache `entry`, dropping entries past the stale horizon and then the
+    oldest beyond `_MAX_ENTRIES`. Call with `_cache_lock` held."""
     horizon = max(ttl, _STALE_HORIZON)
     now = time.monotonic()
     for key in [k for k, v in _cache.items() if now - v.monotonic >= horizon]:
         del _cache[key]
+    _cache.pop(url, None)
+    excess = len(_cache) + 1 - _MAX_ENTRIES
+    if excess > 0:
+        for key in sorted(_cache, key=lambda k: _cache[k].monotonic)[:excess]:
+            del _cache[key]
     _cache[url] = entry
 
 

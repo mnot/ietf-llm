@@ -661,6 +661,20 @@ def test_a_ttl_beyond_the_horizon_keeps_fresh_entries(monkeypatch):
     assert live_lookup._cached_json("u:fresh")[0] == {"age": age}
 
 
+def test_count_cap_drops_the_oldest_entries(monkeypatch):
+    cache = live_lookup.cache
+    live_lookup._reset_cache()
+    monkeypatch.setattr(cache, "_MAX_ENTRIES", 3)
+    cache._cache.update({"u:a": _aged(30), "u:b": _aged(20), "u:c": _aged(10)})
+    monkeypatch.setattr(cache, "_fetch_json", lambda url, timeout=10.0: {"ok": 1})
+    live_lookup._cached_json("u:new")
+    assert set(cache._cache) == {"u:b", "u:c", "u:new"}
+    # Refreshing a URL already held replaces it rather than evicting another.
+    monkeypatch.setenv("IETF_LLM_LIVE_TTL", "0")
+    live_lookup._cached_json("u:c")
+    assert set(cache._cache) == {"u:b", "u:c", "u:new"}
+
+
 # --- Overview reconciliation -----------------------------------------------
 
 # Reconciliation derives eligibility straight from the group listing's
