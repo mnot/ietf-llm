@@ -415,9 +415,9 @@ def test_identity_map_merge_is_lossless_under_concurrent_writes(monkeypatch, tmp
     _cache_dir(monkeypatch, tmp_path / "host")
     cache_sync.hydrate(kv, "tls")  # local now has alice
     # This gather resolves bob (append to the local file via the real saver).
-    local = github_users._load_cache()
+    local = github_users.CACHE.load()
     local["bob"] = {"name": "Bob", "fetched_at": "2026-02-02"}
-    github_users._save_cache(local)
+    github_users.CACHE.save(local)
     # Meanwhile a concurrent host adds carol to the shared key.
     kv.put(
         key,
@@ -437,26 +437,26 @@ def test_identity_map_merge_is_lossless_under_concurrent_writes(monkeypatch, tmp
 
 def test_local_merge_save_reloads_before_writing(monkeypatch, tmp_path):
     # #3: a concurrent same-process gather's local additions must not be clobbered
-    # by another gather's load-modify-save. _merge_save reloads the current file
+    # by another gather's load-modify-save. merge_save reloads the current file
     # and merges, rather than overwriting with a stale in-memory snapshot.
     _cache_dir(monkeypatch, tmp_path / "host")
     # Gather A landed alice on disk after gather B took its empty start-snapshot.
-    github_users._save_cache({"alice": {"name": "A", "fetched_at": "2026-01-01"}})
+    github_users.CACHE.save({"alice": {"name": "A", "fetched_at": "2026-01-01"}})
     # Gather B persists only its own learned bob.
-    github_users._merge_save({"bob": {"name": "B", "fetched_at": "2026-02-02"}})
-    assert set(github_users._load_cache()) == {"alice", "bob"}
+    github_users.CACHE.merge_save({"bob": {"name": "B", "fetched_at": "2026-02-02"}})
+    assert set(github_users.CACHE.load()) == {"alice", "bob"}
 
 
 def test_datatracker_github_merge_save_preserves_concurrent_index(monkeypatch, tmp_path):
     _cache_dir(monkeypatch, tmp_path / "host")
-    datatracker_github._save_cache(
+    datatracker_github.CACHE.save(
         {"_index": {"a": "/p/1"}, "_index_fetched_at": "2026-05-05", "a": None}
     )
     # An older in-memory snapshot must not overwrite the newer on-disk index.
-    datatracker_github._merge_save(
+    datatracker_github.CACHE.merge_save(
         {"_index": {}, "_index_fetched_at": "2026-01-01", "b": None}
     )
-    on_disk = datatracker_github._load_cache()
+    on_disk = datatracker_github.CACHE.load()
     assert on_disk["_index"] == {"a": "/p/1"}  # newer index kept
     assert "a" in on_disk and "b" in on_disk  # both per-login misses retained
 
@@ -481,13 +481,13 @@ def test_datatracker_people_merge_prefers_hit_over_none_miss():
 def test_datatracker_people_roundtrip_across_a_cold_start(monkeypatch, tmp_path):
     kv = InMemoryKvStore()
     _cache_dir(monkeypatch, tmp_path / "warm")
-    datatracker_people._save_cache({"mnot@mnot.net": {"person": "/p/1", "fetched_at": "x"}})
+    datatracker_people.CACHE.save({"mnot@mnot.net": {"person": "/p/1", "fetched_at": "x"}})
     cache_sync.persist(kv, "tls")
     # Cold host: fresh cache dir, then hydrate restores the shared map.
     _cache_dir(monkeypatch, tmp_path / "cold")
-    assert datatracker_people._load_cache() == {}
+    assert datatracker_people.CACHE.load() == {}
     cache_sync.hydrate(kv, "tls")
-    assert datatracker_people._load_cache()["mnot@mnot.net"]["person"] == "/p/1"
+    assert datatracker_people.CACHE.load()["mnot@mnot.net"]["person"] == "/p/1"
 
 
 def test_datatracker_github_merge_keeps_index_and_none_misses():

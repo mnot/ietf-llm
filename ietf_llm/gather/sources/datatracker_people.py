@@ -36,14 +36,11 @@ needs no token, so there is no 403 back-off path.
 
 from __future__ import annotations
 
-import os
-import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
 from ...log import LogLevel, Verbosity, log
 from ...net.datatracker import API_PATH, listing_page
-from ...paths import get_cache_dir
 from . import identity_cache
 from .datatracker import _get_json
 
@@ -73,7 +70,7 @@ def resolve_addresses(
     if not wanted:
         return {}
 
-    cache = _load_cache()
+    cache = CACHE.load()
     out: Dict[str, str] = {}
     to_query: List[str] = []
     for addr in wanted:
@@ -111,7 +108,7 @@ def resolve_addresses(
             dirty = True
 
     if dirty:
-        _merge_save(cache)
+        CACHE.merge_save(cache)
     if n_resolved:
         log(
             f"Datatracker address lookups: {n_resolved} resolved to a person",
@@ -146,17 +143,6 @@ def _resolve_chunk(addresses: List[str]) -> Optional[Dict[str, str]]:
 # --- Cache file -----------------------------------------------------------
 
 
-def _cache_path() -> str:
-    return os.path.join(get_cache_dir(), _CACHE_FILENAME)
-
-
-def cache_path() -> str:
-    """Public alias of the cache-file path, for the cloud gather-cache sync
-    (`store.cache_sync`), which round-trips this shared identity map to durable
-    storage across a scale-to-zero wipe (issue #82)."""
-    return _cache_path()
-
-
 def merge_cache(remote: Dict[str, Any], local: Dict[str, Any]) -> Dict[str, Any]:
     """Merge two caches losslessly. Each holds per-address entries (`{person,
     fetched_at}`; `person` is null for a miss, and a legacy bare `None` is an
@@ -184,20 +170,6 @@ def _person_of(entry: Any) -> Optional[str]:
     return uri if isinstance(uri, str) else None
 
 
-def _load_cache() -> Dict[str, Any]:
-    return identity_cache.load(_cache_path())
-
-
-def _save_cache(cache: Dict[str, Any]) -> None:
-    identity_cache.save(_cache_path(), cache)
-
-
-#: Serialises the reload-merge-save so the runner's concurrent same-process
-#: gathers don't clobber each other's local additions.
-_CACHE_LOCK = threading.Lock()
-
-
-def _merge_save(cache: Dict[str, Any]) -> None:
-    identity_cache.merge_save(
-        _CACHE_LOCK, _cache_path(), _load_cache, merge_cache, cache
-    )
+#: The shared identity map; `store.cache_sync` round-trips it to durable storage
+#: across a scale-to-zero wipe (issue #82).
+CACHE = identity_cache.IdentityCache(_CACHE_FILENAME, merge_cache)

@@ -830,7 +830,7 @@ def test_a_stray_file_beside_the_lists_does_not_abort_hydrate(monkeypatch, tmp_p
     # and hydrate gets past it to the rest of its work
     kv.put("fleet/gather-cache/github-users.json", b"{}")
     assert cache_sync.hydrate(kv, "moq") == []
-    assert os.path.exists(cache_sync.github_users.cache_path())
+    assert os.path.exists(cache_sync.github_users.CACHE.path())
 
 
 def test_an_unwritable_confirmation_is_logged(monkeypatch, tmp_path, capsys):

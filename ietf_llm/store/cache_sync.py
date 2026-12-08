@@ -47,7 +47,7 @@ already guarantees a single writer:
 
 Best-effort throughout, with one exception: a sync failure doesn't fail a gather
 (it just means a cold rebuild next time), matching how
-`_save_cache`/`HttpCache.flush` already swallow their own write errors, and each
+`IdentityCache.save`/`HttpCache.flush` already swallow their own write errors, and each
 cache syncs independently, so one cache's failure never skips the others. The
 exception is a stored IMAP chunk that can't be fetched. A rebuild from what's
 left would publish a version without the threads whose mail didn't come back
@@ -66,7 +66,7 @@ import os
 import re
 import tarfile
 import zlib
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from ..gather.sources import (
     datatracker,
@@ -74,6 +74,7 @@ from ..gather.sources import (
     datatracker_people,
     github_users,
     http_cache,
+    identity_cache,
     mbox,
 )
 from ..paths import get_cache_dir
@@ -99,14 +100,14 @@ _IMAP_CHUNK_UIDS = 512
 _EML_NAME = re.compile(r"^(\d+)\.eml$")
 _EPOCH_DIR = re.compile(rf"^{re.escape(mbox.EPOCH_DIR_PREFIX)}(\d+)$")
 #: Shared fleet keys — concurrent writers, so persist uses a CAS-merge.
-_GITHUB_USERS_KEY = "fleet/gather-cache/github-users.json"
-_DATATRACKER_GITHUB_KEY = "fleet/gather-cache/datatracker-github.json"
-_DATATRACKER_PEOPLE_KEY = "fleet/gather-cache/datatracker-people.json"
+_IDENTITY_CACHES = (
+    ("fleet/gather-cache/github-users.json", github_users.CACHE),
+    ("fleet/gather-cache/datatracker-github.json", datatracker_github.CACHE),
+    ("fleet/gather-cache/datatracker-people.json", datatracker_people.CACHE),
+)
 
 #: Bounded retries for the shared-map compare-and-swap (mirrors `store.control`).
 _CAS_RETRIES = 8
-
-MergeFn = Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]
 
 
 def hydrate(kv: KvStore, corpus: str) -> List[str]:
@@ -120,9 +121,8 @@ def hydrate(kv: KvStore, corpus: str) -> List[str]:
     # mail on the strength of a check this gather never made.
     mbox.forget_verified(corpus)
     _restore_http_cache(kv, corpus)
-    _restore(kv, _GITHUB_USERS_KEY, github_users.cache_path())
-    _restore(kv, _DATATRACKER_GITHUB_KEY, datatracker_github.cache_path())
-    _restore(kv, _DATATRACKER_PEOPLE_KEY, datatracker_people.cache_path())
+    for key, cache in _IDENTITY_CACHES:
+        _restore(kv, key, cache.path())
     problems: List[str] = []
     fatal = _restore_imap(kv, corpus, problems)
     if fatal:
@@ -134,21 +134,8 @@ def persist(kv: KvStore, corpus: str) -> List[str]:
     """Push the caches back to durable storage after a gather. Never raises;
     returns notes for failures worth surfacing (see `_persist_imap`)."""
     _persist_http_cache(kv, corpus)
-    _cas_merge(
-        kv, _GITHUB_USERS_KEY, github_users.cache_path(), github_users.merge_cache
-    )
-    _cas_merge(
-        kv,
-        _DATATRACKER_GITHUB_KEY,
-        datatracker_github.cache_path(),
-        datatracker_github.merge_cache,
-    )
-    _cas_merge(
-        kv,
-        _DATATRACKER_PEOPLE_KEY,
-        datatracker_people.cache_path(),
-        datatracker_people.merge_cache,
-    )
+    for key, cache in _IDENTITY_CACHES:
+        _cas_merge(kv, key, cache.path(), cache.merge)
     problems: List[str] = []
     _persist_imap(kv, corpus, problems)
     return problems
@@ -340,7 +327,7 @@ def _persist_http_cache(kv: KvStore, corpus: str) -> None:
         pass
 
 
-def _cas_merge(kv: KvStore, key: str, path: str, merge: MergeFn) -> None:
+def _cas_merge(kv: KvStore, key: str, path: str, merge: identity_cache.MergeFn) -> None:
     """Merge local `path` into the stored blob under compare-and-swap, retrying a
     bounded number of times. Lossless: a writer that loses the race re-reads,
     re-merges, and retries rather than clobbering a concurrent gather's delta."""

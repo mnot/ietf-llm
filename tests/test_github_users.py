@@ -21,7 +21,7 @@ import pytest
 from ietf_llm.gather.sources import github_users
 from ietf_llm.gather.sources.github_users import (
     _Outcome,
-    _cache_path,
+    CACHE,
     resolve_logins,
 )
 from ietf_llm.log import Verbosity
@@ -53,7 +53,7 @@ def test_cache_hit_skips_http(
 ) -> None:
     # Pre-seed the cache with a known name.
     import json
-    cache_file = Path(_cache_path())
+    cache_file = Path(CACHE.path())
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text(json.dumps({
         "alice": {"name": "Alice Wonderland", "fetched_at": "2026-01-01T00:00:00Z"},
@@ -80,7 +80,7 @@ def test_resolved_names_persisted_to_cache(
     assert out["bob"].name == "Bob Builder"
     # Re-read by a *fresh* resolve call to prove persistence.
     import json
-    saved = json.loads(Path(_cache_path()).read_text())
+    saved = json.loads(Path(CACHE.path()).read_text())
     assert saved["bob"]["name"] == "Bob Builder"
     assert "fetched_at" in saved["bob"]
 
@@ -189,7 +189,7 @@ def test_corrupt_cache_file_is_ignored(
 ) -> None:
     # A cache file we can't parse is treated as empty rather than
     # crashing the gather. The next run will refetch and overwrite.
-    cache_file = Path(_cache_path())
+    cache_file = Path(CACHE.path())
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     cache_file.write_text("{not json")
     _stub_fetch(monkeypatch, {
