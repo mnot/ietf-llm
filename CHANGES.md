@@ -25,9 +25,10 @@ to do. It isn't a list of every change; each release's
 - **`ietf-llm-export` (the NotebookLM export) is gone**, and nothing replaces it. Your gathered files
   are still under `~/.cache/ietf-llm/<name>/files/`. If you ever used `--create`, delete
   `~/.config/ietf-llm/<name>/token.json`, because it holds a Google refresh token.
-- **Gather no longer writes the `files/raw/` mail and GitHub text dumps.** Nothing read them by
-  default, so you can delete any that are left over. `--no-raw`, `--github-label` and
-  `--exclude-github-label` are accepted and ignored for one release, then they go.
+- **Gather no longer writes the `files/raw/` mail and GitHub text dumps, and deletes any it finds.**
+  Nothing read them by default; if you grep them yourself, copy them elsewhere before you gather.
+  `--no-raw`, `--github-label` and `--exclude-github-label` are accepted and ignored for one
+  release, then they go.
 
 If you run the HTTP server or the cloud backend:
 
