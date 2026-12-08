@@ -24,6 +24,12 @@ PYTEST_WORKERS ?= auto
 test: venv
 	$(VENV)/python -m pytest -n $(PYTEST_WORKERS) --dist worksteal tests/
 
+# Rewrite tests/tool_schemas.json, the snapshot of every tool as a client sees
+# it, after an intended change to a tool's name, description, schema or hints.
+.PHONY: tool-schemas
+tool-schemas: venv
+	UPDATE_TOOL_SCHEMAS=1 $(VENV)/python -m pytest -q -p no:xdist tests/test_tool_schemas.py
+
 # Re-vendor the Agent Skills from mnot/ietf-skill. `make vendor-skills` tracks
 # the newest upstream tag; `make vendor-skills REF=v0.4.1` pins one.
 # Needs only git + curl: the repo is public, so no GitHub credentials at all.
