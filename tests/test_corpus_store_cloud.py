@@ -851,6 +851,7 @@ def test_cloud_record_access_round_trips_via_control_plane(tmp_path: Path) -> No
     from datetime import datetime, timezone
 
     store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "ws", "hello"))
     assert store.last_accessed("tls") is None
     store.record_access("tls")
     # It landed under the corpus's control-plane access key.

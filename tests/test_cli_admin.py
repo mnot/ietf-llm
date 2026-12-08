@@ -394,7 +394,7 @@ def test_a_gather_cannot_start_during_a_rollback(
     real = store.set_current_version
     seen: List[bool] = []
 
-    def flip(corpus: str, version: str, expect: str) -> bool:
+    def flip(corpus: str, version: str, expect: Optional[str]) -> bool:
         seen.append(store.acquire_lease(corpus, "gatherer", 600.0))
         return real(corpus, version, expect)
 
@@ -557,9 +557,9 @@ def test_rm_takes_over_a_lapsed_lease_and_holds_it_while_deleting(
     real = store.remove_corpus
     seen: List[bool] = []
 
-    def removing(corpus: str) -> None:
+    def removing(corpus: str, owner: str) -> None:
         seen.append(store.acquire_lease(corpus, "gatherer", 600.0))
-        real(corpus)
+        real(corpus, owner)
 
     monkeypatch.setattr(store, "remove_corpus", removing)
     assert admin.remove(store, "tls", yes=True) == 0
@@ -567,6 +567,137 @@ def test_rm_takes_over_a_lapsed_lease_and_holds_it_while_deleting(
     assert store.lease("tls") is None
     # A gather after rm is a first gather.
     assert store.acquire_lease("tls", "gatherer", 600.0)
+
+
+def test_rm_renews_its_lease_while_deleting(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _writable(tmp_path)
+    monkeypatch.setattr(admin, "ADMIN_LEASE_TTL", 0.2)
+    real = store._blobs.delete_prefix
+    live: List[bool] = []
+
+    def slow(prefix: str) -> None:
+        lease = store.lease("tls")
+        live.append(lease is not None and lease.expires_at > time.time())
+        time.sleep(0.15)
+        real(prefix)
+
+    monkeypatch.setattr(store._blobs, "delete_prefix", slow)
+    assert admin.remove(store, "tls", yes=True) == 0
+    # Two versions take longer than one TTL; the lease was live at each.
+    assert live == [True, True]
+
+
+def test_rm_stops_when_its_lease_is_taken(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    store = _writable(tmp_path)
+    real = store._blobs.delete_prefix
+
+    def unlocked_meanwhile(prefix: str) -> None:
+        real(prefix)
+        lease = store.lease("tls")
+        if lease is not None and lease.owner.endswith(":rm"):
+            assert store.break_lease("tls", lease)
+            assert store.acquire_lease("tls", "gatherer", 600.0)
+
+    monkeypatch.setattr(store._blobs, "delete_prefix", unlocked_meanwhile)
+    assert admin.remove(store, "tls", yes=True) == 1
+    err = capsys.readouterr().err
+    assert "rm stopped before deleting version" in err
+    assert "a gather holds tls's lease (gatherer" in err
+    # The gather keeps its lease, and the records rm hadn't reached are kept.
+    assert store._control.lease_holder("tls") == "gatherer"
+    assert store._control.get_gather_status("tls") is not None
+
+
+def test_an_interrupted_rm_leaves_no_version_looking_complete(
+    tmp_path: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _writable(tmp_path)
+    real = store._blobs.delete_prefix
+
+    def killed(prefix: str) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store._blobs, "delete_prefix", killed)
+    with pytest.raises(KeyboardInterrupt):
+        admin.remove(store, "tls", yes=True)
+    versions = store.list_versions("tls")
+    assert [v.version for v in versions] == [_V1, _V2]
+    assert not any(v.complete for v in versions)
+    # Its lease was released, so rm can run again.
+    monkeypatch.setattr(store._blobs, "delete_prefix", real)
+    assert admin.remove(store, "tls", yes=True) == 0
+
+
+def test_refusals_name_what_holds_the_lease(
+    tmp_path: Path, isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _writable(tmp_path)
+    assert store.acquire_lease("tls", "host-a:1:rm", 600.0)
+    assert admin.rollback(store, "tls") == 1
+    assert "an rm holds tls's lease (host-a:1:rm" in capsys.readouterr().err
+    assert store.acquire_lease("quic", "host-a:1:rollback", 600.0)
+    assert admin.remove(store, "quic", yes=True) == 1
+    assert "a rollback holds quic's lease (host-a:1:rollback" in capsys.readouterr().err
+
+
+def test_rollback_when_the_current_version_is_gone(
+    tmp_path: Path, isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _writable(tmp_path)
+    v3 = "20261208T030000Z-eeeeeeee"
+    store.publish("tls", _workspace(tmp_path, "three"), version=v3)
+    store._blobs.delete_prefix(f"corpora/tls/versions/{v3}/")
+    # Without --to: the newest complete version that isn't the broken one.
+    assert admin.rollback(store, "tls") == 0
+    assert store._control.resolve_current("tls") == _V2
+    assert f"tls: {_V2} is current (was {v3})" in capsys.readouterr().out
+    # With --to, from a pointer whose version has only its files left.
+    store.publish("tls", _workspace(tmp_path, "four"), version="20261209T030000Z-ffffffff")
+    store._blobs.delete("corpora/tls/versions/20261209T030000Z-ffffffff/manifest.json")
+    assert admin.rollback(store, "tls", _V2) == 0
+    assert store._control.resolve_current("tls") == _V2
+
+
+def test_rollback_with_no_pointer(
+    tmp_path: Path, isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _writable(tmp_path)
+    store._control.delete_pointer("tls")
+    store._cache_version("tls", None)
+    assert admin.rollback(store, "tls") == 0
+    assert store._control.resolve_current("tls") == _V2
+    assert f"tls: {_V2} is current (was no pointer)" in capsys.readouterr().out
+    store._control.delete_pointer("tls")
+    store._cache_version("tls", None)
+    assert admin.rollback(store, "tls", _V1) == 0
+    assert store._control.resolve_current("tls") == _V1
+    # Nothing complete to point at.
+    store._control.delete_pointer("quic")
+    store._cache_version("quic", None)
+    store._blobs.delete("corpora/quic/versions/20261201T040000Z-cccccccc/manifest.json")
+    assert admin.rollback(store, "quic") == 1
+    assert "no complete version of quic is stored" in capsys.readouterr().err
+
+
+def test_an_access_stamp_after_rm_leaves_no_corpus(cloud_replica: Path) -> None:
+    """The race: a replica that still had the corpus cached reads it after `rm`."""
+    store = store_corpus.get_corpus_store()
+    assert isinstance(store, CloudCorpusStore)
+    store.publish("a", _workspace(cloud_replica.parent, "a"))
+    store.publish("b", _workspace(cloud_replica.parent, "b"))
+    assert admin.remove(store, "a", yes=True) == 0
+    store.record_access("a")
+    assert store.last_accessed("a") is None
+    # A stamp written between that pointer check and the write is not a corpus.
+    store._control.set_access("a", "2026-12-08T00:00:00Z")
+    assert store.stored_corpora() == ["b"]
+    assert [c["corpus"] for c in admin.store_status(store)["corpora"]] == ["b"]
+    assert store.list_corpora() == ["b"]
 
 
 def test_write_commands_parse() -> None:

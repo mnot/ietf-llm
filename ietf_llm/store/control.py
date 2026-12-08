@@ -161,9 +161,15 @@ class KvControlPlane:
         return list(self.published_versions())
 
     def stored_corpora(self) -> List[str]:
-        """Every name with any key under `corpora/`, pointer or not: one
-        delimiter LIST, no GETs."""
-        return sorted(self._kv.list_children(_CORPORA))
+        """Every name with any key under `corpora/`, pointer or not, except a
+        name whose only key is its access stamp: a replica still serving a
+        removed corpus can write that back after `ietf-llm rm`, and nothing else
+        is stored. One delimiter LIST for the names, then one per name."""
+        return sorted(
+            name
+            for name in self._kv.list_children(_CORPORA)
+            if self._kv.list_children(f"{_CORPORA}{name}/") != ["access"]
+        )
 
     def published_versions(self) -> Dict[str, str]:
         """Corpora that have a pointer, sorted, each with the version it names.

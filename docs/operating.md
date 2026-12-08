@@ -114,10 +114,10 @@ and which is current. A version with no manifest is an upload that didn't finish
 the current version and the one before it (`IETF_LLM_RETAIN_VERSIONS`).
 
 Both commands only read. On the cloud backend `status` lists the bucket's corpora once, then for each
-corpus reads its pointer, lease, gather status and access stamp, and lists the names of its versions
-(one request, whatever their size). It also reads the gather slots and the last sweep, and each
-shared mirror's pointer, then when it was last confirmed if the pointer exists: 4 to 8 requests for
-the four mirrors. `versions` lists the names the same way, then checks each
+corpus lists its keys, reads its pointer, lease, gather status and access stamp, and lists the names
+of its versions (one request, whatever their size). It also reads the gather slots and the last
+sweep, and each shared mirror's pointer, then when it was last confirmed if the pointer exists: 4 to
+8 requests for the four mirrors. `versions` lists the names the same way, then checks each
 version's manifest, one request apiece.
 
 `--json` prints the same report as JSON, with `null` where the table shows `-`. Times are UTC ISO
@@ -199,7 +199,9 @@ that renews while you're answering keeps its lease. The shared mirrors' leases a
 way: `ietf-llm unlock _rfc` (or `rfcs`, `_catalog`, `_groups`).
 
 If a gather published something bad, `ietf-llm rollback NAME` makes the previous complete version
-current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). Replicas
+current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). If the
+current version's files are gone, or there is no pointer, it makes the newest complete version
+current. Replicas
 switch within `IETF_LLM_RESOLVE_TTL` seconds, and the next gather publishes over it as usual,
 keeping the version you rolled back to as its previous one. Rollback is refused while a gather holds
 the corpus's lease, since that gather's publish would replace it. With `--force` it goes ahead: a
@@ -209,9 +211,11 @@ the rollback.
 A first gather that failed leaves keys but no published version (`ietf-llm status` shows `none (N
 stored, no pointer)`), and each bucket listing then costs an extra request for that corpus. Remove
 them with `ietf-llm rm NAME`, then gather again. `rm` deletes everything the bucket holds for one
-corpus: its pointer, versions, gather status, access stamp, saved flags and stored mail. Stored mail
-older than the `--months` window can't be fetched again. It holds the corpus's lease while it
-deletes, so it's refused while a gather holds it, and leaves each gather host's local cache alone.
+corpus: its pointer, versions, gather status, access stamp, saved flags, stored mail, stored HTTP
+responses (the ETag cache) and its entry in the routing table. Stored mail older than the `--months`
+window can't be fetched again. It holds the corpus's lease while it deletes, renewing it as it goes,
+so it's refused while a gather holds it. If the lease is taken from it (by `unlock`), it stops, and
+running it again finishes the job. It leaves each gather host's local cache alone.
 
 `unlock` and `rm` ask before changing anything. A script passes `--yes`; without it they refuse to
 run when not attached to a terminal.

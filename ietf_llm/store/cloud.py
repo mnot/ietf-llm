@@ -938,13 +938,17 @@ class CloudCorpusStore(CorpusStore):
         return self._blobs.delete_problems(f"{PROBE_PREFIX}{uuid.uuid4().hex}/")
 
     @override
-    def set_current_version(self, corpus: str, version: str, expect: str) -> bool:
-        if version not in self._scan_versions(checked_corpus(corpus))[1]:
+    def set_current_version(
+        self, corpus: str, version: str, expect: Optional[str]
+    ) -> bool:
+        prefix = _versions_prefix(checked_corpus(corpus))
+        if not self._blobs.exists(f"{prefix}{version}/{_MANIFEST}"):
             raise ValueError(f"version {version} of {corpus!r} is not stored complete")
         record = self._control.pointer_record(corpus)
-        if record is None or record[0] != expect:
+        if (None if record is None else record[0]) != expect:
             return False
-        if not self._control.set_current(corpus, version, expect=record[1]):
+        token: object = ABSENT if record is None else record[1]
+        if not self._control.set_current(corpus, version, expect=token):
             return False
         self._cache_version(corpus, version)
         return True
@@ -954,16 +958,33 @@ class CloudCorpusStore(CorpusStore):
         return self._control.break_lease(checked_corpus(corpus), seen)
 
     @override
-    def remove_corpus(self, corpus: str) -> None:
+    def remove_corpus(self, corpus: str, owner: str) -> None:
         name = checked_corpus(corpus)
         if is_singleton(name):
             raise ValueError(f"{name!r} is a shared mirror, not a corpus")
+
+        def still_ours(step: str) -> None:
+            # Also extends the lease, so a large corpus can't outlive it.
+            if not self._control.confirm_lease(name, owner):
+                raise LeaseLost(name, f"rm stopped before {step}")
+
+        still_ours("deleting anything")
         self._control.delete_pointer(name)
         self._cache_version(name, None)
         with self._corpora_lock:
             self._corpora = None
             self._corpora_gen += 1
-        self._blobs.delete_prefix(_versions_prefix(name))
+        prefix = _versions_prefix(name)
+        versions = self._blobs.list_children(prefix)
+        # Manifests first, as the reaper does: a version interrupted part-way
+        # then reads as an unfinished upload, never as complete.
+        parallel_each(
+            lambda v: self._blobs.delete(f"{prefix}{v}/{_MANIFEST}"), versions
+        )
+        for version in versions:
+            still_ours(f"deleting version {version}")
+            self._blobs.delete_prefix(f"{prefix}{version}/")
+        still_ours("deleting its records")
         self._control.delete_records(name)
         if self._kv is not None:
             from ..corpus import routing  # noqa: PLC0415
@@ -972,6 +993,10 @@ class CloudCorpusStore(CorpusStore):
 
             cache_sync.clear(self._kv, name)
             routing.drop_corpus_entry(self._kv, name)
+        # The store has no conditional delete. Just confirmed, the lease is live
+        # and ours, so only an `unlock` and a new acquire inside this gap could
+        # put another holder's record here.
+        still_ours("deleting its lease")
         self._control.delete_lease(name)
 
     def _reap_versions(
@@ -1261,6 +1286,10 @@ class CloudCorpusStore(CorpusStore):
         # under corpora/<corpus>/access. Not best-effort-wrapped here — the
         # caller (access.note_access) swallows failures, so a read-only IAM
         # deployment that rejects the PUT degrades to "never recorded".
+        # A corpus with no pointer was removed (`ietf-llm rm`) while this
+        # replica still had it cached: a stamp would leave a stray key behind.
+        if self._control.resolve_current(corpus) is None:
+            return
         self._control.set_access(corpus, freshness.iso_now())
 
     @override
