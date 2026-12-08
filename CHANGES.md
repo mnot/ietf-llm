@@ -23,6 +23,9 @@ release is in its [GitHub release notes](https://github.com/mnot/ietf-llm/releas
 - **Gather no longer writes the `files/raw/` mail and GitHub text dumps.** Nothing read them by
   default, so you can delete any that are left over. `--no-raw`, `--github-label` and
   `--exclude-github-label` are accepted and ignored for one release, then they go.
+- **Your next gather of each corpus rebuilds its search index**, because the index format has
+  changed. Only minutes files are embedded again, so it shouldn't take long. Mail thread headers
+  also gain links to related threads (see below), which appear after that gather.
 - **`IETF_LLM_MCP_STATELESS` is gone.** The HTTP transport is always stateless now. `ietf-llm-mcp`
   also refuses arguments it doesn't recognise, where before it ignored them and started anyway.
 
@@ -44,6 +47,21 @@ Also new:
   writes, permissions and scratch space. Add `--embed` to check the embedding model too.
 - **`ietf-llm rollback`, `unlock` and `rm`** handle cloud recovery jobs that used to mean editing the
   bucket by hand.
+
+### New in the tools
+
+- **`person_attendance(person)`** answers which IETF plenaries someone was recorded at and which
+  meetings they registered for. It reads a mirror that a command-line gather or `ietf-llm --init`
+  keeps up to date; until that mirror exists, a local server asks Datatracker directly. Plenary
+  records start at IETF 108, so the absence of a record tells you nothing about earlier meetings.
+- **`read_file_section(..., author=…)`** returns only one sender's messages from a thread, issue or
+  pull request, in full.
+- **Threads link to each other.** A mail thread's header now says which earlier thread its first
+  message cites ("Opens by citing") and which later threads open by citing it ("Opened by citing
+  this"), so a thread that split off from another is one hop away. `find_message_citations` shows
+  the same links.
+- **Minutes search hits carry their Datatracker URL**, so you can cite them and pass them to
+  `get_by_url`.
 
 ### Running the HTTP server or the cloud backend
 
