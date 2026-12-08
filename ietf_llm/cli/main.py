@@ -49,11 +49,11 @@ from .skill_install import install_skills, sync_if_pristine
 
 
 def _init_report(rfc_corpus_reason: Optional[str] = None) -> None:
-    """Say what state `--init` left the machine in.
+    """Say what state `init` left the machine in.
 
     The housekeeping steps log only when they *change* something, which is
     right after a gather — noise nobody asked for — and wrong for a command
-    whose entire job is setting a machine up. A successful `--init` on an
+    whose entire job is setting a machine up. A successful `init` on an
     already-current machine otherwise prints nothing but unrelated skill
     warnings, and the user cannot tell it from a silent failure.
 
@@ -119,18 +119,18 @@ def _housekeeping(
     """Refresh the mirrors and skills a gather keeps current.
 
     Best-effort, never blocks exit. Runs after every gather — and on its own
-    for `--init`, because the automatic pull rides this path and a deployment
+    for `init`, because the automatic pull rides this path and a deployment
     that only ever reads never reaches it, leaving the RFC tools unavailable
     with nothing obvious to do about it. `forced` skips the RFC corpus's
     once-an-hour throttle, since asking explicitly is the point.
 
     `guarded` logs and swallows an exception from any one step so the later
     steps still run, for a caller that must not change its exit status.
-    `seeding` is this run's `--seed` / `--no-seed`, if given. `reap` (`--all`)
+    `seeding` is this run's `--seed` / `--no-seed`, if given. `reap` (`refresh`)
     also deletes failed first gathers from the store, always guarded.
 
     Returns why the RFC full-text corpus was not installed, if it was not, for
-    `--init` to report.
+    `init` to report.
     """
 
     def step(name: str, fn: Callable[[], Any], guard: bool = guarded) -> Any:
@@ -183,14 +183,14 @@ def _housekeeping(
 
 
 def _idle_housekeeping(args: GatherOptions, verbosity: Verbosity) -> None:
-    """Housekeeping for an `--all` run that has nothing to gather.
+    """Housekeeping for a `refresh` run that has nothing to gather.
 
     On the cloud backend the RFC, group and catalog data reach readers only
-    when the CLI publishes them, so a scheduled `--all` that exits early (an
+    when the CLI publishes them, so a scheduled `refresh` that exits early (an
     empty store, or `--used-within` finding nothing) would leave a new
     deployment serving none of it. Skipped on the local backend: there the
     caller already knows no corpus exists or none is in use, and the RFC seed
-    is a 285 MB download that `--init` or the first real gather brings.
+    is a 285 MB download that `init` or the first real gather brings.
 
     Never changes the exit status the caller is about to use: each step's
     failure is logged and swallowed.
@@ -304,7 +304,7 @@ def _log_finished(
 
 
 def _record_sweep(tally: SweepTally, verbosity: Verbosity, exit_status: int) -> None:
-    """Log and store what an `--all` sweep did, for the dead-man's switch on
+    """Log and store what a `refresh` sweep did, for the dead-man's switch on
     the serve side. A store that refuses the write must not change the exit
     status the sweep has earned."""
     run = _log_finished("Sweep", tally, verbosity, exit_status)

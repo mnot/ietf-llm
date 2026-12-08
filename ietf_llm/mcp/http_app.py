@@ -47,7 +47,7 @@ _SWEEP_TTL = 5.0
 #: failing store would re-run the whole (retrying) sweep in turn.
 _SWEEP_FAILURE_TTL = 2.0
 
-#: How long the `--all` sweep record is reused. It changes once per scheduled
+#: How long the `refresh` sweep record is reused. It changes once per scheduled
 #: sweep and its age is worked out afresh on every probe, so a minute's reuse
 #: costs an alert nothing and keeps the store read off most probes.
 _LAST_RUN_TTL = 60.0
@@ -232,7 +232,7 @@ def _summarise(sweep: _Sweep) -> "dict[str, Any]":
 
 
 def _last_run_record() -> "Optional[Dict[str, Any]]":
-    """The latest `--all` sweep record, reused for `_LAST_RUN_TTL`. A failed
+    """The latest `refresh` sweep record, reused for `_LAST_RUN_TTL`. A failed
     read serves the previous record, whose age stays true; the store outage
     itself shows on the store error counters."""
     with _state_lock:

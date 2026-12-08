@@ -935,7 +935,7 @@ _PARSE_CHUNK = 64
 #: The last mailbox parsed, keyed by corpus and the (path, size, mtime) of
 #: every .eml, so the registry and the thread stages of one gather share a
 #: parse while a later IMAP sync still forces a fresh one. One entry, so an
-#: `--all` sweep holds one corpus's mail at a time. Gather-only: no read tool
+#: `refresh` sweep holds one corpus's mail at a time. Gather-only: no read tool
 #: parses mail.
 _MAILBOX_MEMO: Dict[str, Tuple[Tuple[Tuple[str, int, int], ...], List[ParsedMail]]] = {}
 

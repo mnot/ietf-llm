@@ -1,4 +1,4 @@
-"""Listing helpers for the `ietf-llm` CLI's `--list` / `--all` modes.
+"""Listing helpers for the `ietf-llm` CLI's `list` / `refresh` commands.
 
 Split out of `__main__` to keep that module within its size budget; these
 are self-contained cache-enumeration / table-rendering helpers with no
@@ -22,7 +22,7 @@ def discover_gathered_wgs() -> List[str]:
     """Acronyms of every WG with a files/ subdir in the cache.
 
     Thin alias for `paths.cached_wg_names()` — kept as a named helper
-    because `--list` reads naturally with it. Local-only: `--list`'s renderer
+    because `list` reads naturally with it. Local-only: `list`'s renderer
     reads each corpus's local cache, so it has nothing to show for a corpus
     that lives only in a remote store.
     """
@@ -33,7 +33,7 @@ def all_corpora() -> List[str]:
     """Every gathered corpus the configured store knows about, sorted.
 
     Unlike `discover_gathered_wgs`, this goes through the corpus store, so on
-    the cloud backend `--all` enumerates the whole fleet from the control plane
+    the cloud backend `refresh` enumerates the whole fleet from the control plane
     rather than only what this host has cached locally.
     """
     return get_corpus_store().list_corpora()
@@ -120,7 +120,7 @@ def print_cached_wgs() -> int:
     if not wgs:
         print(
             "No corpora cached yet. Run `ietf-llm gather <name>` "
-            "(e.g. `ietf-llm httpbis`) to gather one.",
+            "(e.g. `ietf-llm gather httpbis`) to gather one.",
             file=sys.stderr,
         )
         return 1

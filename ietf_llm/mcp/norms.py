@@ -18,7 +18,7 @@ def _read_bundled_skill_body(skill: str) -> str:
     or a reinstall hint if it's missing.
 
     One source of truth: the same `data/skills/<skill>/SKILL.md` files that
-    `--install-skills` installs are what the MCP norms tools (and the server
+    `ietf-llm skills install` installs are what the MCP norms tools (and the server
     `instructions` field) serve — so the guidance can't drift between the
     skill a Claude/Codex/Gemini/opencode user sees and the tool output."""
     try:

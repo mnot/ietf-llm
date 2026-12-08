@@ -4,7 +4,7 @@ verification is what failed.
 **Why this exists.** `requests` verifies against certifi's bundle and `urllib`
 against OpenSSL's default paths, and on macOS neither of those is the system
 keychain. So a machine behind a TLS-inspecting corporate proxy fails every
-fetch we make — including the seed store, so `--init` cannot install the RFC
+fetch we make — including the seed store, so `init` cannot install the RFC
 corpus — against a root certificate the machine itself already trusts. That is
 the failure that motivated this: the enterprise root was installed and trusted,
 and we were the only thing on the box that could not see it.
@@ -46,7 +46,7 @@ build's way of teaching every Python the MDM root — leaves `ssl.SSLContext`
 naming a *subclass*, which is then what `truststore` captures and wraps. On
 CPython 3.14, where `verify_mode` grew the same global-resolving setter that
 `options` has, the assignment urllib3 makes for every connection recurses
-~980 frames deep and `--init` dies in the RFC index fetch. Any rebinding will
+~980 frames deep and `init` dies in the RFC index fetch. Any rebinding will
 do it — this is the report's traceback, frame for frame::
 
     python -c "import ssl; ssl.SSLContext = type('S', (ssl.SSLContext,), {}); \\

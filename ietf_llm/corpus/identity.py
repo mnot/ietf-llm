@@ -1,4 +1,4 @@
-"""Corpus identity helpers shared by the CLI (`--list`) and the MCP
+"""Corpus identity helpers shared by the CLI (`list`) and the MCP
 server (`list_corpora`).
 
 A cached corpus is one of:
@@ -125,7 +125,7 @@ def describe(wg: str) -> str:
     """A brief, network-free 'what this corpus is about' line.
 
     Drawn from on-disk metadata and the persisted gather config, so the
-    CLI (`--list`) and the MCP discovery tool can tell the consumer the
+    CLI (`list`) and the MCP discovery tool can tell the consumer the
     *subject* of a corpus — the group's name, the list it follows, the
     person whose drafts it tracks — not just its kind. Degrades on older
     caches (a group with no stored name falls back to its shortname; an

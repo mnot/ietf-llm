@@ -119,7 +119,7 @@ def merge_global(
     is logged when it overrides one.
 
     A CLI value applies to this run only, with a note when it differs from
-    the saved value. With `save` (`--init`) it is written to the global
+    the saved value. With `save` (`init`) it is written to the global
     config instead, even when the environment overrides it this run, so it is
     remembered once the env var is gone. `quiet` (`-q`) hides the notes.
     Secrets come from the environment only and are never persisted here.

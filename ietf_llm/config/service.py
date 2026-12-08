@@ -27,7 +27,7 @@ The **seed store** (issue #182) has two consumer knobs. `seed_url` is *where* â€
 static mirror a local gather seeds a corpus from before freshening (unrelated to
 the cloud `store_url` above); an empty / `off` / `none` value disables it. `seed_enabled`
 is *whether* â€” a persistent on/off toggle, default **on** (opt-out), that
-`--init --no-seed` / `--init --seed` flip via `set_seeding_enabled` (on a
+`init --no-seed` / `init --seed` flip via `set_seeding_enabled` (on a
 gather the flags apply to that run only). Kept separate so turning
 seeding off does not clobber a configured URL. Both use disable semantics the
 generic `_resolve` cannot express, so `seed_url()` / `seeding_enabled()` implement
@@ -265,7 +265,7 @@ def seeding_enabled(run: Optional[bool] = None) -> bool:
 
 def set_seeding_enabled(enabled: bool) -> None:
     """Persist the seeding on/off toggle to the global config (`seed_enabled`), as
-    `--init --no-seed` / `--init --seed` do. Env `IETF_LLM_SEED_ENABLED` still
+    `init --no-seed` / `init --seed` do. Env `IETF_LLM_SEED_ENABLED` still
     overrides a persisted value at read time."""
     data = dict(fs.load_global())
     data[SEED_ENABLED[1]] = enabled

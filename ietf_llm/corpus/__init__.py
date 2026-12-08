@@ -7,7 +7,7 @@ backend). They keep distinct dependency profiles and sit on different sides of
 the read/write line, so they stay as separate submodules:
 
   identity.py    — a corpus's kind/status and one-line description, for the
-                   CLI `--list` table and the MCP overview (read side)
+                   CLI `list` table and the MCP overview (read side)
   canonical.py   — steer a *new* gather toward an existing overlapping corpus
                    instead of duplicating it (gather / write side)
   routing.py     — per-corpus centroid routing (`which_corpus`) + the fleet

@@ -14,7 +14,7 @@ route the HTTP serve path exposes (R8). It records, for the running server:
     watching for cost and latency.
 
 Index-freshness and sweep-record gauges are NOT held here: they are derived at
-scrape time from the per-corpus `last-gathered` sentinels and the `--all`
+scrape time from the per-corpus `last-gathered` sentinels and the `refresh`
 sweep record (`last_run.py`) and passed into `render()`
 by the endpoint, so this module stays free of any `ietf_llm.mcp` import
 (no cycle) and holds no state that can go stale between scrapes.
@@ -327,7 +327,7 @@ def render(
     here so this module needs nothing from `ietf_llm.mcp` / `freshness`.
     `version` is the package version for the `build_info` series, passed in
     for the same reason (the endpoint already holds `__version__`).
-    `last_run` is the latest `--all` sweep record with its `age_seconds`, or
+    `last_run` is the latest `refresh` sweep record with its `age_seconds`, or
     None when none is stored, which leaves its gauges out.
 
     The whole body is built under the lock so a single scrape is a
@@ -453,7 +453,7 @@ def _render_locked(
         lab = f'corpus="{_escape_label(corpus)}"'
         lines.append(f"ietf_llm_corpus_last_gathered_age_seconds{{{lab}}} {age}")
 
-    # The latest `--all` sweep: a dead-man's switch for the scheduled gather,
+    # The latest `refresh` sweep: a dead-man's switch for the scheduled gather,
     # which per-corpus age cannot be once `--used-within` retires corpora.
     # A field that is missing or not a whole number leaves its gauge out rather
     # than failing the scrape; a negative age is a record dated in the future.

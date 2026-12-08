@@ -183,7 +183,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     Returns None when the corpus is installed and current, and otherwise a
     short reason why it is not. Every way this can decline is quiet by design —
     it runs as housekeeping after an unrelated gather, where a store that is
-    disabled or unreachable is not that gather's problem — but `--init` exists
+    disabled or unreachable is not that gather's problem — but `init` exists
     precisely to say what state the machine is in, and "not installed" with no
     reason sends the user looking in the wrong place. So the reason is
     *returned* rather than logged: the caller that cares prints it.

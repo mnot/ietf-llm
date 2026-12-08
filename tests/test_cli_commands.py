@@ -35,14 +35,15 @@ def _doc_invocations() -> List[List[str]]:
         fenced = re.findall(fence, text, re.M | re.S)
         prose = re.sub(fence, "", text, flags=re.M | re.S)
         spans = re.findall(r"`([^`]+)`", prose)
-        lines = [ln for block in fenced for ln in block.splitlines()]
-        lines += [" ".join(span.split()) for span in spans]
-        for line in lines:
-            found.extend(_invocations_in(line))
+        for block in fenced:
+            for line in block.splitlines():
+                found.extend(_invocations_in(line))
+        for span in spans:
+            found.extend(_invocations_in(" ".join(span.split()), prose=True))
     return found
 
 
-def _invocations_in(line: str) -> List[List[str]]:
+def _invocations_in(line: str, prose: bool = False) -> List[List[str]]:
     # Where the `ietf-llm` command itself starts, not a path or a user name;
     # in a `docker run`, its arguments follow the image.
     args = re.findall(r"(?:^\s*|\$\(|/bin/)ietf-llm(?=\s|$)([^`'|)\n]*)", line)
@@ -53,7 +54,7 @@ def _invocations_in(line: str) -> List[List[str]]:
         if not text.strip() or re.search(r"[\[$]|\b[A-Z]{3,}\b", text):
             continue  # the bare name, a synopsis, or a shell expansion
         argv = shlex.split(text)
-        if len(argv) == 1 and argv[0] in _NEEDS_ARGUMENTS:
+        if prose and len(argv) == 1 and argv[0] in _NEEDS_ARGUMENTS:
             continue  # a command named in prose, as `ietf-llm search`
         out.append(argv)
     return out

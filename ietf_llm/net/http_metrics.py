@@ -256,7 +256,7 @@ _state = threading.local()
 def reset() -> HttpMetrics:
     """Start a fresh accumulator for the current thread and return it.
 
-    Called at the top of each gather so `--all` (sequential, one thread)
+    Called at the top of each gather so `refresh` (sequential, one thread)
     reports per-corpus numbers rather than a running total."""
     metrics = HttpMetrics()
     _state.metrics = metrics

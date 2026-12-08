@@ -10,7 +10,7 @@ so nothing in this module needs touching when it changes.
 There is no bundled query/routing skill — routing comes from the MCP server's
 `instructions` field (see `data/mcp-instructions.md`), served to every client.
 
-`--install-skills` detects every supported harness present on the machine
+`skills install` detects every supported harness present on the machine
 (Claude Code, Codex, Gemini CLI, opencode — all adopters of the Agent Skills
 open standard) and installs each bundled skill into every one's skills
 directory, with idempotency and a safety check for user edits. It is a
@@ -90,7 +90,7 @@ def _wsl_windows_home() -> Optional[Path]:
     means we don't detect a Windows-side install, not a crash.
 
     Two subprocesses with a cold start to pay, so only the explicit
-    `--install-skills` path calls this; the per-gather `sync_if_pristine`
+    `skills install` path calls this; the per-gather `sync_if_pristine`
     takes its Windows-side roots from the manifest instead.
     """
     if not _is_wsl():
@@ -313,7 +313,7 @@ def _install_into(root: Path, skills: List[Path]) -> None:
 
 def install_skills() -> int:
     """Install the bundled skills into every supported harness present on this
-    machine (`--install-skills`).
+    machine (`skills install`).
 
     Every bundled skill goes into each detected harness's own skills dir.
     Overwrites any existing copy at each destination (explicit install) —
@@ -395,7 +395,7 @@ def sync_if_pristine(verbosity: Verbosity = Verbosity.STATUS) -> None:
         silently update it to the bundled version;
       - otherwise (local edits, or installed by a release predating the
         manifest) → print a one-line notice prompting an explicit
-        `--install-skills`, so edits are never clobbered silently.
+        `skills install`, so edits are never clobbered silently.
     """
     try:
         _sync_if_pristine(verbosity)
@@ -426,7 +426,7 @@ def _sync_if_pristine(verbosity: Verbosity) -> None:
     # The one thing this gives up: the manifest lives in the cache dir, which
     # a user may clear. After that the Linux-side roots are still rediscovered
     # from the table, but a Windows-side install is unmanaged — no sync, no
-    # divergence notice, no orphan prune — until the next `--install-skills`
+    # divergence notice, no orphan prune — until the next `skills install`
     # records it again.
     roots = {h.skills_root for h in _harnesses_for(_home())}
     roots |= {Path(dest).parent for dest in manifest}
