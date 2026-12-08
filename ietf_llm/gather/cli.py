@@ -317,7 +317,7 @@ def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
         "index is built on every gather (incremental — only new / changed "
         "files are re-embedded). Use this to defer index work on the "
         "first gather, then re-run without the flag later. This run only; "
-        "`ietf-llm config set no_embed true` (or --init) saves it.",
+        "`ietf-llm config set no_embed true` (or `ietf-llm init`) saves it.",
     )
     embed_group.add_argument(
         "--embed",
@@ -326,14 +326,14 @@ def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
         const=False,
         help="Build the semantic search index, overriding a saved --no-embed "
         "(the default behaviour otherwise). This run only; `ietf-llm config "
-        "set no_embed false` (or --init) saves it.",
+        "set no_embed false` (or `ietf-llm init`) saves it.",
     )
     parser.add_argument(
         "--embed-model",
         metavar="MODEL",
         help="Embedding model id. Defaults to a small local "
         "sentence-transformers model with no API key. This run only; "
-        "`ietf-llm config set embed_model MODEL` (or --init) saves it.",
+        "`ietf-llm config set embed_model MODEL` (or `ietf-llm init`) saves it.",
     )
 
 
@@ -345,7 +345,7 @@ def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         default=None,
         help="Seed from the public seed store, overriding a saved --no-seed. "
-        "This run only; `ietf-llm config set seed_enabled true` (or --init) "
+        "This run only; `ietf-llm config set seed_enabled true` (or `ietf-llm init`) "
         "saves it. See --no-seed.",
     )
     parser.add_argument(
@@ -357,7 +357,7 @@ def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
         "and offline. By default a gather of a covered corpus fetches a "
         "prebuilt snapshot over the network from the seed store "
         "(IETF_LLM_SEED_URL) and freshens it. This run only; `ietf-llm config "
-        "set seed_enabled false` (or --init) saves it, which also stops "
+        "set seed_enabled false` (or `ietf-llm init`) saves it, which also stops "
         "`list_corpora` looking the catalog up there (issue #182).",
     )
 

@@ -90,7 +90,7 @@ def test_gather_hint_phrasing_follows_default(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(service_config, "_GATHER_DEFAULT", True)
     assert "start_gather" in service_config.gather_suggestion("tls")
     monkeypatch.setattr(service_config, "_GATHER_DEFAULT", False)
-    assert "ietf-llm tls" in service_config.gather_suggestion("tls")
+    assert "ietf-llm gather tls" in service_config.gather_suggestion("tls")
 
 
 # --- tool_start_gather ----------------------------------------------------

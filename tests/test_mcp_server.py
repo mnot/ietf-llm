@@ -351,7 +351,7 @@ def test_list_corpora_states_session_facts(
     off = mcp.corpus.tool_list_corpora()
     assert "shared http server" in off.lower()
     assert "read-only" in off.lower()
-    assert "ietf-llm <name>" in off
+    assert "ietf-llm gather <name>" in off
 
 
 def test_set_deployment_mode_normalises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1567,7 +1567,7 @@ def test_get_by_url_returns_helpful_miss_message(
     out = mcp.chunks.tool_get_by_url("wg", "https://mailarchive.ietf.org/arch/msg/x/y/")
     assert "No cached chunk" in out
     assert "w3.org/mid" in out
-    assert "ietf-llm wg" in out  # the recovery hint
+    assert "ietf-llm gather wg" in out  # the recovery hint
 
 
 # --- get_chunks_batch (cross-file batch reads) ---------------------------
@@ -2032,5 +2032,5 @@ def test_find_related_records_access_and_keeps_the_no_index_reply(
     monkeypatch.setattr(mcp.guards, "note_access", noted.append)
     out = mcp.search.tool_find_related("wg", "threads/x.md", 1)
     assert "no related chunks" in out
-    assert "`ietf-llm wg --embed` has not been run" in out
+    assert "`ietf-llm gather wg --embed` has not been run" in out
     assert noted == ["wg"]

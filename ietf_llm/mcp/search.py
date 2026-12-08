@@ -69,7 +69,7 @@ def empty_search_message(
         no_index = (
             f"the corpus may have no search index — re-gather it with {regather_call(wg)}"
             if gather_enabled()
-            else f"has `ietf-llm {wg} --embed` been run?"
+            else f"has `ietf-llm gather {wg} --embed` been run?"
         )
         return f"({what} — {no_index})"
     active = [f"{name}={value!r}" for name, value in filters if value]
@@ -590,7 +590,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
             no_index = (
                 f"no search index, or {seed} — re-gather with {regather_call(wg)}"
                 if gather_enabled()
-                else f"{seed}, or `ietf-llm {wg} --embed` has not been run"
+                else f"{seed}, or `ietf-llm gather {wg} --embed` has not been run"
             )
             return with_freshness(wg, f"(no related chunks — {no_index})")
         active = [
@@ -783,7 +783,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
         how = (
             're-gather each with `start_gather(corpus="<name>", force=True)`'
             if gather_enabled()
-            else "run `ietf-llm <name>`"
+            else "run `ietf-llm gather <name>`"
         )
         skip_notes.append(f"no embedding index — {how}: " + ", ".join(no_index))
     for model, members in embed_failed.items():

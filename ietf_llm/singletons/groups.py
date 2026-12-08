@@ -2,7 +2,7 @@
 
 A cross-corpus singleton, not a gathered Working Group. It lives at
 `~/.cache/ietf-llm/_groups/` (the leading underscore keeps it out of
-`list_corpora` / `ietf-llm --list`) and is laid out like a corpus so the
+`list_corpora` / `ietf-llm list`) and is laid out like a corpus so the
 embedding and seed machinery apply unchanged. On the cloud backend it is a
 published fleet singleton (`store.singleton`): a reader gets the current
 version's directory from the store, and the paths below name the writer's
@@ -69,7 +69,7 @@ _STATE_LABELS = {
 
 NOT_GATHERED = (
     "The chartered-group mirror has not been gathered yet. Run "
-    "`ietf-llm --init` (about a 285 MB download) in a terminal to fetch it, "
+    "`ietf-llm init` (about a 285 MB download) in a terminal to fetch it, "
     "then retry."
 )
 
@@ -79,7 +79,7 @@ _CLEAN_RE = re.compile(r"""[\]().,?:;"'/]""")
 NOT_PUBLISHED = (
     "The chartered-group mirror is not available: it has not been published "
     "to this deployment's store yet. Whoever runs the gathers publishes it "
-    "with `ietf-llm --init` (about a 285 MB download). `find_efforts` still "
+    "with `ietf-llm init` (about a 285 MB download). `find_efforts` still "
     "ranks the active efforts if the effort catalog has been published."
 )
 

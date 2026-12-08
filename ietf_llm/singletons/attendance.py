@@ -31,14 +31,14 @@ ATTENDANCE_TTL_SECONDS = 24 * 60 * 60
 
 
 _NOT_GATHERED = (
-    "The attendance record has not been gathered yet. Run `ietf-llm --init` "
+    "The attendance record has not been gathered yet. Run `ietf-llm init` "
     "(about a 285 MB download) in a terminal to fetch it, then retry."
 )
 
 _NOT_PUBLISHED = (
     "The attendance record is not available: it has not been published to this "
     "deployment's store yet. Whoever runs the gathers publishes it with "
-    "`ietf-llm --init` (about a 285 MB download)."
+    "`ietf-llm init` (about a 285 MB download)."
 )
 
 

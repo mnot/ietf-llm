@@ -390,7 +390,7 @@ def gather_suggestion(corpus: str, *, purpose: str = "", force: bool = False) ->
     phrased for the environment.
 
     With in-session gather enabled it names the `start_gather` tool;
-    otherwise the `ietf-llm <corpus>` shell command. `purpose` is an
+    otherwise the `ietf-llm gather <corpus>` shell command. `purpose` is an
     optional trailing clause (`"to refresh"`, `"to gather it"`); `force=True`
     adds the `force` argument for a deliberate re-gather of an already-cached
     corpus (no-op on the shell form, where the bare command re-gathers).
@@ -399,5 +399,5 @@ def gather_suggestion(corpus: str, *, purpose: str = "", force: bool = False) ->
         arg = ", force=True" if force else ""
         cmd = f'call `start_gather(corpus="{corpus}"{arg})`'
     else:
-        cmd = f"run `ietf-llm {corpus}`"
+        cmd = f"run `ietf-llm gather {corpus}`"
     return f"{cmd} {purpose}".rstrip() if purpose else cmd

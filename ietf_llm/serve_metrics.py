@@ -293,7 +293,7 @@ _LAST_RUN_GAUGES = (
     (
         "ietf_llm_fleet_last_run_age_seconds",
         "age_seconds",
-        "Seconds since the last `ietf-llm --all` sweep finished.",
+        "Seconds since the last `ietf-llm refresh` sweep finished.",
     ),
     (
         "ietf_llm_fleet_last_run_failed",

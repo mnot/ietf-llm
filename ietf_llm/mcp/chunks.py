@@ -388,7 +388,7 @@ def tool_get_by_url(wg: str, url: str) -> str:  # noqa: PLR0911
         reindex = (
             f"re-gather it with {regather_call(wg)}"
             if gather_enabled()
-            else f"run `ietf-llm {wg} --rebuild-embeddings`"
+            else f"run `ietf-llm gather {wg} --rebuild-embeddings`"
         )
         return (
             f"No cached chunk for {url}. get_by_url resolves the URL forms "
@@ -613,7 +613,7 @@ def _chunk_not_found_hint(wg: str, file: str, chunk_idx: int) -> str:
         no_index = (
             f"the search index hasn't been built — re-gather it with {regather_call(wg)}"
             if gather_enabled()
-            else f"`ietf-llm {wg} --embed` hasn't been run"
+            else f"`ietf-llm gather {wg} --embed` hasn't been run"
         )
         return (
             f"No chunks indexed for `{file}` in {wg}. "

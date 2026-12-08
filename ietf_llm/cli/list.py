@@ -119,7 +119,7 @@ def print_cached_wgs() -> int:
     wgs = discover_gathered_wgs()
     if not wgs:
         print(
-            "No corpora cached yet. Run `ietf-llm <name>` "
+            "No corpora cached yet. Run `ietf-llm gather <name>` "
             "(e.g. `ietf-llm httpbis`) to gather one.",
             file=sys.stderr,
         )

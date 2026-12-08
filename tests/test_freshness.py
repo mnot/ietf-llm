@@ -116,7 +116,7 @@ def test_warning_fires_at_or_past_threshold(isolated_home: Path) -> None:
     # The warning names the WG, the age in days, and how to refresh.
     assert "wg" in warning
     assert "days ago" in warning
-    assert "ietf-llm wg" in warning
+    assert "ietf-llm gather wg" in warning
 
 
 def test_custom_threshold_overrides_default(isolated_home: Path) -> None:
@@ -163,7 +163,7 @@ def test_freshness_line_escalates_to_warning_when_stale(isolated_home: Path) -> 
     # Same escalated text as staleness_warning.
     assert line == staleness_warning("wg")
     assert "⚠" in line
-    assert "ietf-llm wg" in line
+    assert "ietf-llm gather wg" in line
 
 
 # --- gather_min_interval_hours: env resolution ----------------------------

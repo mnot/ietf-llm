@@ -188,12 +188,12 @@ def not_available(what: str) -> str:
     if store_capabilities().publishes_remotely:
         how = (
             "it has not been published to this deployment's store; whoever "
-            "runs the gathers publishes it with `ietf-llm --init` "
+            "runs the gathers publishes it with `ietf-llm init` "
             "(about a 285 MB download)"
         )
     else:
         how = (
-            "it is not installed on this server; `ietf-llm --init` installs it "
+            "it is not installed on this server; `ietf-llm init` installs it "
             "(about a 285 MB download)"
         )
     return (

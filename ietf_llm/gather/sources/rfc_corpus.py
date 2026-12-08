@@ -195,7 +195,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     if not service_config.seeding_enabled(seeding):
         return (
             "seeding is disabled (`--no-seed`, or IETF_LLM_SEED_ENABLED=off); "
-            "re-enable it and install in one go with `ietf-llm --init --seed`"
+            "re-enable it and install in one go with `ietf-llm init --seed`"
         )
     # Lazy for the same reason as the block below.
     from ...seed import generation as seed_generation  # noqa: PLC0415

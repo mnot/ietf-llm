@@ -99,7 +99,7 @@ def gather_brief() -> str:
         )
     return (
         "read-only — no `start_gather`; to add a corpus have the user run "
-        "`ietf-llm <name>` locally"
+        "`ietf-llm gather <name>` locally"
     )
 
 
@@ -146,7 +146,7 @@ def session_section() -> str:
         guidance = (
             "This server can't gather, and has no live Datatracker lookups. To "
             "add a corpus `list_corpora` doesn't show, tell the user to run "
-            "`ietf-llm <name>` locally, then query it here; for draft and meeting "
+            "`ietf-llm gather <name>` locally, then query it here; for draft and meeting "
             "facts use the offline `list_drafts` / `list_meetings` / "
             "`read_minutes`."
         )

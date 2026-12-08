@@ -268,7 +268,7 @@ def test_uncached_effort_shows_gather_hint(isolated_home: Path) -> None:
     _seed_catalog(isolated_home, [_effort("httpbis", "HTTP", "transport")])
     out = catalog.render_efforts("transport")
     assert "not gathered" in out
-    assert "ietf-llm <acronym>" in out  # the gather hint footer
+    assert "ietf-llm gather <acronym>" in out  # the gather hint footer
 
 
 # --- Reader: state rendering ----------------------------------------------

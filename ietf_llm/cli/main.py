@@ -411,7 +411,7 @@ def main() -> None:  # noqa: PLR0912
         if not targets:
             print(
                 "No gathered corpora found. "
-                "Run `ietf-llm <name>` once per corpus first.",
+                "Run `ietf-llm gather <name>` once per corpus first.",
                 file=sys.stderr,
             )
             _idle_housekeeping(options, verbosity)

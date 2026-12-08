@@ -1210,7 +1210,7 @@ def _open_query_db(wg: str, verbose: Verbosity) -> Optional[sqlite3.Connection]:
     conn = _try_connect_ro(wg)
     if conn is None:
         log(
-            f"No embeddings index for {wg}. Run `ietf-llm {wg} --embed` first.",
+            f"No embeddings index for {wg}. Run `ietf-llm gather {wg} --embed` first.",
             verbose,
             level=LogLevel.ERROR,
         )
@@ -1236,7 +1236,7 @@ def _open_query_db(wg: str, verbose: Verbosity) -> Optional[sqlite3.Connection]:
             return _try_connect_ro(wg)
         log(
             f"Embeddings index for {wg} is an older schema; re-run "
-            f"`ietf-llm {wg}` (or --rebuild-embeddings) to upgrade it.",
+            f"`ietf-llm gather {wg}` (or --rebuild-embeddings) to upgrade it.",
             verbose,
             level=LogLevel.ERROR,
         )

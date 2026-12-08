@@ -239,7 +239,7 @@ def test_the_disabled_seeding_remedy_is_a_command_that_runs(
     it would hand the user of a machine that has no corpus a dead end."""
     monkeypatch.setenv("IETF_LLM_SEED_ENABLED", "off")
     reason = rfc_corpus.ensure_rfc_corpus(Verbosity.QUIET)
-    assert reason and "--init --seed" in reason
+    assert reason and "ietf-llm init --seed" in reason
 
 
 # --- enumeration ------------------------------------------------------------

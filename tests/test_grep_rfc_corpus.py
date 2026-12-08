@@ -159,7 +159,7 @@ def test_missing_corpus_says_how_to_install_it(isolated_home: Path) -> None:
     assert isolated_home
     out = tool_grep_corpus("rfcs", "anything")
     assert "not installed" in out
-    assert "--init" in out
+    assert "ietf-llm init" in out
 
 
 def test_a_failed_scan_never_renders_as_absence(corpus: Path, monkeypatch: Any) -> None:

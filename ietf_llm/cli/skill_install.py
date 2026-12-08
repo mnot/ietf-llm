@@ -417,7 +417,7 @@ def _sync_if_pristine(verbosity: Verbosity) -> None:
     #
     # Deliberately *not* `_harnesses()`: that probes for a Windows-side home,
     # and `_wsl_windows_home()`'s cmd.exe/wslpath cold start (100ms-1s under
-    # WSL) is too much to spend on every `ietf-llm <wg>` run for what is only
+    # WSL) is too much to spend on every `ietf-llm gather <wg>` run for what is only
     # a convenience nudge. The manifest gets us the same coverage for free —
     # anything we installed Windows-side is recorded there, so it still syncs,
     # and a Windows harness we have never written to has nothing to sync. It
@@ -462,7 +462,7 @@ def _report_diverged(diverged: List[Path], verbosity: Verbosity) -> None:
     log(
         f"Edited since install, so not updated: {', '.join(skills)} "
         f"in {', '.join(places)}. "
-        "Run `ietf-llm --install-skills` to overwrite local edits.",
+        "Run `ietf-llm skills install` to overwrite local edits.",
         verbosity,
         level=LogLevel.STATUS,
     )

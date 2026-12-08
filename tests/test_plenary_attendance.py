@@ -305,7 +305,7 @@ def test_tool_without_record_and_without_gate_points_at_housekeeping(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
     out = tool_person_attendance("Mark Nottingham")
-    assert "has not been gathered" in out and "`ietf-llm --init`" in out
+    assert "has not been gathered" in out and "`ietf-llm init`" in out
 
 
 def test_tool_live_fallback_answers_without_a_gather(

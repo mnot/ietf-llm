@@ -155,7 +155,7 @@ def missing_digest_message(wg: str, kind: str) -> str:
         add_repos = (
             f'`start_gather(corpus="{wg}", github=["owner/repo"])`'
             if gather_enabled()
-            else f"`ietf-llm {wg} --github owner/repo`"
+            else f"`ietf-llm gather {wg} --github owner/repo`"
         )
         noun = "Issues" if kind == "issues" else "Pull requests"
         hint = (

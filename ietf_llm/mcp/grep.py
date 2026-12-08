@@ -17,7 +17,7 @@ matching line to the chunk containing it.
 
 **Two backends behind one tool.** A gathered corpus is scanned as files, a line
 at a time. The RFC series (`corpus="rfcs"`) has no files to scan — only the
-`embeddings.db` that `ietf-llm --init` installs — so it is scanned as assembled
+`embeddings.db` that `ietf-llm init` installs — so it is scanned as assembled
 section text instead, which also lets a phrase match across the 72-column wrap.
 The dispatcher at `tool_grep_corpus` picks; the RFC scan lives in `grep_rfc`,
 where the differences a caller sees are set out above `grep_rfc_corpus`.

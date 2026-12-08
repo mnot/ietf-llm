@@ -32,7 +32,7 @@ from .rfc_text import RFC_CORPUS, not_available, provenance_line, status_note
 # --- the RFC series ----------------------------------------------------------
 #
 # The RFC corpus is not a gathered corpus: it has no `files/` dir, only an
-# `embeddings.db` installed by `ietf-llm --init`. The plain-text mirror this
+# `embeddings.db` installed by `ietf-llm init`. The plain-text mirror this
 # would otherwise scan (`_rfc/text/`) is publisher-side and absent on a client,
 # so the chunk table *is* the text on every machine that has the corpus at all
 # — and scanning it is the only implementation that works for the people who
