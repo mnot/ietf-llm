@@ -37,9 +37,13 @@ jobs:
     # Names the upstream releases in play when this fails.
     - name: Show resolved versions
       run: .venv/bin/pip freeze --exclude-editable
-    - name: Typecheck
-      run: make typecheck
-    - name: Lint
-      run: make lint
+    # Test first, and always run all three: a new ruff or pyrefly release must
+    # not hide a runtime break, and the run should show which steps failed.
     - name: Test
       run: make test
+    - name: Typecheck
+      if: ${{ !cancelled() }}
+      run: make typecheck
+    - name: Lint
+      if: ${{ !cancelled() }}
+      run: make lint
