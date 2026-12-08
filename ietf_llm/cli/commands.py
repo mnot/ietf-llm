@@ -32,8 +32,8 @@ from .search import add_search_arguments
 
 #: Each name here hides the corpus of the same name from `ietf-llm NAME`;
 #: `ietf-llm gather NAME` still reaches it. The admin verbs (`status`,
-#: `doctor`, `versions`, `rollback`, `unlock`, `rm`) and `config` join this
-#: tuple and `build_command_parser` when they land.
+#: `versions`, `rollback`, `unlock`, `rm`) and `config` join this tuple and
+#: `build_command_parser` when they land.
 SUBCOMMANDS = (
     "gather",
     "refresh",
@@ -42,6 +42,7 @@ SUBCOMMANDS = (
     "search",
     "skills",
     "completion",
+    "doctor",
 )
 
 SHELLS = ("bash", "zsh", "fish")
@@ -61,6 +62,7 @@ class Command:
     used_within: Optional[int] = None
     shell: Optional[str] = None
     search: Optional[argparse.Namespace] = None
+    doctor: Optional[argparse.Namespace] = None
     verbosity: Verbosity = Verbosity.STATUS
 
     def gathers(self) -> List[GatherOptions]:
@@ -198,6 +200,24 @@ def build_command_parser() -> argparse.ArgumentParser:
         'ietf-llm completion zsh)"` in your shell rc.',
     )
     completion.add_argument("shell", choices=SHELLS, metavar="SHELL")
+
+    doctor = _add(
+        commands,
+        "doctor",
+        "Check this deployment's configuration and bucket.",
+        "Check the configuration, the bucket's credentials, conditional writes "
+        "and delete permissions, the scratch dir and the embedding model, "
+        "reporting each as pass, fail (with the fix) or skip. Exits non-zero "
+        "if any check fails. The bucket checks write and delete a few objects "
+        "under doctor/ in the bucket.",
+    )
+    doctor.add_argument(
+        "--embed",
+        action="store_true",
+        help="Also embed one string with the configured model: a request to "
+        "a remote endpoint, or loading an on-device one.",
+    )
+    doctor.add_argument("--json", action="store_true", help="Print JSON.")
     return parser
 
 
@@ -246,6 +266,7 @@ def _from_subcommand(args: argparse.Namespace) -> Command:
         used_within=used_within,
         shell=getattr(args, "shell", None),
         search=args if action == "search" else None,
+        doctor=args if action == "doctor" else None,
         verbosity=_verbosity(args),
     )
 

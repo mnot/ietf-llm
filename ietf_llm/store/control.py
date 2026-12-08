@@ -37,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..last_run import declined
+from ..log import LogLevel, log
 from ..paths import checked_corpus
 from .capabilities import LeaseInfo, SlotInfo
 from .kv import ABSENT, ANY, KvStore, Record
@@ -45,9 +46,9 @@ from .singleton import is_singleton
 _CORPORA = "corpora/"
 _SLOTS_KEY = "fleet/slots"
 _LAST_RUN_KEY = "fleet/last-run"
-#: Where `conditional_write_problems` writes its throwaway probe: outside
-#: `corpora/` and `fleet/`, so no listing ever sees it.
-_PROBE_PREFIX = "doctor/"
+#: Where `ietf-llm doctor` writes its throwaway probes: outside `corpora/` and
+#: `fleet/`, so no listing ever sees them.
+PROBE_PREFIX = "doctor/"
 #: Concurrent writers per race in that probe, and how long they wait for each
 #: other before the probe gives up.
 _PROBE_WRITERS = 8
@@ -513,11 +514,12 @@ class KvControlPlane:
     def conditional_write_problems(self) -> List[str]:
         """Check that the KvStore enforces, atomically, the preconditions every
         compare-and-swap above depends on. Writes one throwaway key under
-        `_PROBE_PREFIX` and deletes it afterwards. Returns what it found wrong;
+        `PROBE_PREFIX` and deletes it afterwards. Returns what it found wrong;
         empty when all hold. A bucket that ignores them, or checks them apart
         from the write, lets two hosts hold one lease (issue #533). Errors from
-        the store itself (credentials, permissions) propagate."""
-        key = f"{_PROBE_PREFIX}{uuid.uuid4().hex}/probe"
+        the store itself (credentials, permissions) propagate, except a refused
+        delete of the probe, which is logged."""
+        key = f"{PROBE_PREFIX}{uuid.uuid4().hex}/probe"
         problems: List[str] = []
         try:
             created = self._race(key, ABSENT, "create")
@@ -545,5 +547,26 @@ class KvControlPlane:
                     f"token gave {swapped} winner(s), not exactly one"
                 )
         finally:
-            self._kv.delete(key)
+            try:
+                self._kv.delete(key)
+            except Exception as err:  # noqa: BLE001
+                # A role without delete rights still has its writes judged;
+                # `delete_problems` is the check that reports the refusal.
+                log(
+                    f"store: could not delete the probe object {key}: "
+                    f"{type(err).__name__}: {err}",
+                    level=LogLevel.WARN,
+                )
         return problems
+
+    def probe_reads(self) -> int:
+        """List the corpora and read one pointer, the two reads every reader
+        and gather starts with; returns how many corpora are listed. With
+        none, the pointer read is of a key that does not exist, which still
+        needs read access. Errors from the store propagate."""
+        names = self._kv.list_children(_CORPORA)
+        if names:
+            self._kv.get(f"{_CORPORA}{names[0]}/pointer")
+        else:
+            self._kv.get(f"{PROBE_PREFIX}{uuid.uuid4().hex}/pointer")
+        return len(names)

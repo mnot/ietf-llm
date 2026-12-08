@@ -71,7 +71,7 @@ from .capabilities import (
     SlotInfo,
     VersionInfo,
 )
-from .control import KvControlPlane, key_prefix
+from .control import PROBE_PREFIX, KvControlPlane, key_prefix
 from .corpus import (
     CorpusStore,
     LeaseLost,
@@ -897,6 +897,14 @@ class CloudCorpusStore(CorpusStore):
     @override
     def conditional_write_problems(self) -> List[str]:
         return self._control.conditional_write_problems()
+
+    @override
+    def probe_reads(self) -> int:
+        return self._control.probe_reads()
+
+    @override
+    def delete_problems(self) -> List[str]:
+        return self._blobs.delete_problems(f"{PROBE_PREFIX}{uuid.uuid4().hex}/")
 
     def _reap_versions(self, corpus: str, current_version: str) -> None:
         """Delete the blob content of `corpus`'s superseded versions, keeping the

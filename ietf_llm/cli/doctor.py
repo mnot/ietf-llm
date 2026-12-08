@@ -1,0 +1,245 @@
+"""`ietf-llm doctor`: check a deployment with the configuration the server
+reads, before the first gather and after any change to the bucket or its
+policy. Each check passes, fails with the fix, or is skipped with the reason.
+
+The bucket checks write and delete a few objects under `doctor/<uuid>/`,
+outside the corpora and fleet keys. They need the gather job's credentials; a
+replica's read-only role fails them by design.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import tempfile
+from dataclasses import asdict, dataclass
+from typing import Any, List, Optional, Tuple
+
+from .. import config
+from ..config import check as config_check
+from ..config import service
+from ..embeddings import DEFAULT_EMBED_MODEL, _get_embed_model, is_remote_embed_model
+from ..log import Verbosity
+from ..paths import get_cache_dir
+from ..store.capabilities import StoreCapabilities
+from ..store.corpus import CorpusStore, get_corpus_store, store_capabilities
+
+PASS = "pass"
+FAIL = "fail"
+SKIP = "skip"
+
+_PROVISION = "see 'What to provision' in docs/cloud.md"
+_GIB = 1024**3
+
+
+@dataclass(frozen=True)
+class Check:
+    """One line of the report. `fix` is set only when the check failed."""
+
+    name: str
+    status: str
+    detail: str
+    fix: str = ""
+
+
+def run(args: argparse.Namespace) -> int:
+    """Run every check, print the report, and return the exit status: 1 if
+    any check failed, else 0."""
+    checks = run_checks(embed=bool(args.embed))
+    failed = any(c.status == FAIL for c in checks)
+    if args.json:
+        print(
+            json.dumps(
+                {"ok": not failed, "checks": [asdict(c) for c in checks]}, indent=2
+            )
+        )
+    else:
+        _print_report(checks)
+    return 1 if failed else 0
+
+
+def run_checks(*, embed: bool = False) -> List[Check]:
+    """Every check, in order. A check that cannot run because an earlier one
+    failed is skipped, naming that check."""
+    checks = [_check_config()]
+    caps: Optional[StoreCapabilities] = None
+    if checks[0].status == PASS:
+        caps = store_capabilities()
+    checks.extend(_check_bucket(caps))
+    checks.append(_check_scratch(caps))
+    checks.append(_check_embedding(call=embed))
+    return checks
+
+
+def _print_report(checks: List[Check]) -> None:
+    width = max(len(c.name) for c in checks)
+    for c in checks:
+        print(f"{c.status.upper():4}  {c.name:{width}}  {c.detail}")
+        if c.fix:
+            print(f"{'':4}  {'':{width}}  fix: {c.fix}")
+    failed = sum(c.status == FAIL for c in checks)
+    print(f"\n{failed} of {len(checks)} checks failed." if failed else "\nAll passed.")
+
+
+def _check_config() -> Check:
+    name = "configuration"
+    problems = config_check.check()
+    if problems.errors:
+        return Check(
+            name,
+            FAIL,
+            " ".join(problems.errors),
+            "correct the setting named above, then run doctor again",
+        )
+    if store_capabilities().publishes_remotely:
+        where = f"cloud backend, {service.store_url()}"
+    else:
+        where = "local backend"
+    return Check(name, PASS, " ".join([where, *problems.warnings]))
+
+
+def _check_bucket(caps: Optional[StoreCapabilities]) -> List[Check]:
+    """Checks 2 to 4, which need a bucket."""
+    names = ("credentials", "conditional writes", "delete permissions")
+    if caps is None:
+        return [Check(n, SKIP, "the configuration check failed") for n in names]
+    if not caps.publishes_remotely:
+        return [Check(n, SKIP, "the local backend has no bucket") for n in names]
+    try:
+        store = get_corpus_store()
+        listed = store.probe_reads()
+    except Exception as err:  # noqa: BLE001
+        return [
+            Check(
+                names[0],
+                FAIL,
+                _describe(err),
+                "check the AWS credentials, IETF_LLM_STORE_URL and, for a "
+                "non-AWS service, IETF_LLM_STORE_ENDPOINT_URL; " + _PROVISION,
+            ),
+            *(Check(n, SKIP, "the credentials check failed") for n in names[1:]),
+        ]
+    return [
+        Check(names[0], PASS, f"listed {listed} corpora and read a pointer"),
+        _check_conditional_writes(store),
+        _check_deletes(store),
+    ]
+
+
+def _check_conditional_writes(store: CorpusStore) -> Check:
+    name = "conditional writes"
+    fix = (
+        "use a bucket that enforces If-None-Match and If-Match on PutObject; "
+        "the cloud store supports no other kind"
+    )
+    try:
+        problems = store.conditional_write_problems()
+    except Exception as err:  # noqa: BLE001
+        return Check(name, FAIL, _describe(err), "grant s3:PutObject; " + _PROVISION)
+    if problems:
+        return Check(name, FAIL, "; ".join(problems), fix)
+    return Check(name, PASS, "If-None-Match and If-Match are enforced atomically")
+
+
+def _check_deletes(store: CorpusStore) -> Check:
+    name = "delete permissions"
+    fix = (
+        "grant s3:DeleteObject, s3:AbortMultipartUpload and "
+        "s3:ListBucketMultipartUploads; " + _PROVISION
+    )
+    try:
+        problems = store.delete_problems()
+    except Exception as err:  # noqa: BLE001
+        return Check(name, FAIL, _describe(err), fix)
+    if problems:
+        return Check(name, FAIL, "; ".join(problems), fix)
+    return Check(name, PASS, "deleted an object and aborted a multipart upload")
+
+
+def _check_scratch(caps: Optional[StoreCapabilities]) -> Check:
+    """The cloud backend stages versions in the scratch dir; the local backend
+    writes corpora to the cache dir."""
+    if caps is None:
+        return Check("scratch dir", SKIP, "the configuration check failed")
+    if caps.stages_versions:
+        name, variable, locate = (
+            "scratch dir",
+            "IETF_LLM_SCRATCH_DIR",
+            service.scratch_dir,
+        )
+    else:
+        name, variable, locate = "cache dir", "IETF_LLM_CACHE_DIR", get_cache_dir
+    fix = f"set {variable} to a writable directory"
+    try:
+        path = locate()
+        os.makedirs(path, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path, prefix=".doctor-"):
+            pass
+        free = shutil.disk_usage(path).free
+    except OSError as err:
+        return Check(name, FAIL, f"not writable ({err})", fix)
+    return Check(name, PASS, f"{path} is writable, {free / _GIB:.1f} GiB free")
+
+
+def _embed_setting() -> Tuple[str, bool]:
+    """The embedding model and whether gather embeds, resolved as a gather
+    would (environment, then the global config, then the default) without
+    writing the config back."""
+    saved = config.load_global()
+    model = (
+        os.environ.get("IETF_LLM_EMBED_MODEL", "").strip()
+        or str(saved.get("embed_model") or "")
+        or DEFAULT_EMBED_MODEL
+    )
+    raw = os.environ.get("IETF_LLM_NO_EMBED", "").strip()
+    off = (
+        raw.lower() in ("1", "true", "yes", "on")
+        if raw
+        else bool(saved.get("no_embed", False))
+    )
+    return model, not off
+
+
+def _check_embedding(*, call: bool) -> Check:
+    name = "embedding"
+    model, on = _embed_setting()
+    if not on:
+        return Check(name, SKIP, "embedding is turned off")
+    remote = is_remote_embed_model(model)
+    if remote and not os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip():
+        return Check(
+            name,
+            FAIL,
+            f"{model} is remote but IETF_LLM_EMBED_BASE_URL is not set",
+            "set IETF_LLM_EMBED_BASE_URL to the endpoint (e.g. https://host/v1); "
+            "see docs/embeddings.md",
+        )
+    if not call:
+        return Check(name, PASS, f"{model} is configured; --embed tries it")
+    fix = (
+        "check IETF_LLM_EMBED_BASE_URL and IETF_LLM_EMBED_TOKEN"
+        if remote
+        else "install the 'local-embeddings' extra, or use a remote model"
+    )
+    try:
+        size = _embed_one(model)
+    except Exception as err:  # noqa: BLE001
+        return Check(name, FAIL, _describe(err), fix)
+    return Check(name, PASS, f"{model} returned a {size}-dimension vector")
+
+
+def _embed_one(model: str) -> int:
+    """Embed one string with `model`; the vector's length."""
+    loaded: Any = _get_embed_model(model, Verbosity.QUIET)
+    if loaded is None:
+        raise RuntimeError(f"{model} could not be loaded")
+    vector = list(loaded.embed("ietf-llm doctor"))
+    if not vector:
+        raise RuntimeError(f"{model} returned an empty vector")
+    return len(vector)
+
+
+def _describe(err: BaseException) -> str:
+    return f"{type(err).__name__}: {err}"

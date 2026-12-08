@@ -37,6 +37,7 @@ from ..last_run import SweepTally
 from ..log import LogLevel, Verbosity, graceful_termination, log
 from ..net import http_governor
 from ..store.corpus import LeaseLost, get_corpus_store
+from . import doctor
 from . import list as cli_list
 from . import search as cli_search
 from .commands import completion_parser, parse_command
@@ -328,6 +329,10 @@ def main() -> None:  # noqa: PLR0912
 
     if cmd.action == "search" and cmd.search is not None:
         sys.exit(cli_search.run(cmd.search))
+
+    # Reports a bad config as one of its checks instead of refusing it.
+    if cmd.action == "doctor" and cmd.doctor is not None:
+        sys.exit(doctor.run(cmd.doctor))
 
     config_check.enforce(config_check.check())
 

@@ -136,6 +136,8 @@ def test_local_inspection(isolated_home: Path) -> None:
         store.release_lease("tls", "me")
     assert store.gather_slots() == {}
     assert store.conditional_write_problems() == []
+    assert store.probe_reads() == 0
+    assert store.delete_problems() == []
 
 
 # --- conditional-write self-test ---------------------------------------------

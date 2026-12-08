@@ -142,6 +142,20 @@ class BlobStore(ABC):
         store is best-effort and does not. `prefix` ends with `/`; anything else
         (including `""`) raises ValueError."""
 
+    def delete_problems(self, prefix: str) -> List[str]:
+        """Write one object under `prefix`, a throwaway prefix nothing else
+        uses, and delete it the way the version reaper does; return what the
+        store refused, empty when nothing was. A failed write propagates."""
+        key = f"{check_prefix(prefix)}probe"
+        self.put(key, b"ietf-llm doctor")
+        try:
+            self.delete_prefix(prefix)
+        except Exception as err:  # noqa: BLE001
+            return [f"deleting {key} was refused ({type(err).__name__}: {err})"]
+        if self.exists(key):
+            return [f"{key} was still there after its delete was accepted"]
+        return []
+
 
 class FileBlobStore(BlobStore):
     """Bundled `file://` backend rooted at `base_dir`."""

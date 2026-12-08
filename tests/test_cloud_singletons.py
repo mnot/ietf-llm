@@ -55,6 +55,7 @@ _BINDERS = (
     "ietf_llm.corpus.identity",
     "ietf_llm.cli.list",
     "ietf_llm.cli.main",
+    "ietf_llm.cli.doctor",
 )
 
 #: Captured at collection, before any fixture has patched anything.

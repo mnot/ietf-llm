@@ -57,5 +57,5 @@ For stuck gathers on the cloud backend, see [Operate a server](operating.md#reco
 |---|---|---|
 | A replica serves stale content | The gather job didn't publish, or the lookup is cached | Compare `corpora.oldest` in `/health`; confirm the job ran; lower `IETF_LLM_RESOLVE_TTL` |
 | Credential errors | Missing or invalid keys, or a policy without every right in [Deploy](cloud.md#what-to-provision) | Check the credential chain and the policy |
-| Two gathers of one corpus ran at once | The bucket ignores conditional writes | Use a store that enforces them; see [Deploy](cloud.md#what-to-provision) |
+| Two gathers of one corpus ran at once | The bucket ignores conditional writes | Use a store that enforces them (`ietf-llm doctor` checks); see [Deploy](cloud.md#what-to-provision) |
 | The first request after a restart is slow | The replica is copying the corpus into scratch | Expected; keep instances warm |
