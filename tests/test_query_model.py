@@ -374,3 +374,71 @@ def test_a_corpus_with_nothing_to_probe_does_not_fail_its_neighbours(
     assert "could not be embedded with `" + INDEX_MODEL + "`" in out
     skipped = out.split("could not be embedded with")[1].split("\n")[0]
     assert "seeded" not in skipped
+
+
+# --- startup check and /health ---------------------------------------------
+
+
+def test_health_reports_no_query_model_when_unset(isolated_home: Path) -> None:
+    _ready, detail = mcp.http_app._readiness()
+    assert detail["query_model"] is None
+
+
+def test_the_startup_check_settles_the_verdict_and_health_shows_it(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.mcp import server  # noqa: PLC0415
+    from ietf_llm.singletons import groups as mirror  # noqa: PLC0415
+
+    _seed(mirror.GROUPS_CORPUS, TEXTS)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _SameModel()
+    assert query_model.summary() == {"model": OVERRIDE, "checks": {}}
+    server._check_query_model_at_startup()
+    expected = {"model": OVERRIDE, "checks": {INDEX_MODEL: "accepted"}}
+    assert query_model.summary() == expected
+    _ready, detail = mcp.http_app._readiness()
+    assert detail["query_model"] == expected
+
+
+def test_the_startup_check_reports_a_refusal_and_a_failure(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no charter index, a local server checks against the RFC index."""
+    from ietf_llm.mcp import server  # noqa: PLC0415
+
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _OtherModel()
+    server._check_query_model_at_startup()
+    assert query_model.summary() == {"model": OVERRIDE, "checks": {INDEX_MODEL: "refused"}}
+    query_model.reset_verdicts()
+    embeddings._MODEL_CACHE[OVERRIDE] = _DownModel()
+    server._check_query_model_at_startup()
+    assert query_model.summary() == {"model": OVERRIDE, "checks": {INDEX_MODEL: "failed"}}
+
+
+def test_a_cloud_replica_does_not_stage_the_rfc_index_at_boot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from ietf_llm.mcp import server  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        server, "store_capabilities", lambda: SimpleNamespace(stages_versions=True)
+    )
+    assert server._startup_check_corpora() == ["_groups"]
+    monkeypatch.setattr(
+        server, "store_capabilities", lambda: SimpleNamespace(stages_versions=False)
+    )
+    assert server._startup_check_corpora() == ["_groups", "rfcs"]
+
+
+def test_no_startup_check_without_the_setting(isolated_home: Path) -> None:
+    from ietf_llm.mcp import server  # noqa: PLC0415
+
+    before = {t.name for t in threading.enumerate()}
+    server._check_query_model_async()
+    assert "ietf-llm-query-model-check" not in {
+        t.name for t in threading.enumerate()
+    } - before

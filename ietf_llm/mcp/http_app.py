@@ -33,6 +33,7 @@ from ..log import LogLevel, log
 from ..paths import get_index_dir
 from ..store.corpus import store_capabilities
 from . import debug_log, shutdown
+from ..embeddings.query_model import summary as query_model_summary
 from .env import log_verbosity
 from .guards import gathered_times, store_last_run, list_wgs, resolve_current
 
@@ -347,6 +348,9 @@ def _readiness() -> "tuple[bool, dict[str, Any]]":
         "gathers_inflight": serve_metrics.gathers_inflight(),
         # Reported, never judged: a stopped sweep leaves what is staged servable.
         "last_run": _last_run_summary(),
+        # Reported, never judged: a refused or failed stand-in model leaves
+        # only the searches that need it unavailable.
+        "query_model": query_model_summary(),
     }
     try:
         sweep = _freshness_sweep()

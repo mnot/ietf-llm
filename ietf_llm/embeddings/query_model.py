@@ -177,7 +177,7 @@ def _probe(
             f"Embedding queries for {index_model} indexes with {override} "
             f"(median cosine {median:.3f} over {len(cosines)} chunks of {corpus}).",
             verbose,
-            level=LogLevel.PROGRESS,
+            level=LogLevel.STATUS,
         )
         return True
     log(
@@ -236,6 +236,24 @@ def _probe_samples(
     finally:
         conn.close()
     return [(row[0], vectors[i]) for i, row in enumerate(rows)]
+
+
+def summary() -> Optional[Dict[str, Any]]:
+    """What `/health` reports: None when `IETF_LLM_QUERY_MODEL` is unset;
+    otherwise the model and, per index model it has been checked against,
+    `accepted`, `refused` or `failed` (the endpoint could not be reached;
+    retried later). No entry yet means nothing has been checked."""
+    override = configured_query_model()
+    if override is None:
+        return None
+    checks: Dict[str, str] = {}
+    for (index_model, query_model), (verdict, _expiry) in list(_VERDICTS.items()):
+        if query_model != override:
+            continue
+        checks[index_model] = (
+            "accepted" if verdict else "refused" if verdict is False else "failed"
+        )
+    return {"model": override, "checks": checks}
 
 
 def reset_verdicts() -> None:
