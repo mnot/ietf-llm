@@ -18,10 +18,11 @@ key on the cloud backend. This module sits in front of it with two jobs:
   - **Best-effort.** The store write is wrapped so a failure (e.g. a read-only
     IAM role on a locked-down cloud serve fleet, or a read-only index mount
     locally) never propagates into a read. `IETF_LLM_RECORD_ACCESS=off` opts
-    out entirely, for a deployment that wants the read path to make zero writes.
+    out entirely, for a deployment that wants the read path never to write the
+    store.
 
-This is the only write the read path makes, and it touches no version, blob, or
-pointer — see `docs/cloud.md`.
+This is the read path's only write to the corpus store, and it touches no
+version, blob, or pointer — see `docs/cloud.md`.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ _lock = threading.Lock()
 
 def record_access_enabled() -> bool:
     """`IETF_LLM_RECORD_ACCESS`, default on. The opt-out for a deployment
-    that wants a zero-write read path."""
+    that wants a read path that never writes the store."""
     return switch(_RECORD_ACCESS_ENV, True)
 
 

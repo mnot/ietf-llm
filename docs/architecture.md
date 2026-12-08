@@ -15,8 +15,9 @@ GitHub       ┼─> ietf-llm ────> │         embeddings.db │ ──
 minutes repo ┘   (gather)       └───────────────────────┘      └─> ietf-llm-mcp (stdio or HTTP)
 ```
 
-The cache is the single source of truth, gather is its only writer, and readers never need gather to
-know about them. Re-running a gather is idempotent: it fetches what's missing, re-fetches what
+The cache is the single source of truth, gather is the only writer of corpus content, and readers
+never need gather to know about them. "The serve path is read-only" lists the read path's small
+exceptions. Re-running a gather is idempotent: it fetches what's missing, re-fetches what
 changed, regenerates the digests and updates the index incrementally.
 
 What a change costs operators depends on which side it touches. A change to how tools *render*
@@ -128,8 +129,12 @@ final.
 
 Read tools read files or SQLite rows under the cache, and a reader's only writes are best-effort
 bookkeeping (a last-read stamp, a live-lookup cache,
-the seed catalogue mirror, opt-in debug telemetry). A mistyped corpus name is a miss, never a new
-directory. Each call opens its index read-only, so a read can't create an index or block a writer.
+the seed catalogue mirror, opt-in debug telemetry) and two changes to cached data. `get_rfc_info`
+refreshes the RFC mirror on a stale miss (see "Upstream reads follow the gather gate"), and a search
+against an index with an older schema adds the missing columns (`try_upgrade_schema`): never on an
+immutable index, never for a step costlier than adding columns, and only while holding the build
+lock. Otherwise each call opens its index read-only, so a read can't create an index or block a
+writer. A mistyped corpus name is a miss, never a new directory.
 Each call also runs in a worker thread under a deadline, and `grep_corpus` regex scans run in a child
 process that's killed at a time budget and reports `INCOMPLETE SCAN`, never zero matches.
 

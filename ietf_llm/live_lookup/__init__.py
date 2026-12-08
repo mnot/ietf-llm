@@ -18,11 +18,10 @@ root). The disk copy exists so a cold, short-lived process — one that starts
 with an empty in-process cache, e.g. an MCP stdio subprocess restarted between
 sessions — does not re-hit Datatracker on every call; without it a burst of
 cold processes would hammer the API. It writes nothing else: no ETag store, and
-never any corpus content, so a re-gather is still the only thing that mutates
-a corpus. On a read-only cache mount the disk write silently no-ops. Every
-result carries the UTC time the underlying data was fetched, so a caller can
-see how fresh (or how stale-on-failure) it is; the tool wrappers render that
-via `age_stamp`.
+never any corpus content. On a read-only cache mount the disk write silently
+no-ops. Every result carries the UTC time the underlying data was fetched, so
+a caller can see how fresh (or how stale-on-failure) it is; the tool wrappers
+render that via `age_stamp`.
 
 The data source is always the Datatracker REST API / agenda JSON, never a
 scraped HTML page (see `docs/architecture.md`, "Use the Datatracker API").
