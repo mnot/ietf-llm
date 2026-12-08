@@ -25,6 +25,8 @@ ietf-llm [OPTIONS] [NAME]
 | `skills install` | Install the bundled IETF skills | `--install-skills` |
 | `completion SHELL` | Print a completion script | `--completion SHELL` |
 | `doctor` | Check the configuration, the bucket, the scratch or cache dir and the embedding model, each as pass, fail with the fix, or skip; non-zero exit on any failure. `--embed` also calls the embedding model, `--json` prints JSON | |
+| `status` | Show what the store holds for each corpus, and the fleet state; `--json` for scripts. See [Inspect the store](operating.md#inspect-the-store) | |
+| `versions NAME` | List a corpus's stored versions; `--json` for scripts | |
 
 ```bash
 ietf-llm gather httpbis tls --force
@@ -32,10 +34,10 @@ ietf-llm refresh --used-within 30
 ```
 
 The flag form still works. A first argument that names a command runs it; any other is a corpus, so
-a corpus named like a command (`list` is a concluded working group) needs `ietf-llm gather list`, or
-`ietf-llm --discover-github -- list`. Options may come before or after a command's name, but they must
-be ones that command takes; `gather` also takes them between names. `ietf-llm COMMAND --help` lists a
-command's options.
+a corpus named like a command (`list` is a concluded working group, `status` a concluded BoF) needs
+`ietf-llm gather list`, or `ietf-llm --discover-github -- list`. Options may come before or after a
+command's name, but they must be ones that command takes; `gather` also takes them between names.
+`ietf-llm COMMAND --help` lists a command's options.
 
 `NAME` is a Working Group, Research Group, editorial group or BoF shortname (`httpbis`), a mailing
 list archived at mailarchive.ietf.org (`last-call`), or a label for a custom corpus (an `x-` prefix

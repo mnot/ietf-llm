@@ -91,6 +91,9 @@ class VersionInfo(NamedTuple):
     complete: bool
     #: The pointer names it.
     current: bool
+    #: When it was gathered, if known: the cloud backend reads it from the
+    #: version id, the local backend from the `last-gathered` sentinel.
+    published: Optional[datetime] = None
 
 
 class LeaseInfo(NamedTuple):
@@ -526,6 +529,12 @@ class Inspection:
     `conditional_write_problems` and `delete_problems`, which write and delete
     probe keys under a scratch prefix outside the corpora and fleet keys."""
 
+    def stored_corpora(self) -> List[str]:
+        """Every corpus the store holds anything for, sorted, including one
+        with versions, a lease or a status record but no pointer (a failed
+        first gather). Default empty."""
+        return []
+
     def list_versions(self, corpus: str) -> List[VersionInfo]:
         """Every stored version of `corpus`, oldest first, with the current one
         read from the pointer itself rather than any resolve cache. Default
@@ -536,6 +545,17 @@ class Inspection:
         """`corpus`'s gather lease record, live, lapsed or released; None when
         there is none. Default None: the local backend's lease is a file lock,
         which records no holder."""
+        return None
+
+    def gather_lock_held(self, corpus: str) -> Optional[bool]:
+        """Whether a gather holds `corpus`'s local file lock; None when the
+        backend has no such lock (the cloud backend: see `lease`) or it cannot
+        tell."""
+        return None
+
+    def singleton_confirmed(self, name: str) -> Optional[datetime]:
+        """When singleton `name` was last confirmed current, or None if it has
+        never been. Default None."""
         return None
 
     def gather_slots(self) -> Dict[str, SlotInfo]:

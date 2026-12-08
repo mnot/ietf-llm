@@ -37,6 +37,7 @@ from ..last_run import SweepTally
 from ..log import LogLevel, Verbosity, graceful_termination, log
 from ..net import http_governor
 from ..store.corpus import LeaseLost, get_corpus_store
+from . import admin as cli_admin
 from . import doctor
 from . import list as cli_list
 from . import search as cli_search
@@ -331,10 +332,13 @@ def main() -> None:  # noqa: PLR0912
         sys.exit(cli_search.run(cmd.search))
 
     # Reports a bad config as one of its checks instead of refusing it.
-    if cmd.action == "doctor" and cmd.doctor is not None:
-        sys.exit(doctor.run(cmd.doctor))
+    if cmd.action == "doctor" and cmd.admin is not None:
+        sys.exit(doctor.run(cmd.admin))
 
     config_check.enforce(config_check.check())
+
+    if cmd.admin is not None:
+        sys.exit(cli_admin.run(cmd.admin))
 
     verbosity = cmd.verbosity
     options = cmd.options

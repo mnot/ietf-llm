@@ -882,10 +882,22 @@ class CloudCorpusStore(CorpusStore):
         return self._scan_versions(corpus)[0]
 
     @override
+    def stored_corpora(self) -> List[str]:
+        return self._control.stored_corpora()
+
+    @override
     def list_versions(self, corpus: str) -> List[VersionInfo]:
         versions, complete = self._scan_versions(checked_corpus(corpus))
         current = self._control.resolve_current(corpus)
-        return [VersionInfo(v, v in complete, v == current) for v in versions]
+        return [
+            VersionInfo(v, v in complete, v == current, _version_time(v))
+            for v in versions
+        ]
+
+    @override
+    def singleton_confirmed(self, name: str) -> Optional[datetime]:
+        check = self.singleton_checked(name)
+        return check.at if check is not None else None
 
     @override
     def lease(self, corpus: str) -> Optional[LeaseInfo]:

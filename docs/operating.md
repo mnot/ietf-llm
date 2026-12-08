@@ -80,6 +80,43 @@ SIGTERM (what `docker stop` and Kubernetes send) and SIGINT stop the server's in
 first: each releases its lease and records `interrupted`. The release has a 5-second budget, inside
 `docker stop`'s default 10 seconds; raise the runtime's grace period if the bucket is slow.
 
+## Inspect the store
+
+`ietf-llm status` shows what the configured store holds: one line per corpus, then the fleet.
+
+```text
+store: cloud, s3://ietf-llm/prod
+corpus  version                      gathered           lease                     last gather  last read
+quic    none (1 stored, no pointer)  -                  lapsed (host-b:812:9f2c)  failed       -
+tls     20261201T030000Z-bbbbbbbb    2026-12-01 03:00Z  free                      done         2026-12-07 22:10Z
+gather slots: none in use
+last sweep: ended 2026-12-08 03:00Z, exit 0: 1 gathered, 2 not due, 0 busy, 0 retired, 0 failed
+mirrors confirmed: _rfc 2026-12-08 02:00Z, rfcs 2026-12-01 02:00Z, _catalog 2026-12-08 02:00Z, _groups never
+```
+
+- `version` is the version the pointer names, and `gathered` when it was gathered. `none (N stored,
+  no pointer)` is a first gather that failed after uploading; see [Recover](#recover).
+- `lease` names the gather lease's holder and when it expires. `lapsed` is a holder that stopped
+  renewing, and any gather may take it over. On the local backend the column says whether the gather
+  lock is `held` or `free`.
+- `last gather` is the state the corpus's last gather recorded, as `gather_status` reports it.
+- `last read` is when a reader last opened the corpus, if reads are recorded
+  (`IETF_LLM_RECORD_ACCESS`).
+- `gather slots` lists the fleet-wide slots in use (`IETF_LLM_GATHER_MAX_INFLIGHT`), and `last
+  sweep` the record `/health` reports as `last_run`.
+- `mirrors confirmed` says when each shared mirror was last confirmed current: RFC metadata (`_rfc`),
+  RFC full text (`rfcs`), the effort catalog (`_catalog`) and the chartered groups (`_groups`).
+
+On the local backend the first line names the cache directory instead of the bucket.
+
+`ietf-llm versions NAME` lists a corpus's stored versions, oldest first, with when each was gathered
+and which is current. A version with no manifest is an upload that didn't finish. A publish keeps
+the current version and the one before it (`IETF_LLM_RETAIN_VERSIONS`).
+
+Both commands only read. On the cloud backend `status` lists the bucket's corpora once, then makes a
+few reads per corpus and lists its versions. `--json` prints the same report as JSON, with `null`
+where the table shows `-`.
+
 ## Size it
 
 Measure resident size with your corpora loaded, then add room for:

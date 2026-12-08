@@ -200,6 +200,19 @@ def test_a_corpus_named_like_a_subcommand_is_gathered_through_gather() -> None:
     assert parse_command(["list"]).action == "list"
     cmd = parse_command(["gather", "list"])
     assert cmd.action == "gather" and cmd.corpora == ("list",)
+    assert parse_command(["status"]).action == "status"
+    assert parse_command(["gather", "status"]).corpora == ("status",)
+
+
+def test_admin_commands_carry_their_arguments() -> None:
+    status = parse_command(["status", "--json"])
+    assert status.admin is not None and status.admin.json
+    before = parse_command(["--json", "status"])
+    assert before.action == "status" and before.admin is not None and before.admin.json
+    versions = parse_command(["versions", "tls"])
+    assert versions.action == "versions" and versions.admin is not None
+    assert (versions.admin.corpus, versions.admin.json) == ("tls", False)
+    assert parse_command(["gather", "tls"]).admin is None
 
 
 def test_an_option_value_is_not_taken_for_a_subcommand() -> None:
@@ -236,6 +249,8 @@ def test_verbosity() -> None:
         ["skills"],
         ["completion", "tcsh"],
         ["init", "--force"],
+        ["status", "tls"],
+        ["versions"],
         # The flag form still refuses what it always did.
         ["--all", "--clear-cache"],
         ["--all", "tls"],

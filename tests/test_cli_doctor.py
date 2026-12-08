@@ -33,8 +33,8 @@ def _remote_embedding(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _run(capsys: pytest.CaptureFixture[str], *argv: str) -> "tuple[int, Dict[str, Any]]":
     cmd = parse_command(["doctor", "--json", *argv])
-    assert cmd.doctor is not None
-    status = doctor.run(cmd.doctor)
+    assert cmd.admin is not None
+    status = doctor.run(cmd.admin)
     return status, json.loads(capsys.readouterr().out)
 
 
