@@ -1016,6 +1016,10 @@ class CloudCorpusStore(CorpusStore):
         ]
 
     @override
+    def pointer(self, corpus: str) -> Optional[str]:
+        return self._control.resolve_current(checked_corpus(corpus))
+
+    @override
     def gather_status_record(self, corpus: str) -> Optional[Dict[str, Any]]:
         raw = self._control.get_gather_status(corpus)
         if raw is None:

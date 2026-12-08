@@ -42,6 +42,7 @@ from . import doctor
 from . import list as cli_list
 from . import search as cli_search
 from . import settings as cli_settings
+from .admin import reap_pointerless
 from .commands import completion_parser, parse_command
 from .completion import maybe_autocomplete, print_completion_snippet
 from .skill_install import install_skills, sync_if_pristine
@@ -113,6 +114,7 @@ def _housekeeping(
     embed: bool = True,
     guarded: bool = False,
     seeding: Optional[bool] = None,
+    reap: bool = False,
 ) -> Optional[str]:
     """Refresh the mirrors and skills a gather keeps current.
 
@@ -124,14 +126,15 @@ def _housekeeping(
 
     `guarded` logs and swallows an exception from any one step so the later
     steps still run, for a caller that must not change its exit status.
-    `seeding` is this run's `--seed` / `--no-seed`, if given.
+    `seeding` is this run's `--seed` / `--no-seed`, if given. `reap` (`--all`)
+    also deletes failed first gathers from the store, always guarded.
 
     Returns why the RFC full-text corpus was not installed, if it was not, for
     `--init` to report.
     """
 
-    def step(name: str, fn: Callable[[], Any]) -> Any:
-        if not guarded:
+    def step(name: str, fn: Callable[[], Any], guard: bool = guarded) -> Any:
+        if not guard:
             return fn()
         try:
             return fn()
@@ -170,6 +173,12 @@ def _housekeeping(
         lambda: ensure_attendance_index(verbosity, force=forced, seeding=seeding),
     )
     step("skills", lambda: sync_if_pristine(verbosity))
+    if reap:
+        step(
+            "pointerless corpora",
+            lambda: reap_pointerless(get_corpus_store(), verbosity),
+            guard=True,
+        )
     return reason
 
 
@@ -198,7 +207,12 @@ def _idle_housekeeping(args: GatherOptions, verbosity: Verbosity) -> None:
         )
         return
     _housekeeping(
-        verbosity, embed_model=model, embed=embed, guarded=True, seeding=args.seed
+        verbosity,
+        embed_model=model,
+        embed=embed,
+        guarded=True,
+        seeding=args.seed,
+        reap=True,
     )
 
 
@@ -459,7 +473,13 @@ def main() -> None:  # noqa: PLR0912
         failed = _gather_named(replace(cmd, options=options).gathers(), verbosity)
 
     model, embed = embed_settings(options)
-    _housekeeping(verbosity, embed_model=model, embed=embed, seeding=options.seed)
+    _housekeeping(
+        verbosity,
+        embed_model=model,
+        embed=embed,
+        seeding=options.seed,
+        reap=tally is not None,
+    )
     if tally is not None:
         _record_sweep(tally, verbosity, 1 if failed else 0)
     if failed:
