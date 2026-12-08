@@ -93,9 +93,9 @@ def test_windowed_charter_chunks_carry_source_url() -> None:
 
 
 def test_windowed_rfc_and_minutes_have_no_url() -> None:
-    # NULL is deliberate: RFC bodies are cited via get_rfc_info, transcript
-    # URLs aren't yet reliably constructible, and minutes without a session
-    # block have no materials URL to cite.
+    # NULL is deliberate: RFC bodies are cited via get_rfc_info, a transcript
+    # needs the corpus name `_chunk_file` passes, and minutes without a
+    # session block have no materials URL to cite.
     text = "\n".join(f"line {i}" for i in range(1, 200)) + "\n"
     assert all(c.url is None for c in _chunk_windowed(text, "drafts/rfc9110.txt"))
     assert all(

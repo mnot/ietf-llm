@@ -197,7 +197,7 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 
 Quote the **actual text**, not a search snippet: `get_draft(name)` for a draft,
 `get_issue(corpus, number)` for an issue or PR, `get_by_url(corpus, url)` when the
-user already has a mailarchive / datatracker / github link, `read_minutes(
+user already has a mailarchive / datatracker / github / ietfminutes link, `read_minutes(
 corpus, meeting)` for what a meeting recorded. A poll tally is a sense of the
 room, not a decision — consensus is the chair's to declare — and
 `tally_positions` rows, poll choices included, are keyword matches with a

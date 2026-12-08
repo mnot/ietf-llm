@@ -21,6 +21,12 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from ...atomicio import atomic_open
+from ...formats.transcripts import CONTEXT_HEADER_LABELS  # noqa: F401 (re-export)
+from ...formats.transcripts import CONTEXT_HEADER_SENTINEL as _SENTINEL
+from ...formats.transcripts import LABEL_DATETIME as _LABEL_DATETIME
+from ...formats.transcripts import LABEL_MEETING as _LABEL_MEETING
+from ...formats.transcripts import LABEL_MINUTES as _LABEL_MINUTES
+from ...formats.transcripts import LABEL_WG as _LABEL_WG
 from ...log import LogLevel, Verbosity, log
 from ...paths import (
     DIR_MEETINGS,
@@ -30,8 +36,6 @@ from ...paths import (
     meeting_label,
     minutes_path,
 )
-
-_SENTINEL = "<!-- ietf-llm:context-header -->"
 
 # Post-reorg layout: transcripts live at
 # `meetings/<code>/transcripts/<YYYYMMDDHHmm>.md` (or under
@@ -132,21 +136,6 @@ def transcript_context(
             ctx.minutes_file = os.path.relpath(candidate, cache_dir)
 
     return ctx
-
-
-# Labels the context header emits as `**Label:**` lines. They share the
-# `**Name:**` shape of transcript speaker cues, so `people.meetings` excludes
-# them when parsing speakers — it imports `CONTEXT_HEADER_LABELS` (below) so
-# the two stay in lock-step. `_render_header` builds its lines from these same
-# constants, so renaming a label here forces the exclusion set to follow.
-_LABEL_WG = "Working Group"
-_LABEL_DATETIME = "Date / time"
-_LABEL_MEETING = "Meeting"
-_LABEL_MINUTES = "Minutes"
-CONTEXT_HEADER_LABELS = frozenset(
-    label.lower()
-    for label in (_LABEL_WG, _LABEL_DATETIME, _LABEL_MEETING, _LABEL_MINUTES)
-)
 
 
 def _render_header(filename: str, ctx: TranscriptContext) -> str:

@@ -234,7 +234,7 @@ def _render_hits(wg: str, hits: List[Any], k: int, group_by: Optional[str]) -> s
             lines.append(f"     closing: {preview}")
         # Citation URL straight from the chunk: GitHub URL for issue
         # chunks, IETF Archived-At permalink for thread message chunks.
-        # NULL for drafts/transcripts and pre-v6 indexes — silently skip.
+        # NULL for RFC bodies and pre-v6 indexes — silently skip.
         if hit.url:
             lines.append(f"     url: {hit.url}")
         lines.append(f"     {hit.snippet}")
