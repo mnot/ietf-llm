@@ -60,8 +60,9 @@ Also new:
   message cites ("Opens by citing") and which later threads open by citing it ("Opened by citing
   this"), so a thread that split off from another is one hop away. `find_message_citations` shows
   the same links.
-- **Minutes search hits carry their Datatracker URL**, so you can cite them and pass them to
-  `get_by_url`.
+- **Minutes and transcript search hits carry a URL you can cite.** A minutes hit links to its
+  Datatracker materials page. A transcript hit links to its ietfminutes.org page, at the timestamp
+  or paragraph where it starts. `get_by_url` accepts both kinds of link.
 
 ### Running the HTTP server or the cloud backend
 
@@ -72,5 +73,10 @@ Also new:
   including the stdio server, refuses to start on conflicting settings.
 - **`/metrics` and `/health` now report the last `--all` sweep**, so you can tell a stopped job from
   corpora that were retired on purpose.
+- **`--all` now removes corpora that a failed first gather left behind**: stored versions with no
+  pointer, where the newest version and the lease are both more than a day old. It never touches a
+  corpus that has a pointer or a live lease.
+- **The cloud backend needs an S3-compatible store that enforces conditional writes**
+  (`If-None-Match: *` and `If-Match` on `PutObject`). Run `ietf-llm doctor` to check yours.
 
 The [documentation](docs/README.md) has also been reorganised by task.
