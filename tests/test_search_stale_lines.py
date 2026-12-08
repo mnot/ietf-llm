@@ -5,9 +5,12 @@ points at the wrong text, so it is omitted. Nothing here reads the real cache.
 
 from __future__ import annotations
 
+import argparse
 import re
 from pathlib import Path
 from typing import Iterable, List
+
+import pytest
 
 from ietf_llm import embeddings, mcp
 from ietf_llm.embeddings.search import build_index
@@ -82,3 +85,30 @@ def test_search_corpora_omits_the_range_for_a_changed_file(isolated_home: Path) 
     assert changed and unchanged
     assert not any("lines=" in h for h in changed)
     assert all("lines=" in h for h in unchanged)
+
+
+def _cli(fmt: str) -> argparse.Namespace:
+    return argparse.Namespace(
+        wg="wg", query="needle", top=20, file=None, since=None, until=None,
+        format=fmt, quiet=True,
+    )
+
+
+def test_cli_search_omits_the_range_for_a_changed_file(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.cli import search as cli_search
+
+    _build(isolated_home)
+    _rewrite(isolated_home)
+    assert cli_search.run(_cli("text")) == 0
+    text = capsys.readouterr().out.splitlines()
+    changed = [line for line in text if f"  {_THREAD}  " in line]
+    unchanged = [line for line in text if f"  {_OTHER}  " in line]
+    assert changed and unchanged
+    assert all("file changed since indexing" in line for line in changed)
+    assert all(re.search(r"L\d+-\d+", line) for line in unchanged)
+    assert cli_search.run(_cli("tsv")) == 0
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert {r[3] for r in rows if r[1] == _THREAD} == {"L?"}
+    assert all(r[3] != "L?" for r in rows if r[1] == _OTHER)
