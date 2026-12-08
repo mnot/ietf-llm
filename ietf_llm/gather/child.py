@@ -28,6 +28,7 @@ import traceback
 from types import TracebackType
 from typing import Any, Optional, TextIO
 
+from ..config.registry import env_get
 from ..log import Verbosity
 from ..redact import redact_userinfo
 from .pipeline import OUTCOME_EXIT_CODES
@@ -49,7 +50,7 @@ def _renice() -> None:
     if not hasattr(os, "nice"):
         return
     try:
-        increment = int(os.environ.get("IETF_LLM_GATHER_NICE", "10"))
+        increment = int(env_get("IETF_LLM_GATHER_NICE", "10"))
     except ValueError:
         increment = 10
     if increment <= 0:

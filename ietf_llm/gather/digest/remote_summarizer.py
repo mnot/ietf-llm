@@ -11,9 +11,9 @@ secret is persisted. A model id without the prefix is handled by the
 
 from __future__ import annotations
 
-import os
 from typing import Optional
 
+from ...config.registry import env_get
 from ...embeddings import oai_compat
 from ...log import LogLevel, Verbosity, log
 
@@ -96,7 +96,7 @@ def load_openai_compat_chat(
     than failing the gather.
     """
     model_id = model_name[len(OPENAI_SUMMARIZE_PREFIX) :]
-    base_url = os.environ.get("IETF_LLM_SUMMARIZE_BASE_URL", "").strip()
+    base_url = env_get("IETF_LLM_SUMMARIZE_BASE_URL", "").strip()
     if not base_url:
         log(
             "Remote summariser configured but IETF_LLM_SUMMARIZE_BASE_URL is "
@@ -107,8 +107,8 @@ def load_openai_compat_chat(
         )
         return None
     headers = oai_compat.build_headers(
-        os.environ.get("IETF_LLM_SUMMARIZE_TOKEN", ""),
-        os.environ.get("IETF_LLM_SUMMARIZE_HEADERS", ""),
+        env_get("IETF_LLM_SUMMARIZE_TOKEN", ""),
+        env_get("IETF_LLM_SUMMARIZE_HEADERS", ""),
         "IETF_LLM_SUMMARIZE_HEADERS",
         verbose,
     )

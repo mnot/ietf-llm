@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from .. import freshness, serve_metrics
+from ..config.registry import env_get
 from ..corpus import canonical
 from ..config import service as service_config
 from ..log import LogLevel, Verbosity, _say, log
@@ -297,7 +298,7 @@ def _queue_max() -> int:
     """Bound on this host's pending-gather backlog (queued + running). Overflow
     is refused so a runaway caller cannot pile up unbounded background work.
     `IETF_LLM_GATHER_QUEUE_MAX` overrides the default; sub-1 falls back."""
-    raw = os.environ.get("IETF_LLM_GATHER_QUEUE_MAX", "").strip()
+    raw = env_get("IETF_LLM_GATHER_QUEUE_MAX", "").strip()
     if not raw:
         return _DEFAULT_QUEUE_MAX
     try:

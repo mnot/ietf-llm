@@ -12,7 +12,6 @@ standard AWS environment / instance-role chain. See `docs/cloud.md`.
 
 from __future__ import annotations
 
-import os
 from typing import Callable, Optional, Tuple, TypeVar
 
 import boto3
@@ -22,6 +21,7 @@ from botocore.exceptions import (
     NoCredentialsError,
 )
 
+from ..config.registry import env_get
 from .blobs import _safe_key, blob_concurrency
 
 _T = TypeVar("_T")
@@ -79,7 +79,7 @@ class S3Bucket:
 
     def __init__(self, locator: str, endpoint_url: Optional[str] = None) -> None:
         self.bucket, self.prefix = parse_locator(locator)
-        endpoint = endpoint_url or os.environ.get("IETF_LLM_STORE_ENDPOINT_URL") or None
+        endpoint = endpoint_url or env_get("IETF_LLM_STORE_ENDPOINT_URL") or None
         # Pool sized to the publish / materialise worker count (floored at the
         # boto3 default of 10) so a fan-out of object ops doesn't queue behind a
         # too-small connection pool. `standard` retries cover throttling / 5xx

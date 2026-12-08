@@ -15,7 +15,6 @@ on first embed()) and the agent would appear to hang.
 from __future__ import annotations
 
 import math
-import os
 import re
 import sys
 import threading
@@ -26,6 +25,7 @@ from typing import Any, Dict, Iterable, List, Sequence
 import requests
 
 from .. import serve_metrics
+from ..config.registry import env_get
 from ..log import LogLevel, Verbosity, log
 from ..tls import trust_store_adapter
 from . import oai_compat
@@ -78,7 +78,7 @@ def query_prefix(model_name: str) -> str:
     query moves the score distribution that calibration was fitted to. Making
     routing use this means re-running `scripts/calibrate_routing.py` first.
     """
-    if os.environ.get("IETF_LLM_QUERY_PREFIX", "").strip().lower() == "off":
+    if env_get("IETF_LLM_QUERY_PREFIX", "").strip().lower() == "off":
         return ""
     return _BGE_EN_QUERY_PREFIX if _BGE_EN_RE.search(model_name) else ""
 
@@ -117,7 +117,7 @@ def embed_concurrency() -> int:
     model is GPU-bound and stays serial). Override with
     `IETF_LLM_EMBED_CONCURRENCY`; floored at 1 (serial)."""
     try:
-        return max(1, int(os.environ.get("IETF_LLM_EMBED_CONCURRENCY", "8")))
+        return max(1, int(env_get("IETF_LLM_EMBED_CONCURRENCY", "8")))
     except ValueError:
         return 8
 
@@ -136,7 +136,7 @@ _TRUTHY = {"1", "true", "yes", "on"}
 def _debug_logging() -> bool:
     """Whether `IETF_LLM_DEBUG_LOG` is on. Mirrors `mcp.debug_log`; duplicated
     so the embeddings layer stays independent of the MCP layer."""
-    return os.environ.get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
+    return env_get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
 
 
 def _cuda_available() -> bool:
@@ -167,7 +167,7 @@ def _embed_device(verbose: Verbosity = Verbosity.QUIET) -> str:
     A recognised override (`cpu` / `mps` / `cuda`, optionally `:N`) is used
     verbatim; an unknown value (a typo like `gpu`) is warned about and dropped
     to the default rather than passed to torch to fail with a raw error."""
-    override = os.environ.get("IETF_LLM_EMBED_DEVICE", "").strip().lower()
+    override = env_get("IETF_LLM_EMBED_DEVICE", "").strip().lower()
     if override:
         if override.split(":", 1)[0] in ("cpu", "mps", "cuda"):
             return override
@@ -487,7 +487,7 @@ def _load_openai_compat(model_name: str, verbose: Verbosity) -> Any:
     when the endpoint isn't configured, matching the other loaders.
     """
     model_id = model_name[len(_OPENAI_EMBED_PREFIX) :]
-    base_url = os.environ.get("IETF_LLM_EMBED_BASE_URL", "").strip()
+    base_url = env_get("IETF_LLM_EMBED_BASE_URL", "").strip()
     if not base_url:
         log(
             "Remote embedding model configured but IETF_LLM_EMBED_BASE_URL "
@@ -498,8 +498,8 @@ def _load_openai_compat(model_name: str, verbose: Verbosity) -> Any:
         )
         return None
     headers = oai_compat.build_headers(
-        os.environ.get("IETF_LLM_EMBED_TOKEN", ""),
-        os.environ.get("IETF_LLM_EMBED_HEADERS", ""),
+        env_get("IETF_LLM_EMBED_TOKEN", ""),
+        env_get("IETF_LLM_EMBED_HEADERS", ""),
         "IETF_LLM_EMBED_HEADERS",
         verbose,
     )

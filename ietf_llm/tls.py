@@ -76,12 +76,12 @@ installed, say, where certifi is doing the real work).
 
 from __future__ import annotations
 
-import os
 import ssl
 from typing import Any, List, Optional
 
 from typing_extensions import override
 
+from .config.registry import env_get
 from .log import LogLevel, log
 
 #: Opt out of platform verification, falling back to certifi / OpenSSL defaults.
@@ -119,7 +119,7 @@ _UNUSABLE = False
 
 
 def _opted_out() -> bool:
-    return os.environ.get(_ENV, "").strip().lower() in _OFF
+    return env_get(_ENV, "").strip().lower() in _OFF
 
 
 def _platform_verified_elsewhere() -> bool:

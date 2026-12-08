@@ -8,9 +8,9 @@ offline.
 
 from __future__ import annotations
 
-import os
 from typing import TYPE_CHECKING, Dict, List, Optional
 
+from ..config.registry import env_get
 from ..embeddings.search import index_model, index_model_unavailable
 from ..embeddings.search import search as _search
 from ..log import LogLevel, log
@@ -37,7 +37,7 @@ _BUILTIN_FLOOR = 0.62
 
 
 def _env_floor() -> float:
-    raw = os.environ.get("IETF_LLM_GROUPS_MIN_SCORE", "").strip()
+    raw = env_get("IETF_LLM_GROUPS_MIN_SCORE", "").strip()
     try:
         return float(raw) if raw else _BUILTIN_FLOOR
     except ValueError:

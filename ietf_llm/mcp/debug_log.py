@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
+from ..config.registry import env_get
 from ..paths import get_cache_dir
 
 _counter = itertools.count(1)
@@ -75,7 +76,7 @@ _TAIL_BLOCK = 65536
 
 
 def is_enabled_env() -> bool:
-    return os.environ.get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
+    return env_get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
 
 
 def init() -> None:

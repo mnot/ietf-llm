@@ -4,7 +4,6 @@ deadline and a per-class worker limit, with per-call telemetry and metrics."""
 from __future__ import annotations
 
 import functools
-import os
 import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -12,6 +11,7 @@ import anyio
 from anyio.lowlevel import RunVar
 
 from .. import serve_metrics
+from ..config.registry import env_get
 from ..embeddings import IndexUnreadable
 from ..log import LogLevel, Verbosity, log
 from ..redact import redact_userinfo
@@ -34,7 +34,7 @@ def _scan_concurrency() -> int:
     """Worker slots for scans, from `IETF_LLM_SCAN_CONCURRENCY` (default 4;
     unparseable or below 1 falls back to the default)."""
     try:
-        value = int(os.environ.get("IETF_LLM_SCAN_CONCURRENCY", ""))
+        value = int(env_get("IETF_LLM_SCAN_CONCURRENCY", ""))
     except ValueError:
         return _SCAN_CONCURRENCY_DEFAULT
     return value if value >= 1 else _SCAN_CONCURRENCY_DEFAULT

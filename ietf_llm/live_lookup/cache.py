@@ -27,6 +27,7 @@ from urllib.parse import quote
 import requests
 
 from ..atomicio import atomic_open, file_lock
+from ..config.registry import env_get
 from ..net.datatracker import (
     API_BASE,
     SITE,
@@ -48,7 +49,7 @@ def _ttl_seconds() -> float:
 
     A non-numeric or negative value falls back to the default.
     """
-    raw = os.environ.get("IETF_LLM_LIVE_TTL", "").strip()
+    raw = env_get("IETF_LLM_LIVE_TTL", "").strip()
     if not raw:
         return _DEFAULT_TTL
     try:

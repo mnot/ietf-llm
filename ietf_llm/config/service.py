@@ -8,8 +8,8 @@ config file, or mix the two. The cloud store is object-store only: one
 content and the compare-and-swap control keys, and setting it selects the cloud
 backend unless `IETF_LLM_STORE_BACKEND` is set. Its credentials are a secret,
 read from the standard AWS environment / instance-role chain only, never a file.
-This is the single place that reads these knobs; the table below is
-authoritative. See `docs/reference.md`.
+This is the single place that resolves these knobs; `config/registry.py`
+declares them. See `docs/reference.md`.
 
 | key             | env var                    | global config.json | secret |
 |-----------------|----------------------------|--------------------|--------|
@@ -37,7 +37,7 @@ The S3 endpoint for a non-AWS service (R2, MinIO) is `IETF_LLM_STORE_ENDPOINT_UR
 
 The per-host gather egress caps (`IETF_LLM_HTTP_MAX_PER_HOST`,
 `IETF_LLM_HTTP_MAX_DATATRACKER`) are deliberately *not* read here: `http_governor`
-owns them and reads them straight from the environment, because it sits below
+owns them and reads them through `config.registry`, because it sits below
 `config.fs` in the import graph (this module imports `config.fs`, which imports
 `utils`, which the governor wraps) and must not depend on it.
 
@@ -59,20 +59,26 @@ import os
 from typing import Optional, Tuple
 
 from ..paths import get_cache_dir
-from . import fs
+from . import fs, registry
+
+
+def _knob(env: str) -> Tuple[str, str]:
+    key = registry.lookup(env).key
+    if key is None:
+        raise ValueError(f"{env} has no global config key")
+    return env, key
+
 
 #: (environment variable, global-config key) for each non-secret service knob.
-STORE_BACKEND: Tuple[str, str] = ("IETF_LLM_STORE_BACKEND", "store_backend")
-STORE_URL: Tuple[str, str] = ("IETF_LLM_STORE_URL", "store_url")
-SCRATCH_DIR: Tuple[str, str] = ("IETF_LLM_SCRATCH_DIR", "scratch_dir")
-RESOLVE_TTL: Tuple[str, str] = ("IETF_LLM_RESOLVE_TTL", "resolve_ttl")
-GATHER_MAX_INFLIGHT: Tuple[str, str] = (
-    "IETF_LLM_GATHER_MAX_INFLIGHT",
-    "gather_max_inflight",
-)
-GATHER_STALL_S: Tuple[str, str] = ("IETF_LLM_GATHER_STALL_S", "gather_stall_s")
-RETAIN_VERSIONS: Tuple[str, str] = ("IETF_LLM_RETAIN_VERSIONS", "retain_versions")
-SEED_URL: Tuple[str, str] = ("IETF_LLM_SEED_URL", "seed_url")
+STORE_BACKEND: Tuple[str, str] = _knob("IETF_LLM_STORE_BACKEND")
+STORE_URL: Tuple[str, str] = _knob("IETF_LLM_STORE_URL")
+SCRATCH_DIR: Tuple[str, str] = _knob("IETF_LLM_SCRATCH_DIR")
+RESOLVE_TTL: Tuple[str, str] = _knob("IETF_LLM_RESOLVE_TTL")
+GATHER_MAX_INFLIGHT: Tuple[str, str] = _knob("IETF_LLM_GATHER_MAX_INFLIGHT")
+GATHER_STALL_S: Tuple[str, str] = _knob("IETF_LLM_GATHER_STALL_S")
+RETAIN_VERSIONS: Tuple[str, str] = _knob("IETF_LLM_RETAIN_VERSIONS")
+SEED_URL: Tuple[str, str] = _knob("IETF_LLM_SEED_URL")
+SEED_ENABLED: Tuple[str, str] = _knob("IETF_LLM_SEED_ENABLED")
 
 #: The baked-in default seed-store mirror (opt-out): a covered corpus seeds from
 #: here with no configuration. Override with IETF_LLM_SEED_URL, or disable with
@@ -118,7 +124,7 @@ def resolve_with_source(key: Tuple[str, str]) -> Tuple[Optional[str], Optional[s
     """`key`'s value and where it came from: `"env"`, `"config"`, or None when
     unset in both."""
     env_var, cfg_key = key
-    raw = os.environ.get(env_var)
+    raw = registry.env_get(env_var)
     if raw is not None and raw.strip():
         return raw.strip(), "env"
     value = fs.load_global().get(cfg_key)
@@ -182,7 +188,7 @@ def seed_url() -> Optional[str]:
     explicitly empty / `off` / `none` value at either the env or the config layer
     turns seeding off (so a user can disable the baked default with
     `IETF_LLM_SEED_URL=`), rather than falling through to the default."""
-    raw = os.environ.get(SEED_URL[0])
+    raw = registry.env_get(SEED_URL[0])
     if raw is not None:
         return _seed_value(raw)
     value = fs.load_global().get(SEED_URL[1])
@@ -203,10 +209,10 @@ def seeding_enabled() -> bool:
     (opt-out); `--no-seed` / `--seed` persist the flip via `set_seeding_enabled`.
     Resolves env `IETF_LLM_SEED_ENABLED` > global `seed_enabled` > default, reading
     `0`/`false`/`no`/`off` (case-insensitive) as off."""
-    raw = os.environ.get("IETF_LLM_SEED_ENABLED")
+    raw = registry.env_get(SEED_ENABLED[0])
     if raw is not None and raw.strip():
         return raw.strip().lower() not in ("0", "false", "no", "off")
-    value = fs.load_global().get("seed_enabled")
+    value = fs.load_global().get(SEED_ENABLED[1])
     if isinstance(value, bool):
         return value
     if isinstance(value, str) and value.strip():
@@ -219,7 +225,7 @@ def set_seeding_enabled(enabled: bool) -> None:
     `--no-seed` / `--seed` stick across gathers. Env `IETF_LLM_SEED_ENABLED` still
     overrides a persisted value at read time."""
     data = dict(fs.load_global())
-    data["seed_enabled"] = enabled
+    data[SEED_ENABLED[1]] = enabled
     fs.save_global(data)
 
 
@@ -346,7 +352,7 @@ def deployment_mode() -> str:
 def _gather_env_override() -> Optional[bool]:
     """The explicit `IETF_LLM_ENABLE_GATHER` setting as a bool, or None when
     unset (or unrecognised) so the caller falls back to `_GATHER_DEFAULT`."""
-    raw = os.environ.get("IETF_LLM_ENABLE_GATHER", "").strip().lower()
+    raw = registry.env_get("IETF_LLM_ENABLE_GATHER", "").strip().lower()
     if raw in _GATHER_TRUTHY:
         return True
     if raw in _GATHER_FALSY:

@@ -53,10 +53,10 @@ _DISCOVER = {
 
 
 def test_csv_env_splits_and_strips(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("IETF_LLM_X", " a.example , , b.example:* ")
-    assert mcp.http_app._csv_env("IETF_LLM_X") == ["a.example", "b.example:*"]
-    monkeypatch.delenv("IETF_LLM_X", raising=False)
-    assert mcp.http_app._csv_env("IETF_LLM_X") == []
+    monkeypatch.setenv("IETF_LLM_MCP_ALLOWED_HOSTS", " a.example , , b.example:* ")
+    assert mcp.http_app._csv_env("IETF_LLM_MCP_ALLOWED_HOSTS") == ["a.example", "b.example:*"]
+    monkeypatch.delenv("IETF_LLM_MCP_ALLOWED_HOSTS", raising=False)
+    assert mcp.http_app._csv_env("IETF_LLM_MCP_ALLOWED_HOSTS") == []
 
 
 def test_transport_security_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:

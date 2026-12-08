@@ -23,12 +23,12 @@ Reader-side and offline apart from embedding the query (the same dependency
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 import numpy as np
 
+from ..config.registry import env_get
 from ..embeddings.storage import decode_centroid
 from ..log import Verbosity
 from ..store.kv import ABSENT, KvStore
@@ -47,7 +47,7 @@ _BUILTIN_MIN_SCORE = 0.30
 
 
 def _env_min_score() -> float:
-    raw = os.environ.get("IETF_LLM_ROUTING_MIN_SCORE", "").strip()
+    raw = env_get("IETF_LLM_ROUTING_MIN_SCORE", "").strip()
     if raw:
         try:
             return float(raw)

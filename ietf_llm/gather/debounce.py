@@ -4,11 +4,11 @@ that hit an upstream outage."""
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
 from .. import config
+from ..config.registry import env_get
 from ..freshness import _GATHER_SCOPE, local_last_gathered
 from .options import GatherOptions
 
@@ -103,7 +103,7 @@ def gather_min_interval_hours() -> float:
     failing — the debounce is a guard, not something worth aborting a
     gather over.
     """
-    raw = os.environ.get(_MIN_INTERVAL_ENV, "").strip()
+    raw = env_get(_MIN_INTERVAL_ENV, "").strip()
     if not raw:
         return GATHER_MIN_INTERVAL_DEFAULT_HOURS
     try:

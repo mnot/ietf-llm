@@ -19,6 +19,7 @@ from typing import Callable, List, Optional, TypeVar
 
 from typing_extensions import override
 
+from ..config.registry import env_get
 from .capabilities import PROBE_PREFIX
 
 _T = TypeVar("_T")
@@ -31,7 +32,7 @@ def blob_concurrency() -> int:
     a per-object round-trip serialised is minutes against a remote bucket;
     fanning out hides that latency. Override with `IETF_LLM_S3_CONCURRENCY`."""
     try:
-        return max(1, int(os.environ.get("IETF_LLM_S3_CONCURRENCY", "16")))
+        return max(1, int(env_get("IETF_LLM_S3_CONCURRENCY", "16")))
     except ValueError:
         return 16
 

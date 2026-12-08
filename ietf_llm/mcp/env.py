@@ -3,9 +3,9 @@ the gather tools' blocking cap, the transport and the log verbosity."""
 
 from __future__ import annotations
 
-import os
 from typing import Dict
 
+from ..config.registry import env_get
 from ..log import Verbosity
 
 
@@ -13,7 +13,7 @@ def tool_timeout_seconds() -> float:
     """Per-call deadline for `offload_tool`, from `IETF_LLM_TOOL_TIMEOUT`
     (seconds; default 120; non-positive disables)."""
     try:
-        return float(os.environ.get("IETF_LLM_TOOL_TIMEOUT", "120"))
+        return float(env_get("IETF_LLM_TOOL_TIMEOUT", "120"))
     except ValueError:
         return 120.0
 
@@ -32,7 +32,7 @@ def gather_max_wait() -> float:
     One knob for both tools. `0` — or a negative value, clamped to it — disables
     blocking entirely: both tools return immediately, for a client that a
     long-running call upsets. An unparseable value falls back to the default."""
-    raw = os.environ.get("IETF_LLM_GATHER_MAX_WAIT")
+    raw = env_get("IETF_LLM_GATHER_MAX_WAIT")
     if raw is None:
         return _GATHER_WAIT_MAX_DEFAULT
     try:
@@ -47,7 +47,7 @@ def resolve_transport() -> str:
     stdio stays the default for local use; the shared-server deployment
     sets IETF_LLM_MCP_TRANSPORT=http (or 'streamable-http').
     """
-    transport = os.environ.get("IETF_LLM_MCP_TRANSPORT", "stdio").strip().lower()
+    transport = env_get("IETF_LLM_MCP_TRANSPORT", "stdio").strip().lower()
     return "http" if transport in ("http", "streamable-http") else "stdio"
 
 
@@ -78,7 +78,7 @@ def log_verbosity() -> Verbosity:
     interactive session stays silent. An unrecognised value falls back to that
     same transport default rather than guessing. Cheap enough to call per
     request (a couple of env reads)."""
-    raw = os.environ.get("IETF_LLM_LOG_LEVEL", "").strip().lower()
+    raw = env_get("IETF_LLM_LOG_LEVEL", "").strip().lower()
     if raw in _LOG_LEVEL_NAMES:
         return _LOG_LEVEL_NAMES[raw]
     return Verbosity.STATUS if resolve_transport() == "http" else Verbosity.QUIET

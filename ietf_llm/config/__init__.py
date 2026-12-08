@@ -20,12 +20,12 @@ it does not itself contribute to the merged result.
 
 from __future__ import annotations
 
-import os
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Mapping, Optional
 
-from ..log import LogLevel, log
-from . import fs
-from .store import get_config_store
+from . import registry
+
+if TYPE_CHECKING:
+    from .store import ConfigStore
 
 # Per-WG config (load / save / clear) is dispatched through the ConfigStore seam,
 # so a cloud deployment shares it fleet-wide via the control plane with no
@@ -33,6 +33,17 @@ from .store import get_config_store
 # behaviour. Global config is *not* store-routed — it selects the backend — so
 # load_global / save_global go straight to the filesystem leaf. See
 # config/store.py / config/fs.py.
+#
+# `log` and `paths` read their settings through `config.registry`, which loads
+# this package first, so nothing that imports them is imported here at module
+# level.
+
+
+def get_config_store() -> "ConfigStore":
+    """The selected per-WG config store (see `config.store`)."""
+    from .store import get_config_store as _get  # noqa: PLC0415
+
+    return _get()
 
 
 def load(wg: str, scope: str) -> Dict[str, Any]:
@@ -59,11 +70,15 @@ def load_global() -> Dict[str, Any]:
     applied everywhere. Always filesystem (env-overridable via `config.service`),
     never store-routed — it is what selects the store backend.
     """
+    from . import fs  # noqa: PLC0415
+
     return fs.load_global()
 
 
 def save_global(data: Mapping[str, Any]) -> None:
     """Persist the global service config (filesystem only)."""
+    from . import fs  # noqa: PLC0415
+
     fs.save_global(data)
 
 
@@ -96,6 +111,8 @@ def merge_global(
     (``env`` / ``cli`` / ``config`` / ``default``), for callers that want to
     explain a value.
     """
+    from ..log import LogLevel, log  # noqa: PLC0415
+
     persisted = load_global()
     resolved: Dict[str, Any] = {}
     sources: Dict[str, str] = {}
@@ -104,7 +121,7 @@ def merge_global(
         cli_supplied = cli_val is not None
         if cli_supplied:
             persisted[name] = cli_val
-        env_raw = os.environ.get(env_var)
+        env_raw = registry.env_get(env_var)
         if env_raw is not None and env_raw.strip():
             env_val = _coerce_env(env_raw, default)
             if cli_supplied and cli_val != env_val:

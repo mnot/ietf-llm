@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from .. import config, paths
 from ..atomicio import sweep_abandoned_dirs, sweep_stale_tmp
+from ..config.registry import env_get
 from ..net import http_metrics
 from ..corpus import canonical
 from ..config import service as service_config
@@ -508,7 +509,7 @@ def _seed_stale_jump_margin() -> timedelta:
     IETF_LLM_SEED_STALE_DAYS (a non-negative number of days); falls back to the
     default on an unset or invalid value."""
     days = _SEED_STALE_JUMP_DAYS
-    raw = os.environ.get("IETF_LLM_SEED_STALE_DAYS")
+    raw = env_get("IETF_LLM_SEED_STALE_DAYS")
     if raw:
         try:
             parsed = float(raw)

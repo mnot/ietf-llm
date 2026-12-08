@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, Optional
 
+from .config.registry import env_get
+
 
 class TerminationRequested(KeyboardInterrupt):
     """Raised in the main thread by the handler `graceful_termination` installs
@@ -216,7 +218,7 @@ def _use_color() -> bool:
     terminal, not the JSON log format, and NO_COLOR unset (https://no-color.org)."""
     if os.environ.get("NO_COLOR") is not None:
         return False
-    if os.environ.get("IETF_LLM_LOG_FORMAT", "").strip().lower() == "json":
+    if env_get("IETF_LLM_LOG_FORMAT", "").strip().lower() == "json":
         return False
     try:
         return sys.stderr.isatty()
@@ -265,7 +267,7 @@ def log(
     if not visible:
         return
 
-    if os.environ.get("IETF_LLM_LOG_FORMAT", "").strip().lower() == "json":
+    if env_get("IETF_LLM_LOG_FORMAT", "").strip().lower() == "json":
         record = {
             **(fields or {}),
             "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
