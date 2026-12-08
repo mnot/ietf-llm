@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 # PYTHON_ARGCOMPLETE_OK
-"""`ietf-llm-search <name> <query>` — query the embedding index."""
+"""`ietf-llm search <name> <query>` — query the embedding index.
+
+Also installed as `ietf-llm-search`, the command's original name."""
 
 from __future__ import annotations
 
@@ -22,6 +24,13 @@ def main() -> None:
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
+    add_search_arguments(parser)
+    maybe_autocomplete(parser)
+    sys.exit(run(parser.parse_args()))
+
+
+def add_search_arguments(parser: argparse.ArgumentParser) -> None:
+    """The arguments of `ietf-llm-search` and `ietf-llm search`."""
     wg_arg = parser.add_argument(
         "wg", metavar="NAME", help="Corpus name (e.g. 'httpbis')"
     )
@@ -55,8 +64,10 @@ def main() -> None:
         help="Only consider chunks dated on or before this date.",
     )
     parser.add_argument("--quiet", "-q", action="store_true")
-    maybe_autocomplete(parser)
-    args = parser.parse_args()
+
+
+def run(args: argparse.Namespace) -> int:
+    """Run a search from parsed `args`; returns the exit status."""
     config_check.enforce(config_check.check())
 
     verbosity = Verbosity.QUIET if args.quiet else Verbosity.STATUS
@@ -72,7 +83,7 @@ def main() -> None:
 
     if not hits:
         print("(no results)", file=sys.stderr)
-        sys.exit(1)
+        return 1
 
     if args.format == "tsv":
         for hit in hits:
@@ -85,7 +96,7 @@ def main() -> None:
                 f"{hit.score:.3f}\t{hit.file}\t{hit.chunk_idx}\t"
                 f"{lines}\t{hit.title}\t{hit.snippet}"
             )
-        return
+        return 0
 
     for i, hit in enumerate(hits, 1):
         lines = (
@@ -99,3 +110,4 @@ def main() -> None:
         print(f"    {hit.title}")
         print(f"    {hit.snippet}")
         print()
+    return 0

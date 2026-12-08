@@ -28,6 +28,7 @@ _GATHER = "ietf_llm.gather"
 # Importing one of these from the read side counts as importing gather.
 _GATHER_SIDE = {
     "ietf_llm.cli.main",  # the `ietf-llm` CLI, which runs gathers
+    "ietf_llm.cli.commands",  # parses the `ietf-llm` CLI's gather flags
     "ietf_llm.corpus.canonical",  # consulted only by gather.runner / gather.sequencer
     "ietf_llm.people.build",  # registry ingestion, run by gather.sequencer
     "ietf_llm.people.linking",  # identity passes of people.build (Datatracker, GitHub)

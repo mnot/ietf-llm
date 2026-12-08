@@ -14,12 +14,11 @@ from __future__ import annotations
 import sys
 import traceback
 from dataclasses import replace
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from ..access_stamp import record_access_enabled
 from ..config import check as config_check
 from ..gather import lifecycle
-from ..gather.cli import build_parser, gather_options
 from ..gather.lifecycle import GatherBusy, GatherOutcome
 from ..gather.options import GatherOptions
 from ..gather.sequencer import (
@@ -36,10 +35,11 @@ from ..gather.sources.rfc_corpus import ensure_rfc_corpus
 from ..gather.sources.rfcs import ensure_rfc_index
 from ..last_run import SweepTally
 from ..log import LogLevel, Verbosity, graceful_termination, log
-from ..months import months_request_error
 from ..net import http_governor
 from ..store.corpus import LeaseLost, get_corpus_store
 from . import list as cli_list
+from . import search as cli_search
+from .commands import completion_parser, parse_command
 from .completion import maybe_autocomplete, print_completion_snippet
 from .skill_install import install_skills, sync_if_pristine
 
@@ -271,68 +271,63 @@ def _record_sweep(tally: SweepTally, verbosity: Verbosity, exit_status: int) -> 
         log(f"sweep not recorded: {why}", verbosity, level=LogLevel.WARN)
 
 
+def _gather_named(gathers: List[GatherOptions], verbosity: Verbosity) -> bool:
+    """Gather each corpus a command named; True if any failed. A named gather
+    is a request for *this* invocation to do the work, so a corpus held
+    elsewhere is a failure here, as is an unusable name. With several names,
+    one corpus's fault is logged and the rest still run, as a shell loop
+    would; a single name raises as it always has."""
+    if len(gathers) == 1:
+        return _gather(gathers[0], verbosity) in (None, *_FAILED_OUTCOMES)
+    failed = False
+    for one in gathers:
+        # One corpus's host cool-down must not fail every corpus after it.
+        http_governor.clear_cooldowns()
+        try:
+            outcome = _gather(one, verbosity)
+        except Exception as exc:  # noqa: BLE001
+            log(
+                f"{one.wg}: gather failed: {type(exc).__name__}: {exc}",
+                verbosity,
+                level=LogLevel.ERROR,
+            )
+            log(traceback.format_exc(), verbosity, level=LogLevel.PROGRESS)
+            outcome = None
+        failed = failed or outcome in (None, *_FAILED_OUTCOMES)
+    return failed
+
+
 @graceful_termination
 def main() -> None:  # noqa: PLR0912
-    parser = build_parser()
-    maybe_autocomplete(parser)
-    args = parser.parse_args()
+    maybe_autocomplete(completion_parser())
+    cmd = parse_command(sys.argv[1:])
 
-    if args.completion:
-        sys.exit(print_completion_snippet(args.completion))
+    if cmd.action == "completion":
+        sys.exit(print_completion_snippet(cmd.shell or ""))
 
-    if args.install_skills:
+    if cmd.action == "install-skills":
         sys.exit(install_skills())
 
-    # `--list` reads only the local cache, so it runs ahead of the store check.
-    if args.list_wgs:
+    # `list` reads only the local cache, so it runs ahead of the store check.
+    if cmd.action == "list":
         sys.exit(cli_list.print_cached_wgs())
 
-    if args.discover_github:
-        if not args.wg:
-            parser.error("--discover-github needs a Working Group name")
-        sys.exit(print_discovery(args.wg))
+    if cmd.action == "discover-github":
+        sys.exit(print_discovery(cmd.corpora[0]))
+
+    if cmd.action == "search" and cmd.search is not None:
+        sys.exit(cli_search.run(cmd.search))
 
     config_check.enforce(config_check.check())
 
-    if args.all and args.wg:
-        parser.error("--all is mutually exclusive with a positional NAME argument")
-    if args.all and args.clear_config:
-        parser.error(
-            "--clear-config is refused with --all (too easy to nuke "
-            "every corpus's config by accident); clear one corpus at a time"
-        )
-    if args.all and args.clear_cache:
-        parser.error(
-            "--clear-cache is refused with --all (it would discard every "
-            "corpus's cached mail, which cannot be downloaded again once it "
-            "is older than --months); clear one corpus at a time"
-        )
-    if not args.all and not args.wg and not args.init_machine:
-        parser.error(
-            "a corpus name is required (unless using --init, --install-skills "
-            "or --all)"
-        )
+    verbosity = cmd.verbosity
+    options = cmd.options
 
-    verbosity = Verbosity.STATUS
-    if args.quiet:
-        verbosity = Verbosity.QUIET
-    elif args.verbose:
-        verbosity = Verbosity.VERBOSE
-
-    months_error = months_request_error(args.months, args.force, args.new_drafts)
-    if months_error:
-        parser.error(months_error)
-
-    options = gather_options(args)
-
-    if args.init_machine:
-        # After verbosity is resolved, before the gather-argument validation
-        # below: --init takes no corpus, so those checks do not apply to it.
-        #
-        # The toggle first, so `--init --seed` re-enables seeding and then acts
-        # on it. Otherwise the one remedy for the state --init most often has
+    if cmd.action == "init":
+        # The toggle first, so `init --seed` re-enables seeding and then acts
+        # on it. Otherwise the one remedy for the state `init` most often has
         # to report — seeding turned off — is a gather, which is exactly what
-        # the user of this flag does not have a corpus for.
+        # the user of this command does not have a corpus for.
         _persist_seed_toggle(options)
         model, embed = embed_settings(options)
         reason = _housekeeping(verbosity, forced=True, embed_model=model, embed=embed)
@@ -340,19 +335,14 @@ def main() -> None:  # noqa: PLR0912
             _init_report(reason)
         sys.exit(0)
 
-    if args.used_within is not None:
-        if not args.all:
-            parser.error("--used-within is only valid with --all")
-        if args.used_within < 1:
-            parser.error("--used-within DAYS must be a positive integer")
-        if not record_access_enabled():
-            parser.error(
-                "--used-within needs read access to be recorded, but "
-                "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
-            )
+    if cmd.used_within is not None and not record_access_enabled():
+        cmd.parser.error(
+            "--used-within needs read access to be recorded, but "
+            "IETF_LLM_RECORD_ACCESS=off; unset it here and on the serve side"
+        )
 
     tally: Optional[SweepTally] = None
-    if args.all:
+    if cmd.action == "refresh":
         tally = SweepTally()
         targets = cli_list.all_corpora()
         if not targets:
@@ -364,11 +354,11 @@ def main() -> None:  # noqa: PLR0912
             _idle_housekeeping(options, verbosity)
             _record_sweep(tally, verbosity, 1)
             sys.exit(1)
-        if args.used_within is not None:
-            used = cli_list.filter_recently_used(targets, args.used_within)
+        if cmd.used_within is not None:
+            used = cli_list.filter_recently_used(targets, cmd.used_within)
             tally.retired = len(targets) - len(used)
             if verbosity != Verbosity.QUIET:
-                note = cli_list.retired_note(targets, used, args.used_within)
+                note = cli_list.retired_note(targets, used, cmd.used_within)
                 if note:
                     print(note, file=sys.stderr)
             targets = used
@@ -378,7 +368,7 @@ def main() -> None:  # noqa: PLR0912
                 # empty-store error above.
                 if verbosity != Verbosity.QUIET:
                     print(
-                        f"No corpora read within the last {args.used_within} "
+                        f"No corpora read within the last {cmd.used_within} "
                         "days; nothing to refresh.",
                         file=sys.stderr,
                     )
@@ -416,10 +406,8 @@ def main() -> None:  # noqa: PLR0912
                 tally.note(wg, None if outcome is None else outcome.value)
                 failed = failed or outcome in _FAILED_OUTCOMES
     else:
-        # A named gather is a request for *this* invocation to do the work, so
-        # a corpus held elsewhere is a failure here, as is an unusable name.
         options = resolve_global_settings(options)
-        failed = _gather(options, verbosity) in (None, *_FAILED_OUTCOMES)
+        failed = _gather_named(replace(cmd, options=options).gathers(), verbosity)
 
     model, embed = embed_settings(options)
     _housekeeping(verbosity, embed_model=model, embed=embed)
