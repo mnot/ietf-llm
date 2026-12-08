@@ -1,16 +1,14 @@
-"""Tests for the gather stage plan and progress tracker
-(ietf_llm.gather.stages), plus the writer-side guard that the inline
-`tracker.begin(...)` sequence in `_gather_one` matches `stage_plan`.
+"""Tests for the gather stage plan (`sequencer.stage_plan`, read from the
+stage table) and the progress tracker (ietf_llm.gather.stages).
 """
 
 from __future__ import annotations
 
 from typing import Any, Dict, List
 
-import pytest
-
 from ietf_llm.gather.options import GatherOptions
-from ietf_llm.gather.stages import StageTracker, stage_plan
+from ietf_llm.gather.sequencer import stage_plan
+from ietf_llm.gather.stages import StageTracker
 
 
 def _args(**kw: Any) -> GatherOptions:
@@ -108,9 +106,3 @@ def test_stage_tracker_none_progress_is_noop() -> None:
     tracker = StageTracker(["a"], None)
     tracker.begin("a")  # must not raise
     tracker.detail("x")  # must not raise
-
-
-def test_stage_tracker_raises_on_drift() -> None:
-    tracker = StageTracker(["a", "b"], None)
-    with pytest.raises(RuntimeError, match="stage drift"):
-        tracker.begin("b")  # expected "a" first

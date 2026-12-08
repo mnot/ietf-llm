@@ -1,5 +1,5 @@
 """Tests for the background gather runner (ietf_llm.gather.runner) and the
-writer-side guard that `_gather_one`'s inline stage sequence matches
+guard that the stages `_gather_one` runs, and the work each does, match
 `stage_plan` for each corpus shape.
 
 The runner spawns a daemon thread that calls `__main__.run_gather`; tests
@@ -26,7 +26,6 @@ from ietf_llm.gather import debounce
 from ietf_llm.gather import runner as gather_runner
 from ietf_llm.paths import valid_corpus_name
 from ietf_llm.gather.lifecycle import GatherOutcome
-from ietf_llm.gather.stages import stage_plan
 from ietf_llm.log import Verbosity
 from ietf_llm.paths import get_wg_file_cache_dir
 
@@ -68,7 +67,7 @@ def test_download_github_archives_writes_only_the_json(
     assert not os.path.exists(os.path.join(cache, "raw"))
 
 
-# --- writer-side drift guard ----------------------------------------------
+# --- stage order guard ----------------------------------------------------
 
 
 def _stub_pipeline(
@@ -142,7 +141,7 @@ def test_emitted_stages_match_plan_group(
 ) -> None:
     _stub_pipeline(monkeypatch, (False, True))
     args = main_mod.parse_gather_argv(["myorg"])
-    assert _emitted(args) == stage_plan(args, group_backed=True)
+    assert _emitted(args) == main_mod.stage_plan(args, group_backed=True)
 
 
 def test_emitted_stages_match_plan_custom(
@@ -150,7 +149,7 @@ def test_emitted_stages_match_plan_custom(
 ) -> None:
     _stub_pipeline(monkeypatch, (False, False))
     args = main_mod.parse_gather_argv(["mylist"])
-    assert _emitted(args) == stage_plan(args, group_backed=False)
+    assert _emitted(args) == main_mod.stage_plan(args, group_backed=False)
 
 
 def test_emitted_stages_match_plan_custom_with_sources(
@@ -161,10 +160,116 @@ def test_emitted_stages_match_plan_custom_with_sources(
         ["myc", "--github", "o/r", "--draft", "draft-x", "--no-embed"]
     )
     emitted = _emitted(args)
-    assert emitted == stage_plan(args, group_backed=False)
+    assert emitted == main_mod.stage_plan(args, group_backed=False)
     assert "github archives" in emitted and "github issues" not in emitted
     assert "drafts" in emitted
     assert "embedding index" not in emitted
+
+
+#: What each stage calls, in order, as `_gather_one` ran them before the
+#: stage table.
+_STAGE_WORK = {
+    "charter": ["process_charter", "write_group_info"],
+    "meetings": ["process_meetings", "process_attendance"],
+    "mailing list": ["sync_mailing_list"],
+    "transcripts": ["process_transcripts", "enrich_transcripts"],
+    "documents": ["process_documents"],
+    "drafts": ["process_extra_drafts", "_gather_dynamic_drafts"],
+    "pdf text": ["extract_all_pdfs"],
+    "github archives": ["download_github_archives"],
+    "identity registry": ["build_registry"],
+    "issue + PR files": ["write_issue_files", "write_pull_files"],
+    "thread files": ["write_thread_files"],
+    "citations": ["scan_citations", "write_citations_digest", "_gather_mentioned_drafts"],
+    "message citations": ["build_message_citations"],
+    "people": ["write_people_digest"],
+    "timeline": ["write_timeline_digest"],
+    "digests": ["generate_digests"],
+    "embedding index": ["build_index", "_require_seeded_index"],
+    "topic map": ["generate_topics"],
+}
+
+_AFTER_PDF = [
+    "identity registry", "issue + PR files", "thread files", "citations",
+    "message citations", "people", "timeline", "digests",
+]
+_INDEX = ["embedding index", "topic map"]
+_GROUP = ["charter", "meetings", "mailing list", "transcripts", "documents"]
+
+
+def _work_by_stage(
+    monkeypatch: pytest.MonkeyPatch, args: Any
+) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """The stages `_gather_one` reported, and each worker it called paired
+    with the stage in progress at the time."""
+    current = ["(before any stage)"]
+    stages: List[str] = []
+    calls: List[Tuple[str, str]] = []
+    returns = {"process_meetings": [], "scan_citations": {}, "build_index": False}
+
+    def recorder(name: str) -> Any:
+        def call(*a: Any, **k: Any) -> Any:
+            calls.append((current[0], name))
+            return returns.get(name)
+        return call
+
+    for workers in _STAGE_WORK.values():
+        for name in workers:
+            monkeypatch.setattr(main_mod, name, recorder(name))
+    monkeypatch.setattr(main_mod, "has_topics", lambda wg: False)
+
+    def progress(name: str, index: int, total: int, detail: Any) -> None:
+        if detail is None:
+            stages.append(name)
+        current[0] = name
+
+    main_mod._gather_one(args, Verbosity.QUIET, progress=progress)
+    return stages, calls
+
+
+@pytest.mark.parametrize(
+    "argv, group_backed, expected",
+    [
+        (["myorg"], True, _GROUP + ["pdf text"] + _AFTER_PDF + _INDEX),
+        (
+            ["myorg", "--github", "o/r"], True,
+            _GROUP + ["pdf text", "github archives"] + _AFTER_PDF + _INDEX,
+        ),
+        (["mylist"], False, ["mailing list", "pdf text"] + _AFTER_PDF + _INDEX),
+        (
+            ["myc", "--github", "o/r", "--draft", "draft-x", "--no-embed"], False,
+            ["mailing list", "drafts", "pdf text", "github archives"] + _AFTER_PDF,
+        ),
+        (
+            ["myc", "--author", "mnot@mnot.net"], False,
+            ["mailing list", "drafts", "pdf text"] + _AFTER_PDF + _INDEX,
+        ),
+        (
+            ["myc", "--new-drafts"], False,
+            ["mailing list", "drafts", "pdf text"] + _AFTER_PDF + _INDEX,
+        ),
+    ],
+)
+def test_stages_and_their_work_run_in_the_planned_order(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch,
+    argv: List[str], group_backed: bool, expected: List[str],
+) -> None:
+    _stub_pipeline(monkeypatch, (False, group_backed))
+    args = main_mod.parse_gather_argv(argv)
+    stages, calls = _work_by_stage(monkeypatch, args)
+    assert main_mod.stage_plan(args, group_backed) == expected
+    assert stages == expected
+    want: List[Tuple[str, str]] = []
+    for stage in expected:
+        for worker in _STAGE_WORK[stage]:
+            if worker == "process_extra_drafts" and not args.draft:
+                continue  # only --draft names extra drafts directly
+            want.append((stage, worker))
+        if stage == "pdf text" and "github archives" not in expected:
+            # With no repos the archive download still runs, to prune the
+            # archives of repos no longer tracked; it reports no stage.
+            want.append(("pdf text", "download_github_archives"))
+    assert calls == want
 
 
 # --- suppression threading: flags + cloud auto-trip -----------------------
