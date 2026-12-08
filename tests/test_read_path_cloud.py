@@ -16,7 +16,7 @@ import pytest
 from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane
-from ietf_llm.store.corpus import CorpusStore, get_corpus_store
+from ietf_llm.store.corpus import CorpusStore, VersionVanished, get_corpus_store, pinned_version
 from ietf_llm.store.kv import InMemoryKvStore
 
 
@@ -189,6 +189,63 @@ def test_chunks_batch_reads_one_version_across_a_publish(
     assert store.resolve_current("tls") == "v2"
     assert out.count("\n\nv1") == 2, out
     assert "v2" not in out
+
+
+def _batch_store(root: Path, inject: Callable[[CloudCorpusStore], None]) -> CloudCorpusStore:
+    _clear_resolve_cache()
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()), FileBlobStore(str(root / "bucket")),
+        str(root / "scratch"), resolve_ttl=0, cache_key="batch",
+    )
+    _publish_version(store, root, "v1", "from v1")
+    inject(store)
+    return store
+
+
+_BATCH = [{"file": f"threads/{n}.md", "chunk_idx": 0} for n in "ab"]
+
+
+def test_chunks_batch_retries_whole_batch_when_its_version_vanishes(
+    isolated_home: Path,
+    inject_cloud_store: Callable[[CloudCorpusStore], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # v1 is reaped after the first request: the whole batch re-runs on v2, so
+    # no chunk is served twice and none comes from v1.
+    root = isolated_home / "cloud"
+    store = _batch_store(root, inject_cloud_store)
+
+    def vanish_on_second(wg: str, file: str, chunk_idx: int) -> tuple[str, str, None, None]:
+        version = pinned_version(wg)
+        if version == "v1" and file.endswith("b.md"):
+            _publish_version(store, root, "v2", "from v2")
+            raise VersionVanished(wg, "v1", "v2")
+        return (file, str(version), None, None)
+
+    monkeypatch.setattr(mcp.chunks, "get_chunk", vanish_on_second)
+    out = mcp.chunks.tool_get_chunks_batch("tls", _BATCH)
+    assert out.count("## threads/a.md @ chunk 0") == 1, out
+    assert out.count("## threads/b.md @ chunk 0") == 1, out
+    assert out.count("\n\nv2") == 2, out
+    assert "v1" not in out
+
+
+def test_chunks_batch_gives_up_after_a_second_vanish(
+    isolated_home: Path,
+    inject_cloud_store: Callable[[CloudCorpusStore], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = isolated_home / "cloud"
+    store = _batch_store(root, inject_cloud_store)
+    _publish_version(store, root, "v2", "from v2")
+
+    def always_vanish(wg: str, file: str, chunk_idx: int) -> None:
+        raise VersionVanished(wg, str(pinned_version(wg)), "v2")
+
+    monkeypatch.setattr(mcp.chunks, "get_chunk", always_vanish)
+    out = mcp.chunks.tool_get_chunks_batch("tls", _BATCH)
+    assert "Re-run the request" in out
+    assert "## threads/" not in out
 
 
 def test_files_dir_raises_without_current_version(cloud_replica: Path) -> None:
