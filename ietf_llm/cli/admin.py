@@ -303,8 +303,8 @@ def rollback(
     store: CorpusStore, corpus: str, to: Optional[str] = None, *, force: bool = False
 ) -> int:
     """Point `corpus` at `to`, or the newest complete version older than the
-    current one. When the pointer names a version that is not stored complete,
-    or there is no pointer, the newest complete version is taken instead.
+    one the pointer names, whether or not that version is still stored. With
+    no pointer, the newest complete version.
     Taken under the corpus's gather lease, so a gather can't start meanwhile;
     `force` skips the lease and relies on the pointer's compare-and-swap
     alone."""
@@ -356,17 +356,21 @@ def _rollback_target(
         if match.version == pointer:
             raise _Refused(f"{to} is already current")
         return match
-    names = [v.version for v in complete]
-    if pointer in names:
-        earlier = complete[: names.index(pointer)]
-        if not earlier:
-            raise _Refused(f"no complete version older than {pointer} is stored")
-        return earlier[-1]
-    # The pointer names nothing usable (its version is gone or unfinished, or
-    # there is no pointer), so any complete version is a step back to safety.
-    if not complete:
-        raise _Refused(f"no complete version of {corpus} is stored")
-    return complete[-1]
+    if pointer is None:
+        if not complete:
+            raise _Refused(f"no complete version of {corpus} is stored")
+        return complete[-1]
+    # Ids sort by when they were published, so this holds whether or not the
+    # pointer's own version is still stored. A newer complete version may be
+    # the one an earlier rollback moved away from; it takes --to.
+    earlier = [v for v in complete if v.version < pointer]
+    if not earlier:
+        listed = ", ".join(v.version for v in complete) or "none"
+        raise _Refused(
+            f"no complete version older than {pointer} is stored (complete: "
+            f"{listed}); pass --to VERSION to choose one"
+        )
+    return earlier[-1]
 
 
 @_refusals
@@ -425,6 +429,9 @@ def remove(store: CorpusStore, corpus: str, *, yes: bool = False) -> int:
     if is_singleton(corpus):
         raise _Refused(f"{corpus} is a shared mirror, not a corpus")
     if corpus not in store.stored_corpora():
+        if store.delete_stray_access(corpus):
+            print(f"{corpus}: removed a stray access stamp; nothing else was stored")
+            return 0
         raise _Refused(f"nothing is stored for {corpus}")
     lease = store.lease(corpus)
     if _live(lease):

@@ -628,3 +628,8 @@ class Administration:
         `LeaseLost` raised if it is no longer `owner`'s, so no gather of
         `corpus` can publish meanwhile."""
         raise NotImplementedError("this store has no corpora to remove")
+
+    def delete_stray_access(self, corpus: str) -> bool:
+        """If the access stamp is the only thing stored for `corpus` (a replica
+        wrote it after the corpus was removed), delete it and return True."""
+        raise NotImplementedError("this store has no corpora to remove")

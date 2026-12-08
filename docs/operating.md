@@ -199,9 +199,10 @@ that renews while you're answering keeps its lease. The shared mirrors' leases a
 way: `ietf-llm unlock _rfc` (or `rfcs`, `_catalog`, `_groups`).
 
 If a gather published something bad, `ietf-llm rollback NAME` makes the previous complete version
-current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). If the
-current version's files are gone, or there is no pointer, it makes the newest complete version
-current. Replicas
+current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). The
+previous version is the newest complete one older than the version the pointer names, even if that
+version's files are gone; it never moves forward on its own, so to return to a newer version, name
+it with `--to`. With no pointer, it takes the newest complete version. Replicas
 switch within `IETF_LLM_RESOLVE_TTL` seconds, and the next gather publishes over it as usual,
 keeping the version you rolled back to as its previous one. Rollback is refused while a gather holds
 the corpus's lease, since that gather's publish would replace it. With `--force` it goes ahead: a
@@ -215,7 +216,9 @@ corpus: its pointer, versions, gather status, access stamp, saved flags, stored 
 responses (the ETag cache) and its entry in the routing table. Stored mail older than the `--months`
 window can't be fetched again. It holds the corpus's lease while it deletes, renewing it as it goes,
 so it's refused while a gather holds it. If the lease is taken from it (by `unlock`), it stops, and
-running it again finishes the job. It leaves each gather host's local cache alone.
+running it again finishes the job. It leaves each gather host's local cache alone. Where only an
+access stamp is left, written by a replica that read the corpus after it was removed, `rm` deletes
+that.
 
 `unlock` and `rm` ask before changing anything. A script passes `--yes`; without it they refuse to
 run when not attached to a terminal.

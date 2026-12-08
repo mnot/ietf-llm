@@ -663,6 +663,24 @@ def test_rollback_when_the_current_version_is_gone(
     assert store._control.resolve_current("tls") == _V2
 
 
+def test_rollback_never_moves_forward_on_its_own(
+    tmp_path: Path, isolated_home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = _writable(tmp_path)
+    assert admin.rollback(store, "tls") == 0
+    # Rolled back from v2 to v1, then v1's manifest is lost: v2 is the only
+    # complete version, and the one the operator moved away from.
+    store._blobs.delete(f"corpora/tls/versions/{_V1}/manifest.json")
+    capsys.readouterr()
+    assert admin.rollback(store, "tls") == 1
+    err = capsys.readouterr().err
+    assert f"no complete version older than {_V1} is stored (complete: {_V2})" in err
+    assert "--to VERSION" in err
+    assert store._control.resolve_current("tls") == _V1
+    assert admin.rollback(store, "tls", _V2) == 0
+    assert store._control.resolve_current("tls") == _V2
+
+
 def test_rollback_with_no_pointer(
     tmp_path: Path, isolated_home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -698,6 +716,24 @@ def test_an_access_stamp_after_rm_leaves_no_corpus(cloud_replica: Path) -> None:
     assert store.stored_corpora() == ["b"]
     assert [c["corpus"] for c in admin.store_status(store)["corpora"]] == ["b"]
     assert store.list_corpora() == ["b"]
+
+
+def test_rm_deletes_a_stray_access_stamp(
+    cloud_replica: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One written before `record_access` checked for a pointer."""
+    store = store_corpus.get_corpus_store()
+    assert isinstance(store, CloudCorpusStore)
+    store.publish("b", _workspace(cloud_replica.parent, "b"))
+    store._control.set_access("a", "2026-12-08T00:00:00Z")
+    assert admin.remove(store, "a") == 0
+    assert "removed a stray access stamp" in capsys.readouterr().out
+    assert store._control.get_access("a") is None
+    assert admin.remove(store, "a", yes=True) == 1
+    assert "nothing is stored for a" in capsys.readouterr().err
+    # A corpus with more than its stamp is never touched this way.
+    assert store.delete_stray_access("b") is False
+    assert store.resolve_current("b") is not None
 
 
 def test_write_commands_parse() -> None:

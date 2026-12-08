@@ -999,6 +999,10 @@ class CloudCorpusStore(CorpusStore):
         still_ours("deleting its lease")
         self._control.delete_lease(name)
 
+    @override
+    def delete_stray_access(self, corpus: str) -> bool:
+        return self._control.delete_stray_access(checked_corpus(corpus))
+
     def _reap_versions(
         self, corpus: str, current_version: str, previous: Optional[str] = None
     ) -> None:

@@ -385,6 +385,12 @@ class KvControlPlane:
     def delete_lease(self, corpus: str) -> None:
         self._kv.delete(_lease_key(corpus))
 
+    def delete_stray_access(self, corpus: str) -> bool:
+        if self._kv.list_children(f"{key_prefix(corpus)}/") != ["access"]:
+            return False
+        self._kv.delete(_access_key(corpus))
+        return True
+
     # --- fleet-wide gather slots (cross-corpora concurrency cap) -----------
 
     def acquire_gather_slot(
