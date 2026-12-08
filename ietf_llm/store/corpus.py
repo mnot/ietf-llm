@@ -1,6 +1,6 @@
 """The CorpusStore: where a corpus's files and index live, and how a gather is
 published. Its methods are grouped by capability in `store.capabilities`;
-`process_stores` builds it, once per process.
+`process_stores` builds it.
 
 This is deliberately *coarse-grained*. The store does not mediate individual
 file reads or writes — those still go through `paths.py` against a local
@@ -456,8 +456,15 @@ class ProcessStores:
     config: ConfigStore
 
 
-_STORES: Optional[ProcessStores] = None
+#: The process's stores and the `service_config.store_config_key()` they were
+#: built under.
+_STORES: Optional[Tuple[Tuple[Any, ...], ProcessStores]] = None
 _STORES_LOCK = threading.Lock()
+
+
+def _current_stores(key: Tuple[Any, ...]) -> Optional[ProcessStores]:
+    built = _STORES
+    return built[1] if built is not None and built[0] == key else None
 
 
 def _selected_backend() -> str:
@@ -476,8 +483,13 @@ def _selected_backend() -> str:
 
 
 def store_capabilities() -> StoreCapabilities:
-    """What the configured backend does, without building it (no S3 client, no
-    config check beyond the backend name)."""
+    """What the process's backend does: the current stores' capabilities, or,
+    before they are built for the current config, the configured backend's,
+    without building it (no S3 client, no config check beyond the backend
+    name)."""
+    stores = _current_stores(service_config.store_config_key())
+    if stores is not None:
+        return stores.corpus.capabilities
     return CLOUD if _selected_backend() == CLOUD.name else LOCAL
 
 
@@ -494,8 +506,9 @@ def _build_stores() -> ProcessStores:
 
 def process_stores() -> ProcessStores:
     """The process's composition root: the stores selected by service config,
-    built on first use and then fixed for the process's lifetime, so later
-    callers read no config.
+    built on first use and rebuilt, together, when the store config changes
+    (`service_config.store_config_key`), so a running server follows an edited
+    `config.json` or environment.
 
     `store_backend` (an explicit `IETF_LLM_STORE_BACKEND`, else `cloud` when a
     store URL is set, else `local`) chooses the backend: `local` (the laptop /
@@ -503,23 +516,26 @@ def process_stores() -> ProcessStores:
     control plane and the blob plane; see `store.cloud`). Built lazily rather
     than by each entry point at startup, so the commands that report or repair
     a bad store config (`doctor`, `config set`) still run. An
-    under-configured build raises and is retried on the next call."""
+    under-configured build raises and leaves the previous stores in place."""
     global _STORES  # noqa: PLW0603
-    stores = _STORES
+    key = service_config.store_config_key()
+    stores = _current_stores(key)
     if stores is None:
         with _STORES_LOCK:
-            if _STORES is None:
-                _STORES = _build_stores()
-            stores = _STORES
+            stores = _current_stores(key)
+            if stores is None:
+                stores = _build_stores()
+                _STORES = (key, stores)
     return stores
 
 
 def install_stores(stores: Optional[ProcessStores]) -> None:
-    """Make `stores` the process's stores; None drops them, so the next use
-    builds afresh from config. For tests."""
+    """Make `stores` the process's stores under the current store config; None
+    drops them, so the next use builds afresh. For tests."""
     global _STORES  # noqa: PLW0603
+    key = service_config.store_config_key()
     with _STORES_LOCK:
-        _STORES = stores
+        _STORES = None if stores is None else (key, stores)
 
 
 def get_corpus_store() -> CorpusStore:

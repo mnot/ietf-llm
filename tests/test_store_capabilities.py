@@ -43,6 +43,17 @@ def test_cloud_capabilities_come_from_config_without_building_the_store(
     assert CloudCorpusStore.capabilities == CLOUD
 
 
+def test_capabilities_follow_a_config_change_after_the_store_is_built(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert isinstance(store_corpus.get_corpus_store(), LocalCorpusStore)
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://bucket/prefix")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+    assert store_capabilities() == CLOUD
+    assert isinstance(store_corpus.get_corpus_store(), CloudCorpusStore)
+    assert store_capabilities() == CLOUD
+
+
 def test_a_backend_without_capabilities_is_refused_at_definition() -> None:
     with pytest.raises(TypeError, match="must set `capabilities`"):
 

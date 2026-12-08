@@ -51,31 +51,57 @@ def test_cloud_store_is_reused_under_unchanged_config(
     assert get_corpus_store() is get_corpus_store()
 
 
-def test_stores_are_fixed_once_built(
+@pytest.mark.parametrize(
+    "var, value",
+    [
+        ("IETF_LLM_STORE_URL", "s3://other-bucket/prefix"),
+        ("IETF_LLM_SCRATCH_DIR", "elsewhere"),
+        ("IETF_LLM_RESOLVE_TTL", "0"),
+        ("IETF_LLM_RETAIN_VERSIONS", "5"),
+        ("IETF_LLM_STORE_ENDPOINT_URL", "http://localhost:9000"),
+        ("IETF_LLM_S3_CONCURRENCY", "3"),
+    ],
+)
+def test_cloud_store_rebuilt_when_config_changes(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, var: str, value: str
+) -> None:
+    _select_cloud(isolated_home / "store", monkeypatch)
+    first = get_corpus_store()
+    monkeypatch.setenv(var, value)
+    second = get_corpus_store()
+    assert second is not first
+    assert get_corpus_store() is second
+
+
+def test_failed_build_does_not_displace_the_cached_store(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _select_cloud(isolated_home / "store", monkeypatch)
     first = get_corpus_store()
-    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://other-bucket/prefix")
-    assert get_corpus_store() is first
-
-
-def test_a_failed_build_is_retried(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _select_cloud(isolated_home / "store", monkeypatch)
     monkeypatch.setenv("IETF_LLM_STORE_URL", "http://not-s3")
     with pytest.raises(ValueError):
         get_corpus_store()
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
-    assert isinstance(get_corpus_store(), CloudCorpusStore)
+    assert get_corpus_store() is first
+
+
+def test_concurrent_first_calls_build_one_store(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    _select_cloud(isolated_home / "store", monkeypatch)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        stores = list(pool.map(lambda _: get_corpus_store(), range(32)))
+    assert len({id(s) for s in stores}) == 1
 
 
 def test_cloud_process_builds_one_s3_client(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The corpus store and the per-WG config store share one bucket, so the
-    lease, slots, pointer and config keys all go through one client."""
+    lease, slots, pointer and config keys all go through one client, however
+    often they are reached under unchanged config."""
     from ietf_llm import config
     from ietf_llm.store import s3
 
@@ -88,22 +114,30 @@ def test_cloud_process_builds_one_s3_client(
         real_init(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(s3.S3Bucket, "__init__", counting_init)
-    get_corpus_store()
-    config.get_config_store()
-    config.get_config_store()
+    for _ in range(3):
+        get_corpus_store()
+        config.get_config_store()
     assert len(built) == 1
     assert config.get_config_store()._control is get_corpus_store()._control  # pyright: ignore
 
 
-def test_concurrent_first_calls_build_one_store(
+def test_a_config_file_edit_switches_backend_on_next_access(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from concurrent.futures import ThreadPoolExecutor
+    from ietf_llm.config import fs
+    from ietf_llm.store.capabilities import CLOUD, LOCAL
+    from ietf_llm.store.corpus import store_capabilities
 
     _select_cloud(isolated_home / "store", monkeypatch)
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        stores = list(pool.map(lambda _: get_corpus_store(), range(32)))
-    assert len({id(s) for s in stores}) == 1
+    monkeypatch.delenv("IETF_LLM_STORE_BACKEND")
+    monkeypatch.delenv("IETF_LLM_STORE_URL")
+    assert isinstance(get_corpus_store(), LocalCorpusStore)
+    assert store_capabilities() == LOCAL
+    fs.write_global({"store_url": "s3://test-bucket/prefix"})
+    assert store_capabilities() == CLOUD
+    assert isinstance(get_corpus_store(), CloudCorpusStore)
+    fs.write_global({})
+    assert isinstance(get_corpus_store(), LocalCorpusStore)
 
 
 def test_cloud_under_configured_raises(
