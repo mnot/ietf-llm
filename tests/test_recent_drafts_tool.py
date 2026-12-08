@@ -230,3 +230,15 @@ def test_range_defaults(since: str, until: str, want: tuple) -> None:
 def test_range_refusals(since: str, until: str, fragment: str) -> None:
     result = _recent_range(since, until, _TODAY)
     assert isinstance(result, str) and fragment in result
+
+
+def test_in_process_cache_drops_entries_past_the_stale_horizon(monkeypatch, urls) -> None:
+    cache = live_lookup.cache
+    old = cache._CacheEntry(body={}, fetched_at=cache._now_utc(), monotonic=0.0)
+    recent = cache._CacheEntry(body={}, fetched_at=cache._now_utc(), monotonic=0.0)
+    monkeypatch.setattr(cache.time, "monotonic", lambda: cache._STALE_HORIZON + 10.0)
+    recent.monotonic = cache._STALE_HORIZON  # expired, but inside the horizon
+    cache._cache.update({"old": old, "recent": recent})
+    _call()
+    assert "old" not in cache._cache
+    assert "recent" in cache._cache

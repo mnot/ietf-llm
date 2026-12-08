@@ -107,6 +107,21 @@ class _CacheEntry:
 _cache: Dict[str, _CacheEntry] = {}
 _cache_lock = threading.Lock()
 
+#: How long an expired in-process entry is kept as the stale-on-failure
+#: fallback. Without a limit a long-lived server keeps every body it has
+#: ever fetched, and a `recent_drafts` page is ~0.7 MB.
+_STALE_HORIZON = 24 * 3600.0
+
+
+def _remember(url: str, entry: _CacheEntry, ttl: float) -> None:
+    """Cache `entry`, dropping entries past the stale horizon. Call with
+    `_cache_lock` held."""
+    horizon = max(ttl, _STALE_HORIZON)
+    now = time.monotonic()
+    for key in [k for k, v in _cache.items() if now - v.monotonic >= horizon]:
+        del _cache[key]
+    _cache[url] = entry
+
 
 #: `(connect, read)` timeouts for a live fetch, in seconds. There is no retry
 #: (see `_fetch_json`), so these bound a tool call: an unreachable host costs
@@ -255,10 +270,14 @@ def _cached_json(
         # served for a further full TTL (up to ~2×TTL total).
         age = max(0.0, time.time() - disk_epoch)
         with _cache_lock:
-            _cache[url] = _CacheEntry(
-                body=disk_body,
-                fetched_at=disk_fetched,
-                monotonic=time.monotonic() - age,
+            _remember(
+                url,
+                _CacheEntry(
+                    body=disk_body,
+                    fetched_at=disk_fetched,
+                    monotonic=time.monotonic() - age,
+                ),
+                ttl,
             )
         return disk_body, disk_fetched, True
     try:
@@ -272,8 +291,10 @@ def _cached_json(
     if body is None:
         return None, fetched_at, True
     with _cache_lock:
-        _cache[url] = _CacheEntry(
-            body=body, fetched_at=fetched_at, monotonic=time.monotonic()
+        _remember(
+            url,
+            _CacheEntry(body=body, fetched_at=fetched_at, monotonic=time.monotonic()),
+            ttl,
         )
     _disk_put(url, body, fetched_at, ttl)
     return body, fetched_at, True
