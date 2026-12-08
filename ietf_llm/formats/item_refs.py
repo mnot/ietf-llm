@@ -40,8 +40,11 @@ def item_ref(repo: str, number: int) -> str:
 
 
 def parse_item_ref(text: str) -> Optional[Tuple[str, int]]:
-    """`owner/repo#N`, or a GitHub issue / PR URL, as `(owner/repo, N)`."""
+    """`owner/repo#N`, or a GitHub issue / PR URL (scheme optional), as
+    `(owner/repo, N)`."""
     text = text.strip().strip("`<>")
+    if text.lower().startswith(("github.com/", "www.github.com/")):
+        text = f"https://{text}"
     match = _REF_RE.match(text) or GITHUB_ITEM_URL_RE.match(text)
     if match is None:
         return None

@@ -83,9 +83,9 @@ def tool_find_citations(
     # `gather.sources.citations.scan_citations`. A citation is one distinct
     # source (thread, issue or PR), however often it names the draft, and the
     # name is normalised as the scanner does (lowercase, version stripped).
-    item = parse_item_ref(draft_name)
-    if item is not None:
-        return _find_item_citations(wg, item[0], item[1], file_pattern)
+    item_reply = _item_reply(wg, draft_name, file_pattern)
+    if item_reply is not None:
+        return item_reply
     cache = corpus_files_dir(wg)
     citations_md = digest_path(cache, "citations")
     if not os.path.isfile(citations_md):
@@ -128,6 +128,24 @@ def tool_find_citations(
             )
     return with_freshness(
         wg, _render_bullets(f"# Citations for `{normalised}` in {wg}\n", bullets)
+    )
+
+
+def _item_reply(wg: str, text: str, file_pattern: Optional[str]) -> Optional[str]:
+    """`find_citations` for an issue or PR, or None when `text` is a draft.
+    `#N`, `N` and `repo#N` name no repo, so they get the forms that do."""
+    item = parse_item_ref(text)
+    if item is not None:
+        return _find_item_citations(wg, item[0], item[1], file_pattern)
+    text = text.strip().strip("`")
+    if text.lower().startswith("draft-") or not (
+        "#" in text or "github.com" in text.lower() or text.isdigit()
+    ):
+        return None
+    return (
+        f"`{text}` doesn't name a repo. Pass an issue or PR as `owner/repo#N` "
+        "or its GitHub URL; `get_issue(corpus, N)` shows which gathered repo "
+        "has N."
     )
 
 

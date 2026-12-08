@@ -463,9 +463,11 @@ def _read_file_window(
     max_lines: int,
     complete_at: Optional[int] = None,
     section_hint: str = "",
+    footer: str = "",
 ) -> str:
     """Return a bounded, header-stamped line window of `path`, banner-stamped
-    at both ends when it is partial.
+    at both ends when it is partial. `footer` follows the lines, inside the
+    closing banner and the character budget.
 
     Bounded by `max_lines` *and* `MAX_WINDOW_CHARS`, whichever binds first;
     the banner reports the cut that actually happened, so it never promises
@@ -493,7 +495,7 @@ def _read_file_window(
     satisfied = min(total, complete_at if complete_at is not None else total)
     end = min(total, start - 1 + max(1, max_lines))
     body: List[str] = []
-    budget = MAX_WINDOW_CHARS
+    budget = MAX_WINDOW_CHARS - len(footer)
     for offset, line in enumerate(lines[start - 1 : end]):
         if budget - len(line) < 0:
             if body:
@@ -511,9 +513,9 @@ def _read_file_window(
         budget -= len(line)
     header = f"# {os.path.basename(path)} (lines {start}–{end} of {total})\n\n"
     if end >= satisfied:
-        return header + "".join(body)
+        return header + "".join(body) + footer
     notice = truncation_notice(start, end, total, section_hint)
-    return f"{notice}\n\n{header}" + "".join(body) + f"\n{notice}\n"
+    return f"{notice}\n\n{header}" + "".join(body) + footer + f"\n{notice}\n"
 
 
 #: A section heading at column 0: `1.  Introduction`, `3.1.  Overview`,
@@ -786,10 +788,13 @@ def tool_get_issue(
     path, note = resolve_issue_file(cache, str(number), repo)
     if path is None:
         return with_freshness(wg, note)
-    window = _read_file_window(path, start_line, min(max_lines, _ISSUE_MAX_LINES))
-    if start_line <= 1:
-        window += _cited_in(wg, cache, path, MAX_WINDOW_CHARS - len(window))
-    return with_freshness(wg, window)
+    cited = _cited_in(wg, cache, path) if start_line <= 1 else ""
+    return with_freshness(
+        wg,
+        _read_file_window(
+            path, start_line, min(max_lines, _ISSUE_MAX_LINES), footer=cited
+        ),
+    )
 
 
 #: Citing files `get_issue` lists before deferring to `find_citations`.
@@ -798,7 +803,7 @@ _CITED_IN_FILES = 10
 _CITED_BULLET_RE = re.compile(r"^- `(?P<file>[^`]+)` (?P<where>\[[^\]]+\])")
 
 
-def _cited_in(wg: str, cache: str, path: str, budget: int) -> str:
+def _cited_in(wg: str, cache: str, path: str) -> str:
     """The **Cited in** block for an issue / PR file, newest threads first,
     from `digests/item_citations.md`; "" when nothing cites it."""
     stem = os.path.splitext(os.path.basename(path))[0]
@@ -834,10 +839,7 @@ def _cited_in(wg: str, cache: str, path: str, budget: int) -> str:
     lines += [f"- `{f}` {', '.join(by_file[f])}" for f in ordered[:_CITED_IN_FILES]]
     if len(ordered) > _CITED_IN_FILES:
         lines.append(f"- … and {len(ordered) - _CITED_IN_FILES} more")
-    block = "\n".join(lines) + "\n"
-    if len(block) > budget:
-        return f"\n_Cited in {len(by_file)} file(s): {pointer}._\n"
-    return block
+    return "\n".join(lines) + "\n"
 
 
 #: What to call the per-stream state line, keyed by the doc's stream.

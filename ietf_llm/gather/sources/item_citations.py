@@ -10,11 +10,13 @@ renders `digests/item_citations.md`, read by `find_citations` (given
 Detection rules:
 
 - A GitHub issue / PR URL names its repo outright. One for a repo or item
-  not gathered here is still listed, as not gathered.
+  not gathered here is still listed, as not gathered. So does the
+  `owner/repo#N` shorthand, but only for a gathered repo: elsewhere it is
+  as likely to be a path fragment.
 - A bare `#N` (also `PR #N`, `issue #N`) counts only in a thread file — in
   an issue or PR its repo is known, which is a separate problem — and only
-  when exactly one gathered repo has an item N, opened on or before the
-  message and last updated no more than `WINDOW_DAYS` before it. Without
+  when exactly one gathered item N was opened on or before the message and
+  last updated no more than `WINDOW_DAYS` before it. Without
   that window, numbers collide with repos that aren't gathered, and with
   counters ("#4 of 5"). It also yields to the message's URLs: when the
   message links an issue or PR numbered N in another repo, the `#N` is
@@ -24,11 +26,16 @@ Detection rules:
 - Subjects repeat on every reply, so they aren't scanned as body text.
   Instead the thread's first message's `_Subject:_` gives one edge,
   marked `[subject]`: what the thread is about, usually GitHub
-  notification mail mirrored to the list (`Re: Title (#3410)`). A
-  `[owner/repo]` tag in it names the repo, as a URL does.
+  notification mail mirrored to the list (`Re: Title (#3410)`). That mail
+  tags the subject `[owner/repo]` and ends it `(#N)`, `(Issue #N)` or
+  `(PR #N)`; with a tag, only that last item is what the thread is about.
+  A tag is a gathered repo, or one whose name has a letter, so `[HTTP/2]`
+  and `[HTTP/1.1]` are not tags.
 - Only message sections are scanned (not a file's title, header or
   outline), and not quoted (`> `) lines.
-- Dedupe per (file, chunk_idx, item); an item never cites itself.
+- Dedupe per (file, chunk_idx, item); an item never cites itself. The
+  first message's body citing what its subject names is the same
+  citation, so only the `[subject]` edge is kept.
 """
 
 from __future__ import annotations
@@ -74,7 +81,14 @@ _BARE_RE = re.compile(
     re.IGNORECASE,
 )
 _SECTION_WORD_RE = re.compile(r"\b(?:section|sec\.?)\s*$", re.IGNORECASE)
-_SUBJECT_REPO_RE = re.compile(r"\[(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\]")
+_SUBJECT_REPO_RE = re.compile(r"\[(?P<repo>[A-Za-z0-9-]+/(?P<name>[A-Za-z0-9_.-]+))\]")
+_NOTIFY_SUFFIX_RE = re.compile(
+    r"\((?:(?:Issue|PR)\s+)?#(?P<num>\d{1,6})\)\s*$", re.IGNORECASE
+)
+# `owner/repo#N`: GitHub owners are letters, digits and hyphens.
+_SHORTHAND_RE = re.compile(
+    r"(?<![\w./-])(?P<owner>[A-Za-z0-9-]+)/(?P<repo>[A-Za-z0-9_.-]+)#(?P<num>\d{1,6})\b"
+)
 
 
 @dataclass(frozen=True)
@@ -122,16 +136,18 @@ class ItemIndex:
         return item_ref(self.repos.get(repo.lower(), repo.lower()), number), None
 
     def bare(self, number: int, when: Optional[date]) -> Optional[GithubItem]:
-        """The one gathered item a bare `#number` sent on `when` can mean."""
-        candidates = self.by_number.get(number, [])
-        if when is None or len(candidates) != 1:
+        """The one gathered item a bare `#number` sent on `when` can mean:
+        the only item N whose window holds `when`."""
+        if when is None:
             return None
-        item = candidates[0]
-        if item.opened is None or item.updated is None:
-            return None
-        if item.opened <= when <= item.updated + timedelta(days=WINDOW_DAYS):
-            return item
-        return None
+        candidates = [
+            item
+            for item in self.by_number.get(number, [])
+            if item.opened is not None
+            and item.updated is not None
+            and item.opened <= when <= item.updated + timedelta(days=WINDOW_DAYS)
+        ]
+        return candidates[0] if len(candidates) == 1 else None
 
 
 def _read(path: str) -> str:
@@ -174,6 +190,22 @@ def _excerpt(line: str, start: int, end: int) -> str:
     return " ".join(line[max(0, start - 40) : min(len(line), end + 80)].split())
 
 
+def _blank_urls(line: str) -> str:
+    return _ANY_URL_RE.sub(lambda m: " " * len(m.group(0)), line)
+
+
+def _explicit_refs(line: str, index: ItemIndex) -> Iterator[Tuple[str, int, int, int]]:
+    """`(owner/repo, N, start, end)` for each URL on the line, and each
+    `owner/repo#N` shorthand naming a gathered repo."""
+    for match in GITHUB_ITEM_URL_RE.finditer(line):
+        repo = f"{match.group('owner')}/{match.group('repo')}"
+        yield repo, int(match.group("num")), match.start(), match.end()
+    for match in _SHORTHAND_RE.finditer(_blank_urls(line)):
+        repo = f"{match.group('owner')}/{match.group('repo')}"
+        if repo.lower() in index.repos:
+            yield repo, int(match.group("num")), match.start(), match.end()
+
+
 def _line_refs(
     line: str,
     index: ItemIndex,
@@ -183,15 +215,12 @@ def _line_refs(
 ) -> Iterator[Tuple[str, Optional[GithubItem], str]]:
     """`(ref, target, context)` for each reference on one body line. A
     bare `#N` is dropped when the message links N in another repo."""
-    for match in GITHUB_ITEM_URL_RE.finditer(line):
-        number = int(match.group("num"))
-        ref, target = index.explicit(
-            f"{match.group('owner')}/{match.group('repo')}", number
-        )
-        yield ref, target, _excerpt(line, match.start(), match.end())
+    for repo, number, start, end in _explicit_refs(line, index):
+        ref, target = index.explicit(repo, number)
+        yield ref, target, _excerpt(line, start, end)
     if not bare:
         return
-    blanked = _ANY_URL_RE.sub(lambda m: " " * len(m.group(0)), line)
+    blanked = _blank_urls(line)
     for match in _BARE_RE.finditer(blanked):
         number = int(match.group("num"))
         if _SECTION_WORD_RE.search(blanked[: match.start()]):
@@ -210,23 +239,32 @@ def _line_refs(
 def _subject_refs(
     subject: str, index: ItemIndex, when: Optional[date], linked: Linked
 ) -> Iterator[Tuple[str, Optional[GithubItem]]]:
-    """References in a thread's first subject. A `[owner/repo]` tag (as
-    GitHub notification mail carries) names the repo of every `#N`."""
-    tag = _SUBJECT_REPO_RE.search(subject)
+    """References in a thread's first subject. With a `[owner/repo]` tag
+    (GitHub notification mail) the trailing `(#N)` names the item and no
+    other bare `#N` counts."""
+    tag = _repo_tag(subject, index)
     for ref, target, _context in _line_refs(
         subject, index, when, bare=tag is None, linked=linked
     ):
         yield ref, target
-    if tag is None:
-        return
-    blanked = _ANY_URL_RE.sub(lambda m: " " * len(m.group(0)), subject)
-    for match in _BARE_RE.finditer(blanked):
-        yield index.explicit(tag.group("repo"), int(match.group("num")))
+    suffix = _NOTIFY_SUFFIX_RE.search(subject)
+    if tag is not None and suffix is not None:
+        yield index.explicit(tag, int(suffix.group("num")))
 
 
-def _linked_numbers(lines: List[str]) -> Dict[int, Linked]:
-    """chunk_idx → {number: repos} for the issue / PR URLs its message
-    has, on the lines `_scan_file` reads. Repos are lowercased."""
+def _repo_tag(subject: str, index: ItemIndex) -> Optional[str]:
+    """The first `[owner/repo]` tag that is a gathered repo or has a
+    letter in its name (`[HTTP/2]` is not a repo)."""
+    for match in _SUBJECT_REPO_RE.finditer(subject):
+        repo = match.group("repo")
+        if repo.lower() in index.repos or re.search(r"[A-Za-z]", match.group("name")):
+            return repo
+    return None
+
+
+def _linked_numbers(lines: List[str], index: ItemIndex) -> Dict[int, Linked]:
+    """chunk_idx → {number: repos} for the explicit issue / PR references
+    its message has, on the lines `_scan_file` reads. Repos are lowercased."""
     out: Dict[int, Linked] = {}
     chunk = 0
     for line in lines:
@@ -234,10 +272,9 @@ def _linked_numbers(lines: List[str]) -> Dict[int, Linked]:
         if section:
             chunk = int(section.group("idx"))
         elif chunk and not line.lstrip().startswith(">"):
-            for match in GITHUB_ITEM_URL_RE.finditer(line):
-                repo = f"{match.group('owner')}/{match.group('repo')}".lower()
+            for repo, number, _start, _end in _explicit_refs(line, index):
                 linked = out.setdefault(chunk, {})
-                linked.setdefault(int(match.group("num")), set()).add(repo)
+                linked.setdefault(number, set()).add(repo.lower())
     return out
 
 
@@ -257,7 +294,7 @@ def _scan_file(text: str, relpath: str, index: ItemIndex) -> List[ItemCitation]:
         out.append(ItemCitation(relpath, chunk, subject, ref, ctx, target))
 
     lines = text.splitlines()
-    linked_by_chunk = _linked_numbers(lines)
+    linked_by_chunk = _linked_numbers(lines, index)
     chunk = 0
     when: Optional[date] = None
     linked: Linked = {}
@@ -279,7 +316,12 @@ def _scan_file(text: str, relpath: str, index: ItemIndex) -> List[ItemCitation]:
             continue
         for ref, target, ctx in _line_refs(line, index, when, is_thread, linked):
             add(chunk, False, ref, target, ctx)
-    return out
+    about = {c.ref.lower() for c in out if c.subject}
+    return [
+        c
+        for c in out
+        if c.subject or c.src_chunk_idx != 1 or c.ref.lower() not in about
+    ]
 
 
 def scan_item_citations(
@@ -337,13 +379,13 @@ def write_item_citations_digest(
         fh.write(
             f"_{len(resolved)} gathered issue(s) / PR(s) cited from this "
             f"corpus's threads, issues and PRs, and {len(external)} cited that "
-            "aren't gathered here. A GitHub URL, or a `[owner/repo]` tag in a "
-            "subject, names the repo. A bare `#N` counts only in a thread, "
-            "only when exactly one gathered repo has an item N, and only when "
-            "the message falls between that item's opening and "
-            f"{WINDOW_DAYS} days after its last update, and the message "
-            "doesn't link an item N in another repo; otherwise it is left "
-            f"out, as are quoted lines. `{SUBJECT_MARK}` marks a thread whose "
+            "aren't gathered here. A GitHub URL, `owner/repo#N` naming a "
+            "gathered repo, or a `[owner/repo]` tag in a subject names the "
+            "repo. A bare `#N` counts only in a thread, only when exactly one "
+            "gathered item N was opened before the message and last updated "
+            f"no more than {WINDOW_DAYS} days before it, and only when the "
+            "message doesn't link an item N in another repo; otherwise it is "
+            f"left out, as are quoted lines. `{SUBJECT_MARK}` marks a thread whose "
             "first message's subject names the item: what it is about, "
             "counted once rather than on every reply._\n\n"
         )
