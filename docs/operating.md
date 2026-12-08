@@ -115,7 +115,9 @@ the current version and the one before it (`IETF_LLM_RETAIN_VERSIONS`).
 
 Both commands only read. On the cloud backend `status` lists the bucket's corpora once, then for each
 corpus reads its pointer, lease, gather status and access stamp, and lists the names of its versions
-(one request, whatever their size). `versions` lists the names the same way, then checks each
+(one request, whatever their size). It also reads the gather slots and the last sweep, and each
+shared mirror's pointer, then when it was last confirmed if the pointer exists: 4 to 8 requests for
+the four mirrors. `versions` lists the names the same way, then checks each
 version's manifest, one request apiece.
 
 `--json` prints the same report as JSON, with `null` where the table shows `-`. Times are UTC ISO

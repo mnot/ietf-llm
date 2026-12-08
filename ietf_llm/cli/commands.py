@@ -47,8 +47,7 @@ SUBCOMMANDS = (
     "versions",
 )
 
-#: The subcommands `cli.admin` runs; their parsed arguments travel as
-#: `Command.admin`.
+#: The operator subcommands whose parsed arguments travel as `Command.admin`.
 ADMIN_COMMANDS = ("doctor", "status", "versions")
 
 SHELLS = ("bash", "zsh", "fish")
