@@ -11,8 +11,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
-from .. import config, corpus
-from ..config.store import ConfigStore
+from .. import corpus
 from ..freshness import corpus_created, local_last_gathered
 from ..paths import cached_wg_names
 from ..store.capabilities import VersionReads
@@ -44,7 +43,6 @@ def last_used(
     store: VersionReads,
     name: str,
     accessed: Optional[datetime],
-    config_store: Optional[ConfigStore] = None,
 ) -> Optional[datetime]:
     """When `name` was last read (`accessed`), or failing that created (its
     first gather).
@@ -56,7 +54,7 @@ def last_used(
     `created` was recorded falls back to the last read, then `gathered_at`,
     until its next gather writes `created`.
     """
-    created = corpus_created(name, config_store)
+    created = corpus_created(name)
     if created is None:
         return accessed or store.gathered_at(name)
     return max(accessed, created) if accessed else created
@@ -72,7 +70,6 @@ def filter_recently_used(names: List[str], days: int) -> List[str]:
     be retired. Keep them all and say so instead.
     """
     store = get_corpus_store()
-    config_store = config.get_config_store()
     accessed = {name: store.last_accessed(name) for name in names}
     if names and not any(accessed.values()):
         print(
@@ -85,7 +82,7 @@ def filter_recently_used(names: List[str], days: int) -> List[str]:
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     out: List[str] = []
     for name in names:
-        when = last_used(store, name, accessed[name], config_store)
+        when = last_used(store, name, accessed[name])
         if when is None or when >= cutoff:
             out.append(name)
     return out
@@ -96,14 +93,13 @@ def retired_note(names: List[str], kept: List[str], days: int) -> Optional[str]:
     each was last read, or the date from which no read is recorded; None if
     none were dropped."""
     store = get_corpus_store()
-    config_store = config.get_config_store()
     retired = [name for name in names if name not in kept]
     if not retired:
         return None
     parts = []
     for name in retired:
         accessed = store.last_accessed(name)
-        when = last_used(store, name, accessed, config_store)
+        when = last_used(store, name, accessed)
         date = when.strftime("%Y-%m-%d") if when else "unknown"
         what = (
             "last read"

@@ -43,7 +43,7 @@ from ietf_llm.mcp.server import _register_tools
 from ietf_llm.paths import get_cache_dir, get_index_dir, get_wg_file_cache_dir
 from ietf_llm.singletons import groups as group_reader
 from ietf_llm.store.cloud import _clear_resolve_cache
-from ietf_llm.store.corpus import get_corpus_store
+from ietf_llm.store.corpus import get_corpus_store, install_stores
 
 from conftest import write_cache_file
 
@@ -367,6 +367,7 @@ def _go_cloud(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket")
     monkeypatch.setenv("IETF_LLM_SCRATCH_DIR", str(scratch))
+    install_stores(None)
     _clear_resolve_cache()
 
 

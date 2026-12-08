@@ -98,7 +98,7 @@ def test_get_config_store_rejects_unknown_backend(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "Cloud")  # typo -> not 'cloud'
-    with pytest.raises(ValueError, match="unknown IETF_LLM_STORE_BACKEND"):
+    with pytest.raises(ValueError, match="IETF_LLM_STORE_BACKEND"):
         get_config_store()
 
 

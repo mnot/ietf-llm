@@ -1,6 +1,6 @@
 """The CorpusStore: where a corpus's files and index live, and how a gather is
 published. Its methods are grouped by capability in `store.capabilities`;
-`get_corpus_store` is the factory.
+`process_stores` builds it, once per process.
 
 This is deliberately *coarse-grained*. The store does not mediate individual
 file reads or writes — those still go through `paths.py` against a local
@@ -31,6 +31,7 @@ import os
 import posixpath
 import threading
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import (
@@ -51,6 +52,7 @@ from typing_extensions import override
 from .. import freshness
 from ..atomicio import LockHeld, file_lock, lock_is_held
 from ..config import service as service_config
+from ..config.store import ConfigStore, LocalConfigStore
 from ..last_run import read_local as read_local_last_run
 from ..last_run import write_local as write_local_last_run
 from ..log import LogLevel, log
@@ -135,9 +137,9 @@ def clean_relpath(relpath: str) -> Optional[str]:
 
 
 #: Local gather leases this process holds: lock path -> (owner, the open
-#: `file_lock`). Module-level because the local store is built per call and
-#: `flock` handles from separate opens of one file exclude each other even
-#: within a process; keyed by path so a test's fresh cache dir starts clean.
+#: `file_lock`). Module-level because `flock` handles from separate opens of
+#: one file exclude each other even within a process; keyed by path so a
+#: test's fresh cache dir starts clean.
 _LOCAL_LEASES: Dict[str, Tuple[str, ExitStack]] = {}
 _LOCAL_LEASES_LOCK = threading.Lock()
 
@@ -444,12 +446,18 @@ class LocalCorpusStore(CorpusStore):
         return datetime.fromtimestamp(mtime, timezone.utc)
 
 
-#: The one memoized cloud store: `{store_config_key(): store}`, holding at most
-#: one entry. Reusing it keeps one boto3 client (and its connection pool) per
-#: process instead of one per call; a changed config is a different key, so it
-#: replaces the entry rather than serving a store built for the old config.
-_CLOUD_STORE: Dict[Tuple[Any, ...], CorpusStore] = {}
-_CLOUD_STORE_LOCK = threading.Lock()
+@dataclass(frozen=True)
+class ProcessStores:
+    """The stores a process reaches corpora and per-WG config through. On the
+    cloud backend both sit on one control plane over one `S3Bucket`, so the
+    process holds one boto3 client."""
+
+    corpus: CorpusStore
+    config: ConfigStore
+
+
+_STORES: Optional[ProcessStores] = None
+_STORES_LOCK = threading.Lock()
 
 
 def _selected_backend() -> str:
@@ -473,30 +481,47 @@ def store_capabilities() -> StoreCapabilities:
     return CLOUD if _selected_backend() == CLOUD.name else LOCAL
 
 
-def get_corpus_store() -> CorpusStore:
-    """The `CorpusStore` selected by service config.
-
-    `store_backend` (an explicit `IETF_LLM_STORE_BACKEND`, else `cloud` when a
-    store URL is set, else `local`) chooses the backend: `local` (the laptop /
-    single-box default) or `cloud` (one S3-compatible bucket holding both the
-    control plane and the blob plane; see `store.cloud`). The local store is a
-    stateless handle, built per call. The cloud store owns an S3 client, so it
-    is memoized on the config it was built from (`cloud.store_config_key`):
-    repeated calls under unchanged config share one store, and a changed config
-    builds a fresh one."""
+def _build_stores() -> ProcessStores:
     if _selected_backend() == LOCAL.name:
-        return LocalCorpusStore()
+        return ProcessStores(LocalCorpusStore(), LocalConfigStore())
     # Loaded dynamically rather than with a static `from .cloud import ...`:
     # that module imports CorpusStore from here, so a static back-import would
     # be a cycle. The cloud machinery stays out of the default local path
     # entirely.
     cloud = importlib.import_module(f"{__package__}.cloud")
-    key = cloud.store_config_key()
-    with _CLOUD_STORE_LOCK:
-        store = _CLOUD_STORE.get(key)
-        if store is None:
-            # An under-configured build raises and leaves the cache as it was.
-            store = cast(CorpusStore, cloud.build_cloud_store())
-            _CLOUD_STORE.clear()
-            _CLOUD_STORE[key] = store
-        return store
+    return cast(ProcessStores, cloud.build_cloud_stores())
+
+
+def process_stores() -> ProcessStores:
+    """The process's composition root: the stores selected by service config,
+    built on first use and then fixed for the process's lifetime, so later
+    callers read no config.
+
+    `store_backend` (an explicit `IETF_LLM_STORE_BACKEND`, else `cloud` when a
+    store URL is set, else `local`) chooses the backend: `local` (the laptop /
+    single-box default) or `cloud` (one S3-compatible bucket holding both the
+    control plane and the blob plane; see `store.cloud`). Built lazily rather
+    than by each entry point at startup, so the commands that report or repair
+    a bad store config (`doctor`, `config set`) still run. An
+    under-configured build raises and is retried on the next call."""
+    global _STORES  # noqa: PLW0603
+    stores = _STORES
+    if stores is None:
+        with _STORES_LOCK:
+            if _STORES is None:
+                _STORES = _build_stores()
+            stores = _STORES
+    return stores
+
+
+def install_stores(stores: Optional[ProcessStores]) -> None:
+    """Make `stores` the process's stores; None drops them, so the next use
+    builds afresh from config. For tests."""
+    global _STORES  # noqa: PLW0603
+    with _STORES_LOCK:
+        _STORES = stores
+
+
+def get_corpus_store() -> CorpusStore:
+    """The process's `CorpusStore` (see `process_stores`)."""
+    return process_stores().corpus

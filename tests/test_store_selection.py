@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ietf_llm.store.corpus import LocalCorpusStore, get_corpus_store
-from ietf_llm.store.cloud import CloudCorpusStore, build_cloud_store
+from ietf_llm.store.cloud import CloudCorpusStore, build_cloud_stores
 
 _STORE_ENV = (
     "IETF_LLM_STORE_BACKEND",
@@ -51,38 +51,48 @@ def test_cloud_store_is_reused_under_unchanged_config(
     assert get_corpus_store() is get_corpus_store()
 
 
-@pytest.mark.parametrize(
-    "var, value",
-    [
-        ("IETF_LLM_STORE_URL", "s3://other-bucket/prefix"),
-        ("IETF_LLM_SCRATCH_DIR", "elsewhere"),
-        ("IETF_LLM_RESOLVE_TTL", "0"),
-        ("IETF_LLM_RETAIN_VERSIONS", "5"),
-        ("IETF_LLM_STORE_ENDPOINT_URL", "http://localhost:9000"),
-        ("IETF_LLM_S3_CONCURRENCY", "3"),
-    ],
-)
-def test_cloud_store_rebuilt_when_config_changes(
-    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, var: str, value: str
-) -> None:
-    _select_cloud(isolated_home / "store", monkeypatch)
-    first = get_corpus_store()
-    monkeypatch.setenv(var, value)
-    second = get_corpus_store()
-    assert second is not first
-    assert get_corpus_store() is second
-
-
-def test_failed_build_does_not_displace_the_cached_store(
+def test_stores_are_fixed_once_built(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _select_cloud(isolated_home / "store", monkeypatch)
     first = get_corpus_store()
+    monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://other-bucket/prefix")
+    assert get_corpus_store() is first
+
+
+def test_a_failed_build_is_retried(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _select_cloud(isolated_home / "store", monkeypatch)
     monkeypatch.setenv("IETF_LLM_STORE_URL", "http://not-s3")
     with pytest.raises(ValueError):
         get_corpus_store()
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket/prefix")
-    assert get_corpus_store() is first
+    assert isinstance(get_corpus_store(), CloudCorpusStore)
+
+
+def test_cloud_process_builds_one_s3_client(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The corpus store and the per-WG config store share one bucket, so the
+    lease, slots, pointer and config keys all go through one client."""
+    from ietf_llm import config
+    from ietf_llm.store import s3
+
+    _select_cloud(isolated_home / "store", monkeypatch)
+    built: list[object] = []
+    real_init = s3.S3Bucket.__init__
+
+    def counting_init(self: s3.S3Bucket, *args: object, **kwargs: object) -> None:
+        built.append(self)
+        real_init(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(s3.S3Bucket, "__init__", counting_init)
+    get_corpus_store()
+    config.get_config_store()
+    config.get_config_store()
+    assert len(built) == 1
+    assert config.get_config_store()._control is get_corpus_store()._control  # pyright: ignore
 
 
 def test_concurrent_first_calls_build_one_store(
@@ -101,7 +111,7 @@ def test_cloud_under_configured_raises(
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")  # no db / blob / scratch
     with pytest.raises(ValueError):
-        build_cloud_store()
+        build_cloud_stores()
 
 
 def test_boot_validation_flags_cloud_misconfig(
@@ -147,7 +157,7 @@ def test_scratch_dir_defaults_under_the_cache_dir(
     expected = str(Path(get_cache_dir()) / ".scratch")
     assert service_config.scratch_dir() == expected
     assert mcp.http_app._serve_config_problems("127.0.0.1") == ([], [])
-    assert build_cloud_store()._scratch == expected  # pyright: ignore
+    assert build_cloud_stores().corpus._scratch == expected  # pyright: ignore
 
 
 def test_scratch_dir_override_wins(

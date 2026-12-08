@@ -38,9 +38,8 @@ def test_cloud_capabilities_come_from_config_without_building_the_store(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://bucket/prefix")
-    before = dict(store_corpus._CLOUD_STORE)
     assert store_capabilities() == CLOUD
-    assert store_corpus._CLOUD_STORE == before
+    assert store_corpus._STORES is None
     assert CloudCorpusStore.capabilities == CLOUD
 
 
