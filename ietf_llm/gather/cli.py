@@ -313,16 +313,17 @@ def add_embed_arguments(parser: argparse.ArgumentParser) -> None:
         help="Skip building the semantic search index. By default the "
         "index is built on every gather (incremental — only new / changed "
         "files are re-embedded). Use this to defer index work on the "
-        "first gather, then re-run without the flag later. This setting is "
-        "remembered globally; clear it with --embed.",
+        "first gather, then re-run without the flag later. Applies to this "
+        "run; with --init, or `ietf-llm config set no_embed true`, it becomes "
+        "the default.",
     )
     embed_group.add_argument(
         "--embed",
         dest="no_embed",
         action="store_const",
         const=False,
-        help="Build the semantic search index, overriding a remembered "
-        "--no-embed in the global config (the default behaviour otherwise).",
+        help="Build the semantic search index, overriding a saved --no-embed "
+        "for this run (the default behaviour otherwise).",
     )
     parser.add_argument(
         "--embed-model",
@@ -339,20 +340,20 @@ def add_seed_arguments(parser: argparse.ArgumentParser) -> None:
         dest="seed",
         action="store_true",
         default=None,
-        help="Re-enable seeding from the public seed store (persists across "
-        "gathers). Undoes a previous --no-seed. See --no-seed.",
+        help="Seed from the public seed store, overriding a saved --no-seed "
+        "for this run; with --init, saved. See --no-seed.",
     )
     parser.add_argument(
         "--no-seed",
         dest="seed",
         action="store_false",
         default=None,
-        help="Stop seeding from the public seed store, and remember it: this "
-        "persists across gathers until you pass --seed (issue #182). By default "
-        "a gather of a covered corpus fetches a prebuilt snapshot over the "
-        "network from the seed store (IETF_LLM_SEED_URL) and freshens it, and "
-        "`list_corpora` looks the catalog up there; --no-seed turns both off so "
-        "gathers run fully cold and offline.",
+        help="Don't seed from the public seed store on this run, so it gathers "
+        "cold and offline. By default a gather of a covered corpus fetches a "
+        "prebuilt snapshot over the network from the seed store "
+        "(IETF_LLM_SEED_URL) and freshens it. With --init, or `ietf-llm config "
+        "set seed_enabled false`, it is saved, which also stops `list_corpora` "
+        "looking the catalog up there (issue #182).",
     )
 
 

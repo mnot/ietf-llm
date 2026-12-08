@@ -175,8 +175,10 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     verbosity: Verbosity = Verbosity.STATUS,
     margin_days: Optional[float] = None,
     interval: float = _CHECK_INTERVAL,
+    seeding: Optional[bool] = None,
 ) -> Optional[str]:
-    """Install or refresh the RFC full-text corpus, best-effort.
+    """Install or refresh the RFC full-text corpus, best-effort. `seeding` is
+    this run's `--seed` / `--no-seed`, if given.
 
     Returns None when the corpus is installed and current, and otherwise a
     short reason why it is not. Every way this can decline is quiet by design —
@@ -190,7 +192,7 @@ def ensure_rfc_corpus(  # noqa: PLR0911
     with the corpus already installed and current has nothing to report, so it
     returns None like any other success.
     """
-    if not service_config.seeding_enabled():
+    if not service_config.seeding_enabled(seeding):
         return (
             "seeding is disabled (`--no-seed`, or IETF_LLM_SEED_ENABLED=off); "
             "re-enable it and install in one go with `ietf-llm --init --seed`"

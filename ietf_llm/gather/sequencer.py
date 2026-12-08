@@ -119,26 +119,53 @@ GLOBAL_SCALARS = (
 _GLOBAL_KEYS = tuple(name for name, _env, _default in GLOBAL_SCALARS)
 
 
-def resolve_global_settings(args: GatherOptions) -> GatherOptions:
+def resolve_global_settings(
+    args: GatherOptions, *, save: bool = False
+) -> GatherOptions:
     """`args` with the global settings resolved (env > CLI > global config >
-    default), persisting a CLI value. Options already resolved are returned
-    as they are, so the CLI can resolve once and a gather won't repeat it."""
+    default). A CLI value, `--seed` / `--no-seed` included, applies to this
+    run only, unless `save` (`--init`) writes it to the global config. Options
+    already resolved are returned as they are, so the CLI can resolve once and
+    a gather won't repeat it."""
     if args.global_sources is not None:
         return args
-    resolved, sources = config.merge_global(asdict(args), GLOBAL_SCALARS)
+    resolved, sources = config.merge_global(asdict(args), GLOBAL_SCALARS, save=save)
+    _seed_toggle(args.seed, save)
     return replace(args, **resolved, global_sources=sources)
 
 
+def _seed_toggle(seed: Optional[bool], save: bool) -> None:
+    """Save a `--seed` / `--no-seed` under `save`; otherwise say how it
+    relates to the saved setting, since it applies to this run only."""
+    if seed is None:
+        return
+    if save:
+        service_config.set_seeding_enabled(seed)
+        return
+    flag = config.flag_for("seed", seed)
+    if service_config.seeding_enabled(seed) != seed:
+        log(
+            f"Ignoring {flag}; IETF_LLM_SEED_ENABLED is set in the environment "
+            "and takes precedence.",
+            level=LogLevel.STATUS,
+        )
+    elif service_config.seeding_enabled() != seed:
+        log(
+            config.run_only_note(flag, service_config.SEED_ENABLED[1], seed),
+            level=LogLevel.STATUS,
+        )
+
+
 def embed_settings(
-    args: Optional[GatherOptions] = None,
+    args: Optional[GatherOptions] = None, *, save: bool = False
 ) -> "tuple[Optional[str], bool]":
     """`(embedding model, whether to embed)` resolved the way a gather does,
     for work that builds an index outside any one gather. `args` carries the
-    CLI's values, if any."""
+    CLI's values, if any; `save` as for `resolve_global_settings`."""
     if args is None:
         resolved, _sources = config.merge_global({}, GLOBAL_SCALARS)
         return resolved["embed_model"], not resolved["no_embed"]
-    args = resolve_global_settings(args)
+    args = resolve_global_settings(args, save=save)
     return args.embed_model, not args.no_embed
 
 
@@ -441,7 +468,7 @@ def _migrate_global_keys(
     log(
         f"Note: {', '.join(moved)} are now global settings (0.8.0); the "
         f"per-corpus values in {wg}'s gather.json are ignored and being removed. "
-        f"Set them once with `ietf-llm --embed-model ...` / `--summarize` etc. "
+        f"Set them once with `ietf-llm config set embed_model ...` etc. "
         f"or the matching IETF_LLM_* environment variables.",
         verbosity,
         level=LogLevel.STATUS,
@@ -518,13 +545,6 @@ def _seed_stale_jump_margin() -> timedelta:
         except ValueError:
             pass
     return timedelta(days=days)
-
-
-def _persist_seed_toggle(args: GatherOptions) -> None:
-    """Persist a supplied `--no-seed` / `--seed` toggle to the global config so it
-    sticks across gathers. `args.seed` is None when neither flag was passed."""
-    if args.seed is not None:
-        service_config.set_seeding_enabled(args.seed)
 
 
 def _seed_covers_config(args: GatherOptions, entry: Any) -> bool:
@@ -668,13 +688,13 @@ def _maybe_seed(  # noqa: PLR0911
     is left out and built here. Only the schema version rules a snapshot out.
 
     Opt-out and best-effort: a no-op unless a seed store is configured
-    (IETF_LLM_SEED_URL) and enabled (`seeding_enabled` — the persistent
-    --no-seed/--seed toggle; also off for --clear-cache). On the cloud backend
-    it applies only to a corpus with no published version, which has nothing
-    else to start from; a gather of a published one starts from that version
-    (`lifecycle.prepare_workspace`). Any failure logs and falls through to a
-    normal gather, so the seed store only ever accelerates."""
-    if not service_config.seeding_enabled() or args.clear_cache:
+    (IETF_LLM_SEED_URL) and enabled (`seeding_enabled` — this run's
+    --no-seed/--seed, else the saved toggle; also off for --clear-cache). On the
+    cloud backend it applies only to a corpus with no published version, which
+    has nothing else to start from; a gather of a published one starts from that
+    version (`lifecycle.prepare_workspace`). Any failure logs and falls through
+    to a normal gather, so the seed store only ever accelerates."""
+    if not service_config.seeding_enabled(args.seed) or args.clear_cache:
         return
     # Lazy for the same reason as the block below: the seed consumer is
     # gather-path only.
@@ -903,7 +923,6 @@ def preflight(
     except GroupLookupUnavailable:
         # Not knowing what the corpus is only matters if it is due: a fresh one
         # skips, as it would with Datatracker up.
-        _persist_seed_toggle(args)
         skip = cli_debounce_skip(args, gathered_at=gathered_at)
         if skip is not None:
             log(skip, verbosity, level=LogLevel.STATUS)
@@ -919,11 +938,6 @@ def preflight(
         # Unusable name (typo); _resolve_corpus_shape logged why.
         return Preflight(GatherOutcome.UNUSABLE, persisted, False, False, args)
     synth, group_backed, args = shape
-
-    # Persist a --no-seed / --seed toggle before anything can short-circuit (a
-    # freshness debounce below returns early), so the flip sticks for future
-    # gathers even on a run that does no work.
-    _persist_seed_toggle(args)
 
     # Skip an unnecessary gather (checked on raw CLI args, before merge folds
     # in persisted sources): a reuse hint when a new custom/synthetic corpus

@@ -58,8 +58,8 @@ When the endpoint is down, `search_corpus`, `search_corpora`, `read_topic`, `sea
 ### Where the setting lives
 
 The embedding model, whether to embed, and the summariser apply to every corpus. They resolve in
-this order: environment, CLI flag, `~/.config/ietf-llm/config.json`, default. A flag
-(`--embed-model`) is saved to that file, and the environment wins even over an explicit flag.
+this order: environment, CLI flag, `~/.config/ietf-llm/config.json`, default. A flag on a corpus run
+applies to that run only; `ietf-llm --init --embed-model ...` saves it to that file. The environment wins even over an explicit flag.
 `--no-embed` skips the index entirely, which suits a corpus you only search with `grep_corpus`;
 `--embed` undoes it.
 

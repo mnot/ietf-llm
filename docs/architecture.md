@@ -38,8 +38,8 @@ A corpus is a named bundle of sources. A Working Group is one preset of it (the 
 A name that is none of these and has no saved sources is rejected as a likely typo; it never
 produces an empty corpus. Explicit sources compose onto any kind. Flags persist per corpus, so a
 bare re-run reuses them. Settings that belong to the tool, not to a corpus (embedding model,
-whether to embed, summariser) resolve environment, then CLI, then global config, then default, and
-secrets come from the environment only.
+whether to embed, summariser, seeding) resolve environment, then CLI, then global config, then
+default; a corpus run's flag applies to that run, and only `--init` writes the global config. Secrets come from the environment only.
 
 A corpus's kind and status are derived from what's on disk, never the network, which is how `--list`
 and `list_corpora` agree.

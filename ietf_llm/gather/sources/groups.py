@@ -552,12 +552,14 @@ def ensure_groups_index(
     embed: bool = True,
     batch: int = CHARTER_BATCH,
     seed: bool = True,
+    seeding: Optional[bool] = None,
 ) -> None:
     """Refresh the chartered-group mirror, then its charter index. Never raises.
 
     On a machine with no mirror yet this first installs the seed store's
     snapshot, so the refresh below is the incremental delta rather than a
-    cold build of every feed and charter.
+    cold build of every feed and charter. `seeding` is this run's `--seed` /
+    `--no-seed`, if given.
 
     On the cloud backend the refresh runs against the published version and
     publishes what it changes (`singleton_sync`), so the fleet shares one mirror
@@ -578,6 +580,7 @@ def ensure_groups_index(
             embed,
             batch,
             seed,
+            seeding,
         ),
         workspace=reader.groups_dir(),
         ttl=reader.GROUPS_TTL_SECONDS,
@@ -595,13 +598,14 @@ def _refresh(
     embed: bool,
     batch: int,
     seed: bool,
+    seeding: Optional[bool],
 ) -> None:
     reindex = False
     try:
         if seed and not os.path.exists(
             os.path.join(reader.groups_files_dir(), reader.GROUPS_FILE)
         ):
-            reindex = install_seed(verbosity)
+            reindex = install_seed(verbosity, seeding)
         _ensure(
             verbosity,
             force,
@@ -683,9 +687,12 @@ def _ensure(
     _refresh_index(pending_stamp, verbosity, embed_model, embed)
 
 
-def install_seed(verbosity: Verbosity = Verbosity.STATUS) -> bool:
+def install_seed(
+    verbosity: Verbosity = Verbosity.STATUS, seeding: Optional[bool] = None
+) -> bool:
     """Install the seed store's `_groups` snapshot. Best-effort; returns
-    whether one was installed.
+    whether one was installed. `seeding` is this run's `--seed` /
+    `--no-seed`, if given.
 
     Only ever a cold start: once a mirror exists it refreshes itself
     incrementally, which is cheaper than another download. The snapshot is
@@ -693,7 +700,7 @@ def install_seed(verbosity: Verbosity = Verbosity.STATUS) -> bool:
     model is not this machine's the index builder re-embeds, which for a few
     thousand short chunks is the cost of using a different model, not a failure.
     """
-    if not service_config.seeding_enabled():
+    if not service_config.seeding_enabled(seeding):
         return False
     # Lazy: the seed consumer is gather-path only, and this keeps it off any
     # path that merely reads.

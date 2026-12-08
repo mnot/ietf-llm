@@ -62,7 +62,8 @@ reuses them.
 
 ### Scope, index and disk
 
-The embedding and summary settings apply to every corpus, not only this one; see
+The embedding, summary and seeding flags apply to this run only. `--init` saves the embedding and
+seeding flags as the default for every corpus; see
 [Embeddings](embeddings.md#where-the-setting-lives).
 
 | Option | Meaning |
@@ -73,7 +74,7 @@ The embedding and summary settings apply to every corpus, not only this one; see
 | `--no-embed`, `--embed` | Skip, or restore, the search index |
 | `--rebuild-embeddings` | Drop and re-embed everything rather than updating |
 | `--summarize`, `--summarize-model MODEL` | Add one-line summaries to the digests, with this model |
-| `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on (remembered) |
+| `--no-seed`, `--seed` | Turn [seeding](seed-store.md) off or on |
 | `--refresh-base` | Re-pull the seed snapshot even when a local copy exists |
 | `--no-raw`, `--github-label`, `--exclude-github-label` | No effect; accepted for one release. Gathers no longer write the `raw/` text dumps, the only thing the label flags filtered, and the next gather of a corpus deletes its old `files/raw/` directory |
 | `--no-pdf` | Delete slide PDFs after extracting their text. On automatically for MCP gathers and the cloud backend |

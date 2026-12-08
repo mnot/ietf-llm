@@ -216,16 +216,37 @@ def test_maybe_seed_respects_persisted_disable(isolated_home, tmp_path, monkeypa
     assert not os.path.exists(os.path.join(get_cache_dir(), "httpbis"))
 
 
-def test_persist_seed_toggle_roundtrip(isolated_home):
+def test_seed_toggle_applies_to_the_run_unless_saved(isolated_home, capsys):
     from ietf_llm.config import service
-    from ietf_llm.gather.sequencer import _persist_seed_toggle
+    from ietf_llm.gather.cli import parse_gather_argv
+    from ietf_llm.gather.sequencer import resolve_global_settings
+
+    def resolve(*flags, save=False):
+        return resolve_global_settings(parse_gather_argv(["httpbis", *flags]), save=save)
+
     assert service.seeding_enabled() is True  # opt-out default
-    _persist_seed_toggle(_seed_args("httpbis", seed=False))
-    assert service.seeding_enabled() is False  # --no-seed persisted
-    _persist_seed_toggle(_seed_args("httpbis"))  # no flag → unchanged
+    args = resolve("--no-seed")
+    assert service.seeding_enabled(args.seed) is False  # off for this run
+    assert service.seeding_enabled() is True  # but not saved
+    assert "`ietf-llm config set seed_enabled false`" in capsys.readouterr().err
+    resolve("--no-seed", save=True)  # --init saves it
     assert service.seeding_enabled() is False
-    _persist_seed_toggle(_seed_args("httpbis", seed=True))  # --seed re-enables
-    assert service.seeding_enabled() is True
+    resolve("--no-seed")  # matches the saved value: no note
+    assert "config set" not in capsys.readouterr().err
+    args = resolve("--seed")
+    assert service.seeding_enabled(args.seed) is True
+    assert service.seeding_enabled() is False
+
+
+def test_env_beats_a_seed_flag(isolated_home, monkeypatch, capsys):
+    from ietf_llm.config import service
+    from ietf_llm.gather.cli import parse_gather_argv
+    from ietf_llm.gather.sequencer import resolve_global_settings
+
+    monkeypatch.setenv("IETF_LLM_SEED_ENABLED", "off")
+    args = resolve_global_settings(parse_gather_argv(["httpbis", "--seed"]))
+    assert service.seeding_enabled(args.seed) is False
+    assert "Ignoring --seed" in capsys.readouterr().err
 
 
 def test_maybe_seed_disabled_when_off(isolated_home, tmp_path, monkeypatch):

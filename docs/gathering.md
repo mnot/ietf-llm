@@ -75,7 +75,7 @@ nothing, needs a writable cache, and is safe to repeat. It's also the only way t
 chartered-group backlog in one run; a scheduled sweep brings in one batch per daily refresh. If it
 reports the RFC full text as `NOT installed`, it says why (seeding off, seed store unreachable, or a
 certificate it can't verify). `ietf-llm --init --seed` turns seeding back on first, after an earlier
-`--no-seed`.
+`--init --no-seed`.
 
 A sweep refreshes the RFC-series data at most daily (hourly after a failure), so `--all` right after
 another run leaves it alone.

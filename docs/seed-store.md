@@ -21,8 +21,9 @@ still save the fetching, but the first index build embeds everything.
 ietf-llm httpbis --no-seed
 ```
 
-`--no-seed` is remembered across gathers; `--seed` turns it back on. Gathers then run from scratch
-and offline, and `list_corpora` skips its lookup of the snapshot catalogue. You can also set
+`--no-seed` applies to that run, which gathers from scratch and offline. `ietf-llm --init --no-seed`
+saves it, so every gather does that and `list_corpora`
+skips its lookup of the snapshot catalogue; `ietf-llm --init --seed` turns it back on. You can also set
 `IETF_LLM_SEED_ENABLED=off`, or `IETF_LLM_SEED_URL=off` (or empty) to disable by URL. Any other
 `IETF_LLM_SEED_URL` points gathers at your own mirror. `--refresh-base` re-pulls the snapshot even
 when a local copy exists.
