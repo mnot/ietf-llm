@@ -41,7 +41,6 @@ def test_normalize_rfc5322_naive_assumed_utc() -> None:
 
 
 def test_normalize_github_format() -> None:
-    # github.py's format_date produces "YYYY-MM-DD HH:MM:SS UTC".
     assert _normalize_to_utc_iso("2025-01-01 10:00:00 UTC") == "2025-01-01T10:00:00Z"
 
 

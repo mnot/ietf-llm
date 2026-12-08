@@ -6,7 +6,7 @@ Two per-corpus timestamps (ISO 8601 UTC):
     `~/.cache/ietf-llm/<wg>/`. Written by `gather.sequencer._gather_one`; read by
     `ietf_llm.mcp` (one-line freshness note on top-level tool responses).
   - last access — the most recent read-path use of the corpus. Written
-    (coarsely) by `access.note_access` off the MCP read chokepoint; read by
+    (coarsely) by `access_stamp.note_access` off the MCP read chokepoint; read by
     the `--all --used-within` refresh filter so a cron re-gathers only
     corpora that are actually being used. The local backend keeps it in the
     corpus's `access` config scope, not the cache tree, so replacing the tree

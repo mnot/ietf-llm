@@ -105,7 +105,7 @@ class Person:
     # simply absent here.
     affiliation_years: Dict[str, int] = field(default_factory=dict)
     # Normalised place names seen *below* the organisation line in this
-    # person's author blocks (see `note_address_lines`). An author who
+    # person's author blocks (see `affiliation.note_localities`). An author who
     # states no organisation puts their city in the organisation's slot,
     # which no per-line rule can tell from a one-word employer; matching
     # against the same person's other documents can.

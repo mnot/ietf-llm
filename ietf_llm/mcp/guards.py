@@ -236,7 +236,7 @@ def requires_corpus(fn: Callable[..., str]) -> Callable[..., str]:
             # fronts every per-corpus read tool but not the cross-corpus
             # discovery tools (list_corpora / search_corpora / which_corpus),
             # so listing never counts as use. Coarsened, best-effort — see
-            # access.note_access.
+            # access_stamp.note_access.
             note_access(wg)
             return fn(wg, *args, **kwargs)
 
