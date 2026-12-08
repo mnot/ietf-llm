@@ -498,12 +498,13 @@ def test_transcripts_window_existing_copies_and_orphan_migration(
         "twg", root, Q, months=3, meeting_clusters=[cluster]
     )
 
-    assert [os.path.relpath(p, root) for p in written] == [
-        f"meetings/interim{recent}/transcripts/{recent}1000.md"
+    assert sorted(os.path.relpath(p, root) for p in written) == [
+        f"meetings/ietf999/transcripts/{recent}0900.md",
+        f"meetings/interim{recent}/transcripts/{recent}1000.md",
     ]
     assert not os.path.exists(orphan)  # migrated, not duplicated
     with open(existing, encoding="utf-8") as fh:
-        assert fh.read() == "edited locally\n"  # an existing copy is not overwritten
+        assert fh.read() == "from the repo\n"  # a differing copy is refreshed
     assert not [p for p in written if old in p]  # outside the --months window
 
 
@@ -580,13 +581,13 @@ def test_an_orphaned_transcript_that_still_has_no_meeting_is_left_alone(
     orphan = os.path.join(
         files_dir("twg"), "meetings", "_orphans", "transcripts", "202601011000.md"
     )
-    _write(orphan, "edited locally\n")
+    _write(orphan, "from the repo\n")
 
     written = transcripts.process_transcripts("twg", files_dir("twg"), Q)
 
     assert written == []
     with open(orphan, encoding="utf-8") as fh:
-        assert fh.read() == "edited locally\n"
+        assert fh.read() == "from the repo\n"
 
 
 # --- _folder_freshness ------------------------------------------------------
