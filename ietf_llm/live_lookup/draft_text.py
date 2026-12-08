@@ -58,8 +58,11 @@ def fetch_draft_text(name: str, rev: str) -> Optional[str]:
         text = _fetch_text(url)
     except requests.RequestException as err:
         raise LiveUnavailable(_now_utc()) from err
-    if not text:
+    if text is None:
         return None
+    if not text.strip():
+        # A 200 with no body is a glitch, not an answer about the revision.
+        raise LiveUnavailable(_now_utc())
     with _lock:
         _texts[url] = text
         _texts.move_to_end(url)

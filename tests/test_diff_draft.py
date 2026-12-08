@@ -48,7 +48,24 @@ SECURITY = (
     "it keeps for each client and forgets the oldest first."
 )
 
-Section = Tuple[str, List[str]]
+LISTED = [
+    "name: the widget's name, which is unique within the server that holds it "
+    "and is compared octet by octet, without any case folding or other kind "
+    "of normalisation",
+    "size: the widget's size in octets, as a decimal integer with no leading "
+    "zeros, which a server that cannot store a widget that large refuses",
+]
+CODE = [
+    "widget = name size colour",
+    "name   = 1*64( ALPHA / DIGIT )",
+    "size   = 1*DIGIT",
+    "colour = *ALPHA",
+]
+
+#: A paragraph: prose (a string), a hanging-indent list item (`("*", text)`),
+#: or laid-out lines (a list) such as code.
+Item = Any
+Section = Tuple[str, List[Item]]
 
 
 def _layout(rev: str, sections: List[Section], page: int, day: int) -> str:
@@ -73,7 +90,14 @@ def _layout(rev: str, sections: List[Section], page: int, day: int) -> str:
     for heading, paras in sections:
         body += [heading, ""]
         for para in paras:
-            body += textwrap.wrap(para, 69, initial_indent="   ", subsequent_indent="   ")
+            if isinstance(para, list):
+                body += [f"      {line}" for line in para]
+            elif isinstance(para, tuple):
+                body += textwrap.wrap(
+                    para[1], 69, initial_indent="   *  ", subsequent_indent="      "
+                )
+            else:
+                body += textwrap.wrap(para, 69, initial_indent="   ", subsequent_indent="   ")
             body.append("")
     out: List[str] = []
     number = 1
@@ -94,6 +118,14 @@ SECTIONS: List[Section] = [
     ("2.  Protocol", []),
     ("2.1.  Client", [CLIENT]),
     ("2.2.  Server", [SERVER]),
+    ("2.3.  Syntax", [
+        "A widget has the following fields, sent in this order and separated "
+        "from one another by a single space character:",
+        ("*", LISTED[0]),
+        ("*", LISTED[1]),
+        "Its syntax is as follows:",
+        CODE,
+    ]),
     ("3.  Security Considerations", [SECURITY]),
 ]
 
@@ -106,7 +138,7 @@ def _with(sections: List[Section], label: str, paras: List[str]) -> List[Section
     return [(h, paras if h.startswith(label) else p) for h, p in sections]
 
 
-@pytest.mark.parametrize("page", [9, 13, 17, 23])
+@pytest.mark.parametrize("page", range(8, 30))
 def test_pagination_and_dates_alone_are_no_change(page: int) -> None:
     """The same text paginated differently, with a different date and expiry
     -- what every revision differs by -- has nothing to report."""
@@ -160,6 +192,66 @@ def test_a_moved_paragraph_is_counted_not_shown() -> None:
     out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 20, 1))
     assert "1 moved unchanged (not shown)" in out, out
     assert SECURITY[:40] not in out, out
+
+
+def test_code_is_a_line_diff() -> None:
+    code = [line.replace("64", "128") for line in CODE]
+    edited = [(h, [*p[:-1], code] if h.startswith("2.3.") else p) for h, p in SECTIONS]
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 20, 1))
+    assert "-name   = 1*64( ALPHA / DIGIT )" in out, out
+    assert "+name   = 1*128( ALPHA / DIGIT )" in out, out
+
+
+def test_a_column_0_figure_line_is_not_a_heading() -> None:
+    """Figures put short capitalised lines at column 0; taken as a heading,
+    one would carry the changes after it out of their section."""
+    figure = ["SETTINGS", "", "   ENABLE_WIDGETS = 1"]
+
+    def doc(server: str) -> List[Section]:
+        return _with(SECTIONS, "2.2.", [SERVER, "For example:", figure, server])
+
+    def lay(sections: List[Section]) -> str:
+        # The figure's first line at column 0, as some drafts have it.
+        return _layout("01", sections, 40, 1).replace("      SETTINGS", "SETTINGS")
+
+    out = _diff(lay(doc(SECURITY)), lay(doc(SECURITY.replace("oldest", "newest"))), "2.2")
+    assert "1 modified" in out, out
+    assert "## §2.2 Server" in out and "## SETTINGS" not in out, out
+
+
+def test_a_modification_counts_where_it_now_is() -> None:
+    """A new §2 renumbers the rest; `section` follows the new numbering."""
+    renumbered = [
+        (h, p) for h, p in [("1.  Introduction", [INTRO]), ("2.  Overview", ["New text."])]
+    ] + [
+        (f"{int(h[0]) + 1}{h[1:]}", p)
+        for h, p in _with(SECTIONS[1:], "3.", [SECURITY.replace("oldest", "newest")])
+    ]
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", renumbered, 20, 1), "3")
+    assert "newest" not in out, out
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", renumbered, 20, 1), "4")
+    assert "[-oldest-] {+newest+}" in out, out
+
+
+def test_a_long_diff_is_cut_between_changes() -> None:
+    many = [f"Paragraph {n} of a long rewrite, {CLIENT}" for n in range(400)]
+    out = _diff(
+        _layout("01", SECTIONS, 20, 1),
+        _layout("02", _with(SECTIONS, "1.", [INTRO, *many, ["x", "y"] * 3]), 20, 1),
+    )
+    assert out.startswith("**PARTIAL RESULT"), out[:200]
+    assert out.rstrip().endswith("**"), out[-200:]
+    assert out.count("```") % 2 == 0
+    assert len(out) <= 40_000
+
+
+def test_utf8_read_as_latin1_is_put_right() -> None:
+    from ietf_llm.mcp.draft_diff import _unmojibake
+
+    assert _unmojibake("Thom\u00c3\u00a9") == "Thom\u00e9"
+    # Real Latin-1, and text that is already right, are left alone.
+    assert _unmojibake("Thom\u00e9") == "Thom\u00e9"
+    assert _unmojibake("\u2014 \u00e9") == "\u2014 \u00e9"
 
 
 # --- The tool: which revisions, and where their text comes from ------------
@@ -262,10 +354,16 @@ def test_a_revision_the_archive_lacks(archive: Dict[str, Any]) -> None:
     assert f"The IETF archive has no `{BASE}-01`" in out, out
 
 
+def test_an_empty_archive_body_is_not_a_missing_revision(archive: Dict[str, Any]) -> None:
+    archive["texts"][draft_text.archive_url(BASE, "01")] = ""
+    out = tool_diff_draft(BASE, "1", "2")
+    assert "Could not fetch" in out and "has no" not in out, out
+
+
 def test_an_archive_outage_is_not_a_missing_revision(archive: Dict[str, Any]) -> None:
     archive["down"] = True
     out = tool_diff_draft(BASE, "1", "2")
-    assert "Could not reach www.ietf.org" in out, out
+    assert "Could not fetch" in out, out
     assert "has no" not in out, out
 
 

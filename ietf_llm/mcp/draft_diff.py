@@ -10,27 +10,34 @@ is paginated and hard-wrapped, so a one-word edit reflows the rest of its
 paragraph and a new paragraph moves every page break after it; a line diff of
 that is mostly noise. Page furniture is removed, prose paragraphs are
 reflowed to one line each, and a changed paragraph is shown as a word diff.
-Figures and tables keep their lines and get a line diff.
+Figures, code and tables keep their lines and get a line diff.
+
+A page break hides whether the text either side of it is one paragraph, and
+the two revisions usually break in different places. So whether to rejoin is
+decided with the other revision as evidence (`_settle`), and guessed from the
+layout only when that is silent.
 """
 
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import difflib
+import itertools
 import re
-from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..formats.citations import normalize_draft_name
 from .annotations import live_read
 from .common import LooseParam
 from .drafts import (
     _DRAFT_HEADING_RE,
+    MAX_WINDOW_CHARS,
     _draft_headings,
     _is_descendant,
     _read_newest_draft,
-    cap_text,
+    partial_notice,
 )
 from .rfc_text import normalise_section
 from .wire import register_tool
@@ -43,10 +50,14 @@ _REV_RE = re.compile(r"^-?(\d{1,2})$")
 _DRAFT_NAME_RE = re.compile(r"draft-[a-z0-9][a-z0-9-]*")
 
 #: `Pauly    Expires 13 June 2024    [Page 1]`
-_FOOTER_RE = re.compile(r"\[Page \d+\]\s*$")
+_FOOTER_RE = re.compile(r"\S\s{3,}.*\[Page \d+\]\s*$")
 #: `Internet-Draft    DNS Aliases Proxy-Status    December 2023`: text, a wide
-#: gap, and a year at the end.
-_HEADER_RE = re.compile(r"^\S.*\s{3,}.*\d{4}\s*$")
+#: gap, and a year at the end. Taken as a header only straight after a break.
+_HEADER_RE = re.compile(r"^\S.*\s{2,}.*\d{4}\s*$")
+#: A running header that is recognisable anywhere, for text with no form feeds.
+_NAMED_HEADER_RE = re.compile(
+    r"^(?:Internet[- ]Draft|INTERNET[- ]DRAFT|RFC \d+)\s{2,}.*\s{2,}.*\d{4}\s*$"
+)
 #: A table of contents entry's dot leader and page number, which shift with
 #: every edit above them.
 _TOC_PAGE_RE = re.compile(r"(?:\s?\.){3,}\s*\d+\s*$")
@@ -57,15 +68,29 @@ _TRAILING_DATE_RE = re.compile(
 )
 #: Lines whose only content is the revision's own expiry date.
 _EXPIRY_RE = re.compile(r"^\s*(?:Expires:|This Internet-Draft will expire on)")
-#: A wrapped line is close to the 72-column margin; a paragraph's last line
-#: usually is not.
-_FILLED = 55
-_BULLET_RE = re.compile(r"^\s*(?:[*o+-]|\d+\.|[a-z]\))\s")
+#: A wrapped line is close to the 72-column margin; a paragraph's last line,
+#: or a line of code, usually is not.
+_FILLED = 50
+_BULLET_RE = re.compile(r"^(\s*(?:[*o+-]|\d+\.|[a-z]\))\s+)")
 #: First characters of a table or artwork line.
 _ART_START = tuple("|+│┌└├╞╘╒╓╙╟")
+#: Lines that only code has: a brace or semicolon at the end, or an ABNF /
+#: ASN.1 / assignment rule.
+_CODE_LINE_RE = re.compile(r"[{};]\s*$|^\s*[\w-]+\s*(?:=|::=|=/)\s")
+#: Unnumbered headings that may follow the numbered ones. Anywhere else in
+#: the body, a short capitalised line at column 0 is more often a figure's.
+_BACK_MATTER_RE = re.compile(
+    r"(?:Acknowledge?ments?|Contributors?|Acknowledge?ments and Contributors|"
+    r"(?:Authors?|Editors?)'?s?'? Address(?:es)?|Index|Full Copyright Statement|"
+    r"Intellectual Property(?: Statement)?|Change ?Log|Document History|"
+    r"Changes)\s*",
+    re.IGNORECASE,
+)
 
 #: Unchanged runs longer than this many words are elided in a word diff.
 _KEEP_WORDS = 8
+#: Words either side of a page break looked for in the other revision.
+_BREAK_WORDS = 5
 #: Above this many paragraph comparisons a replaced block is shown as removed
 #: then added, unpaired: pairing is quadratic and a block that large is a
 #: rewrite anyway.
@@ -78,55 +103,53 @@ def _indent(line: str) -> int:
 
 
 def _continues(before: str, after: str) -> bool:
-    """Whether the text either side of a page break is one paragraph. The
-    blank lines around the break hide that, so it is guessed: the line before
-    was filled to the margin, the indent is the same, and the line before
-    does not end a sentence or the line after starts in lower case."""
-    if len(before.rstrip()) < _FILLED or _BULLET_RE.match(after):
+    """A guess at whether the text either side of a page break is one
+    paragraph, from the layout alone: the line before is filled to the
+    margin, the line after is indented as a continuation of it, and the line
+    before does not end a sentence or introduce something."""
+    end = before.rstrip()
+    if len(end) < _FILLED or _BULLET_RE.match(after) or end.endswith(":"):
         return False
-    if _indent(after) != _indent(before):
+    bullet = _BULLET_RE.match(before)
+    hanging = len(bullet.group(1)) if bullet else _indent(before)
+    if _indent(after) not in (_indent(before), hanging):
         return False
-    return not before.rstrip().endswith((".", ":")) or after.lstrip()[:1].islower()
+    return not end.endswith(".") or after.lstrip()[:1].islower()
 
 
-def _strip_pages(text: str) -> List[str]:
+def _strip_pages(text: str) -> Tuple[List[str], Dict[int, bool]]:
     """The lines of `text` without page footers, form feeds and running
-    headers; a paragraph split by a page break is put back together."""
-    raw = text.replace("\r\n", "\n").split("\n")
+    headers, and where the page breaks were: the index of the first line
+    after each, mapped to `_continues`'s guess. A break always leaves a
+    paragraph boundary here; `_settle` decides which to undo."""
     out: List[str] = []
-    index = 0
-    while index < len(raw):
-        line = raw[index]
-        index += 1
-        if "\f" not in line:
-            # The last page's footer has no form feed after it.
-            if not (_FOOTER_RE.search(line) and re.search(r"\S\s{3,}\S", line)):
-                out.append(line.rstrip())
+    breaks: Dict[int, bool] = {}
+    pending = header_seen = False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        bare = line.replace("\f", "").rstrip()
+        if "\f" in line or _FOOTER_RE.search(bare):
+            pending, header_seen = True, False
+        if _FOOTER_RE.search(bare) or _NAMED_HEADER_RE.match(bare):
+            pending = True
             continue
-        while out and not out[-1].strip():
-            out.pop()
-        if out and _FOOTER_RE.search(out[-1]):
-            out.pop()
-        while out and not out[-1].strip():
-            out.pop()
-        # Text sharing the form feed's line is the running header, or
-        # content when it does not look like one.
-        rest = line.replace("\f", "").rstrip()
-        carry = rest if rest.strip() and not _HEADER_RE.match(rest.strip()) else None
-        if carry is None:
-            if not rest.strip():
-                while index < len(raw) and not raw[index].strip():
-                    index += 1
-                if index < len(raw) and _HEADER_RE.match(raw[index].strip()):
-                    index += 1
-            while index < len(raw) and not raw[index].strip():
-                index += 1
-        after = carry if carry is not None else (raw[index] if index < len(raw) else "")
-        if not (out and after.strip() and _continues(out[-1], after)):
-            out.append("")
-        if carry is not None:
-            out.append(carry)
-    return out
+        if pending and not header_seen and _HEADER_RE.match(bare):
+            # Only the first line of text after a break can be its header.
+            header_seen = True
+            continue
+        if not bare.strip():
+            if not pending:
+                out.append("")
+            continue
+        if pending:
+            while out and not out[-1].strip():
+                out.pop()
+            guess = bool(out) and _continues(out[-1], bare)
+            if out:
+                out.append("")
+            breaks[len(out)] = guess
+            pending = False
+        out.append(bare)
+    return out, breaks
 
 
 def _clean(lines: List[str], base: str) -> List[str]:
@@ -150,34 +173,47 @@ def _clean(lines: List[str], base: str) -> List[str]:
 @dataclass(frozen=True)
 class _Para:
     text: str
-    #: Laid out (a figure, table or table of contents): compared line by line.
+    #: Laid out (a figure, code, a table or table of contents): compared line
+    #: by line.
     pre: bool
     #: 1-based line in the cleaned text where it starts.
     line: int
+    #: Starts straight after a page break: `_continues`'s guess at whether it
+    #: carries on the paragraph before. None when no break precedes it.
+    after_break: Optional[bool] = None
 
 
 def _is_prose(block: List[str]) -> bool:
     if any(line.strip().startswith(_ART_START) for line in block):
         return False
-    if any("   " in line.strip() for line in block):
+    if any("   " in line.strip() or _CODE_LINE_RE.search(line) for line in block):
         return False
     rest = {_indent(line) for line in block[1:]}
-    return len(rest) <= 1 and (not rest or _indent(block[0]) <= min(rest))
+    if len(rest) > 1 or (rest and _indent(block[0]) > min(rest)):
+        return False
+    # Wrapped prose fills each line but the last; code and addresses do not.
+    short = sum(1 for line in block[:-1] if len(line) < _FILLED)
+    return short * 3 <= len(block) - 1
+
+
+def _join_words(first: str, second: str) -> str:
+    """Two runs of prose as one. xml2rfc breaks lines only at spaces and
+    after hyphens, so a run ending in a hyphen joins the next with none."""
+    if not first:
+        return second
+    if first[-1] == "-" and first[-2:-1].isalpha():
+        return first + second
+    return f"{first} {second}"
 
 
 def _reflow(block: List[str]) -> str:
-    """A prose block as one line. xml2rfc breaks lines only at spaces and
-    after hyphens, so a line ending in a hyphen joins the next with none."""
     text = ""
     for line in block:
-        words = " ".join(line.split())
-        if text and not (text[-1] == "-" and text[-2:-1].isalpha()):
-            text += " "
-        text += words
+        text = _join_words(text, " ".join(line.split()))
     return text
 
 
-def _paragraphs(lines: List[str]) -> List[_Para]:
+def _paragraphs(lines: List[str], breaks: Dict[int, bool]) -> List[_Para]:
     out: List[_Para] = []
     block: List[str] = []
     start = 0
@@ -192,12 +228,58 @@ def _paragraphs(lines: List[str]) -> List[_Para]:
         if all(row.lstrip().startswith("|") and row.count("|") == 1 for row in block):
             # An aside: prose behind a bar, not a table.
             block = [row.replace("|", " ", 1) for row in block]
+        after = breaks.get(start)
         if _is_prose(block):
-            out.append(_Para(_reflow(block), False, start + 1))
+            out.append(_Para(_reflow(block), False, start + 1, after))
         else:
             dedent = min(_indent(row) for row in block)
-            out.append(_Para("\n".join(row[dedent:] for row in block), True, start + 1))
+            text = "\n".join(row[dedent:] for row in block)
+            out.append(_Para(text, True, start + 1, after))
         block = []
+    return out
+
+
+def _words(para: _Para) -> List[str]:
+    return para.text.split()
+
+
+def _settle(paras: List[_Para], other: List[_Para], headings: Set[int]) -> List[_Para]:
+    """`paras` with each page break that split a paragraph joined back up.
+
+    The other revision is the evidence, since it usually breaks its pages
+    somewhere else: the words either side of a break running on inside one
+    of its paragraphs means one paragraph here too, and the same words
+    ending one of its paragraphs and starting the next means two. When it
+    says neither (the text was edited there), the layout guess stands. A
+    heading (a line in `headings`) is never joined to anything: a table of
+    contents runs headings together, and would vouch for it."""
+    flat = [" ".join(_words(p)) for p in other]
+    pairs: Set[Tuple[str, str]] = {
+        (" ".join(_words(p)[-_BREAK_WORDS:]), " ".join(_words(q)[:_BREAK_WORDS]))
+        for p, q in itertools.pairwise(other)
+    }
+    out: List[_Para] = []
+    for para in paras:
+        if para.after_break is None or not out or {para.line, out[-1].line} & headings:
+            out.append(para)
+            continue
+        prev = out[-1]
+        tail = " ".join(_words(prev)[-_BREAK_WORDS:])
+        head = " ".join(_words(para)[:_BREAK_WORDS])
+        if any(f"{tail} {head}" in text for text in flat):
+            join = True
+        elif (tail, head) in pairs:
+            join = False
+        else:
+            join = para.after_break
+        if not join:
+            out.append(para)
+            continue
+        # A laid-out block's last line or two can look like prose on their
+        # own, so either side being laid out makes the whole of it so.
+        pre = prev.pre or para.pre
+        text = f"{prev.text}\n{para.text}" if pre else _join_words(prev.text, para.text)
+        out[-1] = dataclasses.replace(prev, text=text, pre=pre)
     return out
 
 
@@ -210,6 +292,10 @@ class _Revision:
     paras: List[_Para]
     headings: List[Heading]
 
+    @property
+    def heading_lines(self) -> Set[int]:
+        return {line for _l, _t, line in self.headings}
+
     def section_of(self, para: _Para) -> Optional[Heading]:
         """The heading `para` sits under; None in the front matter."""
         starts = [line for _l, _t, line in self.headings]
@@ -217,10 +303,11 @@ class _Revision:
         return self.headings[at] if at >= 0 else None
 
 
-def _unnumbered_headings(lines: List[str]) -> List[Heading]:
-    """Headings with no number (`Abstract`, `Acknowledgements`, `Author's
-    Address`), labelled "": a short line at column 0 between blank lines,
-    which is not part of the first-page header block."""
+def _unnumbered_headings(lines: List[str], first_numbered: int) -> List[Heading]:
+    """Headings with no number, labelled "": a short capitalised line at
+    column 0 between blank lines. Before the first numbered heading that is
+    `Abstract` and the like; after it, only the back-matter titles count, as
+    figures and pseudocode put lines of the same shape at column 0."""
     out: List[Heading] = []
     for index, line in enumerate(lines):
         if not line[:1].isupper() or len(line) > 70 or re.search(r"\s{3}", line):
@@ -231,17 +318,46 @@ def _unnumbered_headings(lines: List[str]) -> List[Heading]:
             continue
         if _DRAFT_HEADING_RE.match(line) or line.rstrip().endswith((".", ",")):
             continue
+        if index + 1 > first_numbered and not _BACK_MATTER_RE.fullmatch(line):
+            continue
         out.append(("", line.strip(), index + 1))
     return out
 
 
+def _unmojibake(text: str) -> str:
+    """`text` with UTF-8 that was decoded as Latin-1 put right. Older gathers
+    stored a draft served without a charset that way (`ThomÃ©`), and the
+    archive copy of the other revision is decoded properly, so the two would
+    differ on every non-ASCII word."""
+    if text.isascii():
+        return text
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
 def _parse(text: str, base: str, rev: str) -> _Revision:
-    lines = _strip_pages(text)
+    lines, breaks = _strip_pages(text)
     # Headings from the text before `_clean`, which strips the dot leaders
     # `_draft_headings` uses to tell a table of contents from a heading.
-    headings = _draft_headings([line + "\n" for line in lines])
-    headings = sorted([*headings, *_unnumbered_headings(lines)], key=lambda h: h[2])
-    return _Revision(rev, _paragraphs(_clean(lines, base)), headings)
+    numbered = _draft_headings([line + "\n" for line in lines])
+    first = numbered[0][2] if numbered else len(lines) + 1
+    headings = sorted(
+        [*numbered, *_unnumbered_headings(lines, first)], key=lambda h: h[2]
+    )
+    return _Revision(rev, _paragraphs(_clean(lines, base), breaks), headings)
+
+
+def _settle_pair(old: _Revision, new: _Revision) -> Tuple[_Revision, _Revision]:
+    return (
+        dataclasses.replace(
+            old, paras=_settle(old.paras, new.paras, old.heading_lines)
+        ),
+        dataclasses.replace(
+            new, paras=_settle(new.paras, old.paras, new.heading_lines)
+        ),
+    )
 
 
 @dataclass(frozen=True)
@@ -251,9 +367,7 @@ class _Change:
 
 
 def _similar(old: _Para, new: _Para) -> bool:
-    matcher = difflib.SequenceMatcher(
-        None, old.text.split(), new.text.split(), autojunk=False
-    )
+    matcher = difflib.SequenceMatcher(None, _words(old), _words(new), autojunk=False)
     return matcher.quick_ratio() >= _SIMILAR and matcher.ratio() >= _SIMILAR
 
 
@@ -295,27 +409,32 @@ def _changes(old: _Revision, new: _Revision) -> List[_Change]:
     return out
 
 
-def _drop_moves(changes: List[_Change]) -> Tuple[List[_Change], int]:
+def _drop_moves(changes: List[_Change]) -> Tuple[List[_Change], List[_Change]]:
     """`changes` without paragraphs that were only moved (removed in one place
-    and added unchanged in another), and how many those were. A reorganised
-    draft is otherwise mostly its own text, printed twice."""
-    removed = Counter(
-        c.old.text for c in changes if c.old is not None and c.new is None
-    )
-    added = Counter(c.new.text for c in changes if c.new is not None and c.old is None)
-    moved = removed & added
-    drop_old, drop_new = Counter(moved), Counter(moved)
-    kept: List[_Change] = []
+    and added unchanged in another), and those moves as `(old, new)` pairs. A
+    reorganised draft is otherwise mostly its own text, printed twice."""
+    removed: Dict[str, List[_Para]] = {}
+    added: Dict[str, List[_Para]] = {}
     for change in changes:
-        old, new = change.old, change.new
-        if new is None and old is not None and drop_old[old.text] > 0:
-            drop_old[old.text] -= 1
-            continue
-        if old is None and new is not None and drop_new[new.text] > 0:
-            drop_new[new.text] -= 1
-            continue
-        kept.append(change)
-    return kept, sum(moved.values())
+        if change.old is not None and change.new is None:
+            removed.setdefault(change.old.text, []).append(change.old)
+        elif change.new is not None and change.old is None:
+            added.setdefault(change.new.text, []).append(change.new)
+    moves: List[_Change] = []
+    dropped: Set[int] = set()
+    for text, olds in removed.items():
+        for old, new in zip(olds, added.get(text, []), strict=False):
+            moves.append(_Change(old, new))
+            dropped.update((id(old), id(new)))
+    kept = [
+        c
+        for c in changes
+        if not (
+            (c.new is None and id(c.old) in dropped)
+            or (c.old is None and id(c.new) in dropped)
+        )
+    ]
+    return kept, moves
 
 
 def _elide(words: List[str], first: bool, last: bool) -> str:
@@ -397,12 +516,8 @@ def _where(change: _Change, old: _Revision, new: _Revision) -> Optional[Heading]
     return old.section_of(change.old) if change.old is not None else None
 
 
-def _in_section(change: _Change, label: str, old: _Revision, new: _Revision) -> bool:
-    sections = [
-        old.section_of(change.old) if change.old is not None else None,
-        new.section_of(change.new) if change.new is not None else None,
-    ]
-    return any(s is not None and _is_descendant(s[0], label) for s in sections)
+def _under(heading: Optional[Heading], label: str) -> bool:
+    return heading is not None and _is_descendant(heading[0], label)
 
 
 def _heading_summary(old: _Revision, new: _Revision) -> List[str]:
@@ -422,44 +537,91 @@ def _heading_summary(old: _Revision, new: _Revision) -> List[str]:
     return out
 
 
-def _counts(changes: List[_Change]) -> str:
+def _counts(changes: List[_Change], moved: int) -> str:
     modified = sum(1 for c in changes if c.old is not None and c.new is not None)
     added = sum(1 for c in changes if c.old is None)
     removed = sum(1 for c in changes if c.new is None)
-    return f"{modified} modified, {added} added, {removed} removed"
+    out = f"{modified} modified, {added} added, {removed} removed"
+    return out + (f", {moved} moved unchanged (not shown)" if moved else "")
 
 
 _LEGEND = (
     "_`~` a changed paragraph, as a word diff: `[-removed-]{+added+}`, with "
     "long unchanged runs shortened to `…`. `+` / `-` a paragraph added or "
-    "removed. Figures and tables are line diffs. Page layout, the expiry "
-    "date and table of contents page numbers are ignored. Changes are filed "
-    "under the section they are in now (a removal, where it was)._"
+    "removed. Figures, code and tables are line diffs. Page layout, the "
+    "expiry date and table of contents page numbers are ignored. Changes are "
+    "filed under the section they are in now (a removal, where it was)._"
 )
+
+
+def _fit(head: List[str], parts: List[str], hint: str) -> str:
+    """`head` and as many whole `parts` as fit the reply budget, with a
+    partial-result banner at both ends when some are left out. Cut between
+    changes, so a fenced block is never left open."""
+    text = "\n".join(head)
+    total = len(text) + sum(len(p) + 2 for p in parts)
+    if total <= MAX_WINDOW_CHARS:
+        return "\n\n".join([text, *parts]).rstrip() + "\n"
+    shown = sum(1 for p in parts if not p.startswith("## "))
+    notice = partial_notice(f"the first {shown:,} of {shown:,} changes", hint)
+    budget = MAX_WINDOW_CHARS - len(text) - 2 * len(notice) - 16
+    kept: List[str] = []
+    for part in parts:
+        if len(part) + 2 > budget:
+            if not kept:
+                kept.append(part[: max(0, budget - 40)] + " …[cut]")
+                if part.startswith("```"):
+                    kept[-1] += "\n```"
+            break
+        kept.append(part)
+        budget -= len(part) + 2
+    while kept and kept[-1].startswith("## "):
+        kept.pop()
+    notice = partial_notice(
+        f"the first {sum(1 for p in kept if not p.startswith('## ')):,} of "
+        f"{shown:,} changes",
+        hint,
+    )
+    return "\n\n".join([notice, text, *kept, notice]).rstrip() + "\n"
 
 
 def render_diff(
     name: str, old: _Revision, new: _Revision, section: Optional[str] = None
 ) -> str:
     """The diff of two parsed revisions as markdown, optionally only within
-    `section` and the sections beneath it."""
-    changes, moved = _drop_moves(_changes(old, new))
+    `section` and the sections beneath it (numbered as in `new`; a removal,
+    as in `old`)."""
+    old, new = _settle_pair(old, new)
+    changes, moves = _drop_moves(_changes(old, new))
     title = f"# {name}: -{old.rev} → -{new.rev}"
+    hint = "Pass `section=` with one of the sections above to see its changes."
     if section is not None:
         label = normalise_section(section)
         if label is None:
             return f'\'{section}\' is not a section label (try `"4.2"` or `"A"`).'
-        if not any(_is_descendant(h[0], label) for h in [*old.headings, *new.headings]):
+        if not any(_under(h, label) for h in [*old.headings, *new.headings]):
             return (
                 f"Neither -{old.rev} nor -{new.rev} of `{name}` has a section "
                 f"{label}. Call without `section` for every change."
             )
-        changes = [c for c in changes if _in_section(c, label, old, new)]
+        changes = [c for c in changes if _under(_where(c, old, new), label)]
+        moves = [
+            m
+            for m in moves
+            if _under(old.section_of(m.old) if m.old else None, label)
+            or _under(new.section_of(m.new) if m.new else None, label)
+        ]
         title += f", section {label}"
+        hint = f"Pass a subsection of {label} as `section=` to narrow it."
         if not changes:
-            return f"{title}\n\nNo changes to section {label} or beneath it."
+            moved = f" ({len(moves)} paragraph(s) moved unchanged)" if moves else ""
+            return f"{title}\n\nNo changes to section {label} or beneath it{moved}."
     if not changes:
-        only = f"{moved} paragraph(s) moved unchanged, and no other" if moved else "No"
+        only = (
+            f"{len(moves)} paragraph(s) moved unchanged, and no other"
+            if moves
+            else "No"
+        )
         return (
             f"{title}\n\n{only} changes to the text (page layout, the expiry "
             "date and table of contents page numbers are ignored)."
@@ -475,15 +637,12 @@ def render_diff(
             if _label(heading) not in touched:
                 touched.append(_label(heading))
         body.append(_render_change(change))
-    counts = _counts(changes)
-    if moved and section is None:
-        counts += f", {moved} moved unchanged (not shown)"
-    lines = [title, "", f"- **Paragraphs:** {counts}"]
+    head = [title, "", f"- **Paragraphs:** {_counts(changes, len(moves))}"]
     if section is None:
-        lines.extend(_heading_summary(old, new))
-    lines.append("- **Sections with changes:** " + ", ".join(touched))
-    lines.extend(["", _LEGEND, "", *[part + "\n" for part in body]])
-    return "\n".join(lines).rstrip() + "\n"
+        head.extend(_heading_summary(old, new))
+    head.append("- **Sections with changes:** " + ", ".join(touched))
+    head.extend(["", _LEGEND])
+    return _fit(head, body, hint)
 
 
 def _parse_rev(value: Optional[str]) -> Optional[str]:
@@ -503,12 +662,8 @@ class _Unavailable(Exception):
         self.message = message
 
 
-def _revision_text(base: str, rev: str) -> Optional[str]:
-    """Revision `rev` of draft `base`: a corpus's copy if one caches it, else
-    the archive's. None when the archive has no such revision."""
-    from .. import live_lookup  # noqa: PLC0415
-    from ..live_lookup.draft_text import fetch_draft_text  # noqa: PLC0415
-
+def _cached_text(base: str, rev: str) -> Optional[str]:
+    """Revision `rev` of draft `base` from a gathered corpus, or None."""
     found: List[str] = []
 
     def _read(path: str) -> str:
@@ -516,17 +671,28 @@ def _revision_text(base: str, rev: str) -> Optional[str]:
             with open(path, encoding="utf-8") as handle:
                 found.append(handle.read())
         except OSError:
-            return ""
+            pass
         return ""
 
+    # Also None when `requires_corpus` refuses the read (a first gather).
     _read_newest_draft(base, _read, "", rev=rev)
-    if found and found[0].strip():
-        return found[0]
+    return _unmojibake(found[0]) if found and found[0].strip() else None
+
+
+def _revision_text(base: str, rev: str) -> Optional[str]:
+    """Revision `rev` of draft `base`: a corpus's copy if one caches it, else
+    the archive's. None when the archive has no such revision."""
+    from .. import live_lookup  # noqa: PLC0415
+    from ..live_lookup.draft_text import fetch_draft_text  # noqa: PLC0415
+
+    cached = _cached_text(base, rev)
+    if cached is not None:
+        return cached
     try:
         return fetch_draft_text(base, rev)
     except live_lookup.LiveUnavailable as err:
         raise _Unavailable(
-            f"Could not reach www.ietf.org to fetch `{base}-{rev}` (tried at "
+            f"Could not fetch `{base}-{rev}` from www.ietf.org (tried at "
             f"{err.tried_at:%Y-%m-%d %H:%M:%SZ}). That is an outage, not an "
             "answer: the revision may well exist. Try again shortly."
         ) from err
@@ -596,32 +762,35 @@ def tool_diff_draft(
     section: Optional[LooseParam] = None,
 ) -> str:
     """**What changed between two revisions of an Internet-Draft** — for
-    "what's new in -07", checking that a revision addressed review comments,
-    or catching up on a draft. Prefer it to reading both revisions and
-    comparing them, which misses and misreports changes, and to the author's
-    announcement, which can leave things out.
+    "what's new in -07", checking that a revision addressed review
+    comments, or catching up on a draft. Prefer it to reading both
+    revisions and comparing them, which misses and misreports changes,
+    and to the author's announcement, which can leave things out.
 
     Defaults to the previous revision → the current one (asked live of
     Datatracker). Returns a summary (paragraph counts, sections added and
-    removed by title, the sections with changes), then each change under the
-    heading of the section it is in: a changed paragraph as a word diff
-    (`[-old-]{+new+}`), an added or removed one with `+` / `-`, and figures
-    and tables as line diffs. Page layout, the expiry date and table of
+    removed by title, the sections with changes), then each change under
+    the heading of the section it is in: a changed paragraph as a word
+    diff (`[-old-]{+new+}`), an added or removed one with `+` / `-`, and
+    figures, code and tables as line diffs. Paragraphs moved unchanged
+    are counted, not shown. Page layout, the expiry date and table of
     contents page numbers are ignored.
 
-    Live: a revision not cached in a gathered corpus is fetched from the IETF
-    archive. A large rewrite is capped; narrow it with `section`.
+    Live: a revision not cached in a gathered corpus is fetched from the
+    IETF archive. A large rewrite is capped, with a banner saying so;
+    narrow it with `section`.
 
     Args:
         name: The draft name (`draft-ietf-httpbis-resumable-upload`). A
             version suffix (`...-07`) sets `to_rev`.
-        from_rev: The earlier revision (`5` or `"05"`). Defaults to the one
-            before `to_rev`. Pass it to diff across several revisions.
+        from_rev: The earlier revision (`5` or `"05"`). Defaults to the
+            one before `to_rev`. Pass it to diff across several revisions.
         to_rev: The later revision. Defaults to the current one.
-        section: Only changes in this section and those beneath it, numbered
-            as in `to_rev` (`"4.2"`, `"A"`); a removal counts where it was in
-            `from_rev`. Pass it as a string: a JSON number drops trailing
-            zeros (`4.10` arrives as `4.1`).
+        section: Only changes in this section and those beneath it,
+            numbered as in `to_rev` (`"4.2"`, `"A"`); a removal counts
+            where it was in `from_rev`. Pass it as a string: a JSON
+            number drops trailing zeros (`4.10` arrives as `4.1`), and the
+            reply then carries a note.
     """
     name = (name or "").strip()
     if not name:
@@ -646,10 +815,7 @@ def tool_diff_draft(
         texts.append(text)
     old = _parse(texts[0], base, revs[0])
     new = _parse(texts[1], base, revs[1])
-    out = cap_text(
-        render_diff(base, old, new, section),
-        "Pass `section=` to see one section's changes in full.",
-    )
+    out = render_diff(base, old, new, section)
     return f"{out.rstrip()}\n\n{note}\n" if note else out
 
 
