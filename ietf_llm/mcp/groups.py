@@ -115,7 +115,7 @@ def semantic_ranking(
     ]
     slug = _STATE_SLUGS.get((state or "").lower())
     try:
-        q_vec = embed_query(model, query, Verbosity.QUIET)
+        q_vec = embed_query(model, query, Verbosity.QUIET, corpus=mirror.GROUPS_CORPUS)
         if q_vec is None:
             return None
         hits = _search(

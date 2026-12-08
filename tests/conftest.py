@@ -181,12 +181,14 @@ def _empty_model_cache() -> Iterable[None]:
     `_MODEL_CACHE["stub"]` directly, which nothing undoes. Under another test
     order a later test that expects no model (or its own, differently sized,
     stub) would find the leftover one."""
-    from ietf_llm.embeddings import models
+    from ietf_llm.embeddings import models, query_model
 
     cache = models._MODEL_CACHE  # noqa: SLF001
     cache.clear()
+    query_model.reset_verdicts()
     yield
     cache.clear()
+    query_model.reset_verdicts()
 
 
 #: How long a test's leftover gather job gets to finish before the test fails.

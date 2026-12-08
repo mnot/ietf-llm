@@ -92,7 +92,7 @@ def embed_for_search(wg: str, query: str) -> "Tuple[Optional[str], Any]":
     model = index_model(wg)
     if model is None:
         return None, None
-    return model, embed_query(model, query, Verbosity.QUIET)
+    return model, embed_query(model, query, Verbosity.QUIET, corpus=wg)
 
 
 def embed_failed_message(model: str) -> str:
@@ -699,7 +699,9 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
                 no_index.append(corpus)
                 continue
             if model not in q_vecs:
-                q_vecs[model] = embed_query(model, query, Verbosity.QUIET)
+                q_vecs[model] = embed_query(
+                    model, query, Verbosity.QUIET, corpus=corpus
+                )
             if q_vecs[model] is None:
                 embed_failed.setdefault(model, []).append(corpus)
                 continue

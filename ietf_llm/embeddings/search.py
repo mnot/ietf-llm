@@ -54,6 +54,7 @@ from .models import (
     query_prefix,
 )
 from .oai_compat import UpstreamRateLimited
+from .query_model import query_model_for
 from .snippet import make_snippet
 from .storage import (
     FLOAT32_CODEC,
@@ -1602,10 +1603,21 @@ def _rank(
 
 
 def embed_query(
-    model_id: str, query: str, verbose: Verbosity = Verbosity.STATUS
+    model_id: str,
+    query: str,
+    verbose: Verbosity = Verbosity.STATUS,
+    *,
+    corpus: Optional[str] = None,
 ) -> Optional["np.ndarray[Any, np.dtype[np.float32]]"]:
-    """Embed and L2-normalise `query` with `model_id` (instruction prefix
-    applied), or None if the model can't load or the embed fails."""
+    """Embed and L2-normalise `query` for an index recorded with `model_id`
+    (instruction prefix applied), or None if the model can't load or the
+    embed fails.
+
+    Given the `corpus` whose index that is, the query is embedded with
+    `IETF_LLM_QUERY_MODEL` instead once that model has been checked against
+    the index (`query_model.query_model_for`)."""
+    if corpus is not None:
+        model_id = query_model_for(corpus, model_id, verbose)
     model = _get_embed_model(model_id, verbose)
     if model is None:
         return None
@@ -1719,7 +1731,7 @@ def search(  # noqa: PLR0913, PLR0917
             )
 
         if q_vec is None or q_model != indexed_model:
-            q_vec = embed_query(indexed_model, query, verbose)
+            q_vec = embed_query(indexed_model, query, verbose, corpus=wg)
             if q_vec is None:
                 return []
 

@@ -429,7 +429,7 @@ def tool_search_rfc_text(
     model = index_model(RFC_CORPUS)
     if model is None:
         return not_available("semantic search over RFC text")
-    q_vec = embed_query(model, query, Verbosity.QUIET)
+    q_vec = embed_query(model, query, Verbosity.QUIET, corpus=RFC_CORPUS)
     if q_vec is None:
         return model_unavailable(model)
     hits = _search(

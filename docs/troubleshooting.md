@@ -35,7 +35,7 @@ For stuck gathers on the cloud backend, see [Operate a server](operating.md#reco
 | Symptom | Cause | Fix |
 |---|---|---|
 | Search returns nothing, or says the query couldn't be embedded | The embedding endpoint is unreachable, or this server can't load the index's model | Check `IETF_LLM_EMBED_BASE_URL` and the token. File and keyword tools keep working |
-| `search_rfc_text` says it's unavailable | A torch-free server can't load the RFC index's on-device model | Use `grep_corpus` on `rfcs` and `get_rfc_section`, or install `local-embeddings` |
+| `search_rfc_text` says it's unavailable | A torch-free server can't load the RFC index's on-device model, and `IETF_LLM_QUERY_MODEL` is unset or failed its check (the log says which) | Set `IETF_LLM_QUERY_MODEL` to an endpoint serving the same model ([Embeddings](embeddings.md#search-an-index-built-on-device-from-a-torch-free-server)), or install `local-embeddings`. `grep_corpus` on `rfcs` and `get_rfc_section` work meanwhile |
 | A `grep_corpus` reply begins `INCOMPLETE SCAN` | A regex outran its 20-second budget | Narrow with `file_pattern`, or search a literal phrase. The reply is not a negative result |
 
 ## HTTP server
