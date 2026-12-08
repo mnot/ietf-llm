@@ -62,8 +62,9 @@ vendor-skills-check:
 
 # Sync a seed store to its host: `make sync-seeds SEED_STORE=~/seed-store
 # SEED_DEST=host:/var/www/seed/`. rsync renames each file into place as soon as
-# it arrives, in file-list order, so one pass can expose a manifest.json or
-# index.json before the bundle it names. Those two go in a second pass.
+# it arrives, in file-list order (a directory's files before its
+# subdirectories), so one pass can expose a manifest.json before its bundle, or
+# an index.json before the manifests it lists. Each gets a pass of its own.
 SEED_RSYNC ?= rsync -a
 
 .PHONY: sync-seeds
@@ -72,8 +73,10 @@ sync-seeds:
 		{ echo "usage: make sync-seeds SEED_STORE=dir SEED_DEST=[host:]dir"; exit 2; }
 	$(SEED_RSYNC) --exclude .publish.lock --exclude manifest.json --exclude index.json \
 		$(SEED_STORE)/ $(SEED_DEST)
-	$(SEED_RSYNC) --include '*/' --include manifest.json --include index.json \
-		--exclude '*' $(SEED_STORE)/ $(SEED_DEST)
+	$(SEED_RSYNC) --include '*/' --include manifest.json --exclude '*' \
+		$(SEED_STORE)/ $(SEED_DEST)
+	$(SEED_RSYNC) --include '*/' --include index.json --exclude '*' \
+		$(SEED_STORE)/ $(SEED_DEST)
 
 # Build the reference container image (see Dockerfile and docs/cloud.md).
 IMAGE ?= ietf-llm:ci

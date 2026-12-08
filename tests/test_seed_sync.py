@@ -1,8 +1,10 @@
-"""`make sync-seeds` puts every bundle on the host before any manifest (#510).
+"""`make sync-seeds` puts every bundle on the host before any manifest, and
+every manifest before `index.json` (#510).
 
-rsync renames each file into place as soon as it arrives, in file-list order,
-so a single pass exposes `tls/manifest.json` before `tls/tls-<v>.tar.gz` and
-`index.json` before either. The target runs real rsync into a local directory
+rsync renames each file into place as soon as it arrives, in file-list order
+(a directory's files before its subdirectories), so a single pass exposes
+`tls/manifest.json` before `tls/tls-<v>.tar.gz`, and `index.json` before
+either. The target runs real rsync into a local directory
 here, recording what the destination holds after each pass.
 """
 
@@ -40,7 +42,7 @@ def _store(root: Path) -> None:
     (root / ".publish.lock").write_text("")
 
 
-def test_bundles_land_in_a_pass_before_manifests_and_index(tmp_path: Path) -> None:
+def test_bundles_then_manifests_then_index(tmp_path: Path) -> None:
     src, dest, snaps = tmp_path / "store", tmp_path / "host", tmp_path / "snaps"
     _store(src)
     snaps.mkdir()
@@ -54,11 +56,13 @@ def test_bundles_land_in_a_pass_before_manifests_and_index(tmp_path: Path) -> No
     )
     bundles = {"./v11/httpbis/httpbis-20261201T000000Z.tar.gz",
                "./v11/tls/tls-20261201T000000Z.tar.gz"}
-    commits = {"./v11/index.json", "./v11/httpbis/manifest.json", "./v11/tls/manifest.json"}
+    manifests = {"./v11/httpbis/manifest.json", "./v11/tls/manifest.json"}
     first = set((snaps / "pass1").read_text().split())
     assert first == bundles | {"./members.json"}
-    assert set((snaps / "pass2").read_text().split()) == first | commits
-    assert not (snaps / "pass3").exists()
+    second = set((snaps / "pass2").read_text().split())
+    assert second == first | manifests
+    assert set((snaps / "pass3").read_text().split()) == second | {"./v11/index.json"}
+    assert not (snaps / "pass4").exists()
 
 
 def test_missing_arguments_are_a_usage_error() -> None:

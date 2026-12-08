@@ -17,8 +17,8 @@ your populated `~/.cache/ietf-llm`:
 
 The script only manages a local directory; pushing it to the static host
 (rsync / aws s3 sync / wrangler r2) is out of scope. Whatever does the push
-must copy `manifest.json` and `index.json` after the bundles they name, which
-`make sync-seeds` does in two rsync passes. See docs/seed-store.md.
+must copy the bundles, then every `manifest.json`, then `index.json`, which
+`make sync-seeds` does in three rsync passes. See docs/seed-store.md.
 
 Not a console entry point — producer-only, kept out of the installed CLI surface.
 The publish logic lives in `ietf_llm.seed.publish`; this is the CLI shell.
