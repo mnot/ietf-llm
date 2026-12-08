@@ -962,3 +962,71 @@ def test_registry_names_people_by_their_latest_name(
     registry = build_registry("wg", verbose=Verbosity.QUIET,
                               with_datatracker_roles=False)
     assert [p.canonical_name for p in registry.persons] == ["Barry Pollard"]
+
+
+def test_bridging_message_keeps_the_older_person_found_by_address() -> None:
+    # The mirror of the test above: here the Person found by address is the
+    # older one, so it survives and keeps its name.
+    r = Registry()
+    r.add_email_message('"jmh.direct" <jmh.direct@joelhalpern.com>', None)
+    r.add_email_message("Joel Halpern <jmh@joelhalpern.com>", None)
+    r.add_email_message("Joel Halpern <jmh.direct@joelhalpern.com>", None)
+    assert [p.canonical_name for p in r.persons] == ["jmh.direct"]
+
+
+def test_github_relay_address_does_not_merge_its_senders() -> None:
+    # GitHub sends everyone's notification mail from one address, under each
+    # sender's own name; it must not tie those senders together.
+    r = Registry()
+    for raw_from in (
+        "Alice Smith <alice@a.org>",
+        "Bob Jones <bob@b.org>",
+        "Alice Smith <notifications@github.com>",
+        "Bob Jones <noreply@github.com>",
+    ):
+        r.add_email_message(raw_from, None)
+    assert sorted((p.canonical_name, sorted(p.emails)) for p in r.persons) == [
+        ("Alice Smith", ["alice@a.org"]),
+        ("Bob Jones", ["bob@b.org"]),
+    ]
+
+
+_ADDRESS_AS_NAME = (
+    '"bob@x.com" <noreply@ietf.org>',
+    '"Alice Smith" <c@z.com>',
+    "<bob@x.com>",
+    '"Alice Smith" <bob@x.com>',
+    '"bob@x.com" <a@x.com>',
+)
+
+
+def test_address_shaped_name_does_not_make_grouping_order_dependent() -> None:
+    groupings = set()
+    for order in itertools.permutations(_ADDRESS_AS_NAME):
+        r = Registry()
+        for raw_from in order:
+            r.add_email_message(raw_from, None)
+        groupings.add(frozenset(frozenset(p.emails) for p in r.persons))
+    assert groupings == {
+        frozenset({frozenset({"bob@x.com", "c@z.com"}), frozenset({"a@x.com"})})
+    }
+
+
+def test_mail_order_is_newest_first_with_undated_last() -> None:
+    from ietf_llm.gather.sources.mail_threads import ParsedMail
+    from ietf_llm.people.build import _mail_order
+
+    def mail(path: str, date: Optional[datetime]) -> ParsedMail:
+        return ParsedMail(path=path, from_header="", message_id=path,
+                          subject="", date=date, body="", in_reply_to=None,
+                          references=(), archived_at=None)
+
+    mails = [
+        mail("l/1.eml", None),
+        mail("l/2.eml", datetime(2025, 1, 1, 10, tzinfo=timezone.utc)),
+        mail("l/3.eml", datetime(2025, 1, 1, 11)),  # naive: taken as UTC
+        mail("l/4.eml", datetime(2025, 1, 1, 10, tzinfo=timezone.utc)),
+    ]
+    assert [m.path for m in sorted(mails, key=_mail_order)] == [
+        "l/3.eml", "l/2.eml", "l/4.eml", "l/1.eml",
+    ]
