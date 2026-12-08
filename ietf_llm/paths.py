@@ -73,6 +73,11 @@ INDEX_FILE_NAMES = frozenset(
     {"embeddings.db", "embeddings.db-wal", "embeddings.db-shm", "topics.json"}
 )
 
+#: A gather's status record, at the root of `<cache>/<corpus>/`. It describes
+#: one host's gather, not the corpus, so neither a published cloud version nor
+#: a seed bundle carries it, and seeding a workspace keeps the host's own.
+GATHER_STATUS_NAME = "gather-status.json"
+
 
 def get_config_dir() -> str:
     """Return the configuration directory, creating it if necessary.

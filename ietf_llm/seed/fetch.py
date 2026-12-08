@@ -21,9 +21,9 @@ import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import freshness
-from ..atomicio import hold_dir, stage_split_dir, swap_dirs
+from ..atomicio import carry_over_file, hold_dir, stage_split_dir, swap_dirs
 from ..net import DEFAULT_HEADERS
-from ..paths import get_cache_dir, get_index_dir
+from ..paths import GATHER_STATUS_NAME, get_cache_dir, get_index_dir
 from ..tls import system_trust_context
 from . import format as fmt
 
@@ -205,6 +205,9 @@ def _install_tree(corpus: str, staging: str) -> None:
     index_dir = os.path.join(get_index_dir(), corpus)
     index_tmp: Optional[str] = None
     try:
+        # An older bundle can carry its producer's gather record; keep this
+        # host's own instead.
+        carry_over_file(GATHER_STATUS_NAME, corpus_dir, staging)
         if os.path.realpath(index_dir) != os.path.realpath(corpus_dir):
             new_names = {
                 name
