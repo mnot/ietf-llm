@@ -20,6 +20,7 @@ from typing import Any, Dict, Generator, Iterable, Iterator, List, Optional, Tup
 from ...log import LogLevel, Verbosity, log
 from ...net.datatracker import (
     API_BASE,
+    API_PATH,
     DatatrackerUnavailable,
     get_json,
     iter_objects,
@@ -59,8 +60,8 @@ def label_for(role_slug: str) -> str:
 # --- API client ------------------------------------------------------------
 
 
-_EMAIL_FROM_URL = re.compile(r"/api/v1/person/email/([^/]+)/?$")
-_ROLE_NAME_FROM_URL = re.compile(r"/api/v1/name/rolename/([^/]+)/?$")
+_EMAIL_FROM_URL = re.compile(API_PATH + r"/person/email/([^/]+)/?$")
+_ROLE_NAME_FROM_URL = re.compile(API_PATH + r"/name/rolename/([^/]+)/?$")
 _PERSON_ID_FROM_URL = re.compile(r"/person/person/(\d+)/?")
 
 

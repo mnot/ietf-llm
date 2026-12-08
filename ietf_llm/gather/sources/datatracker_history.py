@@ -31,7 +31,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from ..digest.events import Event
 from ...log import LogLevel, Verbosity, log
 from ...months import window_start
-from ...net.datatracker import API_BASE, DatatrackerUnavailable, iter_objects
+from ...net.datatracker import (
+    API_BASE,
+    API_PATH,
+    DatatrackerUnavailable,
+    iter_objects,
+)
 from .datatracker import _get_json
 
 #: Datatracker timestamps look like "2024-09-12T14:21:33". They lack
@@ -354,7 +359,7 @@ def _parse_dt_time(value: Any) -> Optional[datetime]:
     return parsed.replace(tzinfo=timezone.utc)
 
 
-_URL_SLUG_RE = re.compile(r"/api/v1/(?:[^/]+/)?([^/]+)/([^/]+)/?$")
+_URL_SLUG_RE = re.compile(API_PATH + r"/(?:[^/]+/)?([^/]+)/([^/]+)/?$")
 
 
 def _slug_from_url(url: str, expected_section: Optional[str] = None) -> Optional[str]:
