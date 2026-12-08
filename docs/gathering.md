@@ -1,8 +1,8 @@
 # Gather corpora and keep them fresh
 
 A *corpus* is a named bundle of an effort's public record: charter, drafts, meetings, mailing list
-archives, GitHub issues and pull requests. `ietf-llm <name>` fetches it and builds its search index.
-Running it again fetches only what changed.
+archives, GitHub issues and pull requests. `ietf-llm gather <name>` fetches it and builds its search
+index. Running it again fetches only what changed.
 
 ## Add a corpus
 
@@ -10,11 +10,11 @@ The name and flags decide what kind of corpus it is.
 
 | Command | Corpus |
 |---|---|
-| `ietf-llm httpbis` | a Working Group, Research Group, editorial group or BoF: everything above |
-| `ietf-llm last-call` | a standalone list archived at mailarchive.ietf.org |
-| `ietf-llm new-ids --new-drafts --months 1` | new Internet-Drafts in a rolling window (the name is a label) |
-| `ietf-llm mnot --author mnot@mnot.net` | every draft one person has authored |
-| `ietf-llm x-mytopic --draft draft-foo-bar` | a custom set: an `x-` name skips the group lookup |
+| `ietf-llm gather httpbis` | a Working Group, Research Group, editorial group or BoF: everything above |
+| `ietf-llm gather last-call` | a standalone list archived at mailarchive.ietf.org |
+| `ietf-llm gather new-ids --new-drafts --months 1` | new Internet-Drafts in a rolling window (the name is a label) |
+| `ietf-llm gather mnot --author mnot@mnot.net` | every draft one person has authored |
+| `ietf-llm gather x-mytopic --draft draft-foo-bar` | a custom set: an `x-` name skips the group lookup |
 
 A group's own list and active GitHub repositories are found automatically. Extend a corpus with
 `--mailing-list LIST`, `--github OWNER/REPO` and `--draft NAME`, and widen it with `--months N`
@@ -29,7 +29,7 @@ the CLI or a client, is refused as already running.
 ## Refresh
 
 ```bash
-ietf-llm httpbis
+ietf-llm gather httpbis
 ```
 
 The flags you've used are saved, so a bare re-run uses them. New flags add to the saved set;
@@ -41,13 +41,13 @@ resets it.
 
 ## Schedule
 
-`--all` refreshes every corpus the store knows about, using each one's saved flags. `--used-within`
-skips corpora that no client has read recently, letting them go stale instead of costing upstream
+`ietf-llm refresh` re-gathers every corpus the store knows about, using each one's saved flags.
+`--used-within` skips corpora that no client has read recently, letting them go stale instead of costing upstream
 requests. A corpus nobody has read counts from its first gather, and the run lists what it skipped.
 Reads must be recorded, so it's refused with `IETF_LLM_RECORD_ACCESS=off`. From cron, daily:
 
 ```bash
-ietf-llm --all --used-within 30
+ietf-llm refresh --used-within 30
 ```
 
 A corpus that fails is logged and the sweep carries on; the exit status is non-zero if any failed, and
@@ -67,18 +67,18 @@ Any gather run from the command line installs their data; one started through `s
 doesn't. A machine that serves but never gathers needs it installed directly:
 
 ```bash
-ietf-llm --init
+ietf-llm init
 ```
 
-`--init` downloads about 285 MB (about 650 MB on disk, which a gather host needs too), gathers
+`init` downloads about 285 MB (about 650 MB on disk, which a gather host needs too), gathers
 nothing, needs a writable cache, and is safe to repeat. It's also the only way to fetch the whole
 chartered-group backlog in one run; a scheduled sweep brings in one batch per daily refresh. If it
 reports the RFC full text as `NOT installed`, it says why (seeding off, seed store unreachable, or a
-certificate it can't verify). `ietf-llm --init --seed` turns seeding back on first, after an earlier
-`--init --no-seed`.
+certificate it can't verify). `ietf-llm init --seed` turns seeding back on first, after an earlier
+`init --no-seed`.
 
-A sweep refreshes the RFC-series data at most daily (hourly after a failure), so `--all` right after
-another run leaves it alone.
+A sweep refreshes the RFC-series data at most daily (hourly after a failure), so a `refresh` right
+after another run leaves it alone.
 
 ## What a gather contacts
 

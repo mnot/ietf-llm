@@ -1,15 +1,15 @@
 # Search from the command line
 
-`ietf-llm-search` prints ranked excerpts from a gathered corpus to stdout, with no MCP client.
+`ietf-llm search` prints ranked excerpts from a gathered corpus to stdout, with no MCP client.
 
-1. Install and [gather a corpus](gathering.md). `ietf-llm-search` needs the same embedding backend the
+1. Install and [gather a corpus](gathering.md). `ietf-llm search` needs the same embedding backend the
    corpus was indexed with, so either install `ietf-llm[local-embeddings]` or set a
    [remote endpoint](embeddings.md).
 
 2. Search.
 
    ```bash
-   ietf-llm-search httpbis "skepticism about cookie partitioning" -k 8
+   ietf-llm search httpbis "skepticism about cookie partitioning" -k 8
    ```
 
 Each hit shows its score, source file, line range, title and a snippet. With no match it prints

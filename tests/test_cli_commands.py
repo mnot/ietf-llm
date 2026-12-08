@@ -9,7 +9,7 @@ import re
 import shlex
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Set
 
 import pytest
 
@@ -52,8 +52,22 @@ def _invocations_in(line: str) -> List[List[str]]:
         text = re.sub(r"<[a-z]+>|\bNAME\b", "httpbis", text)
         if not text.strip() or re.search(r"[\[$]|\b[A-Z]{3,}\b", text):
             continue  # the bare name, a synopsis, or a shell expansion
-        out.append(shlex.split(text))
+        argv = shlex.split(text)
+        if len(argv) == 1 and argv[0] in _NEEDS_ARGUMENTS:
+            continue  # a command named in prose, as `ietf-llm search`
+        out.append(argv)
     return out
+
+
+def _needs_arguments() -> Set[str]:
+    out: Set[str] = set()
+    for name, parser in commands._subcommands(commands.build_command_parser()).items():
+        if any(a.required and not a.option_strings for a in parser._actions):
+            out.add(name)
+    return out
+
+
+_NEEDS_ARGUMENTS = _needs_arguments()
 
 
 _DOCS = _doc_invocations()
@@ -62,8 +76,9 @@ _DOCS = _doc_invocations()
 def test_the_docs_show_enough_invocations_to_test() -> None:
     # Guards the collector: a regex that stops matching would pass vacuously.
     assert len(_DOCS) >= 25
-    assert ["--all", "--used-within", "30"] in _DOCS
+    assert ["refresh", "--used-within", "30"] in _DOCS
     assert ["gather", "httpbis", "tls", "--force"] in _DOCS
+    assert ["--all"] in _DOCS  # the flag form's table, so the alias stays tested
 
 
 def _action_on_main(args: argparse.Namespace) -> str:

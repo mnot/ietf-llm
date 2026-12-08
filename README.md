@@ -32,7 +32,7 @@ them all.
 2. Gather a group (any Working Group or Research Group shortname works):
 
    ```bash
-   ietf-llm httpbis
+   ietf-llm gather httpbis
    ```
 
 3. Register the MCP server with your client. For Claude Code:
@@ -49,5 +49,5 @@ you out when you upgrade.
 
 To speed up a first gather, `ietf-llm` fetches a prebuilt snapshot of the corpus from the public
 [seed store](https://github.com/mnot/ietf-llm/blob/main/docs/seed-store.md) at `seed-store.mnot.net`,
-then fetches only what changed since. `ietf-llm <corpus> --no-seed` turns that off. If the seed store
-is unreachable or doesn't list the corpus, the gather starts from scratch.
+then fetches only what changed since. `ietf-llm gather <corpus> --no-seed` turns that off. If the
+seed store is unreachable or doesn't list the corpus, the gather starts from scratch.

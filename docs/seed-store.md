@@ -2,7 +2,7 @@
 
 The seed store is a static, public mirror of prebuilt corpora at `https://seed-store.mnot.net/`. When
 you gather a corpus it covers, the gather starts from the snapshot and fetches only what changed
-since. It also supplies the RFC-series full text that `ietf-llm --init` installs. Seeding is on by
+since. It also supplies the RFC-series full text that `ietf-llm init` installs. Seeding is on by
 default and happens during a gather; on a stdio server, `list_corpora` also looks up the catalogue
 there. If the host is unreachable or doesn't list your corpus, the gather runs from scratch.
 
@@ -18,11 +18,11 @@ still save the fetching, but the first index build embeds everything.
 ## Turn it off
 
 ```bash
-ietf-llm httpbis --no-seed
+ietf-llm gather httpbis --no-seed
 ```
 
 `--no-seed` applies to that run, which gathers from scratch and offline.
-`ietf-llm config set seed_enabled false` (or `ietf-llm --init --no-seed`) saves it, so every gather
+`ietf-llm config set seed_enabled false` (or `ietf-llm init --no-seed`) saves it, so every gather
 does that and `list_corpora` skips its lookup of the snapshot catalogue;
 `ietf-llm config unset seed_enabled` turns it back on. You can also set
 `IETF_LLM_SEED_ENABLED=off`, or `IETF_LLM_SEED_URL=off` (or empty) to disable by URL. Any other

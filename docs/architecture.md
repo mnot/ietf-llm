@@ -10,7 +10,7 @@ cache: a semantic-search CLI and an MCP server.
 
 ```
 Datatracker ─┐                  ┌───────────────────────┐
-IMAP archive ┤                  │ corpus: files/ +      │      ┌─> ietf-llm-search
+IMAP archive ┤                  │ corpus: files/ +      │      ┌─> ietf-llm search
 GitHub       ┼─> ietf-llm ────> │         embeddings.db │ ─────┤
 minutes repo ┘   (gather)       └───────────────────────┘      └─> ietf-llm-mcp (stdio or HTTP)
 ```
@@ -40,11 +40,11 @@ A name that is none of these and has no saved sources is rejected as a likely ty
 produces an empty corpus. Explicit sources compose onto any kind. Flags persist per corpus, so a
 bare re-run reuses them. Settings that belong to the tool, not to a corpus (embedding model,
 whether to embed, summariser, seeding) resolve environment, then CLI, then global config, then
-default. A corpus run's flag applies to that run; only `--init` and the `config set` command write the
+default. A corpus run's flag applies to that run; only the `init` and `config set` commands write the
 global config. Secrets come from the environment only.
 
-A corpus's kind and status are derived from what's on disk, never the network, which is how `--list`
-and `list_corpora` agree.
+A corpus's kind and status are derived from what's on disk, never the network, which is how
+`ietf-llm list` and `list_corpora` agree.
 
 ## The storage layer
 
@@ -77,13 +77,13 @@ control plane and blob plane over in-memory and on-disk doubles. The control pla
 Keys: a corpus's `corpora/<name>/` holds `pointer`, `lease`, `status` and `access` (the last-read
 stamp), with each version under `versions/<version>/`. The singletons are under
 `fleet/singletons/<name>/` (each with its own `lease`), and the gather slots are `fleet/slots`.
-`fleet/last-run` records the latest `--all`; a compare-and-swap keeps the run that finished last
+`fleet/last-run` records the latest `refresh`; a compare-and-swap keeps the run that finished last
 when two hosts overlap.
 
 Retention keeps the current version and the previous one, so a request that resolved the old pointer
 just before a flip still finds its content. Replicas cache the pointer lookup briefly
 (`IETF_LLM_RESOLVE_TTL`), and since versions are immutable, a stale lookup serves a valid older
-version. A first gather that fails after uploading leaves versions with no pointer; `--all` deletes
+version. A first gather that fails after uploading leaves versions with no pointer; `refresh` deletes
 such a corpus under its lease once its newest version and lease are a day old, unless a version is
 complete, which only the operator removes.
 
@@ -103,7 +103,7 @@ a failing mirror can't fail a corpus gather. On the cloud backend they use the c
 (pointer, lease, versions) under `fleet/singletons/`, with a fleet-wide freshness record, because
 file mtimes mean nothing on a host with wiped scratch. A failed refresh is throttled fleet-wide, not
 per host. Only the CLI housekeeping publishes them; the in-session gather doesn't, so a deployment
-serves none of them until `ietf-llm --all` or `--init` has run on a write host.
+serves none of them until `ietf-llm refresh` or `ietf-llm init` has run on a write host.
 
 ### The attendance record
 

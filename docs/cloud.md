@@ -70,7 +70,7 @@ default).
 
    ```bash
    docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z doctor --embed
-   docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z httpbis
+   docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z gather httpbis
    ```
 
    `doctor` reads the settings the server reads and reports each check as passed, failed (with the
@@ -86,7 +86,7 @@ default).
    job exits non-zero if any corpus fails, and on an empty store.
 
    ```bash
-   docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z --all --used-within 30
+   docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z refresh --used-within 30
    ```
 
 4. Start replicas. The image serves on port 8000 by default. Publish the port to the proxy's network
@@ -106,7 +106,7 @@ default).
    ```
 
    `index_probe` is `no-corpora` until step 2 has published, and the RFC and chartered-group tools say
-   "not available" until step 3 has run once (or `ietf-llm --init` has).
+   "not available" until step 3 has run once (or `ietf-llm init` has).
 
 6. [Connect clients](clients.md#http) through the proxy.
 
