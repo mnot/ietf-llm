@@ -60,6 +60,7 @@ from .capabilities import (
     CLOUD,
     LOCAL,
     AccessLog,
+    Administration,
     GatherCacheSync,
     GatherCoordination,
     Inspection,
@@ -218,6 +219,7 @@ class CorpusStore(
     AccessLog,
     GatherCacheSync,
     Inspection,
+    Administration,
 ):
     """Every capability group (`store.capabilities`) at once: what
     `get_corpus_store` returns. A caller that uses one group can annotate with

@@ -23,6 +23,8 @@ default).
   - Replica: read and list the same, plus `s3:PutObject` on `PREFIX/corpora/*/access`, the key
     that records which corpora get read, for `--used-within`. Without it, reads go
     unrecorded and `--used-within` skips nothing, with a warning.
+  - The `rollback`, `unlock` and `rm` commands ([Recover](operating.md#recover)) need the gather
+    job's credentials; the replica's aren't enough.
 - **An embedding endpoint** ([Embeddings](embeddings.md#use-a-remote-endpoint)). The container image
   has no torch. `search_rfc_text` can't embed its query on a torch-free replica and says so; the other
   RFC tools work.

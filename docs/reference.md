@@ -27,6 +27,9 @@ ietf-llm [OPTIONS] [NAME]
 | `doctor` | Check the configuration, the bucket, the scratch or cache dir and the embedding model, each as pass, fail with the fix, or skip; non-zero exit on any failure. `--embed` also calls the embedding model, `--json` prints JSON | |
 | `status` | Show what the store holds for each corpus, and the fleet state; `--json` for scripts. See [Inspect the store](operating.md#inspect-the-store) | |
 | `versions NAME` | List a corpus's stored versions; `--json` for scripts | |
+| `rollback NAME` | Make an earlier stored version current. Takes `--to VERSION` and `--force`. See [Recover](operating.md#recover) | |
+| `unlock NAME` | Release a gather lease whose holder died, and its gather slot. Asks first; `--yes` for scripts | |
+| `rm NAME` | Delete everything the cloud store holds for a corpus. Asks first; `--yes` for scripts | |
 
 ```bash
 ietf-llm gather httpbis tls --force

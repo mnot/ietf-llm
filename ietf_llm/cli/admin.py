@@ -1,13 +1,15 @@
-"""The operator's view of the store: `ietf-llm status` and `ietf-llm versions`.
+"""The operator's commands for the store: `ietf-llm status` and `versions`,
+which only read, and `rollback`, `unlock` and `rm`, which change it.
 
-Everything goes through the configured `CorpusStore` (its `Inspection` group
-and the read accessors), never the bucket directly, so the same code reports on
-the local cache and on a cloud bucket.
+Everything goes through the configured `CorpusStore` (its `Inspection` and
+`Administration` groups and the read accessors), never the bucket directly, so
+the same code reports on the local cache and on a cloud bucket.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
@@ -15,14 +17,19 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..config import service as service_config
-from ..gather import runner
+from ..gather import lifecycle, runner
 from ..paths import get_cache_dir
-from ..store.capabilities import LeaseInfo
-from ..store.corpus import CorpusStore, get_corpus_store
-from ..store.singleton import CATALOG, GROUPS, RFC_META, RFC_TEXT
+from ..store.capabilities import LeaseInfo, VersionInfo
+from ..store.corpus import CorpusStore, LeaseLost, get_corpus_store
+from ..store.singleton import CATALOG, GROUPS, RFC_META, RFC_TEXT, is_singleton
 
 #: The fleet singletons, in the order `status` lists them.
 _SINGLETONS = (RFC_META, RFC_TEXT, CATALOG, GROUPS)
+
+#: How long `rollback` and `rm` hold a corpus's gather lease; `rm` extends it
+#: before each version it deletes. A killed command leaves the corpus locked
+#: for this long, or until `unlock`.
+ADMIN_LEASE_TTL = 600.0
 
 
 def run(args: argparse.Namespace) -> int:
@@ -31,7 +38,13 @@ def run(args: argparse.Namespace) -> int:
         store = get_corpus_store()
         if args.action == "status":
             return _print(store_status(store), render_status, args.json)
-        return _versions(store, args.corpus, args.json)
+        if args.action == "versions":
+            return _versions(store, args.corpus, args.json)
+        if args.action == "rollback":
+            return rollback(store, args.corpus, args.to, force=args.force)
+        if args.action == "unlock":
+            return unlock(store, args.corpus, yes=args.yes)
+        return remove(store, args.corpus, yes=args.yes)
     except Exception as exc:  # noqa: BLE001
         print(f"ietf-llm {args.action}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
@@ -264,6 +277,227 @@ def _versions(store: CorpusStore, corpus: str, as_json: bool) -> int:
         print(f"no versions of {corpus!r} are stored", file=sys.stderr)
         return 1
     return _print(report, render_versions, as_json)
+
+
+# --- rollback, unlock, rm ---------------------------------------------------
+
+
+class _Refused(Exception):
+    """Why a write command did nothing; printed, and the command exits 1."""
+
+
+def _refusals(fn: Callable[..., int]) -> Callable[..., int]:
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> int:
+        try:
+            return fn(*args, **kwargs)
+        except _Refused as why:
+            print(why, file=sys.stderr)
+            return 1
+
+    return wrapper
+
+
+@_refusals
+def rollback(
+    store: CorpusStore, corpus: str, to: Optional[str] = None, *, force: bool = False
+) -> int:
+    """Point `corpus` at `to`, or the newest complete version older than the
+    one the pointer names, whether or not that version is still stored. With
+    no pointer, the newest complete version.
+    Taken under the corpus's gather lease, so a gather can't start meanwhile;
+    `force` skips the lease and relies on the pointer's compare-and-swap
+    alone."""
+    if not store.capabilities.publishes_remotely:
+        raise _Refused(
+            "the local backend keeps one version; there is none to roll back to"
+        )
+    pointer = store.resolve_current(corpus)
+    versions = store.list_versions(corpus)
+    target = _rollback_target(corpus, versions, pointer, to)
+    lease = store.lease(corpus)
+    if _live(lease) and not force:
+        raise _Refused(
+            f"{_held_by(corpus, lease)}; a gather's publish would replace the "
+            "rollback. Wait for it to finish, or pass --force"
+        )
+    if force:
+        moved = store.set_current_version(corpus, target.version, pointer)
+    else:
+        owner = f"{lifecycle.process_owner()}:rollback"
+        with lifecycle.held_lease(store, corpus, owner, ADMIN_LEASE_TTL) as acquired:
+            if not acquired:
+                lease = store.lease(corpus)
+                raise _Refused(
+                    f"{_held_by(corpus, lease)}, taken since it was read; "
+                    "nothing changed"
+                )
+            moved = store.set_current_version(corpus, target.version, pointer)
+    if not moved:
+        raise _Refused(
+            f"{corpus}'s current version changed while rolling back (a publish "
+            "landed); nothing changed"
+        )
+    print(
+        f"{corpus}: {target.version} is current (was {pointer or 'no pointer'}). "
+        f"Replicas switch within {service_config.resolve_ttl():g} seconds."
+    )
+    return 0
+
+
+def _rollback_target(
+    corpus: str, versions: List[VersionInfo], pointer: Optional[str], to: Optional[str]
+) -> VersionInfo:
+    complete = [v for v in versions if v.complete]
+    if to is not None:
+        match = next((v for v in complete if v.version == to), None)
+        if match is None:
+            raise _Refused(f"{to} is not a complete stored version")
+        if match.version == pointer:
+            raise _Refused(f"{to} is already current")
+        return match
+    if pointer is None:
+        if not complete:
+            raise _Refused(f"no complete version of {corpus} is stored")
+        return complete[-1]
+    # Ids sort by when they were published, so this holds whether or not the
+    # pointer's own version is still stored. A newer complete version may be
+    # the one an earlier rollback moved away from; it takes --to.
+    earlier = [v for v in complete if v.version < pointer]
+    if not earlier:
+        listed = ", ".join(v.version for v in complete) or "none"
+        raise _Refused(
+            f"no complete version older than {pointer} is stored (complete: "
+            f"{listed}); pass --to VERSION to choose one"
+        )
+    return earlier[-1]
+
+
+@_refusals
+def unlock(
+    store: CorpusStore, corpus: str, *, yes: bool = False, now: Optional[float] = None
+) -> int:
+    """Release `corpus`'s gather lease and its holder's gather slot, after
+    showing them and asking."""
+    clock = time.time() if now is None else now
+    lease = store.lease(corpus)
+    if lease is None:
+        if store.gather_lock_held(corpus) is not None:
+            raise _Refused(
+                f"{corpus}'s gather lock is a file lock, released when its holder "
+                "exits; there is nothing to unlock"
+            )
+        raise _Refused(f"{corpus} has no gather lease")
+    shown = _lease(lease, clock)
+    assert shown is not None
+    if shown["state"] == "released":
+        raise _Refused(f"{corpus}'s gather lease is not held")
+    ends = "expires" if shown["state"] == "live" else "lapsed"
+    print(
+        f"{corpus}: gather lease held by {lease.owner} since "
+        f"{_short(shown['acquired_at'])}, {ends} {_short(shown['expires_at'])}"
+    )
+    slot = lifecycle.slot_owner(lease.owner, corpus)
+    has_slot = slot in store.gather_slots()
+    if has_slot:
+        print(f"It also holds the gather slot {slot}.")
+    print(
+        "If that gather is still running, it stops without publishing when it "
+        "next renews."
+    )
+    _confirm("Release the lease?", yes)
+    if not store.break_lease(corpus, lease):
+        raise _Refused(
+            f"{corpus}'s lease changed since it was read (renewed, released or "
+            "taken over); nothing changed. Run unlock again to see it"
+        )
+    if has_slot:
+        store.release_gather_slot(slot)
+    print(f"{corpus}: lease released")
+    return 0
+
+
+@_refusals
+def remove(store: CorpusStore, corpus: str, *, yes: bool = False) -> int:
+    """Delete everything the store holds for `corpus`, after asking, under its
+    gather lease."""
+    if not store.capabilities.publishes_remotely:
+        raise _Refused(
+            "rm works on the cloud store; on the local backend a corpus is the "
+            f"directory {get_cache_dir()}/{corpus}"
+        )
+    if is_singleton(corpus):
+        raise _Refused(f"{corpus} is a shared mirror, not a corpus")
+    if corpus not in store.stored_corpora():
+        if store.delete_stray_access(corpus):
+            print(f"{corpus}: removed a stray access stamp; nothing else was stored")
+            return 0
+        raise _Refused(f"nothing is stored for {corpus}")
+    lease = store.lease(corpus)
+    if _live(lease):
+        raise _Refused(
+            f"{_held_by(corpus, lease)}. Wait for it to finish, or run "
+            f"`ietf-llm unlock {corpus}` if its holder is dead"
+        )
+    versions = store.list_versions(corpus)
+    current = next((v.version for v in versions if v.current), "none")
+    print(
+        f"{corpus}: {len(versions)} version(s) stored, current {current}.\n"
+        "This deletes its versions, gather status, access stamp, saved config "
+        "and stored gather caches. Stored mailing-list mail older than the "
+        "--months window can't be fetched again."
+    )
+    _confirm(f"Delete {corpus}?", yes)
+    owner = f"{lifecycle.process_owner()}:rm"
+    with lifecycle.held_lease(store, corpus, owner, ADMIN_LEASE_TTL) as acquired:
+        if not acquired:
+            raise _Refused(
+                f"{_held_by(corpus, store.lease(corpus))}, taken since it was "
+                "read; nothing removed"
+            )
+        try:
+            store.remove_corpus(corpus, owner)
+        except LeaseLost as lost:
+            raise _Refused(
+                f"{lost}. {_held_by(corpus, store.lease(corpus))}; run "
+                f"`ietf-llm rm {corpus}` again once it is free"
+            ) from lost
+    print(f"{corpus}: removed")
+    return 0
+
+
+def _live(lease: Optional[LeaseInfo]) -> bool:
+    return lease is not None and lease.expires_at > time.time()
+
+
+#: Owner suffixes of the leases this module takes, and what each holder is.
+_ADMIN_HOLDERS = {":rollback": "a rollback", ":rm": "an rm"}
+
+
+def _held_by(corpus: str, lease: Optional[LeaseInfo]) -> str:
+    if lease is None:
+        return f"another process holds {corpus}'s lease"
+    holder = next(
+        (what for tag, what in _ADMIN_HOLDERS.items() if lease.owner.endswith(tag)),
+        "a gather",
+    )
+    until = _short(_iso_epoch(lease.expires_at))
+    return f"{holder} holds {corpus}'s lease ({lease.owner}, until {until})"
+
+
+def _confirm(question: str, yes: bool) -> None:
+    """Go on only if the operator agrees. Without `yes`, only a terminal can
+    agree: a script that forgot `--yes` is refused rather than left waiting."""
+    if yes:
+        return
+    if not sys.stdin.isatty():
+        raise _Refused("not run interactively; pass --yes to go ahead")
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        raise _Refused("nothing changed")
 
 
 # --- formatting -------------------------------------------------------------

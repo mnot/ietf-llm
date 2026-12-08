@@ -114,10 +114,10 @@ and which is current. A version with no manifest is an upload that didn't finish
 the current version and the one before it (`IETF_LLM_RETAIN_VERSIONS`).
 
 Both commands only read. On the cloud backend `status` lists the bucket's corpora once, then for each
-corpus reads its pointer, lease, gather status and access stamp, and lists the names of its versions
-(one request, whatever their size). It also reads the gather slots and the last sweep, and each
-shared mirror's pointer, then when it was last confirmed if the pointer exists: 4 to 8 requests for
-the four mirrors. `versions` lists the names the same way, then checks each
+corpus lists its keys, reads its pointer, lease, gather status and access stamp, and lists the names
+of its versions (one request, whatever their size). It also reads the gather slots and the last
+sweep, and each shared mirror's pointer, then when it was last confirmed if the pointer exists: 4 to
+8 requests for the four mirrors. `versions` lists the names the same way, then checks each
 version's manifest, one request apiece.
 
 `--json` prints the same report as JSON, with `null` where the table shows `-`. Times are UTC ISO
@@ -192,12 +192,36 @@ usually a re-run:
   publishing without it would drop threads. Re-run once the bucket is reachable.
 
 A host killed outright (SIGKILL, power loss) leaves its lease standing until it expires. To free it
-sooner, delete the corpus's lease object from the bucket, once you're sure nothing is gathering that
-corpus. The RFC-series data and the fleet-wide gather slots have leases that expire the same way. The
-[key layout](architecture.md#the-storage-layer) names each.
+sooner, once you're sure nothing is gathering that corpus, run `ietf-llm unlock NAME`. It shows the
+holder and when the lease expires, asks, then releases the lease and the holder's gather slot. A
+gather that was still running after all stops at its next renewal without publishing, and a holder
+that renews while you're answering keeps its lease. The shared mirrors' leases are freed the same
+way: `ietf-llm unlock _rfc` (or `rfcs`, `_catalog`, `_groups`).
 
-A first gather that failed leaves keys but no published version, and each bucket listing then costs
-an extra request for that corpus. Delete its keys, then gather again.
+If a gather published something bad, `ietf-llm rollback NAME` makes the previous complete version
+current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). The
+previous version is the newest complete one older than the version the pointer names, even if that
+version's files are gone; it never moves forward on its own, so to return to a newer version, name
+it with `--to`. With no pointer, it takes the newest complete version. Replicas
+switch within `IETF_LLM_RESOLVE_TTL` seconds, and the next gather publishes over it as usual,
+keeping the version you rolled back to as its previous one. Rollback is refused while a gather holds
+the corpus's lease, since that gather's publish would replace it. With `--force` it goes ahead: a
+gather whose publish has already started then fails to publish, and one that hasn't publishes over
+the rollback.
+
+A first gather that failed leaves keys but no published version (`ietf-llm status` shows `none (N
+stored, no pointer)`), and each bucket listing then costs an extra request for that corpus. Remove
+them with `ietf-llm rm NAME`, then gather again. `rm` deletes everything the bucket holds for one
+corpus: its pointer, versions, gather status, access stamp, saved flags, stored mail, stored HTTP
+responses (the ETag cache) and its entry in the routing table. Stored mail older than the `--months`
+window can't be fetched again. It holds the corpus's lease while it deletes, renewing it as it goes,
+so it's refused while a gather holds it. If the lease is taken from it (by `unlock`), it stops, and
+running it again finishes the job. It leaves each gather host's local cache alone. Where only an
+access stamp is left, written by a replica that read the corpus after it was removed, `rm` deletes
+that.
+
+`unlock` and `rm` ask before changing anything. A script passes `--yes`; without it they refuse to
+run when not attached to a terminal.
 
 ## Next steps
 
