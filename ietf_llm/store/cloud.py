@@ -964,7 +964,12 @@ class CloudCorpusStore(CorpusStore):
             return False
         token: object = ABSENT if record is None else record[1]
         if not self._control.set_current(corpus, version, expect=token):
-            return False
+            # A transport retry of a flip that landed fails its own
+            # precondition, so a refusal is a lost race only if the pointer
+            # names something else.
+            landed = self._control.pointer_record(corpus)
+            if landed is None or landed[0] != version:
+                return False
         self._cache_version(corpus, version)
         return True
 
