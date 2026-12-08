@@ -8,12 +8,10 @@ default).
 
 ## What to provision
 
-- **A bucket that supports conditional writes**: AWS S3 and Cloudflare R2 do, and MinIO is untested.
-  The cloud store relies on them for leases and publishing, and a store that ignores them lets two
-  hosts gather one corpus at once. To test any other, run `scripts/r2_conditional_write_check.py`
-  against it, from a repository checkout with the Python that has `ietf-llm[s3]` installed (`scripts/`
-  isn't in the package; the script's header lists the variables). Don't add an age-based lifecycle
-  expiry rule; it would delete content that's still current. On AWS, do add an
+- **A bucket that supports conditional writes**: AWS S3 and Cloudflare R2 do. The cloud store relies
+  on them for leases and publishing, and a store that ignores them lets two hosts gather one corpus
+  at once. For any other, run `ietf-llm doctor` (step 2), which fails a bucket that ignores them.
+  Don't add an age-based lifecycle expiry rule; it would delete content that's still current. On AWS, do add an
   `AbortIncompleteMultipartUpload` rule (after 2 days, say): nothing else removes the parts of an
   upload that failed, and they're billed. How R2 and MinIO treat incomplete uploads is unverified.
 - **Credentials** from the standard AWS environment or instance-role chain.
@@ -59,14 +57,20 @@ default).
    `AWS_SECRET_ACCESS_KEY`) and `GITHUB_TOKEN`. `replica.env`: the replicas' credentials. Add
    `IETF_LLM_STORE_ENDPOINT_URL` to `ietf-llm.env` for a non-AWS service such as R2.
 
-2. Gather the first corpus from the job host. The image is `ghcr.io/mnot/ietf-llm:X.Y.Z`, tagged with
+2. From the job host, check the deployment, then gather the first corpus. The image is `ghcr.io/mnot/ietf-llm:X.Y.Z`, tagged with
    the release version, as listed under the repository's Packages (`latest` follows plain releases;
    pin a version for anything you depend on). It's `linux/amd64` only; `docker build -t ietf-llm .`
    builds your own. Use `--entrypoint ietf-llm` to run the CLI from it.
 
    ```bash
+   docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z doctor --embed
    docker run --rm --entrypoint ietf-llm --env-file ietf-llm.env --env-file job.env ghcr.io/mnot/ietf-llm:X.Y.Z httpbis
    ```
+
+   `doctor` reads the settings the server reads and reports each check as passed, failed (with the
+   fix) or skipped; it exits non-zero if any fails. It needs the job's credentials, since it writes
+   and deletes a few objects under `doctor/` in the bucket. `--embed` also calls the embedding
+   endpoint. Run it again after changing the bucket or its policy.
 
    A corpus with nothing published yet starts from the [seed store](seed-store.md) when it covers it.
 

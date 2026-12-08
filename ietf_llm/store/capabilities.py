@@ -25,6 +25,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, NamedTuple, Optional
 
+#: Where `ietf-llm doctor` writes its throwaway probes: outside `corpora/` and
+#: `fleet/`, so no listing ever sees them.
+PROBE_PREFIX = "doctor/"
+
 # --- capabilities -----------------------------------------------------------
 
 
@@ -519,8 +523,8 @@ class GatherCacheSync:
 class Inspection:
     """Views of the store's own records, for operators. Never used on the
     read or gather path. Everything here only reads, except
-    `conditional_write_problems`, which writes and deletes one probe key under
-    a scratch prefix outside the corpora and fleet keys."""
+    `conditional_write_problems` and `delete_problems`, which write and delete
+    probe keys under a scratch prefix outside the corpora and fleet keys."""
 
     def list_versions(self, corpus: str) -> List[VersionInfo]:
         """Every stored version of `corpus`, oldest first, with the current one
@@ -545,4 +549,17 @@ class Inspection:
         got wrong; empty when it enforces them atomically. The lease, the slot
         semaphore and the pointer flip all depend on it. Default empty: the
         local backend has no bucket to check."""
+        return []
+
+    def probe_reads(self) -> int:
+        """List the corpora and read one pointer; returns how many corpora are
+        listed. Raises what the store raises, so a credentials or endpoint
+        fault surfaces here. Default 0: the local backend has no bucket."""
+        return 0
+
+    def delete_problems(self) -> List[str]:
+        """Write and delete a probe object the way the version reaper does,
+        and abort a multipart upload, under a scratch prefix; return what the
+        store refused. Without these, old versions and failed uploads stay in
+        the bucket. Default empty: the local backend has no bucket."""
         return []

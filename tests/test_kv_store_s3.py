@@ -4,9 +4,9 @@
 moto enforces `If-None-Match` and `If-Match`, so a lost compare-and-swap (412) is
 exercised against it there. The stubs here cover what moto cannot produce: the
 409 ConditionalRequestConflict that S3 returns for overlapping conditional
-writes, and server errors that must not read as a lost CAS. Whether R2 enforces
-the headers is still checked by `scripts/r2_conditional_write_check.py`, since
-moto is not R2.
+writes, and server errors that must not read as a lost CAS. Whether a real
+bucket enforces the headers is checked by `ietf-llm doctor`, since moto is not
+that bucket.
 """
 
 from __future__ import annotations

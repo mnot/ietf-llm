@@ -24,6 +24,7 @@ ietf-llm [OPTIONS] [NAME]
 | `search NAME "QUERY"` | Semantic search, with the [`ietf-llm-search`](#ietf-llm-search) options | `ietf-llm-search` |
 | `skills install` | Install the bundled IETF skills | `--install-skills` |
 | `completion SHELL` | Print a completion script | `--completion SHELL` |
+| `doctor` | Check the configuration, the bucket, the scratch or cache dir and the embedding model, each as pass, fail with the fix, or skip; non-zero exit on any failure. `--embed` also calls the embedding model, `--json` prints JSON | |
 
 ```bash
 ietf-llm gather httpbis tls --force

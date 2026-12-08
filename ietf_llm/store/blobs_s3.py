@@ -210,3 +210,34 @@ class S3BlobStore(BlobStore):
                 f"deleted; first: {first.get('Key')} ({first.get('Code')}: "
                 f"{first.get('Message')})"
             )
+
+    @override
+    def delete_problems(self, prefix: str) -> List[str]:
+        # Large files go up in parts (`put_file`), and cleaning up after a
+        # failed one (`_abort_multipart`) needs list and abort permissions of
+        # its own.
+        problems = super().delete_problems(prefix)
+        bkt = self._b
+        s3_key = bkt.key(f"{prefix}multipart")
+        started = bkt.call(
+            "start a multipart upload",
+            lambda: self._s3.create_multipart_upload(Bucket=bkt.bucket, Key=s3_key),
+        )
+        upload_id = started["UploadId"]
+        try:
+            self._s3.list_multipart_uploads(Bucket=bkt.bucket, Prefix=s3_key)
+        except ClientError as err:
+            problems.append(f"listing incomplete multipart uploads was refused ({err})")
+        finally:
+            # Once the upload exists, whatever happened to the listing.
+            try:
+                self._s3.abort_multipart_upload(
+                    Bucket=bkt.bucket, Key=s3_key, UploadId=upload_id
+                )
+            except ClientError as err:
+                problems.append(
+                    f"aborting the multipart upload to {s3_key} was refused "
+                    f"({err}); it stays in the bucket until a lifecycle rule "
+                    "removes it"
+                )
+        return problems
