@@ -602,6 +602,7 @@ def _quiet_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_main, "ensure_rfc_corpus", lambda *a, **k: None)
     monkeypatch.setattr(cli_main, "ensure_catalog_index", lambda *a, **k: None)
     monkeypatch.setattr(cli_main, "ensure_groups_index", lambda *a, **k: None)
+    monkeypatch.setattr(cli_main, "ensure_attendance_index", lambda *a, **k: None)
     monkeypatch.setattr(cli_main, "sync_if_pristine", lambda *a, **k: None)
 
 
@@ -744,7 +745,7 @@ class _CloudSpyStore(_SpyStore):
 
 _HOUSEKEEPING = [
     "ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
-    "ensure_groups_index", "sync_if_pristine",
+    "ensure_groups_index", "ensure_attendance_index", "sync_if_pristine",
 ]
 
 

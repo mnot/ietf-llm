@@ -27,6 +27,7 @@ from ..gather.sequencer import (
     preflight,
     resolve_global_settings,
 )
+from ..gather.sources.attendance import ensure_attendance_index
 from ..gather.sources.catalog import ensure_catalog_index
 from ..gather.sources.groups import ensure_groups_index
 from ..gather.sources.repo_discovery import print_discovery
@@ -61,6 +62,7 @@ def _init_report(rfc_corpus_reason: Optional[str] = None) -> None:
     "not installed", and only the step that declined knows which.
     """
     from ..gather.sources.rfc_corpus import installed_build  # noqa: PLC0415
+    from ..singletons import attendance as attendance_reader  # noqa: PLC0415
     from ..singletons import catalog as catalog_reader  # noqa: PLC0415
     from ..singletons import groups as group_reader  # noqa: PLC0415
     from ..singletons.rfcs import _load as load_rfcs  # noqa: PLC0415
@@ -93,6 +95,15 @@ def _init_report(rfc_corpus_reason: Optional[str] = None) -> None:
         print(f"Groups:        {len(chartered):,} chartered, {held:,} charters held")
     else:
         print("Groups:        chartered-group mirror not available")
+    plenary = attendance_reader.load_plenary()
+    registration = attendance_reader.load_registration()
+    if plenary and registration:
+        print(
+            f"Attendance:    {len(plenary.sessions):,} plenary sessions, "
+            f"{len(registration.meetings):,} meetings' registration"
+        )
+    else:
+        print("Attendance:    record not available")
 
 
 def _housekeeping(
@@ -153,6 +164,10 @@ def _housekeeping(
             embed=embed,
             seeding=seeding,
         ),
+    )
+    step(
+        "attendance",
+        lambda: ensure_attendance_index(verbosity, force=forced, seeding=seeding),
     )
     step("skills", lambda: sync_if_pristine(verbosity))
     return reason

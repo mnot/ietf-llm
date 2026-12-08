@@ -91,7 +91,7 @@ quic    none (1 stored, no pointer)  -                  lapsed (host-b:812:9f2c)
 tls     20261201T030000Z-bbbbbbbb    2026-12-01 03:00Z  free                      done         2026-12-07 22:10Z
 gather slots: none in use
 last sweep: ended 2026-12-08 03:00Z, exit 0: 1 gathered, 2 not due, 0 busy, 0 retired, 0 failed
-mirrors confirmed: _rfc 2026-12-08 02:00Z, rfcs 2026-12-01 02:00Z, _catalog 2026-12-08 02:00Z, _groups never
+mirrors confirmed: _rfc 2026-12-08 02:00Z, rfcs 2026-12-01 02:00Z, _catalog 2026-12-08 02:00Z, _groups never, _attendance 2026-12-08 02:00Z
 ```
 
 - `version` is the version the pointer names, and `gathered` when it was gathered. `none (N stored,
@@ -105,7 +105,8 @@ mirrors confirmed: _rfc 2026-12-08 02:00Z, rfcs 2026-12-01 02:00Z, _catalog 2026
 - `gather slots` lists the fleet-wide slots in use (`IETF_LLM_GATHER_MAX_INFLIGHT`), and `last
   sweep` the record `/health` reports as `last_run`.
 - `mirrors confirmed` says when each shared mirror was last confirmed current: RFC metadata (`_rfc`),
-  RFC full text (`rfcs`), the effort catalog (`_catalog`) and the chartered groups (`_groups`).
+  RFC full text (`rfcs`), the effort catalog (`_catalog`), the chartered groups (`_groups`) and the
+  attendance record (`_attendance`).
 
 On the local backend the first line names the cache directory instead of the bucket.
 
@@ -196,7 +197,7 @@ sooner, once you're sure nothing is gathering that corpus, run `ietf-llm unlock 
 holder and when the lease expires, asks, then releases the lease and the holder's gather slot. A
 gather that was still running after all stops at its next renewal without publishing, and a holder
 that renews while you're answering keeps its lease. The shared mirrors' leases are freed the same
-way: `ietf-llm unlock _rfc` (or `rfcs`, `_catalog`, `_groups`).
+way: `ietf-llm unlock _rfc` (or `rfcs`, `_catalog`, `_groups`, `_attendance`).
 
 If a gather published something bad, `ietf-llm rollback NAME` makes the previous complete version
 current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). The

@@ -321,7 +321,7 @@ def test_sweep_clears_cooldowns_between_corpora(
         "ensure_rfc_index",
         "ensure_rfc_corpus",
         "ensure_catalog_index",
-        "ensure_groups_index",
+        "ensure_groups_index", "ensure_attendance_index",
         "sync_if_pristine",
     ):
         monkeypatch.setattr(cli_main, name, lambda *a, **k: None)

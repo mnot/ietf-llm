@@ -91,13 +91,33 @@ can't be fetched again, so stored mail is the one gather cache whose loss is per
 ### Cross-corpus singletons
 
 Some data belongs to no corpus: the RFC series, the catalogue of active efforts, the chartered
-groups, and the full text of RFCs. Each is a singleton (`_rfc`, `_catalog`, `_groups`, `rfcs`)
-refreshed as housekeeping at the end of a gather, under a TTL, so a failing mirror can't fail a
-corpus gather. On the cloud backend they use the corpus machinery (pointer, lease, versions) under
-`fleet/singletons/`, with a fleet-wide freshness record, because file mtimes mean nothing on
-a host with wiped scratch. A failed refresh is throttled fleet-wide, not per host. Only the CLI
-housekeeping publishes them; the in-session gather doesn't, so a deployment serves none of them until
-`ietf-llm --all` or `--init` has run on a write host.
+groups, the full text of RFCs, and IETF meeting attendance. Each is a singleton (`_rfc`, `_catalog`,
+`_groups`, `rfcs`, `_attendance`) refreshed as housekeeping at the end of a gather, under a TTL, so
+a failing mirror can't fail a corpus gather. On the cloud backend they use the corpus machinery
+(pointer, lease, versions) under `fleet/singletons/`, with a fleet-wide freshness record, because
+file mtimes mean nothing on a host with wiped scratch. A failed refresh is throttled fleet-wide, not
+per host. Only the CLI housekeeping publishes them; the in-session gather doesn't, so a deployment
+serves none of them until `ietf-llm --all` or `--init` has run on a write host.
+
+### The attendance record
+
+Plenary attendance and meeting registration (`_attendance`, read by `person_attendance`) are about a
+person across the IETF, so they're a singleton too: `plenary.json` and `registration.json` under
+`files/`, in the formats `formats/` defines, refreshed daily by `gather/sources/attendance.py`. Like
+`_groups`, a cold start installs the seed store's snapshot first, so a refresh fetches only what isn't
+final.
+
+- Both cover all history. A meeting or session is final once a fetch made more than a month after it
+  was held returns rows (two years, if it returns none). The fetch date is stored with it, so rows
+  fetched during a meeting are fetched again afterwards; everything not final is refetched each
+  refresh. Stored entries are carried forward when a listing comes back short, and a meeting or
+  chunk of attendees replaces what's stored only if every page arrived, so a failed request can't
+  erase or truncate the record.
+- Plenary attendance exists from IETF 108. Registration keeps only person id, attendance type,
+  checked-in flag and display name. Its pages carry email, so they bypass the ETag store, which is
+  persisted to the bucket.
+- Where the record isn't gathered and the gather gate is on, `person_attendance` answers live from
+  the Datatracker instead (see "Upstream reads follow the gather gate").
 
 ## Rules that must hold
 
@@ -147,6 +167,7 @@ of two modes:
   - `meeting_schedule`, `draft_status` and `review_record` always read the Datatracker.
   - `suggest_github_repos` always reads GitHub.
   - `overview(live=True)` cross-checks the Datatracker.
+  - `person_attendance` reads the Datatracker when the attendance record hasn't been gathered.
   - `get_rfc_info` revalidates the RFC mirror on a stale miss, except on the cloud backend, where a
     read must not write the bucket and a copy refreshed into one replica's scratch would be
     invisible to the rest.
@@ -154,7 +175,8 @@ of two modes:
 `IETF_LLM_ENABLE_GATHER` overrides the default either way. Live results are cached briefly and carry
 their fetch time, and an outage is never reported as absence: a 404 means "no such document", and
 any other failure falls back to a stale entry or says the source couldn't be reached. The seed
-catalogue lookup in `list_corpora` is also behind the gate today, though the seed store is our own.
+catalogue lookup in `list_corpora` reaches the seed store, which is ours, and runs only with gather
+on because it suggests corpora to gather.
 Adding another upstream read is a design decision; argue it here.
 
 ### The serve path is torch-free

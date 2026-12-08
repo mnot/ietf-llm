@@ -30,7 +30,6 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 import requests
 
 from ...atomicio import write_if_changed
-from ...config import service as service_config
 from ...freshness import record_gather
 from ...log import LogLevel, Verbosity, log
 from ...net import DEFAULT_HEADERS, governed_get, http_error_detail
@@ -701,30 +700,7 @@ def install_seed(
     model is not this machine's the index builder re-embeds, which for a few
     thousand short chunks is the cost of using a different model, not a failure.
     """
-    if not service_config.seeding_enabled(seeding):
-        return False
-    # Lazy: the seed consumer is gather-path only, and this keeps it off any
-    # path that merely reads.
-    from ...seed import fetch as seed_fetch  # noqa: PLC0415
-    from ...seed import format as seed_fmt  # noqa: PLC0415
-    from ...seed import generation as seed_generation  # noqa: PLC0415
-
-    seed_url = seed_generation.store_url()
-    if not seed_url:
-        return False
-    index = seed_fetch.load_index(seed_url)
-    entry = index.entry(reader.GROUPS_CORPUS) if index else None
-    if entry is None:
-        return False
-    try:
-        seed_fetch.install(seed_url, entry)
-    except (seed_fetch.SeedFetchError, seed_fmt.SeedFormatError) as err:
-        log(f"Groups: seed failed ({err})", verbosity, LogLevel.PROGRESS)
-        return False
-    log(
-        f"Groups: seeded from {seed_url} ({entry.gathered})", verbosity, LogLevel.STATUS
-    )
-    return True
+    return _mirror.install_seed(reader.GROUPS_CORPUS, "Groups", verbosity, seeding)
 
 
 def _touch(path: str) -> None:

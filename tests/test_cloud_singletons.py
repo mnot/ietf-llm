@@ -1,4 +1,5 @@
-"""The RFC, group and catalog singletons served from the corpus store (#373).
+"""The RFC, group, catalog and attendance singletons served from the corpus
+store (#373).
 
 A fake cloud store (in-memory control plane, directory-backed blobs) stands in
 for the bucket. The writer side is driven through the real housekeeping entry
@@ -25,15 +26,19 @@ import pytest
 
 from ietf_llm import embeddings
 from ietf_llm.embeddings.storage import _open_db
+from ietf_llm.formats import meeting_registration, plenary_attendance
+from ietf_llm.gather.sources import attendance as gather_attendance
 from ietf_llm.gather.sources import catalog as gather_catalog
 from ietf_llm.gather.sources import groups as gather_groups
 from ietf_llm.gather.sources import rfcs as gather_rfcs
 from ietf_llm.gather.sources import singleton_sync
 from ietf_llm.log import Verbosity
 from ietf_llm.mcp import rfc_text
+from ietf_llm.mcp.attendance import tool_person_attendance
 from ietf_llm.mcp import groups as mcp_groups
 from ietf_llm.mcp import rfcs as mcp_rfcs
 from ietf_llm.mcp.grep import tool_grep_corpus
+from ietf_llm.singletons import attendance as attendance_reader
 from ietf_llm.singletons import catalog, rfcs
 from ietf_llm.singletons import groups as group_reader
 from ietf_llm.store import singleton
@@ -288,6 +293,36 @@ def _gather_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     gather_catalog.ensure_catalog_index(Verbosity.QUIET, force=True)
 
 
+def _gather_attendance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real housekeeping entry point, with the two writers writing a canned
+    record in their own format."""
+
+    def plenary(files: str, *_a: Any, **_k: Any) -> bool:
+        record = plenary_attendance.PlenaryAttendance(
+            sessions=[
+                plenary_attendance.PlenarySession(
+                    "28240", "108", "2020-07-27", "IETF Plenary", ["1"]
+                )
+            ],
+            people={"1": "Alice Example"},
+        )
+        Path(files, "plenary.json").write_text(plenary_attendance.dump(record))
+        return True
+
+    def registration(files: str, *_a: Any, **_k: Any) -> bool:
+        row = meeting_registration.Registrant("1", ["remote"], False)
+        record = meeting_registration.RegistrationRecord(
+            meetings=[meeting_registration.MeetingRegistration("108", "2020-07-27", [row])],
+            people={"1": "Alice Example"},
+        )
+        Path(files, "registration.json").write_text(meeting_registration.dump(record))
+        return True
+
+    monkeypatch.setattr(gather_attendance, "refresh_plenary_attendance", plenary)
+    monkeypatch.setattr(gather_attendance, "refresh_meeting_registration", registration)
+    gather_attendance.ensure_attendance_index(Verbosity.QUIET, force=True, seed=False)
+
+
 def _fetch_groups(url: str, verbosity: Verbosity) -> Optional[List[Dict[str, Any]]]:  # noqa: ARG001
     if "type__in=area" in url:
         return list(_AREAS)
@@ -360,6 +395,7 @@ def _publish_everything(cloud: Cloud) -> None:
     _gather_rfc_index(cloud.monkeypatch)
     _gather_catalog(cloud.monkeypatch)
     _gather_groups(embed=True)
+    _gather_attendance(cloud.monkeypatch)
     published = _publish_index(
         rfc_text.RFC_CORPUS, _seed_rfc_text_index(), Verbosity.QUIET, {"build": "b1"}
     )
@@ -401,6 +437,17 @@ def test_a_replica_serves_the_group_tools_from_the_store(cloud: Cloud) -> None:
     assert "httpbis" in mcp_groups.tool_find_efforts("http")
 
 
+def test_a_replica_serves_person_attendance_from_the_store(cloud: Cloud) -> None:
+    _publish_everything(cloud)
+    cloud.replica()
+    cloud.monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
+    assert not os.path.exists(os.path.join(os.environ["IETF_LLM_CACHE_DIR"], "_attendance"))
+    out = tool_person_attendance("Alice Example")
+    assert "IETF 108 · 2020-07-27 · IETF Plenary" in out
+    assert "IETF 108 · 2020-07-27 · remote" in out
+    assert "last refreshed" in out  # the age comes from the store's check
+
+
 def test_find_efforts_marks_a_published_corpus_as_cached(cloud: Cloud) -> None:
     # Catalog only, so the ranking comes from it rather than the group mirror.
     _gather_catalog(cloud.monkeypatch)
@@ -425,6 +472,7 @@ def test_a_read_never_writes_to_the_bucket(cloud: Cloud) -> None:
     rfc_text.tool_search_rfc_text("caching")
     mcp_groups.tool_get_group_info("httpbis")
     mcp_groups.tool_find_efforts("http")
+    tool_person_attendance("Alice Example")
 
     after = {k: v[1] for k, v in cloud.kv._data.items()}
     changed = {k for k in after if before.get(k) != after[k]}
@@ -447,6 +495,9 @@ def test_unpublished_singletons_say_they_are_not_available(cloud: Cloud) -> None
     assert mcp_groups.tool_search_groups("http") == group_reader.not_gathered()
     assert mcp_groups.tool_find_efforts("http") == catalog.not_gathered()
     assert "published" in catalog.not_gathered()
+    cloud.monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
+    assert tool_person_attendance("Alice Example") == attendance_reader.not_gathered()
+    assert "published" in attendance_reader.not_gathered()
 
 
 def test_a_published_index_with_no_hits_is_not_reported_as_unavailable(cloud: Cloud) -> None:
@@ -551,6 +602,7 @@ def test_publishable_filters_scratch_and_the_publishers_trees() -> None:
     assert not p("_groups", "files/state/last-charter-batch")
     assert not p("_groups", "last-gathered")
     assert p("_catalog", "catalog.json") and not p("_catalog", "catalog.json.tmp")
+    assert p("_attendance", "files/plenary.json") and not p("_attendance", "last-gathered")
 
 
 def test_singletons_are_not_listed_as_corpora(cloud: Cloud) -> None:
