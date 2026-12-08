@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from ietf_llm.singletons.rfc_rank import (
+    DEFAULT_CITATION_CAP,
     DEFAULT_CITATION_WEIGHT,
     DEFAULT_TITLE_WEIGHT,
     rank_documents,
@@ -115,6 +116,47 @@ def test_citations_do_not_overturn_passages() -> None:
     what decides, and a well-cited RFC must not win on citations alone."""
     hits = [_Hit("RFC3234", 0.90), _Hit("RFC9111", 0.30)]
     assert _rank("zzz", hits)[0] == "RFC3234"
+
+
+def test_citation_count_is_capped() -> None:
+    def score(cites: int) -> float:
+        return rank_documents(
+            "zzz",
+            [_Hit("RFC9846", 0.0)],
+            doc_of=lambda h: h.rfc,
+            score_of=lambda h: h.score,
+            title_of=lambda d: "",
+            citations_of=lambda d: cites,
+        )[0].score
+
+    assert score(5000) == score(DEFAULT_CITATION_CAP)
+    assert score(DEFAULT_CITATION_CAP - 1) < score(DEFAULT_CITATION_CAP)
+
+
+def test_huge_citation_count_does_not_beat_the_on_topic_rfc() -> None:
+    """#233: "how does QUIC do key update" put RFC 9846 (TLS 1.3) above RFC
+    9001, which won on both passages and title. Figures as measured in the
+    issue; the live mirror has since moved to 1,869 and 25 cites. These pin
+    only "a cap low enough to flip this pair" (below about 875), not 100."""
+    titles = {"RFC9001": "Using TLS to Secure QUIC",
+              "RFC9846": "The Transport Layer Security (TLS) Protocol Version 1.3"}
+    cites = {"RFC9001": 15, "RFC9846": 1676}
+    hits = [_Hit("RFC9001", 0.762)] * 3 + [_Hit("RFC9846", 0.702)] * 3
+
+    def lead(cap: Optional[int]) -> str:
+        return rank_documents(
+            "how does QUIC do key update",
+            hits,
+            doc_of=lambda h: h.rfc,
+            score_of=lambda h: h.score,
+            title_of=lambda d: titles[d],
+            citations_of=lambda d: cites[d],
+            citation_cap=cap,
+        )[0].doc
+
+    assert lead(DEFAULT_CITATION_CAP) == "RFC9001"
+    # Uncapped, the citation term alone decides it -- the defect.
+    assert lead(None) == "RFC9846"
 
 
 def test_ties_break_stably_by_name() -> None:

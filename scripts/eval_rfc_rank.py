@@ -22,9 +22,15 @@ comparable to rfc.fyi's, which are measured through the browser's IVF at
 nprobe=20 and so start from a lower retrieval ceiling.
 
     --sweep re-runs the title and citation weights over a grid, which is how
-    the 0.10 / 0.02 defaults were chosen. Watch for the cliffs: upstream
-    found title 0.20 scoring *worse* than no title signal, and citation 0.05
-    losing recall by promoting well-cited RFCs on citation count alone.
+    the 0.10 / 0.02 defaults were chosen (uncapped, upstream). The grid now
+    runs at the default citation cap, so its rows say so, and upstream's
+    cliffs -- title 0.20 scoring *worse* than no title signal, citation 0.05
+    losing recall -- need not reproduce at it. It then sweeps the cap at the
+    default weights (issue #233); "cap=none" is the pre-#233 behaviour. MRR
+    falls below the uncapped figure for caps under about 50.
+
+    It prints recall@10, MRR and median rank per arm, nothing more: no
+    per-query breakdown or confidence interval.
 """
 
 from __future__ import annotations
@@ -53,6 +59,7 @@ from ietf_llm.rfcindex import (
 )
 from ietf_llm.singletons import rfcs as rfcdata
 from ietf_llm.singletons.rfc_rank import (
+    DEFAULT_CITATION_CAP,
     DEFAULT_CITATION_WEIGHT,
     DEFAULT_TITLE_WEIGHT,
     rank_documents,
@@ -158,7 +165,9 @@ def main() -> None:
         idx = np.argpartition(-sims, TOP_CHUNKS)[:TOP_CHUNKS]
         per_query.append([Hit(str(rfc_of[i]), float(sims[i])) for i in idx])
 
-    def ranked_orders(title_w: float, cite_w: float) -> List[List[str]]:
+    def ranked_orders(
+        title_w: float, cite_w: float, cap: Optional[int] = DEFAULT_CITATION_CAP
+    ) -> List[List[str]]:
         out = []
         for query, hits in zip(queries, per_query):
             ranked = rank_documents(
@@ -170,6 +179,7 @@ def main() -> None:
                 citations_of=citations_of,
                 title_weight=title_w,
                 citation_weight=cite_w,
+                citation_cap=cap,
             )
             out.append([r.doc for r in ranked])
         return out
@@ -184,7 +194,8 @@ def main() -> None:
     rows = [("best-passage", evaluate(best_passage, queries))]
     rows.append(
         (
-            f"reranked ({DEFAULT_TITLE_WEIGHT}/{DEFAULT_CITATION_WEIGHT})",
+            f"reranked ({DEFAULT_TITLE_WEIGHT}/{DEFAULT_CITATION_WEIGHT}"
+            f" cap {DEFAULT_CITATION_CAP})",
             evaluate(
                 ranked_orders(DEFAULT_TITLE_WEIGHT, DEFAULT_CITATION_WEIGHT), queries
             ),
@@ -195,15 +206,27 @@ def main() -> None:
             for cite_w in (0.0, 0.02, 0.05):
                 rows.append(
                     (
-                        f"  title={title_w} cite={cite_w}",
+                        f"  title={title_w} cite={cite_w} cap={DEFAULT_CITATION_CAP}",
                         evaluate(ranked_orders(title_w, cite_w), queries),
                     )
                 )
+        for cap in (25, 50, 100, 200, 500, None):
+            rows.append(
+                (
+                    f"  cap={'none' if cap is None else cap}",
+                    evaluate(
+                        ranked_orders(
+                            DEFAULT_TITLE_WEIGHT, DEFAULT_CITATION_WEIGHT, cap
+                        ),
+                        queries,
+                    ),
+                )
+            )
 
-    print(f"{'arm':<28}{'recall@10':>12}{'MRR':>10}{'median rank':>14}")
+    print(f"{'arm':<34}{'recall@10':>12}{'MRR':>10}{'median rank':>14}")
     for label, res in rows:
         print(
-            f"{label:<28}{res['recall@10']:>12.3f}{res['mrr']:>10.3f}"
+            f"{label:<34}{res['recall@10']:>12.3f}{res['mrr']:>10.3f}"
             f"{res['median_rank']:>14.0f}"
         )
     print(f"\n{len(queries)} labelled queries, top {TOP_CHUNKS} chunks aggregated")
