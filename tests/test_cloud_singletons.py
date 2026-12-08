@@ -46,7 +46,7 @@ from ietf_llm.store.blobs import FileBlobStore
 from ietf_llm.store.cloud import CloudCorpusStore, _clear_resolve_cache
 from ietf_llm.store.control import KvControlPlane, key_prefix
 from ietf_llm.store.corpus import LocalCorpusStore, get_corpus_store
-from ietf_llm.store.kv import InMemoryKvStore
+from ietf_llm.store.kv import ANY, InMemoryKvStore
 
 #: Modules that bind `get_corpus_store` by name at import time.
 _BINDERS = (
@@ -905,6 +905,103 @@ def test_a_refresh_that_lost_its_lease_publishes_nothing(cloud: Cloud) -> None:
     assert cloud.store._control.lease_holder(singleton.RFC_META) == "another-host"
 
 
+def _take_lease(cloud: Cloud, name: str) -> None:
+    holder = cloud.store._control.lease_holder(name)
+    assert holder is not None
+    cloud.store.release_lease(name, holder)
+    assert cloud.store.acquire_lease(name, "another-host", 600.0)
+
+
+def test_a_refresh_that_lost_its_lease_leaves_the_check_alone(cloud: Cloud) -> None:
+    """The new holder's check stands. The stale host's later stamp would say the
+    published version was confirmed when nobody confirmed it, and hold off the
+    fleet's next refresh."""
+    _gather_rfc_index(cloud.monkeypatch)
+    theirs = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+
+    def unchanged_then_lease_taken(directory: str, name: str, *_a: Any, **_k: Any) -> None:
+        os.utime(os.path.join(directory, name))
+        if cloud.store._control.lease_holder(singleton.RFC_META) != "another-host":
+            _take_lease(cloud, singleton.RFC_META)
+            cloud.store.record_singleton_check(singleton.RFC_META, theirs)
+
+    cloud.monkeypatch.setattr(gather_rfcs, "_refresh_one", unchanged_then_lease_taken)
+    gather_rfcs.ensure_rfc_index(Verbosity.QUIET, force=True)  # logs, does not raise
+
+    check = cloud.store.singleton_checked(singleton.RFC_META)
+    assert check is not None and check.at == theirs
+
+
+def test_a_takeover_between_the_lease_proof_and_the_write_leaves_the_check_alone(
+    cloud: Cloud,
+) -> None:
+    """`ietf-llm unlock` can free the lease right after the stale host proves it;
+    the new holder's check then stands."""
+    from ietf_llm.store.corpus import LeaseLost
+
+    _gather_rfc_index(cloud.monkeypatch)
+    control = cloud.store._control
+    assert cloud.store.acquire_lease(singleton.RFC_META, "stale-host", 600.0)
+    theirs = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=2)
+    real_confirm = control.confirm_lease
+
+    def confirm_then_unlocked(name: str, owner: str) -> bool:
+        held = real_confirm(name, owner)
+        seen = cloud.store.lease(name)
+        assert seen is not None and cloud.store.break_lease(name, seen)
+        assert cloud.store.acquire_lease(name, "another-host", 600.0)
+        cloud.store.record_singleton_check(name, theirs)
+        return held
+
+    cloud.monkeypatch.setattr(control, "confirm_lease", confirm_then_unlocked)
+    with pytest.raises(LeaseLost):
+        cloud.store.record_singleton_check(
+            singleton.RFC_META, datetime.now(timezone.utc), lease_owner="stale-host"
+        )
+    check = cloud.store.singleton_checked(singleton.RFC_META)
+    assert check is not None and check.at == theirs
+
+
+def test_a_check_whose_reply_was_lost_counts_as_recorded(cloud: Cloud) -> None:
+    _gather_rfc_index(cloud.monkeypatch)
+    assert cloud.store.acquire_lease(singleton.RFC_META, "me", 600.0)
+    real_put = cloud.kv.put
+    lost: List[str] = []
+
+    def landed_but_refused(key: str, value: bytes, *, expect: object = ANY) -> Optional[str]:
+        token = real_put(key, value, expect=expect)
+        if key.endswith("/checked") and token is not None and not lost:
+            lost.append(key)
+            return None
+        return token
+
+    cloud.monkeypatch.setattr(cloud.kv, "put", landed_but_refused)
+    at = datetime.now(timezone.utc).replace(microsecond=0)
+    cloud.store.record_singleton_check(singleton.RFC_META, at, lease_owner="me")
+    check = cloud.store.singleton_checked(singleton.RFC_META)
+    assert lost and check is not None and check.at == at
+
+
+def test_an_index_publish_that_lost_its_lease_leaves_the_build_alone(cloud: Cloud) -> None:
+    """A host that published, then lost its lease to one that published a later
+    build, must not record its own build over the later one: the next run would
+    download the later build again."""
+    from ietf_llm.gather.sources import rfc_corpus
+
+    directory = _seed_rfc_text_index()
+    real_publish = singleton_sync._publish
+
+    def publish_then_lease_taken(store: Any, name: str, *args: Any) -> None:
+        real_publish(store, name, *args)
+        _take_lease(cloud, name)
+        store.publish(name, directory, lease_owner="another-host")
+        store.record_singleton_check(name, datetime.now(timezone.utc), {"build": "b2"})
+
+    cloud.monkeypatch.setattr(singleton_sync, "_publish", publish_then_lease_taken)
+    assert _publish_index(rfc_text.RFC_CORPUS, directory, Verbosity.QUIET, {"build": "b1"})
+    assert rfc_corpus.installed_build() == "b2"
+
+
 def test_a_long_refresh_keeps_its_lease(cloud: Cloud, monkeypatch: pytest.MonkeyPatch) -> None:
     import time
 
@@ -1022,6 +1119,60 @@ def test_init_drains_the_charter_backlog_on_cloud_only(
     )
     gather_groups.ensure_groups_index(Verbosity.QUIET, force=True)
     assert seen == [sys.maxsize, gather_groups.CHARTER_BATCH]
+
+
+def _stub_group_refresh(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    ran: List[str] = []
+
+    def refresh(*_a: Any) -> None:
+        ran.append("x")
+        os.makedirs(group_reader.groups_files_dir(), exist_ok=True)
+        with open(
+            os.path.join(group_reader.groups_files_dir(), group_reader.GROUPS_FILE),
+            "w",
+            encoding="utf-8",
+        ) as handle:
+            json.dump([], handle)
+
+    monkeypatch.setattr(gather_groups, "_ensure", refresh)
+    return ran
+
+
+def test_the_seed_publisher_refuses_to_run_on_cloud(
+    cloud: Cloud, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The seed publisher bundles the local cache. On cloud its gathers and group
+    refresh would publish into the bucket, and a refresh that finds the lease
+    held elsewhere would leave a stale scratch workspace to be bundled. (The
+    fixture configures no store URL, so this is also the under-configured case.)"""
+    from ietf_llm.seed import publish
+
+    ran = _stub_group_refresh(monkeypatch)
+    gathered: List[str] = []
+    with pytest.raises(publish.PublishError, match="cloud"):
+        publish.publish_store(
+            str(tmp_path / "store"),
+            add=["httpbis", group_reader.GROUPS_CORPUS],
+            gather=lambda corpus, _months: gathered.append(corpus),
+        )
+    assert ran == [] and gathered == []
+    assert not (tmp_path / "store").exists()
+    assert cloud.store.resolve_current(singleton.GROUPS) is None
+
+
+def test_the_seed_publisher_refreshes_groups_on_the_local_backend(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.seed import publish
+
+    monkeypatch.delenv("IETF_LLM_STORE_BACKEND", raising=False)
+    monkeypatch.setattr("ietf_llm.store.corpus.get_corpus_store", lambda: LocalCorpusStore())
+    monkeypatch.setattr(
+        "ietf_llm.gather.sources.singleton_sync.get_corpus_store", lambda: LocalCorpusStore()
+    )
+    ran = _stub_group_refresh(monkeypatch)
+    publish._default_gather(group_reader.GROUPS_CORPUS, 12)
+    assert ran == ["x"]
 
 
 # --- a replica never downloads what it does not need, and downloads once --------------

@@ -146,7 +146,7 @@ def _run_published(
                 raise
             stamp = _marker_time(name, workspace)
             if stamp is not None and (check is None or stamp > check.at):
-                store.record_singleton_check(name, stamp)
+                store.record_singleton_check(name, stamp, lease_owner=owner)
             else:
                 _note_attempt(store, name)
 
@@ -205,13 +205,11 @@ class Held:
         self, directory: str, info: Optional[Dict[str, str]] = None
     ) -> bool:
         """Publish the index `directory` under the held lease, then record `info`
-        with the freshness check. Returns whether it was published; a lease lost
-        meanwhile refuses the publish, which is reported the same way."""
+        with the freshness check. Returns whether it was published. A lease lost
+        before the publish refuses it, reported the same way; one lost after it
+        refuses only the record, which is logged."""
         try:
             _publish(self._store, self._name, directory, self._owner, self._verbosity)
-            self._store.record_singleton_check(
-                self._name, datetime.now(timezone.utc), info
-            )
         except Exception as err:  # noqa: BLE001
             log(
                 f"{self._name}: not published: {type(err).__name__}: {err}",
@@ -219,6 +217,17 @@ class Held:
                 LogLevel.STATUS,
             )
             return False
+        try:
+            self._store.record_singleton_check(
+                self._name, datetime.now(timezone.utc), info, lease_owner=self._owner
+            )
+        except Exception as err:  # noqa: BLE001
+            log(
+                f"{self._name}: published, but its check was not recorded: "
+                f"{type(err).__name__}: {err}",
+                self._verbosity,
+                LogLevel.STATUS,
+            )
         return True
 
 

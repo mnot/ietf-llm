@@ -556,16 +556,78 @@ def test_a_skipped_gather_publishes_nothing(
     assert len(get_corpus_store()._list_versions("tls")) == 1
 
 
+def test_a_regather_on_the_same_host_downloads_nothing(
+    cloud_replica: Path, isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Issue #543: the workspace already is the version this host published, so
+    # the next gather fetches none of it -- until another host publishes.
+    from ietf_llm.log import Verbosity
+
+    store = get_corpus_store()
+    fetched: list[str] = []
+    for name in ("get", "materialise_prefix"):
+        real = getattr(store._blobs, name)  # type: ignore[attr-defined]
+
+        def counting(key: str, *rest: object, _real: object = real) -> object:
+            if "/versions/" in key:
+                fetched.append(key)
+            return _real(key, *rest)  # type: ignore[operator]
+
+        monkeypatch.setattr(store._blobs, name, counting)  # type: ignore[attr-defined]
+
+    def run(_progress: object, _note: object) -> GatherOutcome:
+        digests = Path(get_cache_dir()) / "tls" / "files" / "digests"
+        digests.mkdir(parents=True, exist_ok=True)
+        (digests / "index.md").write_text(f"# Overview {time.time_ns()}\n")
+        return GatherOutcome.GATHERED
+
+    def gather() -> None:
+        lifecycle.gather_and_publish(
+            store, "tls", run, spec={"corpus": "tls"}, verbosity=Verbosity.QUIET
+        )
+
+    def notes() -> list[str]:
+        status = store.get_gather_status("tls")
+        assert status is not None
+        return [n for n in status.get("notes", []) if "workspace" in n]
+
+    gather()
+    published = store.resolve_current("tls")
+    gather()
+    assert fetched == []
+    assert notes() == [
+        f"workspace already holds published version {published}; seed skipped"
+    ]
+
+    elsewhere = _publish_tree("tls", isolated_home / "elsewhere")
+    gather()
+    assert fetched and all(f"/versions/{elsewhere}/" in key for key in fetched)
+    assert notes() == [f"seeded workspace from published version {elsewhere}"]
+
+
 # --- first gather seeds from the public seed store (issue #374) ------------
+
+
+def _local_seed_store(
+    path: Path, monkeypatch: pytest.MonkeyPatch, **kw: object
+) -> str:
+    """`test_seed_gather._store`, built on the local backend: the seed publisher
+    refuses to run on cloud."""
+    from test_seed_gather import _store
+
+    with monkeypatch.context() as local:
+        for var in _STORE_ENV:
+            local.delenv(var, raising=False)
+        return str(_store(path, **kw))
 
 
 def _seed_store_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Publish an `httpbis` snapshot built with a remote embedding model (so the
     index is not usable by the default client), wipe it from the local cache,
     and point the client at it."""
-    from test_seed_gather import _REMOTE, _store
+    from test_seed_gather import _REMOTE
 
-    seed_url = _store(tmp_path / "seedhome", model=_REMOTE)
+    seed_url = _local_seed_store(tmp_path / "seedhome", monkeypatch, model=_REMOTE)
     shutil.rmtree(Path(get_cache_dir()) / "httpbis")
     monkeypatch.setenv("IETF_LLM_SEED_URL", seed_url)
 
@@ -661,9 +723,10 @@ def test_cloud_leftover_workspace_is_never_reseeded(
     # cold install applies on cloud, so neither --refresh-base nor an old
     # workspace re-seeds over it.
     from ietf_llm.log import Verbosity
-    from test_seed_gather import _seed_args, _store
+    from test_seed_gather import _seed_args
 
-    seed_url = _store(tmp_path / "seedhome")  # default model: full-index compatible
+    # Default model: full-index compatible.
+    seed_url = _local_seed_store(tmp_path / "seedhome", monkeypatch)
     marker = Path(get_cache_dir()) / "httpbis" / "files" / "LOCAL"
     marker.write_text("x")
     (Path(get_cache_dir()) / "httpbis" / "last-gathered").write_text(

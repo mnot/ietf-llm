@@ -897,6 +897,133 @@ def test_seed_workspace_relocation_failure_leaves_dest_and_index_untouched(
     assert (tmp_path / "index" / "tls" / "embeddings.db").read_text() == prior_db
 
 
+# --- seed_workspace skips a version the workspace already holds (issue #543)
+
+
+def _count_fetches(store: CloudCorpusStore, monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    fetched: List[str] = []
+    real = store._blobs.materialise_prefix
+
+    def counting(prefix: str, dest_dir: str) -> None:
+        fetched.append(prefix)
+        real(prefix, dest_dir)
+
+    monkeypatch.setattr(store._blobs, "materialise_prefix", counting)
+    return fetched
+
+
+def _gather_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "cache"))
+    return Path(_versioned_workspace(tmp_path / "cache", "tls", "draft", "IDX"))
+
+
+def test_seed_skips_the_version_this_workspace_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = _store(tmp_path)
+    dest = _gather_workspace(tmp_path, monkeypatch)
+    store.publish("tls", str(dest), "v1")
+    fetched = _count_fetches(store, monkeypatch)
+    assert store.seed_workspace("tls", str(dest)) is None
+    assert fetched == []
+    assert (dest / "files" / "drafts" / "d.txt").read_text() == "draft"
+    assert (dest / "embeddings.db").read_text() == "IDX"
+
+
+def test_seed_skips_a_version_it_already_seeded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = _store(tmp_path)
+    store.publish("tls", _versioned_workspace(tmp_path, "src", "draft", "IDX"), "v1")
+    monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "cache"))
+    dest = tmp_path / "cache" / "tls"
+    fetched = _count_fetches(store, monkeypatch)
+    assert store.seed_workspace("tls", str(dest)) == "v1"
+    assert store.seed_workspace("tls", str(dest)) is None
+    assert len(fetched) == 1
+
+
+def test_seed_fetches_once_the_pointer_has_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = _store(tmp_path)
+    dest = _gather_workspace(tmp_path, monkeypatch)
+    store.publish("tls", str(dest), "v1")
+    store.publish("tls", _versioned_workspace(tmp_path, "other", "newer", "IDX2"), "v2")
+    assert store.seed_workspace("tls", str(dest)) == "v2"
+    assert (dest / "files" / "drafts" / "d.txt").read_text() == "newer"
+
+
+def test_seed_reads_the_pointer_past_the_resolve_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This host still has v1 cached as current when another host's v2 lands; a
+    # gather must not build on v1 because of it.
+    here, there, _ = _two_replicas(tmp_path, reader_ttl=100.0)
+    dest = _gather_workspace(tmp_path, monkeypatch)
+    here.publish("tls", str(dest), "v1")
+    there.publish("tls", _versioned_workspace(tmp_path, "other", "newer", "IDX2"), "v2")
+    assert here.resolve_current("tls") == "v1"
+    assert here.seed_workspace("tls", str(dest)) == "v2"
+    assert (dest / "files" / "drafts" / "d.txt").read_text() == "newer"
+    _clear_resolve_cache()
+
+
+@pytest.mark.parametrize("change", ["edit", "remove", "add"])
+def test_seed_fetches_a_workspace_changed_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    # What a gather that failed after changing the workspace leaves behind.
+    store, _ = _store(tmp_path)
+    dest = _gather_workspace(tmp_path, monkeypatch)
+    store.publish("tls", str(dest), "v1")
+    draft = dest / "files" / "drafts" / "d.txt"
+    extra = dest / "files" / "drafts" / "extra.txt"
+    if change == "edit":
+        draft.write_text("DRAFT")  # same size: only the mtime tells
+        stat = draft.stat()
+        os.utime(draft, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    elif change == "remove":
+        draft.unlink()
+    else:
+        extra.write_text("x")
+    assert store.seed_workspace("tls", str(dest)) == "v1"
+    assert draft.read_text() == "draft"
+    assert not extra.exists()
+
+
+def test_seed_fetches_when_the_split_index_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = _store(tmp_path)
+    monkeypatch.setenv("IETF_LLM_INDEX_DIR", str(tmp_path / "index"))
+    dest = tmp_path / "cache" / "tls"
+    (dest / "files").mkdir(parents=True)
+    (dest / "files" / "a.md").write_text("a")
+    index = tmp_path / "index" / "tls"
+    index.mkdir(parents=True)
+    (index / "embeddings.db").write_text("IDX")
+    extra = {"embeddings.db": str(index / "embeddings.db")}
+    store.publish("tls", str(dest), "v1", extra_files=extra)
+    assert store.seed_workspace("tls", str(dest)) is None
+
+    (index / "embeddings.db").write_text("IDX-rebuilt")
+    assert store.seed_workspace("tls", str(dest)) == "v1"
+    assert (index / "embeddings.db").read_text() == "IDX"
+
+
+def test_the_workspace_record_is_not_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _ = _store(tmp_path)
+    dest = _gather_workspace(tmp_path, monkeypatch)
+    store.publish("tls", str(dest), "v1")
+    store.publish("tls", str(dest), "v2")
+    version = tmp_path / "bucket" / "corpora" / "tls" / "versions" / "v2"
+    files = json.loads((version / "manifest.json").read_text())["files"]
+    assert files == ["embeddings.db", "files/drafts/d.txt"]
+
+
 # --- read-path access marker + gather time (cloud backend) ----------------
 
 
