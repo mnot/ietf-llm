@@ -1,8 +1,7 @@
 # Architecture
 
-The design of `ietf-llm` and the rules a change has to keep. It's written for contributors and
-reviewers; to use or run the software, start at the [docs index](README.md). Where the code and this
-page disagree, the code wins.
+To use or run `ietf-llm`, start at the [docs index](README.md). Where the code and this page
+disagree, the code wins.
 
 ## Shape
 
@@ -85,12 +84,12 @@ Every gather, from the CLI or from MCP, goes through one lifecycle (`gather/life
 slot, seed, hydrate the gather caches, gather, publish, persist the caches, record status. A CLI
 gather on the cloud backend therefore publishes exactly as an in-session one does. The gather caches
 (HTTP ETags, identity maps, fetched mail) live in the bucket too, so a host with wiped scratch doesn't
-hammer the rate-limited upstreams again. Mail that has aged out of the search window can't be fetched
-again, so stored mail is the one gather cache whose loss is permanent.
+re-fetch everything from the rate-limited upstreams. Mail that has aged out of the search window
+can't be fetched again, so stored mail is the one gather cache whose loss is permanent.
 
 ### Cross-corpus singletons
 
-Some questions belong to no corpus: the RFC series, the catalogue of active efforts, the chartered
+Some data belongs to no corpus: the RFC series, the catalogue of active efforts, the chartered
 groups, and the full text of RFCs. Each is a singleton (`_rfc`, `_catalog`, `_groups`, `rfcs`)
 refreshed as housekeeping at the end of a gather, under a TTL, so a failing mirror can't fail a
 corpus gather. On the cloud backend they use the corpus machinery (pointer, lease, versions) under
@@ -118,7 +117,7 @@ rule above, so their default follows the transport: on for a local stdio server 
 overrides either way, and when it's off the tools aren't registered at all.
 
 A daemon thread owns the queue, leases and status; the pipeline runs in a child process, so a
-CPU-bound index build can't starve the server and a crash fails one gather, not the server. A first
+CPU-bound index build can't starve the server and a crash fails only that gather. A first
 gather refuses reads, since there's no previous snapshot; a re-gather stays readable on the previous
 version. On the cloud backend a gather that makes no progress for `IETF_LLM_GATHER_STALL_S` is stopped,
 so a hung one can't hold its lease forever.
@@ -140,8 +139,8 @@ an outage is never reported as absence: a 404 means "no such document", and any 
 back to a stale entry or says the Datatracker couldn't be reached. `get_rfc_info` revalidates the RFC
 mirror on a stale miss, except on the cloud backend, where a read must not write the bucket and a copy
 refreshed into one replica's scratch would be invisible to the rest. The seed catalogue refresh in
-`list_corpora` sits behind the same gate. Adding another networked read is a design decision to argue
-here, not a quiet addition.
+`list_corpora` sits behind the same gate. Adding another networked read is a design decision; argue
+it here.
 
 ### The serve path is torch-free
 
@@ -212,8 +211,9 @@ A seed store is a static directory. A schema generation (`v<N>/`) holds one immu
 bundle per corpus version; a same-version republish writes `<name>-<version>-<n>.tar.gz`, so a bundle
 name is never reused, and clients take the name from the manifest. `index.json` and `manifest.json`
 are rewritten last, so a client never sees an index that names a bundle not yet uploaded, and a lock
-at the store root (`.publish.lock`) makes a second publisher wait. A release that changes the index format starts a
-new generation, which strands no existing client. The RFC full text has its own store under `rfcs/`.
+at the store root (`.publish.lock`) makes a second publisher wait. A release that changes the index
+format starts a new generation, so existing clients keep reading the old one. The RFC full text has
+its own store under `rfcs/`.
 
 ## Extending it
 

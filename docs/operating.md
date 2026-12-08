@@ -1,8 +1,6 @@
 # Operate a server
 
-**For:** whoever keeps an HTTP server ([single host](http-server.md) or [cloud](cloud.md)) running.
-**You end up with:** probes and alerts that mean something, an upgrade routine, a backup, and a way
-out of a stuck gather.
+These tasks apply to an HTTP server, on a [single host](http-server.md) or in the [cloud](cloud.md).
 
 ## Watch it
 
@@ -56,9 +54,9 @@ a daily sweep:
   for: 30h
 ```
 
-The second fires when failures outlast the next run; `for` is a day plus slack, so a next run that
-finishes a few hours later than the failing one still gets to clear it. A corpus listed in `busy_corpora` run after run
-is stuck behind a lease; see [Recover](#recover).
+`IetfLlmSweepFailing` fires when failures outlast the next run; `for` is a day plus slack, so a next
+run that finishes a few hours later than the failing one still gets to clear it. A corpus listed in
+`busy_corpora` run after run is stuck behind a lease; see [Recover](#recover).
 
 Neither path is authenticated, so probe and scrape them from inside your network. On a metered
 bucket, probe every 30-60 seconds: each replica lists the bucket to check freshness.

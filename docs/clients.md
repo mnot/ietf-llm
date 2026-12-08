@@ -1,11 +1,8 @@
 # Connect an MCP client
 
-**For:** anyone registering `ietf-llm-mcp` (stdio) or a shared server (HTTP) with a client.
-**You end up with:** the client listing the `ietf-llm` tools.
-
-A client's own MCP documentation wins if these snippets have gone stale. If a client can't find the
-command, it inherited a different `PATH` from your shell; use the absolute path from
-`which ietf-llm-mcp`.
+Where a snippet here disagrees with the client's own MCP documentation, follow the client's. If a
+client can't find the command, it inherited a different `PATH` from your shell; use the absolute
+path from `which ietf-llm-mcp`.
 
 ## stdio
 
@@ -66,7 +63,7 @@ claude mcp add ietf-llm -e IETF_LLM_GATHER_MAX_WAIT=0 -- ietf-llm-mcp
 
 In JSON configs, add an `"env": { "NAME": "value" }` object beside `"command"`. A GUI client doesn't
 inherit your shell's exports, so this is how the server gets `IETF_LLM_EMBED_*` and store settings,
-and a token set this way sits in plain text in the config file. Two other settings are useful:
+and a token set this way is stored in plain text in the config file. Other settings to consider:
 
 - `IETF_LLM_GATHER_MAX_WAIT=0` stops the gather tools blocking, for a client that turns choppy during
   a gather (Claude Desktop's Chat tab seems prone to it).

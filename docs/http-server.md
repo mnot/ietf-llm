@@ -1,8 +1,7 @@
 # Run a shared server on one host
 
-**For:** a team that wants one `ietf-llm` server on a single machine or VM, reading a cache on that
-machine's disk. **You end up with:** an MCP endpoint at `/mcp` that many clients share, kept fresh by
-a scheduled gather.
+One `ietf-llm` server on a single machine or VM reads a cache on that machine's disk, and many
+clients share its MCP endpoint at `/mcp`. A scheduled gather keeps the cache fresh.
 
 For several replicas behind a load balancer, use [Cloud deployment](cloud.md). The container image
 also runs here: with no store settings it uses local disk, so mount a volume at `/var/lib/ietf-llm`
@@ -72,7 +71,7 @@ metered embedding call. Keep it behind a proxy you control.
    variable replaces the whole list, so keep `loopback` beside any other host local clients use.
 
 7. Keep the cache fresh with a scheduled gather, for example daily from cron or a
-   [systemd timer](#run-it-under-systemd). The server notices new data without a restart.
+   [systemd timer](#run-it-under-systemd). The server picks up new data without a restart.
 
    ```bash
    ietf-llm --all --used-within 30
@@ -88,8 +87,8 @@ any client write to the server's cache and reach the network from it.
 ## Run it under systemd
 
 These units run the server and a daily sweep as an `ietf-llm` user, with the cache and settings under
-`/var/lib/ietf-llm` as in [the image](cloud.md#the-image). Follow this section in place of steps 1, 3,
-4 and 7.
+`/var/lib/ietf-llm` as in [the image](cloud.md#the-image). This section replaces steps 1, 3, 4
+and 7.
 
 Install into a virtual environment at a fixed path (with the extra from step 1 for on-device
 embeddings), since the pipx that Debian 12 and Ubuntu 24.04 package predates `pipx install --global`.
@@ -189,9 +188,9 @@ ietf-llm-gather` has the log.
 ### On a cloud gather host
 
 The gather service and timer also run the [cloud](cloud.md) gather job on a VM. Install
-`'ietf-llm[s3]'` into the virtual environment, add the `ietf-llm.env` and `job.env` settings from cloud step 1 to `/etc/ietf-llm.env`,
-and leave out the server unit. The bucket then holds the stored mail, so
-[back up the bucket](operating.md#back-up) in place of the next section.
+`'ietf-llm[s3]'` into the virtual environment, add the `ietf-llm.env` and `job.env` settings from
+cloud step 1 to `/etc/ietf-llm.env`, and leave out the server unit. The bucket then holds the stored
+mail, so [back up the bucket](operating.md#back-up) in place of the next section.
 
 ### Back up the mail cache
 

@@ -1,7 +1,6 @@
 # Troubleshooting
 
-Find the symptom, then the fix. For stuck gathers on the cloud backend, see
-[Operate a server](operating.md#recover).
+For stuck gathers on the cloud backend, see [Operate a server](operating.md#recover).
 
 ## Install and connect
 

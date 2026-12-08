@@ -1,24 +1,22 @@
 # ietf-llm documentation
 
-Answer the questions below, then follow the link to the page that takes you from nothing to a working
-setup. Each page ends with next steps. Everything needs Python 3.10 or later; the container image
-brings its own.
+`ietf-llm` needs Python 3.10 or later, except in the container image.
 
-## 1. Who talks to the server?
+## Transport
 
-- **stdio**: one person, one machine. The MCP client starts `ietf-llm-mcp` itself.
+- **stdio**: the MCP client starts `ietf-llm-mcp` itself, for one person on one machine.
 - **HTTP**: a shared server that many clients connect to over the network.
 
-## 2. Where do embeddings come from?
+## Embeddings
 
-- **On-device**: the machine's own CPU computes them. It needs the `local-embeddings` extra, which
-  pulls in torch. No API key, and it works offline.
-- **Remote**: an OpenAI-compatible `/v1/embeddings` endpoint that you supply. The install stays
-  torch-free, as the container image requires.
+- **On-device**: computed on the machine's own CPU, with the `local-embeddings` extra, which pulls in
+  torch. It needs no API key and works offline.
+- **Remote**: an OpenAI-compatible `/v1/embeddings` endpoint that you supply. It needs no torch, so
+  it's the only choice for the container image.
 
 [Embeddings](embeddings.md) compares them.
 
-## 3. Where does the data live?
+## Storage
 
 - **Local disk**: the default, and what almost everyone wants.
 - **S3-compatible bucket**: needed once more than one server reads the same corpora.
@@ -42,7 +40,7 @@ Combinations that don't fit:
 - **A bucket with on-device embeddings** works only if every replica installs
   `local-embeddings`. The container image doesn't.
 
-## Whichever you chose
+## Other pages
 
 - [Gathering](gathering.md): add corpora and keep them fresh.
 - [Clients](clients.md): register the server with Claude, Codex, Cursor and others.
