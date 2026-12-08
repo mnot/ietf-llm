@@ -30,28 +30,36 @@ import pytest
 #: In the environment because an xdist worker inherits the controller's
 #: already-sandboxed one.
 REAL_HOME_VAR = "IETF_LLM_TESTS_REAL_HOME"
-_ROOT_VARS = ("IETF_LLM_CACHE_DIR", "IETF_LLM_CONFIG_DIR", "IETF_LLM_INDEX_DIR")
+#: The `IETF_LLM_*` variables the session keeps: the saved home, and the
+#: developer's opt-out of the real-cache spot-check.
+_KEPT_VARS = frozenset({REAL_HOME_VAR, "IETF_LLM_RFC_SPOTCHECK"})
 _saved_env: Dict[str, Optional[str]] = {}
 _session_homes: List[str] = []
 
 
 def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
-    """Point $HOME at a temp dir and drop the cache/config/index overrides for the
-    whole session, in `os.environ` itself.
+    """Point $HOME at a temp dir and drop the developer's `IETF_LLM_*` settings
+    for the whole session, in `os.environ` itself.
 
     Per-test isolation (`isolated_home`) is a monkeypatch, undone at teardown.
     A gather worker is a daemon thread, so a job can still be running then, and
     the child it spawns copies `os.environ`: without this both resolve the real
-    `~/.cache/ietf-llm` (issue #617)."""
+    `~/.cache/ietf-llm` (issue #617), or a real bucket if the store settings are
+    exported."""
     home = tempfile.mkdtemp(prefix="ietf-llm-tests-home-")
     _session_homes.append(home)
-    for name in ("HOME", "USERPROFILE", REAL_HOME_VAR, *_ROOT_VARS):
+    dropped = [
+        name
+        for name in os.environ
+        if name.startswith("IETF_LLM_") and name not in _KEPT_VARS
+    ]
+    for name in ("HOME", "USERPROFILE", REAL_HOME_VAR, *dropped):
         _saved_env[name] = os.environ.get(name)
     os.environ.setdefault(REAL_HOME_VAR, os.path.expanduser("~"))
     os.environ["HOME"] = home
     os.environ["USERPROFILE"] = home
-    for name in _ROOT_VARS:
-        os.environ.pop(name, None)
+    for name in dropped:
+        del os.environ[name]
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:  # noqa: ARG001
@@ -203,21 +211,11 @@ def _drain_gather_queue(jobs: "queue.Queue[Any]", deadline: float) -> bool:
     return True
 
 
-@pytest.fixture(autouse=True)
-def _drain_gather_worker(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:  # noqa: ARG001
-    """Fail a test that leaves gather work behind, after waiting for any job it
-    started to finish.
-
-    The workers are process-wide daemons, so a job can outlive the test that
-    queued it and run in the next test's environment, or in none. Requesting
-    `monkeypatch` makes this teardown run before the test's patches are undone,
-    so a job finishes in the sandbox it started in. Whatever is left is
-    discarded: queued specs are dropped and running jobs are asked to stop."""
+def _settle_gather_work(jobs: "queue.Queue[Any]") -> None:
+    """Wait for the gather work on `jobs` to finish; if some is still left, drop
+    the queued specs, stop the running jobs and fail the test."""
     from ietf_llm.gather import runner as gather_runner
 
-    # Bound now: a test may patch `_queue` itself.
-    jobs = gather_runner._queue
-    yield
     if _drain_gather_queue(jobs, time.monotonic() + _DRAIN_S):
         return
     dropped = []
@@ -237,10 +235,32 @@ def _drain_gather_worker(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:  # 
         running = sorted(gather_runner._jobs)
         for event in gather_runner._cancel_events.values():
             event.set()
+    # Let the stopped jobs unwind here, or the next test's drain waits on them.
+    stopped = _drain_gather_queue(jobs, time.monotonic() + _DRAIN_S)
     pytest.fail(
-        f"gather work outlived the test: running {running}, "
+        f"gather work outlived the test: running {running}"
+        f"{'' if stopped else ' (still running after a stop)'}, "
         f"queued (now dropped) {dropped}"
     )
+
+
+@pytest.fixture(autouse=True)
+def _drain_gather_worker(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:  # noqa: ARG001
+    """Fail a test that leaves gather work behind, after waiting for any job it
+    started to finish.
+
+    The workers are process-wide daemons, so a job can outlive the test that
+    queued it and run in the next test's environment, or in none. Requesting
+    `monkeypatch` makes this teardown run before the test's patches are undone,
+    so a job finishes in the sandbox it started in. A fixture that holds a
+    context (`mock_aws`) is torn down before this, so it settles the work
+    itself before leaving that context."""
+    from ietf_llm.gather import runner as gather_runner
+
+    # Bound now: a test may patch `_queue` itself.
+    jobs = gather_runner._queue
+    yield
+    _settle_gather_work(jobs)
 
 
 @pytest.fixture(autouse=True)
@@ -349,6 +369,9 @@ def cloud_replica(
     import boto3
     from moto import mock_aws
 
+    from ietf_llm.gather import runner as gather_runner
+
+    jobs = gather_runner._queue
     scratch = isolated_home / "store" / "scratch"
     monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
     monkeypatch.setenv("IETF_LLM_STORE_URL", "s3://test-bucket")
@@ -358,10 +381,14 @@ def cloud_replica(
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.delenv("IETF_LLM_STORE_ENDPOINT_URL", raising=False)
     _reset_cloud_store_state()
-    with mock_aws():
-        boto3.client("s3").create_bucket(Bucket="test-bucket")
-        yield scratch
-    _reset_cloud_store_state()
+    try:
+        with mock_aws():
+            boto3.client("s3").create_bucket(Bucket="test-bucket")
+            yield scratch
+            # Inside the mock, or a leftover job's S3 calls go to the network.
+            _settle_gather_work(jobs)
+    finally:
+        _reset_cloud_store_state()
 
 
 @pytest.fixture
@@ -379,7 +406,10 @@ def inject_cloud_store(
     from moto import mock_aws
 
     from ietf_llm.config.store import CloudConfigStore
+    from ietf_llm.gather import runner as gather_runner
     from ietf_llm.store.corpus import ProcessStores, install_stores
+
+    jobs = gather_runner._queue
 
     def inject(store: Any) -> None:
         monkeypatch.setenv("IETF_LLM_STORE_BACKEND", "cloud")
@@ -393,9 +423,12 @@ def inject_cloud_store(
         install_stores(ProcessStores(store, CloudConfigStore(store._control)))
         boto3.client("s3").create_bucket(Bucket="injected")
 
-    with mock_aws():
-        yield inject
-    _reset_cloud_store_state()
+    try:
+        with mock_aws():
+            yield inject
+            _settle_gather_work(jobs)
+    finally:
+        _reset_cloud_store_state()
 
 
 @pytest.fixture(autouse=True)
