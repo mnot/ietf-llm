@@ -1,5 +1,6 @@
 """The operator's commands for the store: `ietf-llm status` and `versions`,
-which only read, and `rollback`, `unlock` and `rm`, which change it.
+which only read, and `rollback`, `unlock` and `rm`, which change it; and
+`reap_pointerless`, the `rm` that `--all` runs on failed first gathers.
 
 Everything goes through the configured `CorpusStore` (its `Inspection` and
 `Administration` groups and the read accessors), never the bucket directly, so
@@ -18,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..config import service as service_config
 from ..gather import lifecycle, runner
+from ..log import LogLevel, Verbosity, log
 from ..paths import get_cache_dir
 from ..store.capabilities import LeaseInfo, VersionInfo
 from ..store.corpus import CorpusStore, LeaseLost, get_corpus_store
@@ -37,6 +39,10 @@ _SINGLETONS = (RFC_META, RFC_TEXT, CATALOG, GROUPS, ATTENDANCE)
 #: before each version it deletes. A killed command leaves the corpus locked
 #: for this long, or until `unlock`.
 ADMIN_LEASE_TTL = 600.0
+
+#: How long a pointerless corpus's newest version and its lease must have been
+#: idle before `--all` deletes it: far longer than any gather runs.
+REAP_AFTER = 86400.0
 
 
 def run(args: argparse.Namespace) -> int:
@@ -473,12 +479,67 @@ def remove(store: CorpusStore, corpus: str, *, yes: bool = False) -> int:
     return 0
 
 
+def reap_pointerless(
+    store: CorpusStore, verbosity: Verbosity, *, after: float = REAP_AFTER
+) -> List[str]:
+    """Delete, as `rm` does, each corpus with stored versions and no pointer (a
+    first gather that failed after uploading) whose newest version and lease are
+    both more than `after` seconds old. Run by `--all`. Returns the names
+    removed; a corpus that fails is logged and the rest carry on.
+
+    The checks are made again under the corpus's lease, since a gather may have
+    published or uploaded between the scan and the acquire. Holding the lease
+    is what keeps it so: a gather can't start, and one still running can't
+    publish, because publish proves its lease before flipping the pointer."""
+    if not store.capabilities.publishes_remotely:
+        return []
+    cutoff = time.time() - after
+    published = set(store.list_corpora())
+    removed: List[str] = []
+    for name in store.stored_corpora():
+        if name in published:
+            continue
+        try:
+            lease = store.lease(name)
+            if (
+                lease is not None and max(lease.acquired_at, lease.expires_at) > cutoff
+            ) or not _idle_pointerless(store, name, cutoff):
+                continue
+            owner = f"{lifecycle.process_owner()}:reap"
+            with lifecycle.held_lease(store, name, owner, ADMIN_LEASE_TTL) as acquired:
+                if not acquired or not _idle_pointerless(store, name, cutoff):
+                    continue
+                store.remove_corpus(name, owner)
+        except Exception as exc:  # noqa: BLE001
+            log(
+                f"{name}: could not remove the failed first gather: "
+                f"{type(exc).__name__}: {exc}",
+                verbosity,
+                level=LogLevel.WARN,
+            )
+            continue
+        log(
+            f"{name}: removed a failed first gather (versions but no pointer)",
+            verbosity,
+            level=LogLevel.STATUS,
+        )
+        removed.append(name)
+    return removed
+
+
+def _idle_pointerless(store: CorpusStore, name: str, cutoff: float) -> bool:
+    if store.pointer(name) is not None:
+        return False
+    times = [v.published for v in store.list_versions(name, manifests=False)]
+    return bool(times) and all(t is not None and t.timestamp() < cutoff for t in times)
+
+
 def _live(lease: Optional[LeaseInfo]) -> bool:
     return lease is not None and lease.expires_at > time.time()
 
 
 #: Owner suffixes of the leases this module takes, and what each holder is.
-_ADMIN_HOLDERS = {":rollback": "a rollback", ":rm": "an rm"}
+_ADMIN_HOLDERS = {":rollback": "a rollback", ":rm": "an rm", ":reap": "a reap"}
 
 
 def _held_by(corpus: str, lease: Optional[LeaseInfo]) -> str:

@@ -604,6 +604,7 @@ def _quiet_housekeeping(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_main, "ensure_groups_index", lambda *a, **k: None)
     monkeypatch.setattr(cli_main, "ensure_attendance_index", lambda *a, **k: None)
     monkeypatch.setattr(cli_main, "sync_if_pristine", lambda *a, **k: None)
+    monkeypatch.setattr(cli_main, "reap_pointerless", lambda *a, **k: [])
 
 
 def _patch_store(monkeypatch: pytest.MonkeyPatch, store: Any) -> None:
@@ -746,6 +747,7 @@ class _CloudSpyStore(_SpyStore):
 _HOUSEKEEPING = [
     "ensure_rfc_index", "ensure_rfc_corpus", "ensure_catalog_index",
     "ensure_groups_index", "ensure_attendance_index", "sync_if_pristine",
+    "reap_pointerless",
 ]
 
 
@@ -847,6 +849,22 @@ def test_cli_all_idle_housekeeping_does_not_swallow_interrupts(
     _patch_store(monkeypatch, _CloudSpyStore())
     with pytest.raises(KeyboardInterrupt):
         cli_main._idle_housekeeping(gather_options(build_parser().parse_args(["--all"])), Verbosity.QUIET)
+
+
+@pytest.mark.parametrize(("argv", "reaps"), [(["--all"], True), (["tls"], False)])
+def test_only_a_sweep_reaps_and_a_failed_reap_keeps_its_exit_code(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    argv: List[str], reaps: bool,
+) -> None:
+    calls = _record_housekeeping(monkeypatch, raising="reap_pointerless")
+    monkeypatch.setattr(cli_main.cli_list, "all_corpora", lambda: ["tls"])
+    _patch_store(monkeypatch, _SpyStore())
+    _fake_preflight(monkeypatch)
+    monkeypatch.setattr(cli_main, "_gather_one", _fake_gather_one(GatherOutcome.GATHERED))
+    monkeypatch.setattr(cli_main.sys, "argv", ["ietf-llm", *argv])
+    cli_main.main()
+    assert ("reap_pointerless" in [c[0] for c in calls]) is reaps
+    assert ("503 from the bucket in reap_pointerless" in capsys.readouterr().err) is reaps
 
 
 def test_cli_all_idle_gate_does_not_swallow_interrupts(

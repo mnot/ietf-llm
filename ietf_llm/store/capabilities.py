@@ -582,6 +582,12 @@ class Inspection:
         per version. Default empty."""
         return []
 
+    def pointer(self, corpus: str) -> Optional[str]:
+        """The version `corpus`'s pointer names, read past any cache, even one
+        that is no longer stored; None when it has no pointer. Default None:
+        the local backend has no pointer."""
+        return None
+
     def lease(self, corpus: str) -> Optional[LeaseInfo]:
         """`corpus`'s gather lease record, live, lapsed or released; None when
         there is none. Default None: the local backend's lease is a file lock,
