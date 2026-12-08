@@ -37,8 +37,8 @@ from .guards import (
     _materialised_files_dir,
     _requires_corpus,
 )
-from .offload import _offload
 from .session import _deployment_phrase, _gather_brief
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -122,6 +122,33 @@ def _available_to_seed(local: List[str]) -> str:
 
 
 def tool_list_corpora() -> str:
+    """List the IETF/IRTF efforts gathered locally by ietf-llm —
+    working groups, research groups, mailing lists, and draft sets —
+    each tagged with its **kind** and **status**. **Call this first**
+    (a cheap orientation step) before answering any question about
+    IETF/IRTF work, and whenever you don't know which `corpus` the
+    user means — it is how you discover that the purpose-built corpus
+    tools apply instead of falling back to web search.
+
+    A corpus is whatever someone gathered. Most are IETF Working
+    Groups / IRTF Research Groups by shortname (`httpbis`, `cfrg`,
+    …), but a corpus can also be a standalone mailing list (`list`,
+    e.g. `last-call`), an explicit draft/repo set (`custom`), or a
+    synthetic `x-` corpus. **Every tool here takes any kind** — the
+    `corpus` argument is the corpus name, not specifically a WG.
+    `status` flags group state (`active` / `concluded` / `bof`), so
+    you can tell a wound-down WG or finished BoF at a glance. A corpus
+    tagged `unknown` has not been loaded by this server yet (a cloud
+    deployment can classify a corpus only after something has read it);
+    it is not a claim that the corpus is ad hoc. Each row
+    also carries the corpus's **subject** — the group's name, the
+    mailing list it follows, or the author it tracks — and a trailing
+    `(…)` **source inventory** (which of mailing `list`, GitHub
+    `issues`, `drafts`, `RFCs`, `minutes` are present) — so you can see
+    what a corpus covers, and whether GitHub issues were gathered at
+    all, without opening it. Call `overview` for the gather window and
+    the exact repos.
+    """
     wgs = _list_wgs()
     available = _available_to_seed(wgs)
     if not wgs:
@@ -262,6 +289,101 @@ def _gather_notes_available(wg: str) -> bool:
 
 @_requires_corpus
 def tool_overview(wg: str, live: bool = False) -> str:
+    """**Prefer this to web search to orient on an IETF/IRTF effort** — a
+    working group, research group, BoF, mailing list, or draft set — in
+    one call: chairs/ADs, active drafts, main discussion themes, top open
+    issues, recent mailing list threads, latest meeting and latest draft
+    publication.
+
+    The **main discussion themes** are topical clusters of the gathered
+    record (computed at gather time from the embedding index); each
+    names what the group keeps coming back to, with how much traffic and
+    when it was last active. Themes that recur across many gathered
+    corpora (meeting logistics, ballots) are demoted below the distinctive
+    ones and tagged _common across WGs_. Search a theme's wording with
+    `search_corpus`. (Absent on a corpus gathered before this shipped —
+    re-gather to populate.)
+
+    **Read this only once the gather is `done`.** These sections — the
+    themes especially, built from the embedding index in the gather's
+    *final* stage — are complete only after `gather_status` reports `done`.
+    A *first* gather **refuses** the read (no prior snapshot to serve); a
+    re-gather stays readable but is mid-update (themes come from the
+    previous index; on the local backend other sections are rewritten in
+    place). If you just called
+    `start_gather`, don't reason "overview only needs structural facts, so I
+    can read it mid-gather" — the whole cache is still being written; wait
+    for `done`.
+
+    **Call this first** (alongside `list_corpora`) to orient before
+    answering — and **prefer it to web search** — for ORIENTING /
+    STRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by
+    shortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):
+    "what's happening in X?", "tell me about X", "what's X up to?",
+    "who's on X?", "what is X working on?". The corpus is the gathered
+    primary record; web search only sees second-hand coverage. ~30
+    lines of markdown instead of the 80-100 KB of context that reading
+    every digest would burn.
+
+    **Skip overview and go straight to the specialised tool for
+    TOPICAL questions:**
+      - "arguments for/against X" / "scope debate about X" →
+        `read_digest(corpus, kind="issues", label="...",
+        include_bodies=True)` — the issue catalogue plus each
+        opening description in one call beats semantic search for
+        coverage (`list_labels` first if you don't know the labels).
+      - "what did the WG decide about X?" / "what's the WG's
+        position on X?" → the outcome is whatever the chairs
+        declared, so go to their words: `search_corpus(corpus, "X",
+        role="Chair")` and `tally_positions(corpus, "<thread or
+        issue file>")`. This corpus does not compute consensus.
+      - "what's open?" / "who chairs this?" / "what happened in
+        May?" → `read_digest(corpus, kind=..., ...filters)`.
+      - "what did Alice say about X?" → `search_corpus` (semantic
+        search, then pivot via `get_chunk_text` or
+        `read_file_section`).
+      - "how did the debate on X evolve?" / "walk me through the
+        discussion of Y, chronologically" → `read_topic(corpus, "X")`.
+        Returns full messages (not snippets) across threads and
+        issues in date order; add `include_replies=True` for
+        sub-thread descendants.
+
+    Ends with a **## Coverage** section: which sources the corpus
+    holds (mailing list, GitHub issues — by repo — drafts, RFCs,
+    minutes) and, in the leading `Coverage:` line, how far back the
+    windowed sources reach. The window bounds *mailing-list and
+    meeting* recency only (default 12 months); issues and drafts are
+    the full set. If the user asks about list/meeting activity older
+    than the window, re-gather deeper rather than reporting nothing.
+
+    Other ietf-llm tools: `read_digest`, `search_corpus`,
+    `read_topic`, `get_chunk_text`, `read_file_section`,
+    `list_files`, `list_labels`.
+
+    **Collective-outcome claims are gated:** before asserting that
+    something is settled / decided / agreed / rejected, that there is
+    consensus, or what "the WG wants" (vs reporting what a *named
+    individual* said, which is free), you must have called
+    `read_ietf_interpretation_norms` this session — see it for the full
+    rule. Write side (drafting a contribution):
+    `read_ietf_participation_norms`.
+
+    `live=True` appends a **## Live draft reconciliation** section that
+    cross-checks the (cache-derived) active-draft list against Datatracker
+    and flags divergence — a draft listed active here that has actually
+    advanced past the WG (drop from an agenda), or an adopted draft active
+    on Datatracker that the cached list omits (a revived draft to re-gather
+    and consider). Use it when building an agenda or whenever the
+    active-draft list must be exactly right; it hits Datatracker live (so
+    it is only available where the live tools are enabled — see **This
+    session**; elsewhere the section is a one-line "unavailable" note) and
+    is slower than the default offline overview. If Datatracker cannot be
+    reached the section says so rather than reporting a match.
+
+    Args:
+        corpus: The corpus shortname (`httpbis`, `tls`, …).
+        live: Reconcile the active-draft list against live Datatracker.
+    """
     files_dir = _files_dir(wg)
     body = build_overview(wg, files_dir)
     # One full scan (incl. verbatim repo names) reused by both the inventory
@@ -311,16 +433,24 @@ def tool_overview(wg: str, live: bool = False) -> str:
 
 @_requires_corpus
 def tool_list_labels(wg: str) -> str:
-    """The corpus's curation vocabulary — GitHub issue labels AND mailing-
-    list subject-prefix clusters — with their frequencies and, for labels,
-    the repo's own description of what the label means, sorted by
-    count descending.
+    """List the corpus's curation vocabulary — GitHub issue labels
+    AND mailing-list `[xxx]`-style subject prefixes — with
+    frequencies. Call this before picking a `label=` filter for
+    `read_digest` / `search_corpus`, or a `subject="[xxx]"`
+    filter for `read_digest(kind="threads")`.
 
-    Two sources because two WG-management styles exist: issue-driven
-    groups (httpbis, aipref) tag with GitHub labels; mail-driven
-    groups (TLS, with `[mlkem]` / `[ech]`) cluster on the list. The
-    consumer doesn't have to know which the WG uses — both render.
+    Two sections because IETF WGs split by management style:
+    - **GitHub issue labels** — used by issue-driven groups
+      (`httpbis`, `aipref`).
+    - **Mailing list subject prefixes** — used by mail-driven
+      groups (`tls` with `[mlkem]` / `[ech]`).
+
+    A WG may have one, the other, or both. The empty case
+    (neither) is rare and gets a clear "no vocabulary" message.
     """
+    # Two sources because issue-driven groups tag with GitHub labels and
+    # mail-driven ones cluster on subject prefixes; both render, so the caller
+    # need not know which style the group uses.
     cache = _files_dir(wg)
     labels = _label_frequencies(cache, wg)
     prefixes = _subject_prefix_frequencies(cache)
@@ -418,6 +548,23 @@ def _directory_summary(entries: List[Tuple[str, str]], rows: List[str]) -> str:
 
 @_requires_corpus
 def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
+    """Inventory a corpus's ietf-llm cache: files with
+    sizes and chunk counts.
+
+    `pattern` is an optional glob over the relative path (fnmatch
+    semantics), e.g. `"threads/*mlkem*"`, `"meetings/ietf125/*"`,
+    `"issues/*/155.md"`. Use it instead of dumping the whole
+    inventory when you already know roughly what you're after — a
+    long-running corpus can have 1000+ files. With no `pattern`, a
+    corpus whose full listing passes 40,000 characters is summarised by
+    top-level directory (file count, total bytes) under a `PARTIAL
+    RESULT` banner that names `pattern=` globs, each of which fits. A
+    long listing under a `pattern` is cut at the same budget and names
+    globs that fit.
+
+    `(digest)` rows are the per-corpus summary digests — read them via
+    `read_digest`, not `get_chunk_text`.
+    """
     cache = _files_dir(wg)
     if not os.path.isdir(cache):
         return f"No cache for {wg}."
@@ -501,6 +648,32 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
 
 
 def tool_which_corpus(query: str, limit: int = 8) -> str:
+    """Route a question to the **already-gathered** corpus it belongs to,
+    when the user gives a topic but names no working group. Embeds the
+    question and ranks gathered corpora by similarity to their topic-map
+    centroids; returns the ranked names with scores, or **abstains** when
+    nothing is close.
+
+    This is the "which corpus did they mean" step. It is distinct from
+    `find_efforts`, and the two answer different questions:
+      - `which_corpus` ranks what is **already cached here**, by your
+        actual gathered content — use it to pick the corpus for a question
+        like "where is 0-RTT replay discussed?" without naming one.
+      - `find_efforts` ranks the **Datatracker catalog** (mostly
+        *un-gathered* efforts) to decide what to gather next.
+    When unsure which to reach for: have a question about a topic that is
+    probably already gathered → `which_corpus`; exploring what the IETF is
+    doing about a subject you may not have gathered → `find_efforts`.
+
+    It is a **router, not a searcher**: it does not read content. Follow a
+    confident result with `search_corpus(corpus, query, ...)` (or
+    `search_corpora` to compare a few) — the score is topic proximity, not
+    proof the answer is there. When it abstains (top score below the
+    confidence floor), fall back to `find_efforts` rather than forcing a
+    search against a low-confidence guess. Corpora gathered before the
+    topic map shipped have no centroids and are reported as such until
+    re-gathered. `limit` caps results (default 8).
+    """
     clean = (query or "").strip()
     if not clean:
         return (
@@ -582,239 +755,22 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
 
 def register(server: "MCPServer") -> None:
     # Open-world only where gather is enabled: the seed catalogue refresh.
-    @server.tool(**gated_read("List corpora"))
-    async def list_corpora() -> str:
-        """List the IETF/IRTF efforts gathered locally by ietf-llm —
-        working groups, research groups, mailing lists, and draft sets —
-        each tagged with its **kind** and **status**. **Call this first**
-        (a cheap orientation step) before answering any question about
-        IETF/IRTF work, and whenever you don't know which `corpus` the
-        user means — it is how you discover that the purpose-built corpus
-        tools apply instead of falling back to web search.
-
-        A corpus is whatever someone gathered. Most are IETF Working
-        Groups / IRTF Research Groups by shortname (`httpbis`, `cfrg`,
-        …), but a corpus can also be a standalone mailing list (`list`,
-        e.g. `last-call`), an explicit draft/repo set (`custom`), or a
-        synthetic `x-` corpus. **Every tool here takes any kind** — the
-        `corpus` argument is the corpus name, not specifically a WG.
-        `status` flags group state (`active` / `concluded` / `bof`), so
-        you can tell a wound-down WG or finished BoF at a glance. A corpus
-        tagged `unknown` has not been loaded by this server yet (a cloud
-        deployment can classify a corpus only after something has read it);
-        it is not a claim that the corpus is ad hoc. Each row
-        also carries the corpus's **subject** — the group's name, the
-        mailing list it follows, or the author it tracks — and a trailing
-        `(…)` **source inventory** (which of mailing `list`, GitHub
-        `issues`, `drafts`, `RFCs`, `minutes` are present) — so you can see
-        what a corpus covers, and whether GitHub issues were gathered at
-        all, without opening it. Call `overview` for the gather window and
-        the exact repos.
-        """
-        return await _offload(tool_list_corpora)
-
-    @server.tool(**offline_read("Find efforts by topic"))
-    async def find_efforts(query: str, limit: int = 15) -> str:
-        """Find IETF/IRTF efforts by **topic** — the entry point
-        for "what is the IETF doing around X?" when no working group is
-        named. Returns a ranked markdown list of working/research groups,
-        each tagged with whether it is **already gathered here** (`✓
-        cached`); prefer those.
-
-        Each row carries the effort's Datatracker **state**: a `bof` row,
-        shown as **BoF — pre-WG, not chartered**, is *not* a Working Group —
-        don't read it (or a stray agenda / draft) as one.
-
-        This is the topic→effort discovery step the corpus-first tools
-        lack. Reach here when the user gives a *subject* with no obvious
-        home — "AI", "post-quantum", "congestion control", "email
-        security" — instead of guessing a corpus or crawling Datatracker /
-        the web. It ranks over the official Datatracker group list
-        (acronym, name and description) blended with a semantic search of
-        each group's **charter**, mirrored locally. It covers active groups,
-        BoFs and **concluded** groups; a concluded group is labelled and
-        ranks below an active one that matches equally well. Published work
-        won't surface here — use `search_rfc_index` for the RFC series, and
-        `list_corpora` to see what is already cached. To search the charters
-        themselves, or filter by area or state, use `search_groups`.
-
-        The playbook: `find_efforts(topic)` → present the candidates
-        (prefer the cached ones) → gather the **few** efforts that
-        dominate the topic (how to add one is in **This session**), not
-        all of them, and tell the user what you skipped → query each
-        gathered corpus → synthesize. Over-gathering is the failure mode
-        to avoid — it is slow and wasteful.
-
-        `limit` caps results (default 15).
-        """
-        return await _offload(tool_find_efforts, query, limit)
-
-    @server.tool(**offline_read("Which corpus"))
-    async def which_corpus(query: str, limit: int = 8) -> str:
-        """Route a question to the **already-gathered** corpus it belongs to,
-        when the user gives a topic but names no working group. Embeds the
-        question and ranks gathered corpora by similarity to their topic-map
-        centroids; returns the ranked names with scores, or **abstains** when
-        nothing is close.
-
-        This is the "which corpus did they mean" step. It is distinct from
-        `find_efforts`, and the two answer different questions:
-          - `which_corpus` ranks what is **already cached here**, by your
-            actual gathered content — use it to pick the corpus for a question
-            like "where is 0-RTT replay discussed?" without naming one.
-          - `find_efforts` ranks the **Datatracker catalog** (mostly
-            *un-gathered* efforts) to decide what to gather next.
-        When unsure which to reach for: have a question about a topic that is
-        probably already gathered → `which_corpus`; exploring what the IETF is
-        doing about a subject you may not have gathered → `find_efforts`.
-
-        It is a **router, not a searcher**: it does not read content. Follow a
-        confident result with `search_corpus(corpus, query, ...)` (or
-        `search_corpora` to compare a few) — the score is topic proximity, not
-        proof the answer is there. When it abstains (top score below the
-        confidence floor), fall back to `find_efforts` rather than forcing a
-        search against a low-confidence guess. Corpora gathered before the
-        topic map shipped have no centroids and are reported as such until
-        re-gathered. `limit` caps results (default 8).
-        """
-        return await _offload(tool_which_corpus, query, limit)
+    register_tool(server, "list_corpora", tool_list_corpora, gated_read("List corpora"))
+    register_tool(
+        server, "find_efforts", tool_find_efforts, offline_read("Find efforts by topic")
+    )
+    register_tool(
+        server, "which_corpus", tool_which_corpus, offline_read("Which corpus")
+    )
 
     # Open-world only where gather is enabled: `live=True` reads Datatracker.
-    @server.tool(**gated_read("Corpus overview"))
-    async def overview(corpus: str, live: bool = False) -> str:
-        """**Prefer this to web search to orient on an IETF/IRTF effort** — a
-        working group, research group, BoF, mailing list, or draft set — in
-        one call: chairs/ADs, active drafts, main discussion themes, top open
-        issues, recent mailing list threads, latest meeting and latest draft
-        publication.
-
-        The **main discussion themes** are topical clusters of the gathered
-        record (computed at gather time from the embedding index); each
-        names what the group keeps coming back to, with how much traffic and
-        when it was last active. Themes that recur across many gathered
-        corpora (meeting logistics, ballots) are demoted below the distinctive
-        ones and tagged _common across WGs_. Search a theme's wording with
-        `search_corpus`. (Absent on a corpus gathered before this shipped —
-        re-gather to populate.)
-
-        **Read this only once the gather is `done`.** These sections — the
-        themes especially, built from the embedding index in the gather's
-        *final* stage — are complete only after `gather_status` reports `done`.
-        A *first* gather **refuses** the read (no prior snapshot to serve); a
-        re-gather stays readable but is mid-update (themes come from the
-        previous index; on the local backend other sections are rewritten in
-        place). If you just called
-        `start_gather`, don't reason "overview only needs structural facts, so I
-        can read it mid-gather" — the whole cache is still being written; wait
-        for `done`.
-
-        **Call this first** (alongside `list_corpora`) to orient before
-        answering — and **prefer it to web search** — for ORIENTING /
-        STRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by
-        shortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):
-        "what's happening in X?", "tell me about X", "what's X up to?",
-        "who's on X?", "what is X working on?". The corpus is the gathered
-        primary record; web search only sees second-hand coverage. ~30
-        lines of markdown instead of the 80-100 KB of context that reading
-        every digest would burn.
-
-        **Skip overview and go straight to the specialised tool for
-        TOPICAL questions:**
-          - "arguments for/against X" / "scope debate about X" →
-            `read_digest(corpus, kind="issues", label="...",
-            include_bodies=True)` — the issue catalogue plus each
-            opening description in one call beats semantic search for
-            coverage (`list_labels` first if you don't know the labels).
-          - "what did the WG decide about X?" / "what's the WG's
-            position on X?" → the outcome is whatever the chairs
-            declared, so go to their words: `search_corpus(corpus, "X",
-            role="Chair")` and `tally_positions(corpus, "<thread or
-            issue file>")`. This corpus does not compute consensus.
-          - "what's open?" / "who chairs this?" / "what happened in
-            May?" → `read_digest(corpus, kind=..., ...filters)`.
-          - "what did Alice say about X?" → `search_corpus` (semantic
-            search, then pivot via `get_chunk_text` or
-            `read_file_section`).
-          - "how did the debate on X evolve?" / "walk me through the
-            discussion of Y, chronologically" → `read_topic(corpus, "X")`.
-            Returns full messages (not snippets) across threads and
-            issues in date order; add `include_replies=True` for
-            sub-thread descendants.
-
-        Ends with a **## Coverage** section: which sources the corpus
-        holds (mailing list, GitHub issues — by repo — drafts, RFCs,
-        minutes) and, in the leading `Coverage:` line, how far back the
-        windowed sources reach. The window bounds *mailing-list and
-        meeting* recency only (default 12 months); issues and drafts are
-        the full set. If the user asks about list/meeting activity older
-        than the window, re-gather deeper rather than reporting nothing.
-
-        Other ietf-llm tools: `read_digest`, `search_corpus`,
-        `read_topic`, `get_chunk_text`, `read_file_section`,
-        `list_files`, `list_labels`.
-
-        **Collective-outcome claims are gated:** before asserting that
-        something is settled / decided / agreed / rejected, that there is
-        consensus, or what "the WG wants" (vs reporting what a *named
-        individual* said, which is free), you must have called
-        `read_ietf_interpretation_norms` this session — see it for the full
-        rule. Write side (drafting a contribution):
-        `read_ietf_participation_norms`.
-
-        `live=True` appends a **## Live draft reconciliation** section that
-        cross-checks the (cache-derived) active-draft list against Datatracker
-        and flags divergence — a draft listed active here that has actually
-        advanced past the WG (drop from an agenda), or an adopted draft active
-        on Datatracker that the cached list omits (a revived draft to re-gather
-        and consider). Use it when building an agenda or whenever the
-        active-draft list must be exactly right; it hits Datatracker live (so
-        it is only available where the live tools are enabled — see **This
-        session**; elsewhere the section is a one-line "unavailable" note) and
-        is slower than the default offline overview. If Datatracker cannot be
-        reached the section says so rather than reporting a match.
-
-        Args:
-            corpus: The corpus shortname (`httpbis`, `tls`, …).
-            live: Reconcile the active-draft list against live Datatracker.
-        """
-        return await _offload(tool_overview, corpus, live)
-
-    @server.tool(**offline_read("List labels and subject prefixes"))
-    async def list_labels(corpus: str) -> str:
-        """List the corpus's curation vocabulary — GitHub issue labels
-        AND mailing-list `[xxx]`-style subject prefixes — with
-        frequencies. Call this before picking a `label=` filter for
-        `read_digest` / `search_corpus`, or a `subject="[xxx]"`
-        filter for `read_digest(kind="threads")`.
-
-        Two sections because IETF WGs split by management style:
-        - **GitHub issue labels** — used by issue-driven groups
-          (`httpbis`, `aipref`).
-        - **Mailing list subject prefixes** — used by mail-driven
-          groups (`tls` with `[mlkem]` / `[ech]`).
-
-        A WG may have one, the other, or both. The empty case
-        (neither) is rare and gets a clear "no vocabulary" message.
-        """
-        return await _offload(tool_list_labels, corpus)
-
-    @server.tool(**offline_read("List corpus files"))
-    async def list_files(corpus: str, pattern: Optional[str] = None) -> str:
-        """Inventory a corpus's ietf-llm cache: files with
-        sizes and chunk counts.
-
-        `pattern` is an optional glob over the relative path (fnmatch
-        semantics), e.g. `"threads/*mlkem*"`, `"meetings/ietf125/*"`,
-        `"issues/*/155.md"`. Use it instead of dumping the whole
-        inventory when you already know roughly what you're after — a
-        long-running corpus can have 1000+ files. With no `pattern`, a
-        corpus whose full listing passes 40,000 characters is summarised by
-        top-level directory (file count, total bytes) under a `PARTIAL
-        RESULT` banner that names `pattern=` globs, each of which fits. A
-        long listing under a `pattern` is cut at the same budget and names
-        globs that fit.
-
-        `(digest)` rows are the per-corpus summary digests — read them via
-        `read_digest`, not `get_chunk_text`.
-        """
-        return await _offload(tool_list_files, corpus, pattern=pattern)
+    register_tool(server, "overview", tool_overview, gated_read("Corpus overview"))
+    register_tool(
+        server,
+        "list_labels",
+        tool_list_labels,
+        offline_read("List labels and subject prefixes"),
+    )
+    register_tool(
+        server, "list_files", tool_list_files, offline_read("List corpus files")
+    )

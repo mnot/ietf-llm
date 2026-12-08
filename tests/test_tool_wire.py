@@ -129,7 +129,7 @@ CASES: Dict[str, Case] = {
         },
     ),
     "get_rfc_info": Case(
-        rfcs._render_rfc_live, {"rfc": 9110}, {"number": "9110"}
+        rfcs._render_rfc_live, {"rfc": 9110}, {"rfc": "9110"}
     ),
     "get_group_info": Case(
         groups.tool_get_group_info,

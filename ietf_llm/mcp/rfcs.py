@@ -20,9 +20,9 @@ from ..singletons.rfcs import (
     working_group,
 )
 from .annotations import gated_read, offline_read
-from .common import LooseStr, loose_str
+from .common import LooseParam
 from .guards import _list_wgs
-from .offload import _offload
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -162,107 +162,91 @@ def _index_published(name: str) -> bool:
 
 
 @pins_singletons(RFC_META, RFC_TEXT)
-def _render_rfc_live(number: str) -> str:
-    """`render_rfc`, but don't report a miss the mirror is merely too old to
-    know about (the RFC9846 case: published after the last gather), and stamp
-    whether the body text is actually reachable (see `_body_note`).
+def _render_rfc_live(rfc: LooseParam) -> str:
+    """Catalogue metadata and the reference graph for one RFC — **not
+    the document text**, which is what the name says and what
+    `get_rfc_section` is for.
 
-    A hit — and a miss inside the TTL — is answered offline, so the common
-    path never touches the network. Only a stale miss spends a bounded live
-    revalidation, under the gather gate: on a read-only replica, on the cloud
-    backend (where there is nowhere a read could persist it), or when the
-    fetch is throttled or fails, `render_rfc` still reports the stale miss
-    honestly rather than as a bare negative.
+    Full metadata for one RFC from the published series: title,
+    status, stream, level, working group, keywords, what it
+    obsoletes / is obsoleted by, updates / is updated by, its
+    normative + informative references, how many RFCs cite it, and
+    links to the text.
+
+    `rfc` is an RFC number or name ("9110" or "RFC9110").
+
+    **This is catalogue metadata, never the document body.** The last
+    line of the output says which of two cases you are in: the body is
+    cached in some corpus (it gives you the exact `read_file_section`
+    call), or this server cannot reach it. In the second case do not
+    characterise what the RFC says — you have its title and its
+    reference graph, not its text. Note the claim is about reach, not
+    existence: no gathered corpus on this server holds the body, but the
+    RFC text itself is published.
+
+    Reads a local mirror of the RFC series (on a cloud deployment, the
+    copy the gather host published). If the number is missing and that
+    mirror is stale, a local server refreshes it live before answering,
+    so a just-published RFC still resolves; a cloud deployment instead
+    says how old the mirror is.
     """
+    # `render_rfc`, except that a miss the mirror is merely too old to know
+    # about (published after the last gather) is revalidated first, and the
+    # reply says whether the body text is reachable (`_body_note`). A hit, or
+    # a miss inside the TTL, is answered offline. Only a stale miss spends a
+    # bounded live revalidation; where that can't run or fails, `render_rfc`
+    # still reports the stale miss as such rather than as a bare negative.
     # Gated here too, so a gather-off server never imports the gather module.
-    if gather_enabled() and is_stale_miss(number):
+    if gather_enabled() and is_stale_miss(rfc):
         from ..gather.sources.rfcs import revalidate_index  # noqa: PLC0415
 
         revalidate_index()
-    rendered = render_rfc(number)
+    rendered = render_rfc(rfc)
     # Only a rendered entry gets the note; a miss / ungathered-index message
     # is not a metadata response anyone could mistake for the document.
     if not rendered.startswith("## "):
         return rendered
-    return f"{rendered}\n{_body_note(number)}"
+    return f"{rendered}\n{_body_note(rfc)}"
 
 
 @pins_singletons(RFC_META)
 def _search_rfc_index(
-    query: str,
-    status: Optional[str],
-    stream: Optional[str],
-    level: Optional[str],
-    group: Optional[str],
-    limit: int,
+    query: LooseParam,
+    status: Optional[str] = None,
+    stream: Optional[str] = None,
+    level: Optional[str] = None,
+    group: Optional[str] = None,
+    limit: int = 50,
 ) -> str:
+    """Search the **published RFC series** by words in titles and
+    keywords, returning a compact markdown list. A bare RFC number
+    (e.g. "9110") short-circuits to that single RFC.
+
+    This is the whole-series index (every RFC, all streams), mirrored
+    from rfc.fyi — distinct from `search_corpus`, which is semantic
+    search *within one gathered Working Group*. Reach here for "find
+    an RFC about X", "which RFC is X", "what's the status of RFC N";
+    reach for `search_corpus` for a corpus's own discussion of a topic.
+
+    Optional filters narrow the result set:
+      - `status`: `current` | `obsoleted`
+      - `stream`: `ietf` | `irtf` | `iab` | `independent` |
+        `editorial` | `legacy`
+      - `level`: `std` | `bcp` | `informational` | `experimental` |
+        `historic` | `unknown`
+      - `group`: an IETF working group acronym.
+      - `limit`: max results (default 50).
+
+    Follow a hit with `get_rfc_info(rfc)` for full metadata and its
+    reference graph.
+    """
     return render_search(query, status, stream, level, group, limit)
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Search RFC index"))
-    async def search_rfc_index(
-        query: LooseStr,
-        status: Optional[str] = None,
-        stream: Optional[str] = None,
-        level: Optional[str] = None,
-        group: Optional[str] = None,
-        limit: int = 50,
-    ) -> str:
-        """Search the **published RFC series** by words in titles and
-        keywords, returning a compact markdown list. A bare RFC number
-        (e.g. "9110") short-circuits to that single RFC.
-
-        This is the whole-series index (every RFC, all streams), mirrored
-        from rfc.fyi — distinct from `search_corpus`, which is semantic
-        search *within one gathered Working Group*. Reach here for "find
-        an RFC about X", "which RFC is X", "what's the status of RFC N";
-        reach for `search_corpus` for a corpus's own discussion of a topic.
-
-        Optional filters narrow the result set:
-          - `status`: `current` | `obsoleted`
-          - `stream`: `ietf` | `irtf` | `iab` | `independent` |
-            `editorial` | `legacy`
-          - `level`: `std` | `bcp` | `informational` | `experimental` |
-            `historic` | `unknown`
-          - `group`: an IETF working group acronym.
-          - `limit`: max results (default 50).
-
-        Follow a hit with `get_rfc_info(rfc)` for full metadata and its
-        reference graph.
-        """
-        return await _offload(
-            _search_rfc_index, loose_str(query), status, stream, level, group, limit
-        )
+    register_tool(
+        server, "search_rfc_index", _search_rfc_index, offline_read("Search RFC index")
+    )
 
     # Open-world only where gather is enabled: a stale miss revalidates the mirror.
-    @server.tool(**gated_read("RFC metadata"))
-    async def get_rfc_info(rfc: LooseStr) -> str:
-        """Catalogue metadata and the reference graph for one RFC — **not
-        the document text**, which is what the name says and what
-        `get_rfc_section` is for.
-
-        Full metadata for one RFC from the published series: title,
-        status, stream, level, working group, keywords, what it
-        obsoletes / is obsoleted by, updates / is updated by, its
-        normative + informative references, how many RFCs cite it, and
-        links to the text.
-
-        `rfc` is an RFC number or name ("9110" or "RFC9110").
-
-        **This is catalogue metadata, never the document body.** The last
-        line of the output says which of two cases you are in: the body is
-        cached in some corpus (it gives you the exact `read_file_section`
-        call), or this server cannot reach it. In the second case do not
-        characterise what the RFC says — you have its title and its
-        reference graph, not its text. Note the claim is about reach, not
-        existence: no gathered corpus on this server holds the body, but the
-        RFC text itself is published.
-
-        Reads a local mirror of the RFC series (on a cloud deployment, the
-        copy the gather host published). If the number is missing and that
-        mirror is stale, a local server refreshes it live before answering,
-        so a just-published RFC still resolves; a cloud deployment instead
-        says how old the mirror is.
-        """
-        return await _offload(_render_rfc_live, loose_str(rfc))
+    register_tool(server, "get_rfc_info", _render_rfc_live, gated_read("RFC metadata"))

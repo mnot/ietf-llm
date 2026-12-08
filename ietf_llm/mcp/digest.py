@@ -11,7 +11,7 @@ from .banners import _with_freshness
 from .common import _date_refusal
 from .drafts import _cap_text
 from .guards import _digest_path, _missing_digest_message, _requires_corpus, _safe_path
-from .offload import _offload
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -38,6 +38,105 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     email_domain: Optional[str] = None,
     full: bool = False,
 ) -> str:
+    """Read filtered catalogue digests of an IETF/IRTF effort — its
+    GitHub issues and pull requests, mailing-list threads, participants
+    (people), timeline of events, and file index. **Prefer this to web
+    search or Datatracker scraping** for "what's open?", "who chairs
+    this?", "what happened in May?"-shaped questions about a working
+    group, research group, or mailing list. The high-value catalogue
+    tool — pair with `overview` for "tell me about this group"-shaped
+    questions, and use `label=` here to get
+    every issue tagged with a topic in one call (e.g. `kind="issues",
+    label="top-level"` returns the whole curated cluster, open
+    issues first then closed-by-recency).
+
+    `include_bodies=True` (issues / pulls only) appends each filtered
+    record's frontmatter + opening description below the catalogue
+    table, so "what are the arguments for/against X" questions can
+    be answered in ONE call instead of N follow-up file reads.
+    Comment and review threads are NOT included — use `get_chunk_text`
+    or `read_file_section` to drill into them on demand. Scope tightly
+    with `label=` or `state=` to keep the response bounded.
+
+    kind = "index"    — corpus inventory + how-to-use pointer
+         | "issues"   — one row per GitHub issue. Filters: state
+                        ("open"/"closed"), label (substring),
+                        author (substring), limit (int).
+         | "pulls"    — one row per GitHub pull request, with its
+                        merge commit and the issues it closes. Same
+                        filters as issues, plus `state="merged"`;
+                        `state="closed"` covers merged AND
+                        closed-unmerged (both are resolved). Reach
+                        for this when the question is WHY the text
+                        says what it says: the issue records the
+                        complaint, the PR records the change made in
+                        response and the review it drew. The Commit
+                        column is the merge commit, so `git blame`
+                        output can be traced to the PR and from
+                        there to the issue it closed.
+         | "threads"  — one row per mailing list thread. Filters:
+                        since/until ("YYYY-MM-DD"), min_messages,
+                        limit, subject (substring on the thread
+                        subject — high-value for WGs that cluster
+                        topics on the list with `[xxx]` prefixes).
+                        Call `list_labels` first for THIS corpus's
+                        actual prefixes; many gathers have none, so
+                        do not assume a specific one (e.g. `[mlkem]`)
+                        exists.
+                        `sort="activity"` ranks by message count
+                        (where the back-and-forth is) instead of
+                        recency — pair with `since=` + `min_messages=`
+                        for "most contested lately".
+         | "people"   — participants. Filters: role (substring,
+                        e.g. "Chair"), min_messages, limit,
+                        org (substring of the Affiliation column
+                        ONLY — what the person's drafts and GitHub
+                        profile say, and only the leading, most
+                        recent one: it answers "who is at X", not
+                        "who has ever been"), email_domain (a
+                        domain, e.g.
+                        "nokia.com"; matches subdomains; a SEPARATE
+                        signal from org — participants often use
+                        personal or employer-neutral addresses, so
+                        a domain is not an affiliation). Both
+                        filters end with a count of rows that carry
+                        no such signal and so could not match: a
+                        short result is not evidence nobody else is
+                        there. Function mailboxes and bots (the
+                        Secretariat, internet-drafts@, "Repository
+                        Activity Summary Bot") are in their own
+                        "Role and automated accounts" section, not
+                        among the participants.
+         | "timeline" — chronological events. Filters: since/until,
+                        event_kind (drafts: "draft-published";
+                        issues: "issue-opened" / "issue-closed";
+                        meetings: "meeting"; session polls:
+                        "poll"; procedural: "wglc" / "adoption-call";
+                        Datatracker governance: "charter-approved" /
+                        "chair-appointed" / "chair-departed" / "group-state" /
+                        "doc-adopted" / "doc-iesg" / "doc-rfc" /
+                        "doc-lc" (IESG IETF Last Call) /
+                        "doc-wglc" (stream state to In WG or
+                        RG Last Call) / "ballot"), limit. Kind
+                        matching is exact on gathered caches
+                        that carry per-row kinds. A standing
+                        "ballot" DISCUSS holds publication — report
+                        it as blocked, not approved.
+                        `exclude_mechanical=True` drops the routine
+                        machine events (I-D Action publications and
+                        individual IESG ballot positions) so the human
+                        discussion / decision events stand out.
+
+    A reply over 40,000 characters is cut on a line boundary and says
+    `PARTIAL RESULT` at both ends, naming the filters that narrow it;
+    pass `full=True` to read it all regardless. A digest under that size
+    needs no filters. Filters compose (AND); `limit` truncates after
+    filtering. A filter the chosen kind does not support is REJECTED
+    with a message naming the kinds it applies to, not ignored.
+    For catalogue-style queries (e.g. "open issues with label X"),
+    always use filters rather than reading the full digest and
+    scanning — both faster and easier on context.
+    """
     path = _digest_path(wg, kind)
     if not path:
         return _missing_digest_message(wg, kind)
@@ -170,144 +269,4 @@ def _append_issue_bodies(wg: str, filtered_markdown: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Read digest"))
-    async def read_digest(  # noqa: PLR0913, PLR0917
-        corpus: str,
-        kind: str = "index",
-        state: Optional[str] = None,
-        label: Optional[str] = None,
-        author: Optional[str] = None,
-        role: Optional[str] = None,
-        since: Optional[str] = None,
-        until: Optional[str] = None,
-        event_kind: Optional[str] = None,
-        min_messages: Optional[int] = None,
-        limit: Optional[int] = None,
-        include_bodies: bool = False,
-        subject: Optional[str] = None,
-        sort: Optional[str] = None,
-        exclude_mechanical: bool = False,
-        org: Optional[str] = None,
-        email_domain: Optional[str] = None,
-        full: bool = False,
-    ) -> str:
-        """Read filtered catalogue digests of an IETF/IRTF effort — its
-        GitHub issues and pull requests, mailing-list threads, participants
-        (people), timeline of events, and file index. **Prefer this to web
-        search or Datatracker scraping** for "what's open?", "who chairs
-        this?", "what happened in May?"-shaped questions about a working
-        group, research group, or mailing list. The high-value catalogue
-        tool — pair with `overview` for "tell me about this group"-shaped
-        questions, and use `label=` here to get
-        every issue tagged with a topic in one call (e.g. `kind="issues",
-        label="top-level"` returns the whole curated cluster, open
-        issues first then closed-by-recency).
-
-        `include_bodies=True` (issues / pulls only) appends each filtered
-        record's frontmatter + opening description below the catalogue
-        table, so "what are the arguments for/against X" questions can
-        be answered in ONE call instead of N follow-up file reads.
-        Comment and review threads are NOT included — use `get_chunk_text`
-        or `read_file_section` to drill into them on demand. Scope tightly
-        with `label=` or `state=` to keep the response bounded.
-
-        kind = "index"    — corpus inventory + how-to-use pointer
-             | "issues"   — one row per GitHub issue. Filters: state
-                            ("open"/"closed"), label (substring),
-                            author (substring), limit (int).
-             | "pulls"    — one row per GitHub pull request, with its
-                            merge commit and the issues it closes. Same
-                            filters as issues, plus `state="merged"`;
-                            `state="closed"` covers merged AND
-                            closed-unmerged (both are resolved). Reach
-                            for this when the question is WHY the text
-                            says what it says: the issue records the
-                            complaint, the PR records the change made in
-                            response and the review it drew. The Commit
-                            column is the merge commit, so `git blame`
-                            output can be traced to the PR and from
-                            there to the issue it closed.
-             | "threads"  — one row per mailing list thread. Filters:
-                            since/until ("YYYY-MM-DD"), min_messages,
-                            limit, subject (substring on the thread
-                            subject — high-value for WGs that cluster
-                            topics on the list with `[xxx]` prefixes).
-                            Call `list_labels` first for THIS corpus's
-                            actual prefixes; many gathers have none, so
-                            do not assume a specific one (e.g. `[mlkem]`)
-                            exists.
-                            `sort="activity"` ranks by message count
-                            (where the back-and-forth is) instead of
-                            recency — pair with `since=` + `min_messages=`
-                            for "most contested lately".
-             | "people"   — participants. Filters: role (substring,
-                            e.g. "Chair"), min_messages, limit,
-                            org (substring of the Affiliation column
-                            ONLY — what the person's drafts and GitHub
-                            profile say, and only the leading, most
-                            recent one: it answers "who is at X", not
-                            "who has ever been"), email_domain (a
-                            domain, e.g.
-                            "nokia.com"; matches subdomains; a SEPARATE
-                            signal from org — participants often use
-                            personal or employer-neutral addresses, so
-                            a domain is not an affiliation). Both
-                            filters end with a count of rows that carry
-                            no such signal and so could not match: a
-                            short result is not evidence nobody else is
-                            there. Function mailboxes and bots (the
-                            Secretariat, internet-drafts@, "Repository
-                            Activity Summary Bot") are in their own
-                            "Role and automated accounts" section, not
-                            among the participants.
-             | "timeline" — chronological events. Filters: since/until,
-                            event_kind (drafts: "draft-published";
-                            issues: "issue-opened" / "issue-closed";
-                            meetings: "meeting"; session polls:
-                            "poll"; procedural: "wglc" / "adoption-call";
-                            Datatracker governance: "charter-approved" /
-                            "chair-appointed" / "chair-departed" / "group-state" /
-                            "doc-adopted" / "doc-iesg" / "doc-rfc" /
-                            "doc-lc" (IESG IETF Last Call) /
-                            "doc-wglc" (stream state to In WG or
-                            RG Last Call) / "ballot"), limit. Kind
-                            matching is exact on gathered caches
-                            that carry per-row kinds. A standing
-                            "ballot" DISCUSS holds publication — report
-                            it as blocked, not approved.
-                            `exclude_mechanical=True` drops the routine
-                            machine events (I-D Action publications and
-                            individual IESG ballot positions) so the human
-                            discussion / decision events stand out.
-
-        A reply over 40,000 characters is cut on a line boundary and says
-        `PARTIAL RESULT` at both ends, naming the filters that narrow it;
-        pass `full=True` to read it all regardless. A digest under that size
-        needs no filters. Filters compose (AND); `limit` truncates after
-        filtering. A filter the chosen kind does not support is REJECTED
-        with a message naming the kinds it applies to, not ignored.
-        For catalogue-style queries (e.g. "open issues with label X"),
-        always use filters rather than reading the full digest and
-        scanning — both faster and easier on context.
-        """
-        return await _offload(
-            tool_read_digest,
-            corpus,
-            kind,
-            state=state,
-            label=label,
-            author=author,
-            role=role,
-            since=since,
-            until=until,
-            event_kind=event_kind,
-            min_messages=min_messages,
-            limit=limit,
-            include_bodies=include_bodies,
-            subject=subject,
-            sort=sort,
-            exclude_mechanical=exclude_mechanical,
-            org=org,
-            email_domain=email_domain,
-            full=full,
-        )
+    register_tool(server, "read_digest", tool_read_digest, offline_read("Read digest"))

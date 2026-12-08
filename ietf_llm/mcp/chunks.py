@@ -15,8 +15,8 @@ from .banners import _append_participation_nudge, _with_freshness
 from .common import MAX_CHUNK_RANGE, MAX_LINES_DEFAULT, MAX_LINES_HARD_CAP
 from .drafts import _MAX_WINDOW_CHARS, _resolve_issue_file, _truncation_notice
 from .guards import _DIGEST_KINDS, _files_dir, _requires_corpus, _safe_path
-from .offload import _offload
 from .session import _regather_call
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
@@ -79,14 +79,16 @@ def _github_url_from_file(wg: str, url: str) -> Optional[str]:
 
 @_requires_corpus
 def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
-    """Fetch multiple (file, chunk_idx [, end_chunk_idx]) chunks in one
-    call. Returns the concatenated chunk texts, each prefixed with its
-    file + chunk-index header. Total chunks across all requests are
-    capped at MAX_CHUNK_RANGE (20).
+    """Fetch multiple chunks from a corpus in one call.
+    `requests` is a list of dicts, each with:
+      - `file` (str): chunk's source file
+      - `chunk_idx` (int): first chunk index
+      - `end_chunk_idx` (int, optional): last chunk index (inclusive)
+        for a range from this file
 
-    Use this when search_corpus or read_digest returns multiple hits
-    spanning different files and you want to read them all together
-    rather than round-tripping per file.
+    Use when search_corpus returned hits across multiple files and
+    you want all of them in one round-trip rather than N calls.
+    Total chunks across all requests are capped at 20.
     """
     # Defensive against the consumer passing a single dict instead of a
     # list — MCP serialisation can flatten unintentionally.
@@ -143,44 +145,44 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
 
 @_requires_corpus
 def tool_get_by_url(wg: str, url: str) -> str:
-    """Resolve a citation URL to its cached corpus content.
+    """Resolve a citation URL to its cached content in a corpus.
 
-    Use this whenever you encounter an archive permalink in a message
-    body, a footnote, or another tool's output and want the gathered
-    message behind it — don't conclude "not in the corpus" from a bare
-    URL without trying here first.
+    Use this whenever you meet an archive permalink in a message body,
+    a footnote, or another tool's output and want the gathered record
+    behind it; don't conclude "not in the corpus" from a bare URL
+    without trying here first.
 
-    Matches against the `url` column the chunker stamped at index time,
-    tolerant of the incidental spelling differences a mail client adds
-    (trailing slash, `http`/`https`, leading `www.`, `<...>` wrapping,
-    `#fragment`). Two cases by URL kind:
+    Matching tolerates the incidental spelling differences a mail
+    client adds (trailing slash, `http`/`https`, leading `www.`,
+    `<...>` wrapping, `#fragment`). By URL kind:
 
-    - **Thread `Archived-At:` permalink** → matches exactly one chunk
-      (per-message). Returned as a single chunk. The stored form varies
-      by list: most IETF lists use
-      `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, while some
-      (e.g. httpbis) use `https://www.w3.org/mid/<message-id>`. Both
-      resolve; paste whichever form you have.
-    - **GitHub issue or pull-request URL** (`…/issues/N`, `…/pull/N`) →
-      the whole per-issue / per-PR file, since the consumer almost
-      certainly wants the record, not just its frontmatter header. Issue
-      URLs resolve through the index (file-level URL, every chunk);
-      PR URLs are read straight off disk, because per-PR files are
-      deliberately not embedded.
-    - **Draft / charter URL** (file-level) → a draft's
+    - **Mailing-list `Archived-At:` permalink** matches one message and
+      returns that chunk, the same shape as `get_chunk_text`. The stored
+      form varies by list: most IETF lists use
+      `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.
+      httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;
+      paste whichever form you have.
+    - **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)
+      returns the whole per-issue / per-PR file, not just its header.
+      Pull-request files are not embedded, so they are read from disk.
+    - **Draft or charter URL**: a draft's
       `https://datatracker.ietf.org/doc/<name>/` page or a charter's
-      `Source:` URL. Returned as the file's concatenated content. A draft
-      URL is stamped on every revision, so only the **latest revision** is
-      rendered, with the other revisions' files listed (fetch one with
+      `Source:` URL returns the file's concatenated content. A draft URL
+      is stamped on every revision, so only the latest revision is
+      rendered and the other revisions' files are listed (read one with
       `get_chunk_text` / `read_file_section`). Output is capped at about
       40,000 characters; a longer file ends in a `PARTIAL READ` banner
       naming the `get_chunk_text` call that continues it.
 
-    One unbridged gap: a `mailarchive.ietf.org/arch/msg/<token>` link
-    will not resolve against a message stored under its `www.w3.org/mid`
-    form (or vice versa) — the opaque token and the Message-ID are not
-    string-convertible. Same list, different identifier scheme.
+    One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
+    resolve against a message stored under its `www.w3.org/mid` form
+    (or the reverse); the opaque token and the Message-ID cannot be
+    converted into each other. Same list, different identifier scheme.
     """
+    # Matches the `url` column the chunker stamped at index time. A
+    # `mailarchive.ietf.org/arch/msg/<token>` link cannot resolve against a
+    # message stored under its `www.w3.org/mid` form (or the reverse): the
+    # token and the Message-ID are not convertible.
     matches = find_chunks_by_url(wg, url)
     if not matches:
         # Per-PR files are not embedded, so a `…/pull/N` link can never
@@ -303,8 +305,21 @@ def tool_get_chunk(  # noqa: PLR0911
     file: str,
     chunk_idx: int,
     end_chunk_idx: Optional[int] = None,
+    *,
     add_nudge: bool = True,
 ) -> str:
+    """Get full text of a chunk (or a consecutive range) from a
+    corpus — typically a single
+    mailing list message, an issue comment, or a draft section,
+    as returned by `search_corpus`.
+
+    Pass `end_chunk_idx` to fetch a consecutive range in one call
+    (e.g. an entire short thread). Range size is capped at
+    20 chunks per call.
+
+    Note: per-corpus digests (`digests/*.md`) are not chunked — use
+    `read_digest` for those.
+    """
     # Digest files aren't chunked — point the caller at read_digest
     # instead of returning the unhelpful "Chunk not found".
     digest_kind = _digest_kind_for_file(wg, file)
@@ -399,6 +414,18 @@ def tool_read_file_section(
     start_line: int = 1,
     max_lines: int = MAX_LINES_DEFAULT,
 ) -> str:
+    """Read a bounded section of any file in a corpus's
+    ietf-llm cache (per-thread files, per-issue files, drafts,
+    slides, transcripts, minutes; RFC bodies only when gathered with
+    `--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines
+    per call; the caller can raise `max_lines` up to a hard cap of 5000.
+    A result is also cut at about 40,000 characters, whichever bound
+    comes first, so a thread with a pasted log can't blow the context
+    window. A cut read carries a `PARTIAL READ` banner before and after
+    the file text, naming the `start_line` to continue from; the banner
+    is not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large
+    files.
+    """
     # Reading a digest file by line range works but is the wrong shape
     # for catalogue queries — nudge towards read_digest with filters.
     digest_kind = _digest_kind_for_file(wg, file)
@@ -489,104 +516,19 @@ def _read_section(path: str, start_line: int, max_lines: int) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Read chunk"))
-    async def get_chunk_text(
-        corpus: str,
-        file: str,
-        chunk_idx: int,
-        end_chunk_idx: Optional[int] = None,
-    ) -> str:
-        """Get full text of a chunk (or a consecutive range) from a
-        corpus — typically a single
-        mailing list message, an issue comment, or a draft section,
-        as returned by `search_corpus`.
-
-        Pass `end_chunk_idx` to fetch a consecutive range in one call
-        (e.g. an entire short thread). Range size is capped at
-        20 chunks per call.
-
-        Note: per-corpus digests (`digests/*.md`) are not chunked — use
-        `read_digest` for those.
-        """
-        return await _offload(
-            tool_get_chunk, corpus, file, chunk_idx, end_chunk_idx=end_chunk_idx
-        )
-
-    @server.tool(**offline_read("Read chunks"))
-    async def get_chunks_batch(
-        corpus: str,
-        requests: List[Dict[str, Any]],
-    ) -> str:
-        """Fetch multiple chunks from a corpus in one call.
-        `requests` is a list of dicts, each with:
-          - `file` (str): chunk's source file
-          - `chunk_idx` (int): first chunk index
-          - `end_chunk_idx` (int, optional): last chunk index (inclusive)
-            for a range from this file
-
-        Use when search_corpus returned hits across multiple files and
-        you want all of them in one round-trip rather than N calls.
-        Total chunks across all requests are capped at 20.
-        """
-        return await _offload(tool_get_chunks_batch, corpus, requests)
-
-    @server.tool(**offline_read("Resolve URL to corpus content"))
-    async def get_by_url(corpus: str, url: str) -> str:
-        """Resolve a citation URL to its cached content in a corpus.
-
-        Use this whenever you meet an archive permalink in a message body,
-        a footnote, or another tool's output and want the gathered record
-        behind it; don't conclude "not in the corpus" from a bare URL
-        without trying here first.
-
-        Matching tolerates the incidental spelling differences a mail
-        client adds (trailing slash, `http`/`https`, leading `www.`,
-        `<...>` wrapping, `#fragment`). By URL kind:
-
-        - **Mailing-list `Archived-At:` permalink** matches one message and
-          returns that chunk, the same shape as `get_chunk_text`. The stored
-          form varies by list: most IETF lists use
-          `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.
-          httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;
-          paste whichever form you have.
-        - **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)
-          returns the whole per-issue / per-PR file, not just its header.
-          Pull-request files are not embedded, so they are read from disk.
-        - **Draft or charter URL**: a draft's
-          `https://datatracker.ietf.org/doc/<name>/` page or a charter's
-          `Source:` URL returns the file's concatenated content. A draft URL
-          is stamped on every revision, so only the latest revision is
-          rendered and the other revisions' files are listed (read one with
-          `get_chunk_text` / `read_file_section`). Output is capped at about
-          40,000 characters; a longer file ends in a `PARTIAL READ` banner
-          naming the `get_chunk_text` call that continues it.
-
-        One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
-        resolve against a message stored under its `www.w3.org/mid` form
-        (or the reverse); the opaque token and the Message-ID cannot be
-        converted into each other. Same list, different identifier scheme.
-        """
-        return await _offload(tool_get_by_url, corpus, url)
-
-    @server.tool(**offline_read("Read file section"))
-    async def read_file_section(
-        corpus: str,
-        file: str,
-        start_line: int = 1,
-        max_lines: int = MAX_LINES_DEFAULT,
-    ) -> str:
-        """Read a bounded section of any file in a corpus's
-        ietf-llm cache (per-thread files, per-issue files, drafts,
-        slides, transcripts, minutes; RFC bodies only when gathered with
-        `--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines
-        per call; the caller can raise `max_lines` up to a hard cap of 5000.
-        A result is also cut at about 40,000 characters, whichever bound
-        comes first, so a thread with a pasted log can't blow the context
-        window. A cut read carries a `PARTIAL READ` banner before and after
-        the file text, naming the `start_line` to continue from; the banner
-        is not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large
-        files.
-        """
-        return await _offload(
-            tool_read_file_section, corpus, file, start_line, max_lines
-        )
+    register_tool(server, "get_chunk_text", tool_get_chunk, offline_read("Read chunk"))
+    register_tool(
+        server, "get_chunks_batch", tool_get_chunks_batch, offline_read("Read chunks")
+    )
+    register_tool(
+        server,
+        "get_by_url",
+        tool_get_by_url,
+        offline_read("Resolve URL to corpus content"),
+    )
+    register_tool(
+        server,
+        "read_file_section",
+        tool_read_file_section,
+        offline_read("Read file section"),
+    )

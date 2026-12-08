@@ -14,24 +14,49 @@ from . import debug_log
 from .annotations import cache_write, live_read, offline_read
 from .env import _gather_max_wait, _tool_timeout_seconds
 from .guards import _corpus_exists
-from .offload import _offload
 from .session import (
     _gather_elapsed,
     _gather_status_call,
     _stage_phrase,
     _store_is_local,
 )
+from .wire import register_tool
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
 
-def tool_get_session_log(limit: int, since_seconds: Optional[float]) -> str:
-    """Render the tail of the per-process debug log as JSON.
+def tool_get_session_log(
+    limit: int = 200, since_seconds: Optional[float] = None
+) -> str:
+    """Return recent per-request telemetry from THIS MCP server
+    process — a diagnostic facility for investigating
+    client-side stalls/timeouts. Only registered when the
+    server was launched with `IETF_LLM_DEBUG_LOG=1`.
 
-    Sync helper for the `get_session_log` MCP tool; lives next to
-    `_offload` because it's part of the same diagnostic facility.
-    Temporary — removed when stall investigation closes."""
+    Each tool call emits a sequence of events keyed by request
+    id: `offload_start` (dispatched off the event loop),
+    `thread_started` (anyio worker picked it up — gap from
+    `offload_start` is the thread-pool queue wait),
+    `thread_returned` or `thread_error`, and `offload_end`
+    (always emitted, with `status` ∈ ok / timeout / exception
+    / unknown). A daemon thread also writes a `heartbeat` event
+    every 10s so an idle process is distinguishable from a
+    wedged one.
+
+    Returns a JSON object with `path` (the full log file on
+    disk), `enabled`, `event_count`, and `events`. If the
+    client is reporting a stall, call this with `since_seconds`
+    covering the stall window to get just the relevant tail
+    (applied to the last `limit` events).
+
+    Args:
+        limit: Max events to return from the tail (default 200;
+            capped at 1000, and 0 means the cap).
+        since_seconds: If set, only return events from the last
+            N seconds of process time.
+    """
+    # Temporary: removed when the stall investigation closes.
     events = debug_log.read_tail(limit=limit, since_seconds=since_seconds)
     payload = {
         "path": debug_log.current_path(),
@@ -138,6 +163,134 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     force: bool = False,
     wait: Optional[float] = None,
 ) -> str:
+    """Gather a new corpus into the local cache.
+
+    Use this when a corpus the user asks about isn't cached yet
+    (`list_corpora` doesn't show it). **By default this blocks** until
+    the gather finishes (up to the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s) and
+    reports `done`, so the common gather-then-read flow is a single call — no
+    poll loop, no guessed sleep. A quick re-gather usually completes within
+    that window; a
+    *first* gather of a corpus can run for minutes, so if it is still
+    going when the wait elapses the reply falls back to a progress line
+    (the stage it reached, e.g. `stage 18/19 (embedding index)`) plus a
+    stop token — then poll `gather_status(corpus=...)` until it reports
+    `done`. Pass `wait=0` to return immediately instead (fire-and-forget:
+    kick off the gather and do other work), or a custom `wait` (seconds)
+    to block longer or shorter. Later re-gathers fetch only what changed
+    since last time.
+
+    The corpus isn't queryable until `done`. While a **first** gather
+    runs the read tools refuse (there's no prior snapshot to serve),
+    telling you the stage and how many are left — so poll rather than
+    read early. A **re-gather** stays readable (responses are flagged as a
+    refresh in progress), but what you see depends on the backend. On the
+    default local backend the files are updated in place, so counts and
+    file lists (a `grep_corpus` scan, say) can change between calls; only
+    the search index is the previous one until it is swapped. On the cloud
+    backend readers see the last published version until the gather
+    publishes.
+
+    The corpus **shape is inferred** from what you pass — you don't
+    declare it:
+    - **Working Group / RG / BoF**: pass just `corpus` as the
+      shortname (`tls`, `cfrg`). The charter, drafts, meetings,
+      mailing list, and GitHub issues are auto-discovered (the WG's
+      published RFCs are listed in the overview but their bodies stay
+      in the global series — `search_rfc_index` / `get_rfc_info`)
+      — including *which* repos to track: the first gather finds the
+      group's active draft repos and follows them automatically
+      (`gather_status` reports which were added). To preview or
+      override that choice, call `suggest_github_repos` and pass the
+      result as `github`. Repo discovery calls the GitHub API, so the
+      server should have `GITHUB_TOKEN` set; without it a busy host
+      can be rate-limited and track no repos (the status notes say so,
+      and it retries next gather).
+    - **Standalone mailing list**: pass `corpus` as the list name
+      (`last-call`); auto-detected when it isn't a known group.
+    - **Custom set**: any label as `corpus` plus explicit
+      `mailing_list` / `draft` / `github` sources.
+    - **Follow an author / new drafts**: `author` (email, person
+      id, or exact name) or `new_drafts=True` (rolling window).
+    - **Synthetic**: an `x-` `corpus` name with explicit sources.
+
+    **Extending an existing corpus:** to add a draft (or list / repo)
+    to a corpus that already exists, re-call with just the new source —
+    `draft` / `mailing_list` / `github` **accumulate** into what the
+    corpus already tracks (set-union), so pass only the addition, not the
+    full prior list. Because that is a scope change, the re-gather runs
+    even inside the freshness window (no `force` needed — see below).
+    There is no per-source *removal* here: narrowing a corpus is a
+    CLI/config operation, not something these tools expose.
+
+    One gather per corpus runs at a time — so a call while it's in
+    flight reports "already running". A *different* corpus runs
+    concurrently up to a small cap; beyond that it reports
+    "queued". Either way, poll `gather_status`,
+    don't retry or `force` (which overrides only the freshness
+    debounce below, never these limits).
+
+    A corpus gathered within the freshness window (default 6h; 30
+    minutes after a gather that hit IETF (Datatracker, draft text,
+    mail archive) or GitHub errors, doubling for each such gather in a
+    row) is
+    **not** re-gathered — the call returns a "fresh, skipped" note.
+    That is success: query the existing snapshot, don't retry. Only
+    pass `force=True` when the user explicitly wants fresh data. (A call
+    that adds a source — `draft` / `mailing_list` / `github`, per
+    "Extending an existing corpus" above — is a scope change, not a plain
+    refresh, so it is never debounced and needs no `force`.)
+
+    Custom / synthetic (`x-`) names are free-form and don't self-
+    deduplicate, so before minting one this checks `list_corpora` for
+    an existing corpus over the same sources. On overlap it returns a
+    reuse hint instead of gathering — prefer the existing corpus;
+    `force=True` mints the near-duplicate anyway.
+
+    LLM summarisation (one-line digests of threads / issues) is
+    deliberately **not** an option here: it needs an LLM key and is the
+    slowest gather step, and an MCP-initiated gather stays lean. It is
+    CLI/env-only — set `IETF_LLM_SUMMARIZE` (and optionally
+    `IETF_LLM_SUMMARIZE_MODEL`) on the gather host, or run
+    `ietf-llm <corpus> --summarize`.
+
+    Args:
+        corpus: Corpus name — a WG/RG/BoF shortname, a mailing-list
+            name, or any label for a custom/synthetic corpus.
+        mailing_list: Extra mailing lists to sync (bare name or
+            full address; domain optional). Accumulates across gathers.
+        draft: Internet-Drafts to track (`draft-foo-bar`; version
+            suffix ignored, all revisions gathered). Accumulates across
+            gathers — on a re-gather, pass only the new draft(s); they
+            add to (never replace) the corpus's tracked set.
+        github: GitHub repos whose issues and PRs to gather (`owner/repo`).
+            Accumulates across gathers.
+        author: Make this a follow-an-author corpus (drafts by this
+            person; email is the unambiguous form).
+        new_drafts: Make this a rolling 'new Internet-Drafts'
+            subscription over the `months` window.
+        months: Months of mailing-list / meeting history to fetch
+            (default 12). 0 means all history — an unbounded, slow
+            gather, so it is refused unless `force=True`, and always
+            with `new_drafts` (which needs a bounded window).
+        add_mentioned_drafts: Also pull in drafts the corpus cites
+            but doesn't already have.
+        include_related_drafts: Also gather related (un-adopted)
+            drafts the WG follows. Can be large.
+        force: Re-gather even if the corpus is within the freshness
+            window (and mint a near-duplicate custom corpus despite an
+            overlap hint). Overrides the freshness debounce only — it
+            never starts a second gather while one is running. Use only
+            on an explicit request for fresh data.
+        wait: Seconds to block waiting for the gather to finish before
+            returning a progress line to poll on. Omit to block for the
+            default (the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s); `0` returns
+            immediately (fire-and-forget). Clamped to that cap (which may be
+            `0`, disabling blocking) and to stay under the server's per-call
+            tool deadline.
+            Also waits when the corpus is already being gathered (by
+            another client or a CLI run).
+    """
     from ..gather import runner as gather_runner  # noqa: PLC0415
 
     wait_started = time.monotonic()
@@ -269,6 +422,58 @@ def _format_start_result(result: Dict[str, Any], corpus: str) -> str:  # noqa: P
 def tool_gather_status(
     corpus: Optional[str] = None, wait: Optional[float] = None
 ) -> str:
+    """Report the progress of background gathers started with
+    `start_gather` — and of gathers the `ietf-llm` CLI runs (a cron
+    refresh, say), which record their progress the same way and are
+    marked as the CLI's.
+
+    With `corpus`, returns that corpus's state: `running` (with the
+    current stage, e.g. `stage 7/17 (github archives)`, and elapsed
+    time), `done`, `failed` (with the error), or `interrupted` (the
+    gathering process ended mid-gather — re-run `start_gather`). With no
+    argument, lists every recorded gather, most-recently-active
+    first. Once a corpus reports `done`, the read tools (`overview`,
+    `search_corpus`, …) work on it.
+
+    Returns the current state immediately by default. Pass a short `wait`
+    (seconds, **capped by `IETF_LLM_GATHER_MAX_WAIT`, default ~10s**) to
+    **block** until a still-running gather reaches a terminal state (or the
+    wait elapses) — the no-sleep way to wait out the tail after
+    `start_gather`'s own wait returned it still in progress. Poll
+    periodically (a `wait` of about that cap per call), relaying the stage /
+    percent / ETA to the user between polls, rather than tight-looping. The
+    cap is deliberately tight: a tool call left outstanding much beyond ~10s
+    degrades some clients — so don't route around it with a long `bash
+    sleep` either, that's the same long call. If the cap is `0` this returns
+    immediately no matter what `wait` you pass. Ignored for the no-`corpus`
+    list-all form.
+
+    Don't query before `done`. The catalogue and search layers
+    (digests, embedding index) are built in the *final* gather
+    stages, so a mid-gather corpus has at most raw `threads/` /
+    `issues/` / `drafts/` files — `overview`, `read_digest`, and
+    `search_corpus` are empty or partial until the end. (On the
+    cloud backend nothing is visible at all before the final
+    atomic publish.)
+
+    **`done` doesn't promise every source produced data.** Notes under
+    the status line carry per-source outcomes — one per mailing list
+    saying how many messages landed, or why none did. A list can hold
+    years of archived mail yet contribute nothing to this window: the
+    IETF IMAP feed a gather reads sometimes lags a list's Web archive
+    by a long way, and the note reports the folder's total and newest
+    date so you can tell that from a genuinely quiet list or a wrong
+    list name. Read the notes before telling a user a group has no
+    mailing-list discussion — and don't re-run the gather to "fix" it,
+    since a re-run reads the same feed.
+
+    Args:
+        corpus: The corpus to report on. Omit to list all.
+        wait: Seconds to block for a still-running gather to finish
+            before reporting. Omit/`0` reports immediately; capped by
+            `IETF_LLM_GATHER_MAX_WAIT` (default ~10s; `0` disables blocking)
+            and under the server's per-call tool deadline.
+    """
     from ..gather import runner as gather_runner  # noqa: PLC0415
 
     wait_started = time.monotonic()
@@ -296,6 +501,29 @@ def tool_gather_status(
 
 
 def tool_stop_gather(corpus: str, token: str) -> str:
+    """Stop an in-flight gather started with `start_gather`.
+
+    Cooperative and best-effort: the gather ends at its next stage
+    boundary or download batch, so this reports that a stop was
+    *requested* — poll `gather_status(corpus=...)` until it reports
+    `cancelled`. On the cloud backend the partial gather is discarded (not
+    published), so the corpus keeps its previous contents. On the default
+    local backend the gather writes into the live cache, so files it
+    already wrote stay in place and only the search index is unchanged.
+
+    Requires the `token` returned by the `start_gather` call that began
+    this gather: it is the only capability that can stop it, so one
+    client cannot cancel another client's gather. A wrong or missing
+    token is refused, as is a corpus with no gather in flight.
+
+    Use this when a gather is taking too long or was started by mistake
+    (e.g. an over-wide `months` window on a busy list) and you want to
+    free the slot rather than wait it out.
+
+    Args:
+        corpus: The corpus whose gather to stop.
+        token: The stop token returned by `start_gather`.
+    """
     from ..gather import runner as gather_runner  # noqa: PLC0415
 
     corpus = (corpus or "").strip()
@@ -403,6 +631,28 @@ def _format_gather_status(status: Dict[str, Any]) -> str:
 
 
 def tool_suggest_github_repos(corpus: str) -> str:
+    """Discover which GitHub repos a Working Group's gather should
+    track, before calling `start_gather`.
+
+    A WG's Datatracker record points at a GitHub org that usually holds
+    many repos — only some are where drafts are actually discussed.
+    This reads that org, finds the repos that both carry Internet-Draft
+    sources and have an active issue tracker, and returns a ranked list
+    plus the exact `github=[...]` to pass to `start_gather`.
+
+    You don't *need* to call this first: a group-backed `start_gather`
+    with no `github` already auto-tracks the high-confidence repos on
+    the corpus's first gather. Use this to preview or override that
+    choice, to pick up 'maybe' repos it didn't auto-track, or for a
+    corpus that has already been gathered once.
+
+    Hits the GitHub API, so the server should have `GITHUB_TOKEN` set
+    (strongly encouraged); without it the call can be rate-limited and
+    the result will say so and may be incomplete.
+
+    Args:
+        corpus: The Working Group shortname (e.g. `tls`, `httpbis`).
+    """
     from ..gather.sources.repo_discovery import (  # noqa: PLC0415
         discover_group_repos,
         format_discovery,
@@ -417,313 +667,37 @@ def tool_suggest_github_repos(corpus: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    @server.tool(
-        **cache_write(
+    register_tool(
+        server,
+        "start_gather",
+        tool_start_gather,
+        cache_write(
             "Start gather", destructive=False, idempotent=True, open_world=True
-        )
+        ),
     )
-    async def start_gather(  # noqa: PLR0913, PLR0917
-        corpus: str,
-        mailing_list: Optional[List[str]] = None,
-        draft: Optional[List[str]] = None,
-        github: Optional[List[str]] = None,
-        author: Optional[str] = None,
-        new_drafts: bool = False,
-        months: Optional[int] = None,
-        add_mentioned_drafts: bool = False,
-        include_related_drafts: bool = False,
-        force: bool = False,
-        wait: Optional[float] = None,
-    ) -> str:
-        """Gather a new corpus into the local cache.
-
-        Use this when a corpus the user asks about isn't cached yet
-        (`list_corpora` doesn't show it). **By default this blocks** until
-        the gather finishes (up to the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s) and
-        reports `done`, so the common gather-then-read flow is a single call — no
-        poll loop, no guessed sleep. A quick re-gather usually completes within
-        that window; a
-        *first* gather of a corpus can run for minutes, so if it is still
-        going when the wait elapses the reply falls back to a progress line
-        (the stage it reached, e.g. `stage 18/19 (embedding index)`) plus a
-        stop token — then poll `gather_status(corpus=...)` until it reports
-        `done`. Pass `wait=0` to return immediately instead (fire-and-forget:
-        kick off the gather and do other work), or a custom `wait` (seconds)
-        to block longer or shorter. Later re-gathers fetch only what changed
-        since last time.
-
-        The corpus isn't queryable until `done`. While a **first** gather
-        runs the read tools refuse (there's no prior snapshot to serve),
-        telling you the stage and how many are left — so poll rather than
-        read early. A **re-gather** stays readable (responses are flagged as a
-        refresh in progress), but what you see depends on the backend. On the
-        default local backend the files are updated in place, so counts and
-        file lists (a `grep_corpus` scan, say) can change between calls; only
-        the search index is the previous one until it is swapped. On the cloud
-        backend readers see the last published version until the gather
-        publishes.
-
-        The corpus **shape is inferred** from what you pass — you don't
-        declare it:
-        - **Working Group / RG / BoF**: pass just `corpus` as the
-          shortname (`tls`, `cfrg`). The charter, drafts, meetings,
-          mailing list, and GitHub issues are auto-discovered (the WG's
-          published RFCs are listed in the overview but their bodies stay
-          in the global series — `search_rfc_index` / `get_rfc_info`)
-          — including *which* repos to track: the first gather finds the
-          group's active draft repos and follows them automatically
-          (`gather_status` reports which were added). To preview or
-          override that choice, call `suggest_github_repos` and pass the
-          result as `github`. Repo discovery calls the GitHub API, so the
-          server should have `GITHUB_TOKEN` set; without it a busy host
-          can be rate-limited and track no repos (the status notes say so,
-          and it retries next gather).
-        - **Standalone mailing list**: pass `corpus` as the list name
-          (`last-call`); auto-detected when it isn't a known group.
-        - **Custom set**: any label as `corpus` plus explicit
-          `mailing_list` / `draft` / `github` sources.
-        - **Follow an author / new drafts**: `author` (email, person
-          id, or exact name) or `new_drafts=True` (rolling window).
-        - **Synthetic**: an `x-` `corpus` name with explicit sources.
-
-        **Extending an existing corpus:** to add a draft (or list / repo)
-        to a corpus that already exists, re-call with just the new source —
-        `draft` / `mailing_list` / `github` **accumulate** into what the
-        corpus already tracks (set-union), so pass only the addition, not the
-        full prior list. Because that is a scope change, the re-gather runs
-        even inside the freshness window (no `force` needed — see below).
-        There is no per-source *removal* here: narrowing a corpus is a
-        CLI/config operation, not something these tools expose.
-
-        One gather per corpus runs at a time — so a call while it's in
-        flight reports "already running". A *different* corpus runs
-        concurrently up to a small cap; beyond that it reports
-        "queued". Either way, poll `gather_status`,
-        don't retry or `force` (which overrides only the freshness
-        debounce below, never these limits).
-
-        A corpus gathered within the freshness window (default 6h; 30
-        minutes after a gather that hit IETF (Datatracker, draft text,
-        mail archive) or GitHub errors, doubling for each such gather in a
-        row) is
-        **not** re-gathered — the call returns a "fresh, skipped" note.
-        That is success: query the existing snapshot, don't retry. Only
-        pass `force=True` when the user explicitly wants fresh data. (A call
-        that adds a source — `draft` / `mailing_list` / `github`, per
-        "Extending an existing corpus" above — is a scope change, not a plain
-        refresh, so it is never debounced and needs no `force`.)
-
-        Custom / synthetic (`x-`) names are free-form and don't self-
-        deduplicate, so before minting one this checks `list_corpora` for
-        an existing corpus over the same sources. On overlap it returns a
-        reuse hint instead of gathering — prefer the existing corpus;
-        `force=True` mints the near-duplicate anyway.
-
-        LLM summarisation (one-line digests of threads / issues) is
-        deliberately **not** an option here: it needs an LLM key and is the
-        slowest gather step, and an MCP-initiated gather stays lean. It is
-        CLI/env-only — set `IETF_LLM_SUMMARIZE` (and optionally
-        `IETF_LLM_SUMMARIZE_MODEL`) on the gather host, or run
-        `ietf-llm <corpus> --summarize`.
-
-        Args:
-            corpus: Corpus name — a WG/RG/BoF shortname, a mailing-list
-                name, or any label for a custom/synthetic corpus.
-            mailing_list: Extra mailing lists to sync (bare name or
-                full address; domain optional). Accumulates across gathers.
-            draft: Internet-Drafts to track (`draft-foo-bar`; version
-                suffix ignored, all revisions gathered). Accumulates across
-                gathers — on a re-gather, pass only the new draft(s); they
-                add to (never replace) the corpus's tracked set.
-            github: GitHub repos whose issues and PRs to gather (`owner/repo`).
-                Accumulates across gathers.
-            author: Make this a follow-an-author corpus (drafts by this
-                person; email is the unambiguous form).
-            new_drafts: Make this a rolling 'new Internet-Drafts'
-                subscription over the `months` window.
-            months: Months of mailing-list / meeting history to fetch
-                (default 12). 0 means all history — an unbounded, slow
-                gather, so it is refused unless `force=True`, and always
-                with `new_drafts` (which needs a bounded window).
-            add_mentioned_drafts: Also pull in drafts the corpus cites
-                but doesn't already have.
-            include_related_drafts: Also gather related (un-adopted)
-                drafts the WG follows. Can be large.
-            force: Re-gather even if the corpus is within the freshness
-                window (and mint a near-duplicate custom corpus despite an
-                overlap hint). Overrides the freshness debounce only — it
-                never starts a second gather while one is running. Use only
-                on an explicit request for fresh data.
-            wait: Seconds to block waiting for the gather to finish before
-                returning a progress line to poll on. Omit to block for the
-                default (the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s); `0` returns
-                immediately (fire-and-forget). Clamped to that cap (which may be
-                `0`, disabling blocking) and to stay under the server's per-call
-                tool deadline.
-                Also waits when the corpus is already being gathered (by
-                another client or a CLI run).
-        """
-        return await _offload(
-            tool_start_gather,
-            corpus,
-            mailing_list,
-            draft,
-            github,
-            author,
-            new_drafts,
-            months,
-            add_mentioned_drafts,
-            include_related_drafts,
-            force,
-            wait,
-        )
-
-    @server.tool(**offline_read("Gather status"))
-    async def gather_status(
-        corpus: Optional[str] = None, wait: Optional[float] = None
-    ) -> str:
-        """Report the progress of background gathers started with
-        `start_gather` — and of gathers the `ietf-llm` CLI runs (a cron
-        refresh, say), which record their progress the same way and are
-        marked as the CLI's.
-
-        With `corpus`, returns that corpus's state: `running` (with the
-        current stage, e.g. `stage 7/17 (github archives)`, and elapsed
-        time), `done`, `failed` (with the error), or `interrupted` (the
-        gathering process ended mid-gather — re-run `start_gather`). With no
-        argument, lists every recorded gather, most-recently-active
-        first. Once a corpus reports `done`, the read tools (`overview`,
-        `search_corpus`, …) work on it.
-
-        Returns the current state immediately by default. Pass a short `wait`
-        (seconds, **capped by `IETF_LLM_GATHER_MAX_WAIT`, default ~10s**) to
-        **block** until a still-running gather reaches a terminal state (or the
-        wait elapses) — the no-sleep way to wait out the tail after
-        `start_gather`'s own wait returned it still in progress. Poll
-        periodically (a `wait` of about that cap per call), relaying the stage /
-        percent / ETA to the user between polls, rather than tight-looping. The
-        cap is deliberately tight: a tool call left outstanding much beyond ~10s
-        degrades some clients — so don't route around it with a long `bash
-        sleep` either, that's the same long call. If the cap is `0` this returns
-        immediately no matter what `wait` you pass. Ignored for the no-`corpus`
-        list-all form.
-
-        Don't query before `done`. The catalogue and search layers
-        (digests, embedding index) are built in the *final* gather
-        stages, so a mid-gather corpus has at most raw `threads/` /
-        `issues/` / `drafts/` files — `overview`, `read_digest`, and
-        `search_corpus` are empty or partial until the end. (On the
-        cloud backend nothing is visible at all before the final
-        atomic publish.)
-
-        **`done` doesn't promise every source produced data.** Notes under
-        the status line carry per-source outcomes — one per mailing list
-        saying how many messages landed, or why none did. A list can hold
-        years of archived mail yet contribute nothing to this window: the
-        IETF IMAP feed a gather reads sometimes lags a list's Web archive
-        by a long way, and the note reports the folder's total and newest
-        date so you can tell that from a genuinely quiet list or a wrong
-        list name. Read the notes before telling a user a group has no
-        mailing-list discussion — and don't re-run the gather to "fix" it,
-        since a re-run reads the same feed.
-
-        Args:
-            corpus: The corpus to report on. Omit to list all.
-            wait: Seconds to block for a still-running gather to finish
-                before reporting. Omit/`0` reports immediately; capped by
-                `IETF_LLM_GATHER_MAX_WAIT` (default ~10s; `0` disables blocking)
-                and under the server's per-call tool deadline.
-        """
-        return await _offload(tool_gather_status, corpus, wait)
-
-    @server.tool(
-        **cache_write(
+    register_tool(
+        server, "gather_status", tool_gather_status, offline_read("Gather status")
+    )
+    register_tool(
+        server,
+        "stop_gather",
+        tool_stop_gather,
+        cache_write(
             "Stop gather", destructive=False, idempotent=True, open_world=False
-        )
+        ),
     )
-    async def stop_gather(corpus: str, token: str) -> str:
-        """Stop an in-flight gather started with `start_gather`.
-
-        Cooperative and best-effort: the gather ends at its next stage
-        boundary or download batch, so this reports that a stop was
-        *requested* — poll `gather_status(corpus=...)` until it reports
-        `cancelled`. On the cloud backend the partial gather is discarded (not
-        published), so the corpus keeps its previous contents. On the default
-        local backend the gather writes into the live cache, so files it
-        already wrote stay in place and only the search index is unchanged.
-
-        Requires the `token` returned by the `start_gather` call that began
-        this gather: it is the only capability that can stop it, so one
-        client cannot cancel another client's gather. A wrong or missing
-        token is refused, as is a corpus with no gather in flight.
-
-        Use this when a gather is taking too long or was started by mistake
-        (e.g. an over-wide `months` window on a busy list) and you want to
-        free the slot rather than wait it out.
-
-        Args:
-            corpus: The corpus whose gather to stop.
-            token: The stop token returned by `start_gather`.
-        """
-        return await _offload(tool_stop_gather, corpus, token)
-
-    @server.tool(**live_read("Suggest GitHub repos"))
-    async def suggest_github_repos(corpus: str) -> str:
-        """Discover which GitHub repos a Working Group's gather should
-        track, before calling `start_gather`.
-
-        A WG's Datatracker record points at a GitHub org that usually holds
-        many repos — only some are where drafts are actually discussed.
-        This reads that org, finds the repos that both carry Internet-Draft
-        sources and have an active issue tracker, and returns a ranked list
-        plus the exact `github=[...]` to pass to `start_gather`.
-
-        You don't *need* to call this first: a group-backed `start_gather`
-        with no `github` already auto-tracks the high-confidence repos on
-        the corpus's first gather. Use this to preview or override that
-        choice, to pick up 'maybe' repos it didn't auto-track, or for a
-        corpus that has already been gathered once.
-
-        Hits the GitHub API, so the server should have `GITHUB_TOKEN` set
-        (strongly encouraged); without it the call can be rate-limited and
-        the result will say so and may be incomplete.
-
-        Args:
-            corpus: The Working Group shortname (e.g. `tls`, `httpbis`).
-        """
-        return await _offload(tool_suggest_github_repos, corpus)
+    register_tool(
+        server,
+        "suggest_github_repos",
+        tool_suggest_github_repos,
+        live_read("Suggest GitHub repos"),
+    )
 
 
 def register_session_log(server: "MCPServer") -> None:
-    @server.tool(**offline_read("Session telemetry log"))
-    async def get_session_log(
-        limit: int = 200, since_seconds: Optional[float] = None
-    ) -> str:
-        """Return recent per-request telemetry from THIS MCP server
-        process — a diagnostic facility for investigating
-        client-side stalls/timeouts. Only registered when the
-        server was launched with `IETF_LLM_DEBUG_LOG=1`.
-
-        Each tool call emits a sequence of events keyed by request
-        id: `offload_start` (dispatched off the event loop),
-        `thread_started` (anyio worker picked it up — gap from
-        `offload_start` is the thread-pool queue wait),
-        `thread_returned` or `thread_error`, and `offload_end`
-        (always emitted, with `status` ∈ ok / timeout / exception
-        / unknown). A daemon thread also writes a `heartbeat` event
-        every 10s so an idle process is distinguishable from a
-        wedged one.
-
-        Returns a JSON object with `path` (the full log file on
-        disk), `enabled`, `event_count`, and `events`. If the
-        client is reporting a stall, call this with `since_seconds`
-        covering the stall window to get just the relevant tail
-        (applied to the last `limit` events).
-
-        Args:
-            limit: Max events to return from the tail (default 200;
-                capped at 1000, and 0 means the cap).
-            since_seconds: If set, only return events from the last
-                N seconds of process time.
-        """
-        return await _offload(tool_get_session_log, limit, since_seconds)
+    register_tool(
+        server,
+        "get_session_log",
+        tool_get_session_log,
+        offline_read("Session telemetry log"),
+    )
