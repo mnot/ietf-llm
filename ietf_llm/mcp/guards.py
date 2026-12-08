@@ -267,6 +267,12 @@ def requires_corpus(fn: Callable[..., str]) -> Callable[..., str]:
     return wrapper
 
 
+def first_gather_running(wg: str) -> bool:
+    """True while `requires_corpus` refuses reads of `wg` because its first
+    gather is running."""
+    return _first_gather_guard(wg) is not None
+
+
 def _first_gather_guard(wg: str) -> Optional[str]:
     """Refuse a read while the corpus's *first* gather is still running, else
     None.

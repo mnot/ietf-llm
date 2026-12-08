@@ -118,6 +118,43 @@ def test_a_draft_tool_refuses_during_the_corpus_first_gather(_seeded, monkeypatc
 
 
 @pytest.mark.parametrize("tool", _DRAFT_TOOLS)
+def test_an_owner_mid_first_gather_yields_to_a_gathered_copy(isolated_home, monkeypatch, tool):
+    from ietf_llm.gather import runner as gather_runner
+
+    write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-01.txt", _DRAFT)
+    write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-00.txt", _DRAFT)
+    monkeypatch.setattr(
+        gather_runner, "local_inflight",
+        lambda wg: {"state": "running", "stage_index": 5, "stage_total": 19}
+        if wg == "xtest" else None,
+    )
+    out = tool("draft-ietf-xtest-foo")
+    assert "draft-ietf-xtest-foo-00.txt" in out, out
+    assert "First gather" not in out
+
+
+@pytest.mark.parametrize("tool", _DRAFT_TOOLS)
+def test_a_draft_lost_after_the_sweep_is_read_from_another_corpus(
+    isolated_home, monkeypatch, tool
+):
+    """The corpus picked loses the draft before the pinned read (a re-gather in
+    place); the tool asks the others again rather than calling it uncached."""
+    lost = write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-01.txt", _DRAFT)
+    write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-00.txt", _DRAFT)
+    real = mcp.drafts._draft_corpus
+
+    def _then_lose(*args, **kwargs):
+        picked = real(*args, **kwargs)
+        if picked == "xtest":
+            Path(lost).unlink()
+        return picked
+
+    monkeypatch.setattr(mcp.drafts, "_draft_corpus", _then_lose)
+    out = tool("draft-ietf-xtest-foo")
+    assert "draft-ietf-xtest-foo-00.txt" in out, out
+
+
+@pytest.mark.parametrize("tool", _DRAFT_TOOLS)
 def test_a_draft_tool_stamps_access_on_the_corpus_it_read(isolated_home, monkeypatch, tool):
     """Only the corpus the draft was read from counts as used, not every
     corpus the lookup listed."""

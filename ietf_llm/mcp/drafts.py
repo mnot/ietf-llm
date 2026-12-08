@@ -6,7 +6,16 @@ from __future__ import annotations
 import functools
 import os
 import re
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    AbstractSet,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Set,
+    Tuple,
+)
 
 from ..config.service import gather_suggestion
 from ..log import LogLevel, log
@@ -18,7 +27,13 @@ from ..store.corpus import VersionVanished
 from .annotations import live_read, offline_read
 from .banners import with_freshness
 from .common import LooseParam, LooseStr, float_section_note, loose_str
-from .guards import corpus_files_dir, list_corpus_files, list_wgs, requires_corpus
+from .guards import (
+    corpus_files_dir,
+    first_gather_running,
+    list_corpus_files,
+    list_wgs,
+    requires_corpus,
+)
 from .offload import offload_tool
 from .rfc_text import normalise_section
 from .wire import register_tool
@@ -82,7 +97,7 @@ def _revision_pattern(name: str) -> "re.Pattern[str]":
     return re.compile(rf"^{re.escape(base)}-(\d+)\.txt$")
 
 
-def _draft_corpus(name: str) -> Optional[str]:
+def _draft_corpus(name: str, exclude: AbstractSet[str] = frozenset()) -> Optional[str]:
     """The corpus to read draft `name` from, or None when none caches it.
 
     The owning group's corpus is asked first, since it is where a draft is
@@ -92,9 +107,18 @@ def _draft_corpus(name: str) -> Optional[str]:
     first in sorted order on a tie, so the answer doesn't move between calls).
     Lists without staging: on the cloud backend a scan that staged each corpus
     would download the fleet to answer one draft. Read-only.
+
+    A corpus whose first gather is running is asked only when no other holds
+    the draft, since the guard refuses to read it.
     """
+    corpora = [wg for wg in sorted(list_wgs()) if wg not in exclude]
+    gathering = [wg for wg in corpora if first_gather_running(wg)]
+    ready = [wg for wg in corpora if wg not in gathering]
+    return _sweep(name, ready) or _sweep(name, gathering)
+
+
+def _sweep(name: str, corpora: List[str]) -> Optional[str]:
     pattern = _revision_pattern(name)
-    corpora = sorted(list_wgs())
     found: Optional[Tuple[str, str]] = None
     owners = _owner_candidates(normalize_draft_name(name), corpora)
     for owner in owners:
@@ -120,25 +144,37 @@ def _draft_corpus(name: str) -> Optional[str]:
     return found[0] if found is not None else None
 
 
+#: What `_render_newest` returns when the pinned version lacks the draft.
+_PINNED_MISS = "\x00no cached revision in the pinned version"
+
+
 def _read_newest_draft(name: str, render: Callable[[str], str], missing: str) -> str:
     """`render(path)` of the newest cached revision of draft `name`, read under
     `requires_corpus`'s guard on the corpus `_draft_corpus` picks; `missing`
     when no corpus caches it."""
-    wg = _draft_corpus(name)
-    if wg is None:
-        return missing
-    return _render_newest(wg, _revision_pattern(name), render, missing)
+    tried: Set[str] = set()
+    # Twice: the corpus picked can lose the draft (a re-gather in place, or a
+    # publish) between the sweep and the pinned read.
+    for _ in range(2):
+        wg = _draft_corpus(name, exclude=tried)
+        if wg is None:
+            break
+        out = _render_newest(wg, _revision_pattern(name), render)
+        if out != _PINNED_MISS:
+            return out
+        tried.add(wg)
+    return missing
 
 
 @requires_corpus
 def _render_newest(
-    wg: str, pattern: "re.Pattern[str]", render: Callable[[str], str], missing: str
+    wg: str, pattern: "re.Pattern[str]", render: Callable[[str], str]
 ) -> str:
     # Listed again under the version pin, so the revision named is one the
     # staged version holds even if a publish landed since `_draft_corpus`.
     hit = _newest_revision(wg, pattern)
     if hit is None:
-        return missing
+        return _PINNED_MISS
     return render(os.path.join(drafts_dir(corpus_files_dir(wg)), hit[1]))
 
 
