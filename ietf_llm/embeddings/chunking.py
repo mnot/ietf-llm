@@ -20,6 +20,8 @@ from typing import Any, Dict, List, Optional
 from ..formats.documents_manifest import skip_embed_draft_names
 from ..formats.drafts import normalize_draft_name
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.transcripts import chunk_urls
+from ..paths import is_transcript_relpath
 
 # Character budget per embedded chunk. The embedding model only embeds the
 # first ~512 tokens of whatever text it's given; anything past that is silently
@@ -52,7 +54,10 @@ EMBED_CHAR_OVERLAP = 150
 #   "4" — minutes and agendas are windowed per session block, each window
 #         carrying its block's materials URL; only multi-block files change
 #         text, so only they are re-embedded
-CHUNKER_VERSION = "4"
+#   "5" — transcript chunks carry their ietfminutes.org page URL, anchored at
+#         the paragraph each starts in; chunk text is unchanged, so nothing is
+#         re-embedded
+CHUNKER_VERSION = "5"
 
 
 @dataclass
@@ -106,7 +111,9 @@ class Chunk:
     #   chunks: the `Source:` URL (both file-level, every window shares it)
     # - minutes / agenda chunks: the Datatracker materials URL of the session
     #   block the window is cut from (per-block)
-    # - everything else (RFC bodies, transcripts): NULL.
+    # - transcript chunks: the session's ietfminutes.org page, with a text
+    #   directive naming the paragraph the window starts in
+    # - everything else (RFC bodies, pdf extracts): NULL.
     # Surfaced inline in search hits so the caller can cite without
     # reconstructing.
     url: Optional[str] = None
@@ -317,9 +324,10 @@ def _windowed_citation_url(relpath: str, text: str) -> Optional[str]:
       file header.
 
     Everything else returns None — RFC bodies (cite via `get_rfc_info`),
-    transcripts, pdf extracts. NULL is deliberate there: a URL we cannot
-    construct with confidence is worse stamped than absent. Minutes and
-    agendas cite per session block instead (`_citation_spans`).
+    pdf extracts. NULL is deliberate there: a URL we cannot construct with
+    confidence is worse stamped than absent. Minutes and agendas cite per
+    session block instead (`_citation_spans`), and transcripts per paragraph
+    (`_chunk_transcript`).
     """
     lower = relpath.lower()
     if lower.startswith("drafts/") and lower.endswith(".txt"):
@@ -618,12 +626,30 @@ def _chunk_charter_file(text: str, filename: str) -> List[Chunk]:
     return chunks
 
 
-def _chunk_file(path: str, relpath: str) -> List[Chunk]:
+def _chunk_transcript(path: str, relpath: str, wg: str, text: str) -> List[Chunk]:
+    """A transcript, windowed like any text, each window citing its paragraph
+    on the corpus's ietfminutes.org page. The sibling sessions sharing that
+    page are read from the same cache to make the anchor unambiguous."""
+    chunks = _chunk_windowed(text, relpath)
+    if not path.endswith(relpath):
+        return chunks
+    first_lines = [
+        (c.start_line or 1) + c.text[: len(c.text) - len(c.text.lstrip())].count("\n")
+        for c in chunks
+    ]
+    urls = chunk_urls(path[: -len(relpath)], relpath, wg, text, first_lines)
+    for chunk, url in zip(chunks, urls, strict=True):
+        chunk.url = url
+    return chunks
+
+
+def _chunk_file(path: str, relpath: str, wg: Optional[str] = None) -> List[Chunk]:
     """Read a cache file and dispatch to the right chunker based on its
     location in the cache layout.
 
     `relpath` is the path relative to the WG cache dir; that's what
     chunks store as `file` and what dispatch keys off (post-reorg).
+    `wg` is the corpus name, which a transcript's citation URL needs.
     """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -642,6 +668,8 @@ def _chunk_file(path: str, relpath: str) -> List[Chunk]:
     # own `charter.txt`, which stays an ordinary windowed file).
     if lower.startswith("charters/") and lower.endswith(".md"):
         return _chunk_charter_file(text, relpath)
+    if wg and is_transcript_relpath(relpath):
+        return _chunk_transcript(path, relpath, wg, text)
     return _chunk_windowed(text, relpath)
 
 

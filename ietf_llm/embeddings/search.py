@@ -165,7 +165,7 @@ class Hit:
     state: Optional[str] = None
     # Citation URL for the chunk's source — a GitHub issue URL for
     # issue chunks, an IETF Archived-At permalink for thread message
-    # chunks, None for drafts/transcripts. Surfaced in MCP search
+    # chunks, None for RFC bodies. Surfaced in MCP search
     # output so a citing LLM doesn't have to reconstruct it.
     url: Optional[str] = None
     # Issue-cluster signals (issue chunks only). `duplicate_of` is the
@@ -247,6 +247,7 @@ def _embed_text_of(chunk: Any) -> str:
 
 def _plan_file(
     cur: sqlite3.Cursor,
+    wg: str,
     path: str,
     cache_dir: str,
     file_hashes: Dict[str, Optional[str]],
@@ -268,7 +269,7 @@ def _plan_file(
     prev = cur.fetchone()
     if relpath in already and prev and cur_hash is not None and prev[0] == cur_hash:
         return None  # unchanged
-    chunks = _chunk_file(path, relpath)
+    chunks = _chunk_file(path, relpath, wg)
     if not chunks:
         return None
     # Stored vectors keyed by their content hash, for reuse. NULL hashes (legacy
@@ -923,7 +924,7 @@ def _build_index_locked(  # noqa: PLR0912, PLR0915
 
     def _plan_all() -> Iterator[_FilePlan]:
         for path in files:
-            plan = _plan_file(cur, path, cache_dir, file_hashes, already)
+            plan = _plan_file(cur, wg, path, cache_dir, file_hashes, already)
             if plan is not None:
                 planned.append(plan.relpath)
                 yield plan

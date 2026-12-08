@@ -12,6 +12,13 @@ from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
 from ..embeddings.chunking import _SESSION_BLOCK_RE
 from ..embeddings.storage import _citation_url_variants
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.transcripts import (
+    load_page,
+    page_sessions,
+    paragraphs,
+    parse_page_url,
+    read_text,
+)
 from ..paths import digest_kind_from_relpath, meetings_dir
 from .annotations import offline_read
 from .banners import append_participation_nudge, with_freshness
@@ -134,6 +141,99 @@ def _session_block_url(wg: str, url: str) -> Optional[str]:
     return None
 
 
+# Characters of a transcript returned after the paragraph a link names.
+_TRANSCRIPT_EXCERPT_CHARS = 6000
+
+
+def _session_label(relpath: str) -> str:
+    """`2026-11-18 19:30` from `…/transcripts/202611181930.md`."""
+    stamp = os.path.basename(relpath)[:12]
+    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[8:10]}:{stamp[10:12]}"
+
+
+def _transcript_excerpt(wg: str, url: str, relpath: str, line: int) -> str:
+    """The paragraph at `line` of a cached transcript and what follows it,
+    up to `_TRANSCRIPT_EXCERPT_CHARS`."""
+    lines = (read_text(os.path.join(corpus_files_dir(wg), relpath)) or "").split("\n")
+    taken: List[str] = []
+    used = 0
+    end = line - 1
+    while end < len(lines) and (not taken or used < _TRANSCRIPT_EXCERPT_CHARS):
+        taken.append(lines[end])
+        used += len(lines[end]) + 1
+        end += 1
+    more = (
+        f"\n\n_Continue with `read_file_section(corpus='{wg}', file='{relpath}', "
+        f"start_line={end + 1})`._"
+        if end < len(lines)
+        else ""
+    )
+    body = "\n".join(taken).rstrip()
+    return (
+        f"# {url}\n_file:_ `{relpath}`  ·  _line:_ {line}  ·  "
+        f"_session:_ {_session_label(relpath)}\n\n{body}{more}"
+    )
+
+
+def _transcript_from_url(wg: str, url: str) -> Optional[str]:
+    """Resolve an ietfminutes.org transcript or summary page URL against the
+    cached transcripts, or None if `url` is not one.
+
+    A `#:~:text=` directive (ours, or one a browser made) names a paragraph,
+    returned with what follows it; otherwise the page's sessions are listed,
+    as one page holds every session of the WG at that meeting or interim
+    date. The summary page is not gathered, so it lists the transcripts it
+    was made from.
+    """
+    ref = parse_page_url(url)
+    if ref is None:
+        return None
+    if ref.wg != wg.lower():
+        return (
+            f"{url} is a page for `{ref.wg}`, not `{wg}`; try "
+            f"`get_by_url(corpus='{ref.wg}', url=...)`."
+        )
+    files_dir = corpus_files_dir(wg)
+    sessions = page_sessions(files_dir, ref.key)
+    if not sessions:
+        return (
+            f"No cached transcript for {url}: `{wg}` holds none for {ref.key}. "
+            "The meeting may be outside the gathered window (`list_meetings` "
+            "shows what is gathered)."
+        )
+    note = ""
+    if ref.directive is not None and ref.transcript:
+        found = load_page(files_dir, ref.key).locate(ref.directive)
+        if found is not None:
+            return with_freshness(wg, _transcript_excerpt(wg, url, *found))
+        note = (
+            "_The link's text directive matches nothing in the cached "
+            "transcripts; the page's sessions are listed instead._\n\n"
+        )
+    elif not ref.transcript:
+        note = (
+            "_That is ietfminutes.org's AI-generated summary, which is not "
+            "gathered; these are the transcripts it summarises._\n\n"
+        )
+    listing = []
+    for relpath in sessions:
+        text = read_text(os.path.join(files_dir, relpath)) or ""
+        listing.append(
+            f"- `{relpath}`: {_session_label(relpath)}, "
+            f"{len(paragraphs(text))} paragraphs, {text.count(chr(10)) + 1} lines"
+        )
+    return with_freshness(
+        wg,
+        f"# {url}\n\n{note}The page holds {len(sessions)} `{wg}` "
+        f"session{'s' if len(sessions) != 1 else ''} for {ref.key}, in page "
+        "order:\n\n"
+        + "\n".join(listing)
+        + f"\n\nRead one with `read_file_section(corpus='{wg}', file=...)`. "
+        "A link with a `#:~:text=` directive, as search hits carry, resolves "
+        "to its paragraph.",
+    )
+
+
 @requires_corpus
 def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
     """Fetch multiple chunks from a corpus in one call.
@@ -204,7 +304,7 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
 
 
 @requires_corpus
-def tool_get_by_url(wg: str, url: str) -> str:
+def tool_get_by_url(wg: str, url: str) -> str:  # noqa: PLR0911
     """Resolve a citation URL to its cached content in a corpus.
 
     Use this whenever you meet an archive permalink in a message body,
@@ -238,6 +338,14 @@ def tool_get_by_url(wg: str, url: str) -> str:
       link returns the windows of the gathered minutes or agenda holding
       that session's document, capped the same way. Sessions that shared
       one document each have a URL, and any of them resolves.
+    - **Transcript URL**: an
+      `https://ietfminutes.org/minutes/<ietfN|YYYY-MM-DD>/<wg>-transcript.html`
+      link with a `#:~:text=` directive (as search hits carry, or as a
+      browser's "copy link to highlight" makes) returns the transcript
+      from the paragraph it names, about 6,000 characters on. Without
+      one, or for the `<wg>.html` summary page, it lists the sessions
+      on that page, which holds all of the WG's sessions at the meeting
+      or interim date.
 
     One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
     resolve against a message stored under its `www.w3.org/mid` form
@@ -248,6 +356,9 @@ def tool_get_by_url(wg: str, url: str) -> str:
     # `mailarchive.ietf.org/arch/msg/<token>` link cannot resolve against a
     # message stored under its `www.w3.org/mid` form (or the reverse): the
     # token and the Message-ID are not convertible.
+    from_transcript = _transcript_from_url(wg, url)
+    if from_transcript is not None:
+        return from_transcript
     matches = find_chunks_by_url(wg, url)
     if not matches and _MATERIALS_URL_RE.search(url):
         stamped = _session_block_url(wg, url)
