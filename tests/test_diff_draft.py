@@ -18,7 +18,7 @@ import requests
 
 from ietf_llm import live_lookup
 from ietf_llm.live_lookup import draft_text
-from ietf_llm.mcp.draft_diff import _parse, render_diff, tool_diff_draft
+from ietf_llm.mcp.draft_diff import _paragraphs, _parse, render_diff, tool_diff_draft
 
 from conftest import write_cache_file
 
@@ -243,6 +243,66 @@ def test_a_long_diff_is_cut_between_changes() -> None:
     assert out.rstrip().endswith("**"), out[-200:]
     assert out.count("```") % 2 == 0
     assert len(out) <= 40_000
+
+
+@pytest.mark.parametrize("page", range(8, 30))
+def test_a_heading_at_the_top_of_a_page_is_kept(page: int) -> None:
+    """A heading ending in a year looks like a running header; one that
+    follows the real header is a heading."""
+    sections = [*SECTIONS, ("4.  Changes since RFC 7235", ["Rewritten."])]
+    rev = _parse(_layout("01", sections, page, 1), BASE, "01")
+    assert ("4", "Changes since RFC 7235") in [(n, t) for n, t, _l in rev.headings]
+
+
+def test_respacing_alone_is_no_change() -> None:
+    """Prose that wraps after a semicolon is still prose, and laid-out text is
+    compared on its words, so a run of spaces is layout, not an edit."""
+    listy = "Each widget is one of: " + "; ".join(f"a kind{n} widget" for n in range(20))
+    address = ["Example Corp", "1 Main Street", "Springfield, CA  95110"]
+
+    def doc(spaced: str, prose: str = listy) -> List[Section]:
+        return _with(SECTIONS, "3.", [SECURITY, prose, [*address[:2], spaced]])
+
+    out = _diff(
+        _layout("01", doc(address[2]), 20, 1),
+        _layout("02", doc("Springfield, CA 95110"), 20, 1),
+    )
+    assert "No changes to the text" in out, out
+    out = _diff(
+        _layout("01", doc(address[2]), 20, 1),
+        _layout("02", doc(address[2], listy.replace("kind7", "sort7")), 20, 1),
+    )
+    assert "[-kind7-] {+sort7+}" in out and "```" not in out, out
+
+
+def test_changes_under_an_unnumbered_section_are_filed_there() -> None:
+    refs = ("Normative References", ["[RFC9110] Fielding, R., HTTP Semantics, 2022."])
+    edited = ("Normative References", ["[RFC9110] Fielding, R., HTTP Semantics, June 2022."])
+    out = _diff(_layout("01", [*SECTIONS, refs], 20, 1), _layout("02", [*SECTIONS, edited], 20, 1))
+    assert "## Normative References" in out, out
+
+
+def test_an_oversized_change_is_shortened_not_the_end() -> None:
+    """A change bigger than the budget is cut, and the changes after it are
+    still shown."""
+    big = [f"line {n} of a very large figure that the new revision adds" for n in range(900)]
+    new = _with(
+        _with(_with(SECTIONS, "2.2.", [SERVER, big]), "3.", [SECURITY.replace("oldest", "newest")]),
+        "1.", [INTRO.replace("widgets", "gadgets", 1)],
+    )
+    out = render_diff(
+        BASE, _parse(_layout("01", SECTIONS, 2000, 1), BASE, "01"),
+        _parse(_layout("02", new, 2000, 1), BASE, "02"), reserve=500,
+    )
+    assert "3 of 3 changes, 1 of them shortened" in out, out[:400]
+    assert "{+newest+}" in out and "{+gadgets+}" in out
+    assert out.count("```") % 2 == 0
+    assert len(out) <= 40_000 - 500
+
+
+def test_a_bar_line_separates_an_aside_s_paragraphs() -> None:
+    paras = _paragraphs(["   | One thought.", "   |", "   | Another thought."], {})
+    assert [p.text for p in paras] == ["One thought.", "Another thought."]
 
 
 # --- The tool: which revisions, and where their text comes from ------------

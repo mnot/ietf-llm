@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..formats.citations import normalize_draft_name
 from .annotations import live_read
-from .common import LooseParam
+from .common import LooseParam, float_section_note
 from .drafts import (
     _DRAFT_HEADING_RE,
     MAX_WINDOW_CHARS,
@@ -74,16 +74,19 @@ _FILLED = 50
 _BULLET_RE = re.compile(r"^(\s*(?:[*o+-]|\d+\.|[a-z]\))\s+)")
 #: First characters of a table or artwork line.
 _ART_START = tuple("|+│┌└├╞╘╒╓╙╟")
-#: Lines that only code has: a brace or semicolon at the end, or an ABNF /
-#: ASN.1 / assignment rule.
-_CODE_LINE_RE = re.compile(r"[{};]\s*$|^\s*[\w-]+\s*(?:=|::=|=/)\s")
+#: Lines that only code has: a brace at the end, or an ABNF / ASN.1 /
+#: assignment rule. Not a semicolon: prose wraps after one often enough.
+_CODE_LINE_RE = re.compile(r"[{}]\s*;?\s*$|^\s*[\w-]+\s*(?:=|::=|=/)\s")
 #: Unnumbered headings that may follow the numbered ones. Anywhere else in
 #: the body, a short capitalised line at column 0 is more often a figure's.
 _BACK_MATTER_RE = re.compile(
     r"(?:Acknowledge?ments?|Contributors?|Acknowledge?ments and Contributors|"
     r"(?:Authors?|Editors?)'?s?'? Address(?:es)?|Index|Full Copyright Statement|"
     r"Intellectual Property(?: Statement)?|Change ?Log|Document History|"
-    r"Changes)\s*",
+    r"Changes|Changes (?:since|from|in|between) .*|Since .*|"
+    r"(?:Normative |Informative )?References|Security Considerations|"
+    r"IANA Considerations|Copyright (?:Statement|Notice)|"
+    r"Disclaimer of Validity|Credits|URIs)\s*",
     re.IGNORECASE,
 )
 
@@ -130,9 +133,14 @@ def _strip_pages(text: str) -> Tuple[List[str], Dict[int, bool]]:
         if "\f" in line or _FOOTER_RE.search(bare):
             pending, header_seen = True, False
         if _FOOTER_RE.search(bare) or _NAMED_HEADER_RE.match(bare):
-            pending = True
+            pending, header_seen = True, header_seen or "[Page" not in bare
             continue
-        if pending and not header_seen and _HEADER_RE.match(bare):
+        if (
+            pending
+            and not header_seen
+            and _HEADER_RE.match(bare)
+            and not _DRAFT_HEADING_RE.match(bare)
+        ):
             # Only the first line of text after a break can be its header.
             header_seen = True
             continue
@@ -181,6 +189,14 @@ class _Para:
     #: Starts straight after a page break: `_continues`'s guess at whether it
     #: carries on the paragraph before. None when no break precedes it.
     after_break: Optional[bool] = None
+    #: The cleaned lines it was made from, to remake it when joined.
+    lines: Tuple[str, ...] = ()
+
+    @property
+    def key(self) -> str:
+        """What two paragraphs are compared on: the words, since spacing and
+        line breaks within a paragraph are layout, not text."""
+        return " ".join(self.text.split())
 
 
 def _is_prose(block: List[str]) -> bool:
@@ -192,8 +208,9 @@ def _is_prose(block: List[str]) -> bool:
     if len(rest) > 1 or (rest and _indent(block[0]) > min(rest)):
         return False
     # Wrapped prose fills each line but the last; code and addresses do not.
+    # Two lines prove nothing: a long URL can push the first one short.
     short = sum(1 for line in block[:-1] if len(line) < _FILLED)
-    return short * 3 <= len(block) - 1
+    return len(block) < 3 or short * 2 <= len(block) - 1
 
 
 def _join_words(first: str, second: str) -> str:
@@ -213,28 +230,31 @@ def _reflow(block: List[str]) -> str:
     return text
 
 
+def _make_para(block: List[str], line: int, after: Optional[bool]) -> _Para:
+    shown = block
+    if all(row.lstrip().startswith("|") and row.count("|") == 1 for row in block):
+        # An aside: prose behind a bar, not a table.
+        shown = [row.replace("|", " ", 1) for row in block]
+    if _is_prose(shown):
+        return _Para(_reflow(shown), False, line, after, tuple(block))
+    dedent = min(_indent(row) for row in shown)
+    text = "\n".join(row[dedent:] for row in shown)
+    return _Para(text, True, line, after, tuple(block))
+
+
 def _paragraphs(lines: List[str], breaks: Dict[int, bool]) -> List[_Para]:
     out: List[_Para] = []
     block: List[str] = []
     start = 0
     for index, line in enumerate([*lines, ""]):
-        if line.strip():
+        # A bare bar separates the paragraphs of an aside.
+        if line.strip() and line.strip() != "|":
             if not block:
                 start = index
             block.append(line)
             continue
-        if not block:
-            continue
-        if all(row.lstrip().startswith("|") and row.count("|") == 1 for row in block):
-            # An aside: prose behind a bar, not a table.
-            block = [row.replace("|", " ", 1) for row in block]
-        after = breaks.get(start)
-        if _is_prose(block):
-            out.append(_Para(_reflow(block), False, start + 1, after))
-        else:
-            dedent = min(_indent(row) for row in block)
-            text = "\n".join(row[dedent:] for row in block)
-            out.append(_Para(text, True, start + 1, after))
+        if block:
+            out.append(_make_para(block, start + 1, breaks.get(start)))
         block = []
     return out
 
@@ -253,7 +273,7 @@ def _settle(paras: List[_Para], other: List[_Para], headings: Set[int]) -> List[
     says neither (the text was edited there), the layout guess stands. A
     heading (a line in `headings`) is never joined to anything: a table of
     contents runs headings together, and would vouch for it."""
-    flat = [" ".join(_words(p)) for p in other]
+    flat = [p.key for p in other]
     pairs: Set[Tuple[str, str]] = {
         (" ".join(_words(p)[-_BREAK_WORDS:]), " ".join(_words(q)[:_BREAK_WORDS]))
         for p, q in itertools.pairwise(other)
@@ -275,11 +295,9 @@ def _settle(paras: List[_Para], other: List[_Para], headings: Set[int]) -> List[
         if not join:
             out.append(para)
             continue
-        # A laid-out block's last line or two can look like prose on their
-        # own, so either side being laid out makes the whole of it so.
-        pre = prev.pre or para.pre
-        text = f"{prev.text}\n{para.text}" if pre else _join_words(prev.text, para.text)
-        out[-1] = dataclasses.replace(prev, text=text, pre=pre)
+        # Remade from the lines: a laid-out block's last line or two can look
+        # like prose on their own.
+        out[-1] = _make_para([*prev.lines, *para.lines], prev.line, prev.after_break)
     return out
 
 
@@ -353,8 +371,14 @@ class _Change:
     new: Optional[_Para]
 
 
+def _units(para: _Para) -> List[str]:
+    # Laid-out text by line: a long figure's words would make the comparison
+    # quadratic in a figure's length, and lines are what its diff shows.
+    return para.text.split("\n") if para.pre else _words(para)
+
+
 def _similar(old: _Para, new: _Para) -> bool:
-    matcher = difflib.SequenceMatcher(None, _words(old), _words(new), autojunk=False)
+    matcher = difflib.SequenceMatcher(None, _units(old), _units(new), autojunk=False)
     return matcher.quick_ratio() >= _SIMILAR and matcher.ratio() >= _SIMILAR
 
 
@@ -385,8 +409,8 @@ def _pair(olds: Sequence[_Para], news: Sequence[_Para]) -> List[_Change]:
 def _changes(old: _Revision, new: _Revision) -> List[_Change]:
     matcher = difflib.SequenceMatcher(
         None,
-        [p.text for p in old.paras],
-        [p.text for p in new.paras],
+        [p.key for p in old.paras],
+        [p.key for p in new.paras],
         autojunk=False,
     )
     out: List[_Change] = []
@@ -404,9 +428,9 @@ def _drop_moves(changes: List[_Change]) -> Tuple[List[_Change], List[_Change]]:
     added: Dict[str, List[_Para]] = {}
     for change in changes:
         if change.old is not None and change.new is None:
-            removed.setdefault(change.old.text, []).append(change.old)
+            removed.setdefault(change.old.key, []).append(change.old)
         elif change.new is not None and change.old is None:
-            added.setdefault(change.new.text, []).append(change.new)
+            added.setdefault(change.new.key, []).append(change.new)
     moves: List[_Change] = []
     dropped: Set[int] = set()
     for text, olds in removed.items():
@@ -541,43 +565,82 @@ _LEGEND = (
 )
 
 
-def _fit(head: List[str], parts: List[str], hint: str) -> str:
-    """`head` and as many whole `parts` as fit the reply budget, with a
-    partial-result banner at both ends when some are left out. Cut between
-    changes, so a fenced block is never left open."""
+def _shorten(change: str, limit: int) -> str:
+    """`change` cut to about `limit` characters, on a line or word boundary,
+    with a fenced block closed again."""
+    marker = f" …[{len(change) - limit:,} more characters cut]"
+    if change.startswith("```"):
+        cut = change.rfind("\n", 0, limit)
+        return f"{change[: cut if cut > 0 else limit]}\n{marker.strip()}\n```"
+    cut = change.rfind(" ", 0, limit)
+    return change[: cut if cut > 0 else limit] + marker
+
+
+def _fit(head: List[str], items: List[Tuple[str, str]], hint: str, budget: int) -> str:
+    """`head` and the `(section heading, change)` `items` under their headings,
+    within `budget` characters. When they don't all fit, a change bigger than
+    a quarter of what's left for them is shortened, any other that doesn't
+    fit is left out, and a partial-result banner goes at both ends."""
     text = "\n".join(head)
-    total = len(text) + sum(len(p) + 2 for p in parts)
-    if total <= MAX_WINDOW_CHARS:
-        return "\n\n".join([text, *parts]).rstrip() + "\n"
-    shown = sum(1 for p in parts if not p.startswith("## "))
-    notice = partial_notice(f"the first {shown:,} of {shown:,} changes", hint)
-    budget = MAX_WINDOW_CHARS - len(text) - 2 * len(notice) - 16
-    kept: List[str] = []
-    for part in parts:
-        if len(part) + 2 > budget:
-            if not kept:
-                kept.append(part[: max(0, budget - 40)] + " …[cut]")
-                if part.startswith("```"):
-                    kept[-1] += "\n```"
-            break
-        kept.append(part)
-        budget -= len(part) + 2
-    while kept and kept[-1].startswith("## "):
-        kept.pop()
+    whole = _join(text, items, [True] * len(items))
+    if len(whole) <= budget:
+        return whole
+    # Sized for the largest figures it can carry, so the real one is shorter.
+    count = len(items)
     notice = partial_notice(
-        f"the first {sum(1 for p in kept if not p.startswith('## ')):,} of "
-        f"{shown:,} changes",
-        hint,
+        f"{count:,} of {count:,} changes, {count:,} of them shortened", hint
     )
-    return "\n\n".join([notice, text, *kept, notice]).rstrip() + "\n"
+    room = budget - len(text) - 2 * len(notice) - 16
+    limit = room // 4
+    shown: List[bool] = []
+    out: List[Tuple[str, str]] = []
+    last = ""
+    shortened = 0
+    for heading, change in items:
+        if len(change) > limit:
+            change = _shorten(change, limit)
+            shortened += 1
+        # A heading is repeated when its section resumes after another.
+        cost = len(change) + 2 + (0 if heading == last else len(heading) + 2)
+        shown.append(cost <= room)
+        out.append((heading, change))
+        if cost <= room:
+            room -= cost
+            last = heading
+    summary = f"{sum(shown):,} of {count:,} changes"
+    if shortened:
+        summary += f", {shortened:,} of them shortened"
+    notice = partial_notice(summary, hint)
+    return _join(text, out, shown, notice)
+
+
+def _join(
+    text: str, items: List[Tuple[str, str]], shown: List[bool], notice: str = ""
+) -> str:
+    parts = [notice, text] if notice else [text]
+    current = None
+    for (heading, change), keep in zip(items, shown, strict=True):
+        if not keep:
+            continue
+        if heading != current:
+            parts.append(heading)
+            current = heading
+        parts.append(change)
+    if notice:
+        parts.append(notice)
+    return "\n\n".join(parts).rstrip() + "\n"
 
 
 def render_diff(
-    name: str, old: _Revision, new: _Revision, section: Optional[str] = None
+    name: str,
+    old: _Revision,
+    new: _Revision,
+    section: Optional[str] = None,
+    reserve: int = 0,
 ) -> str:
     """The diff of two parsed revisions as markdown, optionally only within
     `section` and the sections beneath it (numbered as in `new`; a removal,
-    as in `old`)."""
+    as in `old`), leaving `reserve` characters of the budget for notes."""
     old, new = _settle_pair(old, new)
     changes, moves = _drop_moves(_changes(old, new))
     title = f"# {name}: -{old.rev} → -{new.rev}"
@@ -614,22 +677,18 @@ def render_diff(
             "date and table of contents page numbers are ignored)."
         )
     touched: List[str] = []
-    body: List[str] = []
-    current: Optional[str] = None
+    items: List[Tuple[str, str]] = []
     for change in changes:
         heading = _where(change, old, new)
-        if _section(heading) != current:
-            current = _section(heading)
-            body.append(f"## {current}")
-            if _label(heading) not in touched:
-                touched.append(_label(heading))
-        body.append(_render_change(change))
+        if _label(heading) not in touched:
+            touched.append(_label(heading))
+        items.append((f"## {_section(heading)}", _render_change(change)))
     head = [title, "", f"- **Paragraphs:** {_counts(changes, len(moves))}"]
     if section is None:
         head.extend(_heading_summary(old, new))
     head.append("- **Sections with changes:** " + ", ".join(touched))
     head.extend(["", _LEGEND])
-    return _fit(head, body, hint)
+    return _fit(head, items, hint, MAX_WINDOW_CHARS - reserve)
 
 
 def _parse_rev(value: Optional[str]) -> Optional[str]:
@@ -802,7 +861,10 @@ def tool_diff_draft(
         texts.append(text)
     old = _parse(texts[0], base, revs[0])
     new = _parse(texts[1], base, revs[1])
-    out = render_diff(base, old, new, section)
+    # Room for the notes added around the diff: this one, and the wrapper's
+    # `float_section_note`, whose figure is at most a float's repr.
+    reserve = len(note) + 2 + len(float_section_note(0.1)) + 24
+    out = render_diff(base, old, new, section, reserve)
     return f"{out.rstrip()}\n\n{note}\n" if note else out
 
 
