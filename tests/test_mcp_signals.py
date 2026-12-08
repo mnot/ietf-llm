@@ -627,7 +627,9 @@ def test_a_release_that_gave_up_is_not_repeated(start: Callable[..., _Run]) -> N
     begun = time.monotonic()
     run.proc.send_signal(signal.SIGINT)
     run.wait(timeout=15.0)
-    assert time.monotonic() - begun < 2 * budget, "one budget, not two"
+    # A repeat costs a whole second budget; the 0.5s is for the exit, which
+    # the scale does not shorten, on a loaded runner.
+    assert time.monotonic() - begun < 2 * budget + 0.5, "one budget, not two"
     assert run.stderr.count("gave up on tls") == 1
     assert run.stderr.count("gather: server stopping") == 1
 
