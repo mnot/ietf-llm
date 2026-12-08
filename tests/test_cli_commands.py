@@ -332,7 +332,7 @@ def test_completion_follows_the_form_being_typed(
     _set_line(monkeypatch, "ietf-llm r")
     flags = commands.completion_parser()
     assert not _has_subcommands(flags)
-    assert _completer_of(flags, "wg")("r") == ["refresh", "rswg"]
+    assert _completer_of(flags, "wg")("r") == ["refresh", "rollback", "rm", "rswg"]
     _set_line(monkeypatch, "ietf-llm httpbis --fo")
     assert not _has_subcommands(commands.completion_parser())
 

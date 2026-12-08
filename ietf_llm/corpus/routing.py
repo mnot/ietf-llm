@@ -370,3 +370,23 @@ def persist_corpus_entry(kv: KvStore, corpus: str, entry: Dict[str, Any]) -> Non
                 return
     except Exception:  # noqa: BLE001
         pass
+
+
+def drop_corpus_entry(kv: KvStore, corpus: str) -> None:
+    """Remove `corpus` from the fleet key under compare-and-swap, so
+    `which_corpus` stops routing to a removed corpus. Raises if the key cannot
+    be read or rewritten."""
+    for _ in range(_CAS_RETRIES):
+        record = kv.get(FLEET_ROUTING_KEY)
+        if record is None:
+            return
+        parsed = json.loads(record[0])
+        if not isinstance(parsed, dict) or corpus not in parsed:
+            return
+        del parsed[corpus]
+        payload = json.dumps(parsed, sort_keys=True).encode("utf-8")
+        if kv.put(FLEET_ROUTING_KEY, payload, expect=record[1]) is not None:
+            return
+    raise RuntimeError(
+        f"{_CAS_RETRIES} write conflicts in a row on {FLEET_ROUTING_KEY}"
+    )

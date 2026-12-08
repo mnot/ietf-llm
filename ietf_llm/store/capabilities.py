@@ -594,3 +594,31 @@ class Inspection:
         store refused. Without these, old versions and failed uploads stay in
         the bucket. Default empty: the local backend has no bucket."""
         return []
+
+
+class Administration:
+    """Operator changes to the store's own records: `ietf-llm rollback`,
+    `unlock` and `rm`. Never used on the read or gather path. The defaults
+    refuse: the local backend has one version, a lease its holder's exit
+    releases, and a cache the operator can delete."""
+
+    def set_current_version(self, corpus: str, version: str, expect: str) -> bool:
+        """Point `corpus` at `version`, which must be stored with a manifest, by
+        compare-and-swap from `expect`, the version the caller saw current;
+        False if the pointer has moved since. Raises ValueError for a version
+        that is not stored complete."""
+        raise NotImplementedError("this store keeps one version")
+
+    def break_lease(self, corpus: str, seen: LeaseInfo) -> bool:
+        """Mark `corpus`'s gather lease released, by compare-and-swap, if the
+        record is still `seen`; False if it changed (renewed, released or taken
+        over) since the caller read it. Its holder's next renewal or publish then
+        fails as a lost lease."""
+        raise NotImplementedError("this store keeps no lease record")
+
+    def remove_corpus(self, corpus: str) -> None:
+        """Delete everything the store holds for `corpus`: the pointer first, so
+        readers stop resolving it, then its versions, status, access stamp,
+        saved config and gather caches, and the lease record last. The caller
+        holds the lease, so no gather of `corpus` can publish meanwhile."""
+        raise NotImplementedError("this store has no corpora to remove")

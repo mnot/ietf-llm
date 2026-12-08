@@ -137,17 +137,19 @@ class KvControlPlane:
                     self._versions[corpus] = version
         return version
 
-    def pointer_token(self, corpus: str) -> object:
-        """The pointer's version token — `ABSENT` when the corpus has none yet.
-        Read at the *start* of a publish and handed back to `set_current`, so the
-        flip only lands if nobody else has flipped in between."""
+    def pointer_record(self, corpus: str) -> Optional[Tuple[str, str]]:
+        """The version the pointer names and its token, or None when the corpus
+        has none yet. Read at the *start* of a publish (or a rollback), and the
+        token handed back to `set_current`, so the flip only lands if nobody
+        else has flipped in between."""
         record = self._kv.get(_pointer_key(corpus))
-        return ABSENT if record is None else record[1]
+        return None if record is None else (record[0].decode("utf-8"), record[1])
 
     def set_current(self, corpus: str, version: str, *, expect: object = ANY) -> bool:
-        """Flip the pointer to `version`; False if `expect` (a `pointer_token`)
-        no longer holds, i.e. another publisher got there first. The default
-        `ANY` is an unconditional put, for callers that hold no token."""
+        """Flip the pointer to `version`; False if `expect` (a `pointer_record`
+        token, or `ABSENT` for a corpus with no pointer) no longer holds, i.e.
+        another publisher got there first. The default `ANY` is an unconditional
+        put, for callers that hold no token."""
         won = self._kv.put(_pointer_key(corpus), version.encode("utf-8"), expect=expect)
         if won is not None:
             with self._confirmed_lock:
@@ -343,6 +345,39 @@ class KvControlPlane:
         return LeaseInfo(
             str(held["owner"]), float(held["acquired_at"]), float(held["expires_at"])
         )
+
+    def break_lease(self, corpus: str, seen: LeaseInfo) -> bool:
+        """Stamp the lease released, as its owner's `release_lease` would, but
+        only while the record is still `seen`: one compare-and-swap, so a holder
+        that renewed since the operator looked keeps it."""
+        record = self._kv.get(_lease_key(corpus))
+        if record is None:
+            return False
+        held, token = _loads(record)
+        stored = LeaseInfo(
+            str(held["owner"]), float(held["acquired_at"]), float(held["expires_at"])
+        )
+        if stored != seen or held["expires_at"] == _RELEASED:
+            return False
+        held["expires_at"] = _RELEASED
+        return self._kv.put(_lease_key(corpus), _dumps(held), expect=token) is not None
+
+    # --- removing a corpus (`ietf-llm rm`, under its lease) -----------------
+
+    def delete_pointer(self, corpus: str) -> None:
+        self._kv.delete(_pointer_key(corpus))
+        with self._confirmed_lock:
+            self._confirmed.pop(corpus, None)
+            self._versions.pop(corpus, None)
+
+    def delete_records(self, corpus: str) -> None:
+        """The status record, access stamp and saved config of `corpus`."""
+        self._kv.delete(_status_key(corpus))
+        self._kv.delete(_access_key(corpus))
+        self.clear_config(corpus)
+
+    def delete_lease(self, corpus: str) -> None:
+        self._kv.delete(_lease_key(corpus))
 
     # --- fleet-wide gather slots (cross-corpora concurrency cap) -----------
 

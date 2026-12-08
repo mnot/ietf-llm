@@ -192,12 +192,29 @@ usually a re-run:
   publishing without it would drop threads. Re-run once the bucket is reachable.
 
 A host killed outright (SIGKILL, power loss) leaves its lease standing until it expires. To free it
-sooner, delete the corpus's lease object from the bucket, once you're sure nothing is gathering that
-corpus. The RFC-series data and the fleet-wide gather slots have leases that expire the same way. The
-[key layout](architecture.md#the-storage-layer) names each.
+sooner, once you're sure nothing is gathering that corpus, run `ietf-llm unlock NAME`. It shows the
+holder and when the lease expires, asks, then releases the lease and the holder's gather slot. A
+gather that was still running after all stops at its next renewal without publishing, and a holder
+that renews while you're answering keeps its lease. The shared mirrors' leases are freed the same
+way: `ietf-llm unlock _rfc` (or `rfcs`, `_catalog`, `_groups`).
 
-A first gather that failed leaves keys but no published version, and each bucket listing then costs
-an extra request for that corpus. Delete its keys, then gather again.
+If a gather published something bad, `ietf-llm rollback NAME` makes the previous complete version
+current again, or the one named by `--to VERSION` (`ietf-llm versions NAME` lists them). Replicas
+switch within `IETF_LLM_RESOLVE_TTL` seconds, and the next gather publishes over it as usual,
+keeping the version you rolled back to as its previous one. Rollback is refused while a gather holds
+the corpus's lease, since that gather's publish would replace it. With `--force` it goes ahead: a
+gather whose publish has already started then fails to publish, and one that hasn't publishes over
+the rollback.
+
+A first gather that failed leaves keys but no published version (`ietf-llm status` shows `none (N
+stored, no pointer)`), and each bucket listing then costs an extra request for that corpus. Remove
+them with `ietf-llm rm NAME`, then gather again. `rm` deletes everything the bucket holds for one
+corpus: its pointer, versions, gather status, access stamp, saved flags and stored mail. Stored mail
+older than the `--months` window can't be fetched again. It holds the corpus's lease while it
+deletes, so it's refused while a gather holds it, and leaves each gather host's local cache alone.
+
+`unlock` and `rm` ask before changing anything. A script passes `--yes`; without it they refuse to
+run when not attached to a terminal.
 
 ## Next steps
 

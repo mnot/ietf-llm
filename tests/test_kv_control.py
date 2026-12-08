@@ -11,7 +11,7 @@ from typing import Callable, List, Optional
 import pytest
 
 from ietf_llm.store.control import KvControlPlane, LeaseConflict
-from ietf_llm.store.kv import ANY, InMemoryKvStore
+from ietf_llm.store.kv import ABSENT, ANY, InMemoryKvStore
 
 
 def _race(n: int, attempt: Callable[[int], bool]) -> int:
@@ -187,19 +187,21 @@ def test_config_is_per_corpus() -> None:
 
 def test_set_current_expect_absent_then_token() -> None:
     cp = _cp()
-    first = cp.pointer_token("tls")
+    first = ABSENT
     assert cp.set_current("tls", "v1", expect=first) is True
     # The token read before the flip is now stale: a second publisher that read
     # it too loses.
     assert cp.set_current("tls", "v2", expect=first) is False
     assert cp.resolve_current("tls") == "v1"
-    assert cp.set_current("tls", "v2", expect=cp.pointer_token("tls")) is True
+    record = cp.pointer_record("tls")
+    assert record is not None and record[0] == "v1"
+    assert cp.set_current("tls", "v2", expect=record[1]) is True
     assert cp.resolve_current("tls") == "v2"
 
 
 def test_set_current_race_has_one_winner() -> None:
     cp = _cp()
-    token = cp.pointer_token("tls")
+    token = ABSENT
     wins = _race(8, lambda i: cp.set_current("tls", f"v{i}", expect=token))
     assert wins == 1
 

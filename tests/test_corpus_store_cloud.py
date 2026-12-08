@@ -207,6 +207,19 @@ def test_reap_keeps_previous_complete_version_past_a_manifestless_orphan(
     assert store._list_versions("tls") == ["v2", "v4"]
 
 
+def test_publish_after_a_rollback_keeps_the_version_rolled_back_to(
+    tmp_path: Path,
+) -> None:
+    # After a rollback from v2 to v1 the next publish supersedes v1, so v1 is
+    # the previous version a stale replica still reads; v2, the newer id, goes.
+    store, control = _store(tmp_path)
+    store.publish("tls", _workspace(tmp_path, "w1", "1"), version="v1")
+    store.publish("tls", _workspace(tmp_path, "w2", "2"), version="v2")
+    assert control.set_current("tls", "v1")
+    store.publish("tls", _workspace(tmp_path, "w3", "3"), version="v3")
+    assert store._list_versions("tls") == ["v1", "v3"]
+
+
 def test_reap_leaves_a_newer_manifestless_prefix_alone(tmp_path: Path) -> None:
     # A manifest-less prefix above the current id may be a peer's upload in
     # progress; only older ones are dead orphans.

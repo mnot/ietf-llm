@@ -81,7 +81,7 @@ from .corpus import (
     pinned_version,
     pinned_versions_in_use,
 )
-from .kv import KvStore
+from .kv import ABSENT, KvStore
 from .singleton import is_singleton, publishable
 
 _T = TypeVar("_T")
@@ -937,9 +937,49 @@ class CloudCorpusStore(CorpusStore):
     def delete_problems(self) -> List[str]:
         return self._blobs.delete_problems(f"{PROBE_PREFIX}{uuid.uuid4().hex}/")
 
-    def _reap_versions(self, corpus: str, current_version: str) -> None:
+    @override
+    def set_current_version(self, corpus: str, version: str, expect: str) -> bool:
+        if version not in self._scan_versions(checked_corpus(corpus))[1]:
+            raise ValueError(f"version {version} of {corpus!r} is not stored complete")
+        record = self._control.pointer_record(corpus)
+        if record is None or record[0] != expect:
+            return False
+        if not self._control.set_current(corpus, version, expect=record[1]):
+            return False
+        self._cache_version(corpus, version)
+        return True
+
+    @override
+    def break_lease(self, corpus: str, seen: LeaseInfo) -> bool:
+        return self._control.break_lease(checked_corpus(corpus), seen)
+
+    @override
+    def remove_corpus(self, corpus: str) -> None:
+        name = checked_corpus(corpus)
+        if is_singleton(name):
+            raise ValueError(f"{name!r} is a shared mirror, not a corpus")
+        self._control.delete_pointer(name)
+        self._cache_version(name, None)
+        with self._corpora_lock:
+            self._corpora = None
+            self._corpora_gen += 1
+        self._blobs.delete_prefix(_versions_prefix(name))
+        self._control.delete_records(name)
+        if self._kv is not None:
+            from ..corpus import routing  # noqa: PLC0415
+
+            from . import cache_sync  # noqa: PLC0415
+
+            cache_sync.clear(self._kv, name)
+            routing.drop_corpus_entry(self._kv, name)
+        self._control.delete_lease(name)
+
+    def _reap_versions(
+        self, corpus: str, current_version: str, previous: Optional[str] = None
+    ) -> None:
         """Delete the blob content of `corpus`'s superseded versions, keeping the
-        current one plus the next-newest `retain_versions - 1` complete ones.
+        current one plus `retain_versions - 1` complete ones: `previous`, the
+        version the pointer named before this publish, then the next-newest.
 
         Run on the write path **after** the pointer flip, under the gather lease,
         so no other publish is staging a prefix for this corpus concurrently —
@@ -952,13 +992,16 @@ class CloudCorpusStore(CorpusStore):
         (not its id age): a version that stayed current for months then got
         superseded has an ancient id but its predecessor is the one a stale
         replica might still read, so the rule is `current + next-newest`, never
-        `anything newer than X`. Only versions with a manifest count as
-        "next-newest": a half-uploaded orphan's newer id would otherwise take the
-        slot of the real previous version, which is what a stale replica needs.
-        A prefix that has a manifest but was never flipped is indistinguishable
-        here without extra requests, and can still take that slot once: after a
-        hard kill between the manifest write and the flip, or after a pointer
-        write whose outcome could not be read back (the prefix is then kept).
+        `anything newer than X`. `previous` ranks first because it need not be
+        the next-newest id: after `ietf-llm rollback` the pointer named an older
+        version than the one rolled back from. Only versions with a manifest
+        count as "next-newest": a half-uploaded orphan's newer id would otherwise
+        take the slot of the real previous version, which is what a stale
+        replica needs. A prefix that has a manifest but was never flipped is
+        indistinguishable here without extra requests, and can still take a
+        slot after `previous`: after a hard kill between the manifest write and
+        the flip, or after a pointer write whose outcome could not be read back
+        (the prefix is then kept).
 
         A manifest-less prefix with an id above the current version is left
         alone: it may be a peer's upload still in progress."""
@@ -969,6 +1012,9 @@ class CloudCorpusStore(CorpusStore):
         others = [
             v for v in reversed(versions) if v != current_version and v in complete
         ]
+        if previous in others:
+            others.remove(previous)
+            others.insert(0, previous)
         keep.update(others[: max(0, self._retain_versions - 1)])
         failed: List[Tuple[str, Exception]] = []
         for version in versions:
@@ -1036,7 +1082,8 @@ class CloudCorpusStore(CorpusStore):
         # lets a zombie refuse before, rather than after, minutes of uploading;
         # the pointer token is read first so that a pass proves nobody else held
         # the lease, hence nobody else published, since the token was read.
-        expect_pointer = self._control.pointer_token(corpus)
+        prior = self._control.pointer_record(corpus)
+        expect_pointer: object = ABSENT if prior is None else prior[1]
         if lease_owner is not None and (
             self._control.lease_holder(corpus, expired_ok=True) != lease_owner
         ):
@@ -1159,7 +1206,7 @@ class CloudCorpusStore(CorpusStore):
         # The failure is logged: a role that cannot delete otherwise accumulates a
         # full copy per publish with no other sign.
         try:
-            self._reap_versions(corpus, version)
+            self._reap_versions(corpus, version, prior[0] if prior else None)
         except Exception as err:  # noqa: BLE001
             log(
                 f"store: could not reap old versions of {corpus}: "

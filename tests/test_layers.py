@@ -43,6 +43,9 @@ _ALLOWED = {
     ("ietf_llm.__main__", "ietf_llm.cli.main"),
     # `ietf-llm status` reading a local gather-status record.
     ("ietf_llm.cli.admin", "ietf_llm.gather.runner"),
+    # `ietf-llm rollback` and `rm` taking the gather lease; `unlock` naming
+    # the holder's gather slot.
+    ("ietf_llm.cli.admin", "ietf_llm.gather.lifecycle"),
     # hydrate / persist / clear of the gather caches, called only around a gather.
     ("ietf_llm.store.cloud", "ietf_llm.store.cache_sync"),
     # start_gather / gather_status / stop_gather and suggest_github_repos: the

@@ -31,9 +31,8 @@ from .completion import set_wg_completer, wg_completer
 from .search import add_search_arguments
 
 #: Each name here hides the corpus of the same name from `ietf-llm NAME`;
-#: `ietf-llm gather NAME` still reaches it. The admin verbs (`rollback`,
-#: `unlock`, `rm`) and `config` join this tuple and
-#: `build_command_parser` when they land.
+#: `ietf-llm gather NAME` still reaches it. The admin verb `config` joins
+#: this tuple and `build_command_parser` when it lands.
 SUBCOMMANDS = (
     "gather",
     "refresh",
@@ -45,10 +44,13 @@ SUBCOMMANDS = (
     "doctor",
     "status",
     "versions",
+    "rollback",
+    "unlock",
+    "rm",
 )
 
 #: The operator subcommands whose parsed arguments travel as `Command.admin`.
-ADMIN_COMMANDS = ("doctor", "status", "versions")
+ADMIN_COMMANDS = ("doctor", "status", "versions", "rollback", "unlock", "rm")
 
 SHELLS = ("bash", "zsh", "fish")
 
@@ -245,7 +247,57 @@ def build_command_parser() -> argparse.ArgumentParser:
     )
     set_wg_completer(versions.add_argument("corpus", metavar="NAME"))
     _add_json(versions)
+
+    rollback = _add(
+        commands,
+        "rollback",
+        "Point a corpus back at an earlier stored version.",
+        "Make the newest complete version older than the current one (or "
+        "--to VERSION) current again. Refused while a gather holds the "
+        "corpus's lease, since its publish would replace the rollback.",
+    )
+    set_wg_completer(rollback.add_argument("corpus", metavar="NAME"))
+    rollback.add_argument(
+        "--to", metavar="VERSION", help="The version to make current."
+    )
+    rollback.add_argument(
+        "--force",
+        action="store_true",
+        help="Roll back even while a gather holds the lease.",
+    )
+
+    unlock = _add(
+        commands,
+        "unlock",
+        "Release a gather lease whose holder died.",
+        "Show who holds NAME's gather lease and until when, then release it "
+        "and the holder's fleet gather slot. Use it only once you're sure "
+        "nothing is gathering NAME.",
+    )
+    set_wg_completer(unlock.add_argument("corpus", metavar="NAME"))
+    _add_yes(unlock)
+
+    rm = _add(
+        commands,
+        "rm",
+        "Delete everything the store holds for a corpus.",
+        "Delete NAME's pointer, versions, status, access stamp, saved config "
+        "and stored gather caches. Stored mailing-list mail older than the "
+        "--months window can't be fetched again. Refused while a gather "
+        "holds the corpus's lease.",
+    )
+    set_wg_completer(rm.add_argument("corpus", metavar="NAME"))
+    _add_yes(rm)
     return parser
+
+
+def _add_yes(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Don't ask for confirmation; required when not run interactively.",
+    )
 
 
 def _add_json(parser: argparse.ArgumentParser) -> None:
