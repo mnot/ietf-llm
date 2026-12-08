@@ -1608,6 +1608,7 @@ def embed_query(
     verbose: Verbosity = Verbosity.STATUS,
     *,
     corpus: Optional[str] = None,
+    query_model: Optional[str] = None,
 ) -> Optional["np.ndarray[Any, np.dtype[np.float32]]"]:
     """Embed and L2-normalise `query` for an index recorded with `model_id`
     (instruction prefix applied), or None if the model can't load or the
@@ -1617,13 +1618,16 @@ def embed_query(
     `IETF_LLM_QUERY_MODEL` instead once that model has been checked against
     the index (`query_model.query_model_for`). The instruction prefix still
     follows the index's model: the check established they are the same model,
-    and an endpoint may serve it under a name the prefix match misses."""
+    and an endpoint may serve it under a name the prefix match misses.
+
+    A caller that has already resolved the query model (so it can group
+    corpora by it) passes it as `query_model`."""
     # bge retrieval models want their instruction on the query side only.
     # Empty string for models that take no instruction.
     prefix = query_prefix(model_id)
-    if corpus is not None:
-        model_id = query_model_for(corpus, model_id, verbose)
-    model = _get_embed_model(model_id, verbose)
+    if query_model is None and corpus is not None:
+        query_model = query_model_for(corpus, model_id, verbose)
+    model = _get_embed_model(query_model or model_id, verbose)
     if model is None:
         return None
     try:

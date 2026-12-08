@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 from ..config.registry import env_get
+from ..embeddings.query_model import accepted_query_model
 from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..log import LogLevel, Verbosity, log
@@ -71,11 +72,17 @@ def _fallback_note() -> str:
     model_id = index_model(mirror.GROUPS_CORPUS)
     if model_id is None:
         return ""
+    stand_in = accepted_query_model(model_id)
+    why = (
+        f"the query could not be embedded with `{stand_in}`, which stands in "
+        "for it (the embedding request failed)"
+        if stand_in
+        else "the query could not be embedded with it (this server cannot load "
+        "the model, or the embedding request failed)"
+    )
     return (
         f"_Keyword match only: the charter index was built with `{model_id}`, "
-        "and the query could not be embedded with it (this server cannot load "
-        "the model, or the embedding request failed), so no semantic search "
-        "was run._"
+        f"and {why}, so no semantic search was run._"
     )
 
 

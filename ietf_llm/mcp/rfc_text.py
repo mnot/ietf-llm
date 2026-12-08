@@ -29,6 +29,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from ..embeddings.query_model import accepted_query_model
 from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..embeddings.storage import (
@@ -159,12 +160,23 @@ def _number_of(file: str) -> str:
 def model_unavailable(model_id: str) -> str:
     """The reply when the index exists but the query could not be embedded for
     it: an outage of the semantic search, not an empty result."""
+    stand_in = accepted_query_model(model_id)
+    if stand_in:
+        why = (
+            f"and this server embeds queries for it with `{stand_in}` "
+            "(`IETF_LLM_QUERY_MODEL`): that embedding request failed (see the "
+            "server log). "
+        )
+    else:
+        why = (
+            "and the query could not be embedded with it: this server cannot "
+            "load the model, or the embedding request failed (see the server "
+            "log). "
+        )
     return (
         "`search_rfc_text` is unavailable, so no search was run "
         '(this is not a "no hits" result). The RFC full-text index was built '
-        f"with the embedding model `{model_id}`, and the query could not be "
-        "embedded with it: this server cannot load the model, or the embedding "
-        "request failed (see the server log). "
+        f"with the embedding model `{model_id}`, {why}"
         '`grep_corpus(corpus="rfcs")` (exact phrases) and `get_rfc_section` '
         "do not embed and still work, as does `search_rfc_index`."
     )

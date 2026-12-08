@@ -82,10 +82,11 @@ def query_model_for(
     an index recorded with `index_model`; otherwise `index_model` itself. A
     mismatch is logged once and leaves the index's own model in use, which on
     a torch-free server means the search reports itself unavailable rather
-    than returning results from the wrong space. When the probe can't decide
-    (the endpoint failed, or the index has no suitable chunks), the index's
-    model is used and the probe is tried again after `_UNDECIDED_TTL_S`.
-    Searches arriving while a probe runs wait for its answer.
+    than returning results from the wrong space. When the endpoint fails
+    during the probe, the index's model is used and the probe is tried again
+    after `_UNDECIDED_TTL_S`. Searches arriving while a probe runs wait for
+    its answer. A corpus with no chunks to probe decides nothing, so the next
+    corpus with the same model can still settle it.
     """
     override = configured_query_model()
     if override is None or override == index_model:
@@ -96,13 +97,34 @@ def query_model_for(
         with _pair_lock(key):
             found = _cached(key)
             if found is None:
-                verdict = _probe(corpus, index_model, override, verbose)
+                samples = _probe_samples(corpus)
+                if not samples:
+                    log(
+                        f"IETF_LLM_QUERY_MODEL={override}: {corpus} has no "
+                        f"chunks to check it against {index_model} with; not "
+                        "using it there.",
+                        verbose,
+                        level=LogLevel.WARN,
+                    )
+                    return index_model
+                verdict = _probe(samples, corpus, index_model, override, verbose)
                 expiry = (
                     float("inf") if verdict is not None else _clock() + _UNDECIDED_TTL_S
                 )
                 _VERDICTS[key] = (verdict, expiry)
                 found = (verdict,)
     return override if found[0] else index_model
+
+
+def accepted_query_model(index_model: str) -> Optional[str]:
+    """The configured query model if it has already been accepted for
+    indexes recorded with `index_model`, else None. Never probes, so a
+    failure message can name the model that actually failed."""
+    override = configured_query_model()
+    if override is None or override == index_model:
+        return None
+    found = _cached((index_model, override))
+    return override if found is not None and found[0] else None
 
 
 def _cached(key: Tuple[str, str]) -> Optional[Tuple[Optional[bool]]]:
@@ -120,19 +142,14 @@ def _pair_lock(key: Tuple[str, str]) -> threading.Lock:
 
 
 def _probe(
-    corpus: str, index_model: str, override: str, verbose: Verbosity
+    samples: List[Tuple[str, "np.ndarray[Any, np.dtype[np.float32]]"]],
+    corpus: str,
+    index_model: str,
+    override: str,
+    verbose: Verbosity,
 ) -> Optional[bool]:
-    """Whether `override` reproduces `corpus`'s stored vectors; None when it
-    could not be tested."""
-    samples = _probe_samples(corpus)
-    if not samples:
-        log(
-            f"IETF_LLM_QUERY_MODEL={override}: {corpus} has no chunks to check "
-            f"it against {index_model} with; not using it there yet.",
-            verbose,
-            level=LogLevel.WARN,
-        )
-        return None
+    """Whether `override` reproduces the stored vectors of `samples`, taken
+    from `corpus`; None when the model could not be reached."""
     model = _get_embed_model(override, verbose)
     if model is None:
         return None

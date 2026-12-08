@@ -17,12 +17,16 @@ from typing import Any, Dict, List
 import numpy as np
 import pytest
 
+from conftest import write_cache_file
+
 from ietf_llm import embeddings, mcp
 from ietf_llm.embeddings import query_model
 from ietf_llm.embeddings.chunking import EMBED_CHAR_BUDGET
 from ietf_llm.embeddings.storage import _open_db
 from ietf_llm.log import Verbosity
+from ietf_llm.mcp import groups as groups_tool
 from ietf_llm.mcp import rfc_text
+from ietf_llm.mcp import search as search_tool
 
 INDEX_MODEL = "local-model"
 OVERRIDE = "openai-embed/same-model"
@@ -66,7 +70,17 @@ class _DownModel:
         raise RuntimeError("endpoint down")
 
 
-def _seed(corpus: str, texts: Dict[str, List[float]]) -> None:
+class _QueryDown(_SameModel):
+    """Passes the probe, then fails every query: an endpoint that went down
+    after the override was accepted."""
+
+    def embed(self, text: str) -> List[float]:
+        if text not in TEXTS:
+            raise RuntimeError("endpoint down")
+        return super().embed(text)
+
+
+def _seed(corpus: str, texts: Dict[str, List[float]], model: str = INDEX_MODEL) -> None:
     conn = _open_db(corpus)
     try:
         rows = [
@@ -87,7 +101,7 @@ def _seed(corpus: str, texts: Dict[str, List[float]]) -> None:
         )
         conn.executemany(
             "INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)",
-            [("model", INDEX_MODEL), ("embed_dim", "4")],
+            [("model", model), ("embed_dim", "4")],
         )
         conn.commit()
     finally:
@@ -271,3 +285,92 @@ def test_http_refuses_a_remote_override_without_an_endpoint(
     monkeypatch.setenv("IETF_LLM_EMBED_BASE_URL", "https://embed.example/v1")
     errors = mcp.http_app._serve_config_problems("127.0.0.1")[0]
     assert not any("IETF_LLM_QUERY_MODEL" in e for e in errors)
+
+
+# --- failure messages name the model that failed ---------------------------
+
+
+def _accept_then_fail(monkeypatch: pytest.MonkeyPatch, corpus: str) -> None:
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _QueryDown()
+    assert query_model.query_model_for(corpus, INDEX_MODEL) == OVERRIDE
+
+
+def test_search_rfc_text_names_the_stand_in_that_failed(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _accept_then_fail(monkeypatch, rfc_text.RFC_CORPUS)
+    out = rfc_text.tool_search_rfc_text("caching")
+    assert "unavailable" in out
+    assert f"`{OVERRIDE}`" in out and "IETF_LLM_QUERY_MODEL" in out
+    assert "cannot load the model" not in out
+
+
+def test_embed_failed_message_names_the_stand_in(
+    rfcs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert f"`{INDEX_MODEL}`: the model is unavailable" in (
+        search_tool.embed_failed_message(INDEX_MODEL)
+    )
+    _accept_then_fail(monkeypatch, rfc_text.RFC_CORPUS)
+    out = search_tool.embed_failed_message(INDEX_MODEL)
+    assert f"`{OVERRIDE}`, which stands in for the index's `{INDEX_MODEL}`" in out
+
+
+def test_the_charter_fallback_note_names_the_stand_in(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ietf_llm.singletons import groups as mirror  # noqa: PLC0415
+
+    _seed(mirror.GROUPS_CORPUS, TEXTS)
+    assert "cannot load" in groups_tool._fallback_note()
+    _accept_then_fail(monkeypatch, mirror.GROUPS_CORPUS)
+    note = groups_tool._fallback_note()
+    assert f"`{OVERRIDE}`, which stands in" in note
+
+
+# --- search_corpora groups by the query model ------------------------------
+
+
+def _corpus(home: Path, name: str, texts: Dict[str, List[float]], model: str) -> None:
+    write_cache_file(home, name, "notes.md", "# notes\n")
+    _seed(name, texts, model)
+
+
+def test_search_corpora_embeds_once_for_a_stand_in_and_its_own_model(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An index built on-device and one built with the endpoint model share
+    the endpoint's query vector once the stand-in is accepted."""
+    _corpus(isolated_home, "seeded", TEXTS, INDEX_MODEL)
+    _corpus(isolated_home, "gathered", TEXTS, OVERRIDE)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    queries: List[str] = []
+
+    class _Counting(_SameModel):
+        def embed(self, text: str) -> List[float]:
+            if text not in TEXTS:
+                queries.append(text)
+            return super().embed(text)
+
+    embeddings._MODEL_CACHE[OVERRIDE] = _Counting()
+    out = search_tool.tool_search_corpora(["seeded", "gathered"], "caching", k=4)
+    assert "could not be embedded" not in out
+    assert "seeded" in out and "gathered" in out
+    assert len(queries) == 1
+
+
+def test_a_corpus_with_nothing_to_probe_does_not_fail_its_neighbours(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _corpus(isolated_home, "tiny", {SHORT: [1.0, 0.0, 0.0, 0.0]}, INDEX_MODEL)
+    _corpus(isolated_home, "seeded", TEXTS, INDEX_MODEL)
+    monkeypatch.setenv("IETF_LLM_QUERY_MODEL", OVERRIDE)
+    embeddings._MODEL_CACHE[OVERRIDE] = _SameModel()
+    out = search_tool.tool_search_corpora(["tiny", "seeded"], "caching", k=4)
+    # `tiny` can't be checked, so it stays on the unloadable index model...
+    assert f"`{INDEX_MODEL}`" in out and "tiny" in out
+    # ...while `seeded`, probed on its own chunks, is searched.
+    assert "could not be embedded with `" + INDEX_MODEL + "`" in out
+    skipped = out.split("could not be embedded with")[1].split("\n")[0]
+    assert "seeded" not in skipped
