@@ -404,6 +404,19 @@ def test_resolving_options_leaves_the_callers_options_alone(
     assert args == before
 
 
+def test_a_saved_add_mentioned_drafts_survives_a_plain_rerun(
+    isolated_home: Path,
+) -> None:
+    # The flag is store_true, so a run without it parses False; that must read
+    # as "not given", not as turning the saved setting off.
+    config.save("aa", "gather", {"mailing_list": ["aa-list"], "add_mentioned_drafts": True})
+    resolved = sequencer._resolve_options(
+        parse_gather_argv(["aa"]), config.load("aa", "gather"), False, Verbosity.QUIET, None
+    )
+    assert resolved.add_mentioned_drafts is True
+    assert config.load("aa", "gather")["add_mentioned_drafts"] is True
+
+
 # --- gather plan summary (shown at gather start) --------------------------
 
 

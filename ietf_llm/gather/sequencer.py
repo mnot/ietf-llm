@@ -1020,6 +1020,7 @@ def _resolve_options(
         defaults={
             "months": DEFAULT_MONTHS,
             "new_drafts": False,
+            "add_mentioned_drafts": False,
             "include_related_drafts": False,
         },
     )
