@@ -37,18 +37,21 @@ from __future__ import annotations
 import os
 import random
 import re
-from typing import List, Tuple
+from typing import Iterable, List, Tuple
 
 import pytest
 
+from conftest import REAL_HOME_VAR
 from ietf_llm.embeddings.storage import section_outline
 from ietf_llm.mcp.rfc_text import section_text
 from ietf_llm.rfcindex.mirror import text_path
 from ietf_llm.rfcindex.text import _is_footer, _is_running_header
 
 CORPUS = "rfcs"
-MIRROR = os.path.expanduser("~/.cache/ietf-llm/_rfc/text")
-DB = os.path.expanduser("~/.cache/ietf-llm/rfcs/embeddings.db")
+# conftest has sandboxed $HOME by now; it keeps the real one aside.
+CACHE = os.path.join(os.environ[REAL_HOME_VAR], ".cache", "ietf-llm")
+MIRROR = os.path.join(CACHE, "_rfc", "text")
+DB = os.path.join(CACHE, CORPUS, "embeddings.db")
 
 #: Enough to be broad, small enough to stay a couple of seconds.
 SAMPLE = 60
@@ -80,8 +83,15 @@ def _body(rfc: str) -> List[str]:
     ]
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _real_cache() -> Iterable[None]:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("IETF_LLM_CACHE_DIR", CACHE)
+        yield
+
+
 @pytest.fixture(scope="module", name="sections")
-def _sections() -> List[Tuple[str, str]]:
+def _sections(_real_cache: None) -> List[Tuple[str, str]]:
     """A deterministic sample, stratified so the paginated era and the
     xml2rfc-v3 era are both represented rather than whichever has more RFCs."""
     nums = sorted(

@@ -5,6 +5,8 @@ Tests must never touch the real user directories, so the `isolated_home`
 fixture monkeypatches $HOME (and $USERPROFILE on Windows) to a tmp dir
 for the whole test. `os.path.expanduser("~")` honours these, so every
 call to `get_cache_dir()` / `get_config_dir()` lands inside the sandbox.
+Beneath that, `pytest_configure` sandboxes the same variables for the whole
+session, for whatever runs after a test's patches are undone.
 """
 
 from __future__ import annotations
@@ -14,11 +16,76 @@ import email.policy
 import email.utils
 import json
 import os
+import queue
+import shutil
+import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import pytest
+
+#: The developer's home as it was before `pytest_configure` replaced it, for the
+#: one test that reads the real cache on purpose (`test_rfc_corpus_spotcheck`).
+#: In the environment because an xdist worker inherits the controller's
+#: already-sandboxed one.
+REAL_HOME_VAR = "IETF_LLM_TESTS_REAL_HOME"
+_ROOT_VARS = ("IETF_LLM_CACHE_DIR", "IETF_LLM_CONFIG_DIR", "IETF_LLM_INDEX_DIR")
+_saved_env: Dict[str, Optional[str]] = {}
+_session_homes: List[str] = []
+
+
+def pytest_configure(config: pytest.Config) -> None:  # noqa: ARG001
+    """Point $HOME at a temp dir and drop the cache/config/index overrides for the
+    whole session, in `os.environ` itself.
+
+    Per-test isolation (`isolated_home`) is a monkeypatch, undone at teardown.
+    A gather worker is a daemon thread, so a job can still be running then, and
+    the child it spawns copies `os.environ`: without this both resolve the real
+    `~/.cache/ietf-llm` (issue #617)."""
+    home = tempfile.mkdtemp(prefix="ietf-llm-tests-home-")
+    _session_homes.append(home)
+    for name in ("HOME", "USERPROFILE", REAL_HOME_VAR, *_ROOT_VARS):
+        _saved_env[name] = os.environ.get(name)
+    os.environ.setdefault(REAL_HOME_VAR, os.path.expanduser("~"))
+    os.environ["HOME"] = home
+    os.environ["USERPROFILE"] = home
+    for name in _ROOT_VARS:
+        os.environ.pop(name, None)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:  # noqa: ARG001
+    for name, value in _saved_env.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    for home in _session_homes:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def _refuse_gather_child(_spec: object) -> List[str]:
+    raise AssertionError(
+        "this test would spawn a real gather child; use the "
+        "`gather_in_process` fixture (stubbed pipeline) or "
+        "`real_gather_child` (the actual subprocess)"
+    )
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_stray_gather_child() -> Iterable[Callable[..., List[str]]]:
+    """Fail fast if anything would start a real gather child without asking for one.
+
+    A forgotten opt-in would otherwise run the real pipeline in a subprocess,
+    against the network. Session-wide, so a job still running after its test
+    cannot start one either. Tests that substitute their own `_child_command`,
+    or that request `real_gather_child`, are unaffected. Yields the real one."""
+    from ietf_llm.gather import pipeline
+
+    real = pipeline._child_command
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pipeline, "_child_command", _refuse_gather_child)
+        yield real
 
 
 @pytest.fixture
@@ -35,33 +102,16 @@ def gather_in_process(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def real_gather_child(monkeypatch: pytest.MonkeyPatch) -> None:
+def real_gather_child(
+    monkeypatch: pytest.MonkeyPatch,
+    _no_stray_gather_child: Callable[..., List[str]],
+) -> None:
     """Let a test run the gather pipeline in a real child process (see
     `_no_stray_gather_child`), with the in-process flag cleared."""
-    monkeypatch.delenv("IETF_LLM_GATHER_INPROCESS", raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _no_stray_gather_child(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fail fast if a test would start a real gather child without asking for one.
-
-    A forgotten opt-in would otherwise run the real pipeline in a subprocess,
-    against the network. Tests that substitute their own `_child_command`, or
-    that request `real_gather_child`, are unaffected."""
-    if "real_gather_child" in request.fixturenames:
-        return
     from ietf_llm.gather import pipeline
 
-    def _refuse(_spec: object) -> list[str]:
-        raise AssertionError(
-            "this test would spawn a real gather child; use the "
-            "`gather_in_process` fixture (stubbed pipeline) or "
-            "`real_gather_child` (the actual subprocess)"
-        )
-
-    monkeypatch.setattr(pipeline, "_child_command", _refuse)
+    monkeypatch.delenv("IETF_LLM_GATHER_INPROCESS", raising=False)
+    monkeypatch.setattr(pipeline, "_child_command", _no_stray_gather_child)
 
 
 @pytest.fixture(autouse=True)
@@ -131,23 +181,66 @@ def _empty_model_cache() -> Iterable[None]:
     cache.clear()
 
 
-@pytest.fixture(autouse=True)
-def _drain_gather_worker() -> Iterable[None]:
-    """Wait for the shared gather worker to finish any in-flight job before the
-    next test runs. The worker is a process-wide daemon, and a job's terminal
-    status is written *before* the worker pops it from the registry — so without
-    this, a job from one test could still be popping `_jobs` (or releasing its
-    lease) as the next test starts, contaminating it."""
-    yield
+#: How long a test's leftover gather job gets to finish before the test fails.
+_DRAIN_S = 5.0
+
+
+def _drain_gather_queue(jobs: "queue.Queue[Any]", deadline: float) -> bool:
+    """Wait until every spec on `jobs` has been taken and finished; False if one
+    is still running at `deadline`, or is queued with no worker alive to take it.
+
+    `unfinished_tasks` counts a spec from `put` until its worker's `task_done`,
+    which comes after the worker's cleanup. `_jobs` is not enough: a spec can be
+    on the queue without an entry there (#616)."""
     from ietf_llm.gather import runner as gather_runner
 
-    deadline = time.time() + 5.0
-    while time.time() < deadline:
-        with gather_runner._registry_lock:
-            idle = not gather_runner._jobs
-        if idle and gather_runner._queue.empty():
-            return
-        time.sleep(0.005)
+    with jobs.all_tasks_done:
+        while jobs.unfinished_tasks:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not any(w.is_alive() for w in gather_runner._workers):
+                return False
+            jobs.all_tasks_done.wait(min(remaining, 0.05))
+    return True
+
+
+@pytest.fixture(autouse=True)
+def _drain_gather_worker(monkeypatch: pytest.MonkeyPatch) -> Iterable[None]:  # noqa: ARG001
+    """Fail a test that leaves gather work behind, after waiting for any job it
+    started to finish.
+
+    The workers are process-wide daemons, so a job can outlive the test that
+    queued it and run in the next test's environment, or in none. Requesting
+    `monkeypatch` makes this teardown run before the test's patches are undone,
+    so a job finishes in the sandbox it started in. Whatever is left is
+    discarded: queued specs are dropped and running jobs are asked to stop."""
+    from ietf_llm.gather import runner as gather_runner
+
+    # Bound now: a test may patch `_queue` itself.
+    jobs = gather_runner._queue
+    yield
+    if _drain_gather_queue(jobs, time.monotonic() + _DRAIN_S):
+        return
+    dropped = []
+    while True:
+        try:
+            spec = jobs.get_nowait()
+        except queue.Empty:
+            break
+        dropped.append(spec.corpus)
+        jobs.task_done()
+    with gather_runner._registry_lock:
+        for corpus in dropped:
+            gather_runner._jobs.pop(corpus, None)
+            gather_runner._cancel_tokens.pop(corpus, None)
+            gather_runner._cancel_events.pop(corpus, None)
+            gather_runner._lease_watches.pop(corpus, None)
+        running = sorted(gather_runner._jobs)
+        for event in gather_runner._cancel_events.values():
+            event.set()
+    pytest.fail(
+        f"gather work outlived the test: running {running}, "
+        f"queued (now dropped) {dropped}"
+    )
 
 
 @pytest.fixture(autouse=True)
