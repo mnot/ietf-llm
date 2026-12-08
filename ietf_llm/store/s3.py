@@ -1,13 +1,14 @@
-"""A shared S3 connection for the cloud store: one boto3 client bound to a
-bucket and key prefix, with credential-error translation and key helpers.
+"""A shared S3 connection for the cloud store: boto3 clients bound to a bucket
+and key prefix, with credential-error translation and key helpers.
 
 Both planes of the cloud store address the same bucket through one `S3Bucket`:
 the blob plane (`S3BlobStore`) for immutable version content, and the control
 plane (`S3KvStore`) for the compare-and-swap pointer / lease / slot / status
-keys. Sharing the connection is the point — one client, one endpoint, one
-credential set. Addressed by an `s3://<bucket>/<prefix>` locator; for a non-AWS
-endpoint (R2, MinIO) set `IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the
-standard AWS environment / instance-role chain. See `docs/cloud.md`.
+keys. Sharing the connection is the point — one endpoint, one credential set;
+only the timeouts differ, a client each. Addressed by an
+`s3://<bucket>/<prefix>` locator; for a non-AWS endpoint (R2, MinIO) set
+`IETF_LLM_STORE_ENDPOINT_URL`. Credentials come from the standard AWS
+environment / instance-role chain. See `docs/cloud.md`.
 """
 
 from __future__ import annotations
@@ -73,9 +74,19 @@ def parse_locator(locator: str) -> Tuple[str, str]:
     return bucket, prefix.strip("/")
 
 
+#: Per-attempt connect and read timeouts, and total attempts, for the control
+#: plane's small records: a silent bucket fails a call in about 10s (up to 13s
+#: with older botocore's 1s retry backoff). Read at construction, so a test can
+#: shorten them.
+CONTROL_CONNECT_TIMEOUT_S = 3.0
+CONTROL_READ_TIMEOUT_S = 3.0
+CONTROL_ATTEMPTS = 3
+
+
 class S3Bucket:
-    """A boto3 S3 client bound to one bucket and key prefix, shared by the blob
-    and control planes."""
+    """One bucket and key prefix, shared by the blob and control planes, with a
+    boto3 client for each: `client` for version content and other bulk objects,
+    `control_client` for the control plane's small compare-and-swap records."""
 
     def __init__(self, locator: str, endpoint_url: Optional[str] = None) -> None:
         self.bucket, self.prefix = parse_locator(locator)
@@ -85,12 +96,33 @@ class S3Bucket:
         # too-small connection pool. `standard` retries cover throttling / 5xx
         # and timeouts, conditional puts included: a retry of a write that
         # landed but whose reply was lost fails its own precondition (412).
+        # botocore's 60s timeouts stay here: the read timeout bounds each wait
+        # for bytes, and a large transfer to a slow service can stall for a
+        # while and still finish.
         self.client = boto3.client(
             "s3",
             endpoint_url=endpoint,
             config=Config(
                 max_pool_connections=max(blob_concurrency(), 10),
                 retries={"max_attempts": 5, "mode": "standard"},
+            ),
+        )
+        # A lease, pointer or slot record is a few hundred bytes, so a reply not
+        # started within seconds is not coming. The bulk client's settings hold
+        # one such call on a silent bucket for 6 attempts of 60s each, past a
+        # container's stop grace period. A write that lands but whose reply
+        # times out is retried and refused by its own precondition, so each
+        # conditional write's caller re-reads before calling a refusal a lost
+        # race. Same pool as the bulk client: a replica's concurrent requests
+        # each resolve a pointer and stamp access.
+        self.control_client = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            config=Config(
+                max_pool_connections=max(blob_concurrency(), 10),
+                connect_timeout=CONTROL_CONNECT_TIMEOUT_S,
+                read_timeout=CONTROL_READ_TIMEOUT_S,
+                retries={"total_max_attempts": CONTROL_ATTEMPTS, "mode": "standard"},
             ),
         )
 

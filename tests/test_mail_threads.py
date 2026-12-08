@@ -616,6 +616,105 @@ def test_elide_quotes_cuts_unmarked_original_with_short_opening_lines() -> None:
     assert "If I understand this" not in result
 
 
+# Issue #343: a reply below (or among) an unprefixed quote of its parent.
+_PARENT_343 = (
+    "Should we do X? It would simplify the handshake considerably.\n\n"
+    "There is a cost to existing deployments, though. Still, +1.\n"
+)
+
+
+def test_elide_quotes_keeps_reply_below_unprefixed_quote_of_parent() -> None:
+    text = (
+        "From: Alice <alice@example.org>\n"
+        "Sent: Monday, March 23, 2026 2:31 PM\n"
+        "To: tls@ietf.org\n"
+        "Subject: [TLS] X\n\n"
+        "Should we do X? It would simplify the handshake considerably.\n\n"
+        "I think we should not: the cost is too high.\n\n"
+        "There is a cost to existing deployments, though.\n\n"
+        "+1.\n"
+    )
+    result = elide_quotes(text, parent=_PARENT_343)
+    assert "quoted reply trail elided" not in result
+    assert "\nI think we should not: the cost is too high.\n" in result
+    # Short, so not taken for the `+1.` inside the parent's line.
+    assert "\n+1." in result
+    assert "> [5 quoted lines elided]" in result
+    assert "\nShould we do X?" not in result
+    assert "\nThere is a cost" not in result
+    # Without the parent there is nothing to tell the reply from the quote.
+    assert elide_quotes(text) == "[12 lines of quoted reply trail elided]"
+
+
+def test_elide_quotes_keeps_replies_among_unprefixed_quote_after_attribution() -> None:
+    text = (
+        'On 4/3/26, 2:57 PM, "Alice" <alice@example.org> wrote:\n\n'
+        "Should we do X? It would simplify the handshake\n"
+        "considerably.\n\n"
+        "No.\n\n"
+        "There is a cost to existing deployments, though.\n\n"
+        "Which is why not.\n"
+    )
+    result = elide_quotes(text, parent=_PARENT_343)
+    assert result.startswith('On 4/3/26, 2:57 PM, "Alice"')
+    assert "\nNo.\n" in result
+    assert "\nWhich is why not." in result
+    # Rewrapped, the quote still matches the parent line by line.
+    assert "> Should we do X? It would simplify the handshake\n> considerably." in result
+    assert "> There is a cost to existing deployments, though." in result
+    assert "quoted reply trail elided" not in result
+
+
+def test_elide_quotes_matches_parent_lines_outlook_turned_into_bullets() -> None:
+    text = (
+        'On 6/1/26, 2:07 PM, "Alice" <alice@example.org> wrote:\n\n'
+        "  *   Should we do X? It would simplify the handshake considerably.\n\n"
+        "No, because:\n\n"
+        "  *   it breaks existing deployments\n"
+        "  *   - nobody asked for it\n"
+    )
+    result = elide_quotes(text, parent=_PARENT_343)
+    assert ">   *   Should we do X?" in result
+    assert "\nNo, because:" in result
+    # The author's own bullets are not in the parent, so stay theirs.
+    assert "\n  *   it breaks existing deployments" in result
+    assert "\n  *   - nobody asked for it" in result
+
+
+def test_subject_merged_parent_is_not_used_to_keep_a_trail() -> None:
+    # The subject fallback parents a message to the thread root, which need
+    # not be the message it quotes; only a header-linked parent is compared.
+    from ietf_llm.gather.sources.mail_threads import Message, Thread, _render_thread
+
+    trail = (
+        'On 4/3/26, 2:57 PM, "Alice" <alice@example.org> wrote:\n\n'
+        "Should we do X? It would simplify the handshake considerably.\n\n"
+        "No.\n"
+    )
+    root = Message("<r@x>", "X", "Alice", None, _PARENT_343)
+    for linked, kept in ((dict(in_reply_to="<r@x>"), True), (dict(references=["<r@x>"]), True), ({}, False)):
+        reply = Message("<c@x>", "Re: X", "Bob", None, trail, parent_id="<r@x>", **linked)
+        out = _render_thread(Thread(root=root, members=[root, reply]))
+        assert ("\nNo.\n" in out) is kept, linked
+        assert ("quoted reply trail elided" in out) is not kept, linked
+
+
+def test_elide_quotes_still_cuts_trail_with_nothing_of_the_authors() -> None:
+    # Only the parent below the marker, or the author's text above it: the
+    # trail is cut as before.
+    trail = (
+        "-----Original Message-----\n"
+        "From: Alice <alice@example.org>\n"
+        "Sent: Monday\n"
+        "Subject: X\n\n" + _PARENT_343
+    )
+    assert elide_quotes(trail, parent=_PARENT_343) == (
+        "[8 lines of quoted reply trail elided]"
+    )
+    result = elide_quotes("Agreed.\n\n" + trail, parent=_PARENT_343)
+    assert result == "Agreed.\n[8 lines of quoted reply trail elided]"
+
+
 # --- build_threads ---------------------------------------------------------
 
 
@@ -1086,6 +1185,43 @@ def test_thread_file_keeps_bottom_posted_reply_prose(isolated_home: Path) -> Non
     assert "example.net" not in text
     # ...and the reply is NOT blanked to a trail marker.
     assert "quoted reply trail elided" not in text
+
+
+def test_thread_file_keeps_reply_below_unprefixed_quote(isolated_home: Path) -> None:
+    # Issue #343, through the writer: Outlook pastes the parent with no `>`
+    # and the author answers below it. The parent is compared to tell the two
+    # apart.
+    _write_eml(
+        isolated_home, "wg", 1,
+        subject="X?", sender="Alice <alice@x>",
+        date="Mon, 09 Jun 2025 10:00:00 +0000",
+        message_id="<root@x>",
+        body="Should we do X?\nIt would simplify the handshake considerably.\n",
+    )
+    _write_eml(
+        isolated_home, "wg", 2,
+        subject="RE: X?", sender="Bob <bob@x>",
+        date="Tue, 10 Jun 2025 13:33:00 +0000",
+        message_id="<reply@x>",
+        in_reply_to="<root@x>",
+        body=(
+            "-----Original Message-----\n"
+            "From: Alice <alice@x>\n"
+            "Sent: Monday, June 9, 2025 10:00 AM\n"
+            "Subject: X?\n\n"
+            "Should we do X?\n"
+            "It would simplify the handshake considerably.\n\n"
+            "I think we should not: the cost is too high.\n"
+        ),
+    )
+    cache = get_wg_file_cache_dir("wg")
+    paths = write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    assert len(paths) == 1
+    reply = Path(paths[0]).read_text().split("### [2]")[1]
+    assert "\nI think we should not: the cost is too high." in reply
+    assert "> [6 quoted lines elided]" in reply
+    assert "\nShould we do X?" not in reply
+    assert "quoted reply trail elided" not in reply
 
 
 def test_per_thread_file_filename_uses_slug(isolated_home: Path) -> None:

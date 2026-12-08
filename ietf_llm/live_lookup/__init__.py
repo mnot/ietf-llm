@@ -1,6 +1,7 @@
 """Live Datatracker fact lookups for the chair-workflow read tools.
 
-This package is the one read-path exception to the server's offline rule.
+These are among the read tools that reach upstream when gather is enabled
+(docs/architecture.md, "Upstream reads follow the gather gate").
 `meeting_schedule`, `draft_status` and `review_record` hit Datatracker *live*
 because the facts they serve — meeting schedules, IESG document states, who
 has reviewed which revision — change daily and a gather cache (a 36-month

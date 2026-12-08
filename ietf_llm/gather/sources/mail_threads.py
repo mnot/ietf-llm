@@ -505,6 +505,118 @@ def _quoted_trail_start(lines: List[str]) -> Optional[int]:
     return None
 
 
+#: Leading `>` markers, whitespace and bullets, stripped before comparing a
+#: trail line with the parent message, whose own quoting the pasted copy may
+#: have lost or (Outlook) turned into `* ` bullets. Only text the parent
+#: carries is marked, so an author's own bullets are unaffected.
+_QUOTE_PREFIX_RE = re.compile(r"^(?:[\s>]|[*\-•](?=\s))+")
+
+#: Below this length a trail line matches the parent only as a whole line or
+#: as the rewrapped tail of the line before, so a short reply such as `+1.`
+#: is not taken for a chance match inside the parent's prose.
+_PARENT_SUBSTRING_MIN = 20
+
+#: How far into a trail its quoted-header block (`From:` … `Subject:`) runs.
+_TRAIL_HEADER_SCAN = 12
+
+#: How many lines at the end of a message a mailing-list footer may take.
+_LIST_FOOTER_LINES = 8
+
+
+def _normalise_quoted(line: str) -> str:
+    """`line` without quote markers, zero-width characters or runs of space."""
+    line = line.replace("\u200b", "").replace("\ufeff", "")
+    return " ".join(_QUOTE_PREFIX_RE.sub("", line).split())
+
+
+def _trail_opening(trail: List[str]) -> Tuple[int, int]:
+    """How many lines open `trail`: an attribution (kept as is), or a divider
+    and/or header block (to be marked as quoted). Returns (attribution lines,
+    header lines); one of them is zero."""
+    if _is_attribution(trail[0].strip()):
+        return 1, 0
+    if len(trail) > 1 and _is_attribution(trail[1].strip()):
+        return 2, 0  # wrapped: the opener, then `wrote:`
+    header = 1
+    for j, line in enumerate(trail[1:_TRAIL_HEADER_SCAN], 1):
+        if _is_header_field(line):
+            header = j + 1
+    return 0, header
+
+
+def _is_header_field(line: str) -> bool:
+    """Whether `line` is a field of a quoted-header block, including `To:` and
+    `Cc:` and the `*From:*` some HTML conversions produce."""
+    plain = line.replace("*", "")
+    match = _HEADER_LABEL_RE.match(plain)
+    if not match:
+        return False
+    return bool(_header_role(plain)) or match.group(1).strip().casefold() in (
+        "to",
+        "cc",
+    )
+
+
+def _is_own_line(line: str) -> bool:
+    """Whether a line of a parent-marked trail is the author's: unquoted, with
+    a letter or digit, and not an attribution or a bare URL."""
+    stripped = line.strip()
+    return (
+        bool(re.search(r"[^\W_]", stripped))
+        and not stripped.startswith(">")
+        and not _is_attribution(stripped)
+        and not _URL_ONLY_RE.match(stripped)
+    )
+
+
+def _mark_parent_lines(trail: List[str], parent: str) -> Optional[List[str]]:
+    """`trail` with every line the parent message also carries `>`-prefixed,
+    so the run-collapse folds the pasted copy of the parent and keeps the
+    replies the author wrote below or among it. None if the author wrote
+    nothing there."""
+    parent_norm = [n for n in map(_normalise_quoted, parent.splitlines()) if n]
+    whole = set(parent_norm)
+    joined = " ".join(parent_norm)
+    kept, header = _trail_opening(trail)
+    out = trail[:kept] + [f"> {line}" for line in trail[kept : kept + header]]
+    prev = ""  # the last line matched to the parent, for rewrapped tails
+    for line in trail[kept + header :]:
+        norm = _normalise_quoted(line)
+        if not norm or line.lstrip().startswith(">"):
+            out.append(line)
+            prev = norm
+            continue
+        quoted = (
+            norm in whole
+            or (len(norm) >= _PARENT_SUBSTRING_MIN and norm in joined)
+            or bool(prev and f"{prev} {norm}" in joined)
+        )
+        out.append(f"> {line}" if quoted or _is_header_field(line) else line)
+        prev = norm if quoted else ""
+    # A bullet, `...` or rule just above a piece of the parent belongs to it.
+    for i in range(len(out) - 1, kept - 1, -1):
+        line = out[i]
+        if line.strip() and not line.lstrip().startswith(">"):
+            if not re.search(r"[^\W_]", line):
+                after = next((ln for ln in out[i + 1 :] if ln.strip()), "")
+                if after.lstrip().startswith(">"):
+                    out[i] = f"> {line}"
+    # Not `_has_prose`: an attribution nested in the parent's own quoting, or
+    # Outlook's underscore rule above it, would end its scan before the
+    # replies. A list footer is a rule among the last few lines.
+    footer = next(
+        (
+            i
+            for i in range(max(kept, len(out) - _LIST_FOOTER_LINES), len(out))
+            if _LIST_FOOTER_RE.match(out[i])
+        ),
+        len(out),
+    )
+    if not any(_is_own_line(ln) for ln in out[kept:footer]):
+        return None
+    return out
+
+
 #: Armor lines of an inline (clear-signed) OpenPGP message, per RFC 4880.
 #: The signed-message header (and its `Hash:`/armor-header lines up to the
 #: blank separator) and the whole signature block are noise in a rendered
@@ -554,7 +666,9 @@ def _strip_pgp(lines: List[str]) -> List[str]:
     return out
 
 
-def elide_quotes(text: str, keep_threshold: int = 2) -> str:
+def elide_quotes(
+    text: str, keep_threshold: int = 2, parent: Optional[str] = None
+) -> str:
     """Collapse quoted reply trails so a thread file is readable.
 
     Two shapes are handled. `>`-prefixed quote runs longer than
@@ -573,6 +687,9 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
     messages, which the thread file already carries as their own sections, so
     nothing is lost. An attribution followed by `>`-prefixed quoting is an
     inline reply, not a top-post trail, so it is left to the run-collapse.
+    When the author wrote nothing above such a trail, their reply is below or
+    among the pasted original: given the `parent` message's body, lines it
+    carries are marked as quoted instead, and the rest are kept.
     Pine-style `|` quoting is treated as `>` below the attribution that
     introduces it, except for markdown table rows.
 
@@ -603,6 +720,11 @@ def elide_quotes(text: str, keep_threshold: int = 2) -> str:
 
     trail_marker: Optional[str] = None
     cut = _quoted_trail_start(lines)
+    if cut is not None and parent and not _has_prose(lines[:cut]):
+        marked = _mark_parent_lines(lines[cut:], parent)
+        if marked is not None:
+            lines = lines[:cut] + marked
+            cut = None
     if cut is not None:
         trail_marker = f"[{len(lines) - cut} lines of quoted reply trail elided]"
         lines = lines[:cut]
@@ -951,6 +1073,18 @@ def _build_outline(thread: Thread, registry: Optional["Registry"] = None) -> str
     return "\n".join(lines)
 
 
+def _quoted_parent_body(msg: Message, body_of: Dict[str, str]) -> Optional[str]:
+    """The body of the message `msg` replies to, which elide_quotes uses to
+    tell a reply from an unmarked quote. None for a parent found by the
+    subject fallback: that is the thread root, not the message quoted."""
+    parent_id = msg.parent_id
+    if parent_id is None or (
+        parent_id != msg.in_reply_to and parent_id not in msg.references
+    ):
+        return None
+    return body_of.get(parent_id)
+
+
 def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str:
     """Build the per-thread markdown document."""
     first, last = thread.span
@@ -1008,8 +1142,11 @@ def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str
     )
     # Elide once: the gloss below is gated on what the rendered bodies
     # actually contain, and the message sections reuse the same text.
+    body_of = {msg.message_id: msg.body for msg in thread.members}
     bodies = [
-        neutralise_section_headers(elide_quotes(msg.body or ""))
+        neutralise_section_headers(
+            elide_quotes(msg.body or "", parent=_quoted_parent_body(msg, body_of))
+        )
         for msg in thread.members
     ]
     if any(_has_quoted_text(body) for body in bodies):

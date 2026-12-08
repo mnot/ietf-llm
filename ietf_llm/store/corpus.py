@@ -213,6 +213,38 @@ def pinned_versions_in_use(corpus: str) -> Set[str]:
         return {ver for (cor, ver), n in _pin_counts.items() if cor == corpus and n > 0}
 
 
+#: The list a request's `watch_staging` collects into, or None outside one.
+_staging_watch: contextvars.ContextVar[Optional[List[str]]] = contextvars.ContextVar(
+    "ietf_llm_staging_watch", default=None
+)
+
+
+@contextmanager
+def watch_staging(seen: List[str]) -> Generator[None, None, None]:
+    """For the block, keep in `seen` each corpus this context is staging (or
+    waiting on another thread's stage of), so a caller that stops waiting on
+    the context -- the serve path's deadline -- can say what held it up."""
+    token = _staging_watch.set(seen)
+    try:
+        yield
+    finally:
+        _staging_watch.reset(token)
+
+
+@contextmanager
+def staging(corpus: str) -> Generator[None, None, None]:
+    """Mark `corpus` as staging in the enclosing `watch_staging`, if any."""
+    seen = _staging_watch.get()
+    if seen is None:
+        yield
+        return
+    seen.append(corpus)
+    try:
+        yield
+    finally:
+        seen.remove(corpus)
+
+
 class CorpusStore(
     Singletons,  # extends VersionReads, so it comes first
     VersionReads,
@@ -450,7 +482,7 @@ class LocalCorpusStore(CorpusStore):
 class ProcessStores:
     """The stores a process reaches corpora and per-WG config through. On the
     cloud backend both sit on one control plane over one `S3Bucket`, so the
-    process holds one boto3 client."""
+    process holds one pair of boto3 clients."""
 
     corpus: CorpusStore
     config: ConfigStore

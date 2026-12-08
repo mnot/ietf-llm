@@ -1303,3 +1303,59 @@ def test_reap_never_removes_a_tmp_dir_a_live_process_is_fetching_into(
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+def test_a_read_timed_out_on_staging_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A cold read stages the whole version; when that outlasts the deadline the
+    # message must name the fetch, not the embedding model or a gather (#546).
+    import threading
+
+    import anyio
+
+    from ietf_llm.mcp.offload import offload_tool
+
+    release = threading.Event()
+    fetches: List[str] = []
+
+    class SlowBlobs(FileBlobStore):
+        def materialise_prefix(self, prefix: str, dest_dir: str) -> None:
+            fetches.append(prefix)
+            release.wait(10)
+            super().materialise_prefix(prefix, dest_dir)
+
+    control = KvControlPlane(InMemoryKvStore())
+    store = CloudCorpusStore(control, SlowBlobs(str(tmp_path / "bucket")), str(tmp_path / "scratch"))
+    store.publish("tls", _workspace(tmp_path, "ws", "hello"), version="v1")
+    shutil.rmtree(tmp_path / "scratch" / "tls" / "v1", ignore_errors=True)
+    fetches.clear()
+    monkeypatch.setenv("IETF_LLM_TOOL_TIMEOUT", "0.2")
+
+    def read() -> str:
+        return store.local_cache_dir("tls") or ""
+
+    async def one(out: List[str]) -> None:
+        out.append(await offload_tool(read))
+
+    async def both() -> List[str]:
+        # One call stages; the other waits on that stage rather than fetching.
+        out: List[str] = []
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(one, out)
+            tg.start_soon(one, out)
+        return out
+
+    try:
+        messages = anyio.run(both)
+    finally:
+        release.set()
+    assert len(messages) == 2
+    for message in messages:
+        assert "still fetching 'tls' from the corpus store" in message
+        assert "retry shortly" in message
+        assert "embedding model" not in message
+    # The abandoned fetch finishes, and the retry reads it without fetching again.
+    cache = store.local_cache_dir("tls")
+    assert cache is not None and (Path(cache) / "digests" / "index.md").read_text() == "hello"
+    assert len(fetches) == 1

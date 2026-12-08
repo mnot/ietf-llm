@@ -1,6 +1,6 @@
 """Background gather orchestration for the MCP server.
 
-The MCP server is otherwise read-only and never touches the network; this
+The MCP server is otherwise read-only; this
 module is the one deliberate exception, gated by `config.service.gather_enabled`
 (on by default for a local stdio server, off for the shared HTTP deployment;
 `IETF_LLM_ENABLE_GATHER` overrides either way). A `start_gather`
@@ -374,24 +374,27 @@ def start(  # noqa: PLR0911
         _cancel_tokens[corpus] = token_hash
         _cancel_events[corpus] = threading.Event()
         _lease_watches[corpus] = lifecycle.LeaseWatch(corpus)
-    # Publish `queued` BEFORE enqueueing, then enqueue, then ensure the worker is
-    # up. Ordering matters: the worker only ever writes `running`/terminal, and
-    # it can only dequeue after the put below — so this `queued` write always
+    # Publish `queued` BEFORE enqueueing, then ensure the workers are up, then
+    # enqueue. Ordering matters: the worker only ever writes `running`/terminal,
+    # and it can only dequeue after the put below — so this `queued` write always
     # happens-before the worker's writes and can never clobber a later state
     # (which, with a fast gather, would otherwise leave the record stuck at
     # `queued`). It also makes the queued state fleet-visible at once (a client
     # checking status on another replica sees it, not just the enqueuing host).
+    # The put comes last so a failed worker spawn leaves nothing queued: a spec
+    # left behind by the rollback below would be run by a live worker with no
+    # lease and no registry entry.
     queued_status = _new_status(spec, "queued")
     queued_status["cancel_token_sha256"] = token_hash
     _write_status(store, queued_status)
     try:
         with _registry_lock:
-            _queue.put(spec)
             _ensure_worker(owner)
+            _queue.put(spec)
     except BaseException:  # noqa: BLE001
-        # Enqueue or worker spawn failed (e.g. RuntimeError under thread/FD
-        # exhaustion). The worker's finally is the only place that frees the
-        # reservation, and no worker will ever run this spec — so roll back here
+        # Worker spawn or enqueue failed (e.g. RuntimeError under thread/FD
+        # exhaustion), so no worker will ever run this spec. The worker's finally
+        # is the only other place that frees the reservation, so roll back here
         # or the corpus is stranded as 'already running' with its lease held
         # forever.
         with _registry_lock:

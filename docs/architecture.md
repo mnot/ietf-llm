@@ -91,14 +91,13 @@ can't be fetched again, so stored mail is the one gather cache whose loss is per
 ### Cross-corpus singletons
 
 Some data belongs to no corpus: the RFC series, the catalogue of active efforts, the chartered
-groups, the full text of RFCs, and IETF meeting attendance. Each is a singleton (`_rfc`,
-`_catalog`, `_groups`, `rfcs`, `_attendance`)
-refreshed as housekeeping at the end of a gather, under a TTL, so a failing mirror can't fail a
-corpus gather. On the cloud backend they use the corpus machinery (pointer, lease, versions) under
-`fleet/singletons/`, with a fleet-wide freshness record, because file mtimes mean nothing on
-a host with wiped scratch. A failed refresh is throttled fleet-wide, not per host. Only the CLI
-housekeeping publishes them; the in-session gather doesn't, so a deployment serves none of them until
-`ietf-llm --all` or `--init` has run on a write host.
+groups, the full text of RFCs, and IETF meeting attendance. Each is a singleton (`_rfc`, `_catalog`,
+`_groups`, `rfcs`, `_attendance`) refreshed as housekeeping at the end of a gather, under a TTL, so
+a failing mirror can't fail a corpus gather. On the cloud backend they use the corpus machinery
+(pointer, lease, versions) under `fleet/singletons/`, with a fleet-wide freshness record, because
+file mtimes mean nothing on a host with wiped scratch. A failed refresh is throttled fleet-wide, not
+per host. Only the CLI housekeeping publishes them; the in-session gather doesn't, so a deployment
+serves none of them until `ietf-llm --all` or `--init` has run on a write host.
 
 ### The attendance record
 
@@ -108,22 +107,24 @@ person across the IETF, so they're a singleton too: `plenary.json` and `registra
 `_groups`, a cold start installs the seed store's snapshot first, so a refresh fetches only what isn't
 final.
 
-- Both cover all history. A past meeting or session is final once it's a month old and has rows;
-  the rest are refetched each refresh. Stored entries are carried forward when a listing comes back
-  short, and a meeting or chunk of attendees replaces what's stored only if every page arrived, so a
-  failed request can't erase or truncate the record.
+- Both cover all history. A meeting or session is final once a fetch made more than a month after it
+  was held returns rows (two years, if it returns none). The fetch date is stored with it, so rows
+  fetched during a meeting are fetched again afterwards; everything not final is refetched each
+  refresh. Stored entries are carried forward when a listing comes back short, and a meeting or
+  chunk of attendees replaces what's stored only if every page arrived, so a failed request can't
+  erase or truncate the record.
 - Plenary attendance exists from IETF 108. Registration keeps only person id, attendance type,
   checked-in flag and display name. Its pages carry email, so they bypass the ETag store, which is
   persisted to the bucket.
 - Where the record isn't gathered and the gather gate is on, `person_attendance` answers live from
-  the Datatracker instead (see the networked read exception).
+  the Datatracker instead (see "Upstream reads follow the gather gate").
 
 ## Rules that must hold
 
-### The serve path is read-only and offline
+### The serve path is read-only
 
-Read tools touch no network. They read files or SQLite rows under the cache, and a reader's only
-writes are best-effort bookkeeping (a last-read stamp, a live-lookup cache,
+Read tools read files or SQLite rows under the cache, and a reader's only writes are best-effort
+bookkeeping (a last-read stamp, a live-lookup cache,
 the seed catalogue mirror, opt-in debug telemetry). A mistyped corpus name is a miss, never a new
 directory. Each call opens its index read-only, so a read can't create an index or block a writer.
 Each call also runs in a worker thread under a deadline, and `grep_corpus` regex scans run in a child
@@ -150,18 +151,32 @@ runs in the app's lifespan shutdown, before uvicorn re-raises the signal; on std
 starts it, as does the client closing stdin. The CLI follows the same rule: a second Ctrl-C ends the
 process at once and a repeated SIGTERM is ignored, because wrappers often send two.
 
-### The networked read exception
+### Upstream reads follow the gather gate
 
-A narrower break, behind the same gate (`config.service.gather_enabled`): `meeting_schedule`,
-`draft_status`, `review_record` and `overview(live=True)` read the Datatracker directly, because
-schedules and draft states change daily. Results are cached briefly and carry their fetch time, and
-an outage is never reported as absence: a 404 means "no such document", and any other failure falls
-back to a stale entry or says the Datatracker couldn't be reached. `get_rfc_info` revalidates the RFC
-mirror on a stale miss, except on the cloud backend, where a read must not write the bucket and a copy
-refreshed into one replica's scratch would be invisible to the rest. The seed catalogue refresh in
-`list_corpora` sits behind the same gate, as does `person_attendance`'s live answer when the attendance
-record isn't gathered. Adding another networked read is a design decision; argue
-it here.
+*Upstream* means the sources gather reads (the Datatracker, GitHub, the mail archives, the RFC
+Editor) and anything else on the public Internet. Our own infrastructure isn't upstream: the object
+store and control plane on the cloud backend, the endpoint a remote `openai-embed/` model embeds
+queries at, and the [seed store](seed-store.md). A read may reach those whatever the gate says.
+
+The gate (`config.service.gather_enabled`, the same one that registers the gather tools) picks one
+of two modes:
+
+- **Gate off** (the default for the shared HTTP replica): no read reaches upstream.
+- **Gate on** (the default for a local stdio server): a fixed set of tools reaches upstream, because
+  what they report changes daily and a gathered cache is too stale for it.
+  - `meeting_schedule`, `draft_status` and `review_record` always read the Datatracker.
+  - `suggest_github_repos` always reads GitHub.
+  - `overview(live=True)` cross-checks the Datatracker.
+  - `person_attendance` reads the Datatracker when the attendance record hasn't been gathered.
+  - `get_rfc_info` revalidates the RFC mirror on a stale miss, except on the cloud backend, where a
+    read must not write the bucket and a copy refreshed into one replica's scratch would be
+    invisible to the rest.
+
+`IETF_LLM_ENABLE_GATHER` overrides the default either way. Live results are cached briefly and carry
+their fetch time, and an outage is never reported as absence: a 404 means "no such document", and
+any other failure falls back to a stale entry or says the source couldn't be reached. The seed
+catalogue lookup in `list_corpora` is also behind the gate today, though the seed store is our own.
+Adding another upstream read is a design decision; argue it here.
 
 ### The serve path is torch-free
 
