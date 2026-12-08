@@ -1,7 +1,7 @@
 # Publishes the reference container image (Dockerfile) to GitHub Container
 # Registry when a release tag is pushed -- the same trigger as publish.yml, which
 # is template-managed, so this is a separate file. Pull requests never reach it;
-# test.yml builds and checks the image there without pushing.
+# image-check.yml builds and checks the image without pushing.
 name: Publish container image
 
 on:
@@ -39,7 +39,7 @@ jobs:
           echo "latest=false" >> "$GITHUB_OUTPUT"
         fi
     # Builds the exact image that is pushed below, and refuses to continue unless
-    # it passes the same smoke test as pull requests (no torch, healthy and
+    # it passes the same smoke test as image-check.yml (no torch, healthy and
     # answering /health from a read-only root filesystem). No credentials exist
     # yet: the build runs the Dockerfile, which installs from PyPI.
     - name: Build and check the image
