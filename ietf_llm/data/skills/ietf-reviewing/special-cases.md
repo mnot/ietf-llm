@@ -28,7 +28,7 @@ datatracker "about" page for a team links its wiki. Any review form there is for
 if a review gets written at all.
 
 **Scope each dispatch to the team's lane, and require it to *route* what falls outside rather than
-develop it.** Step 4's default -- when unsure, dispatch -- was written for an open-ended review,
+develop it.** Step 3's default -- when unsure, dispatch -- was written for an open-ended review,
 where the cost is wall clock. Here it is output volume and your own synthesis.
 
 **Do not cut the lens set to the lane.** The lens that fires outside it is often where the in-lane
@@ -60,7 +60,7 @@ review, an IESG ballot -- start here.
 Diff it against the revision the round read. New text has been reviewed by nobody, and a document
 answering reviews is where new text arrives.
 
-Which revision that is comes from *The review coverage* at Step 1, and there is usually more than
+Which revision that is comes from *Survey review coverage* at Step 1, and there is usually more than
 one: a single round's reviews and positions are cast against different revisions, and the earliest
 bounds what "reviewed" covers. Diff against that, not against the round's closing date.
 
