@@ -386,13 +386,15 @@ introductory mail, and the referenced specifications a concern of yours actually
 those sections, not the entire reference list.
 
 In particular read the draft's diffs. Diff the current revision against the one before it as a
-matter of course. Go further back only when a concern turns on *when* something changed, and then
-grep the revisions for the one string (flattened, per `quoting.md`) rather than diffing pairwise.
+matter of course, with `diff_draft(name)`. Pass `from_rev` to diff across several revisions, and
+`section` to narrow a rewrite it caps. Go further back only when a concern turns on *when*
+something changed, and then grep the revisions for the one string (flattened, per `quoting.md`)
+rather than diffing pairwise.
 
-**Fetch both sides rather than assuming either is on disk.** Older revisions are at
-`https://www.ietf.org/archive/id/draft-...-NN.txt`; `get_draft` returns whatever was gathered, so
-check which revision it gave you. Then strip page headers, footers and form feeds from both, and
-diff:
+**Without `diff_draft`, fetch both sides rather than assuming either is on disk.** Older revisions
+are at `https://www.ietf.org/archive/id/draft-...-NN.txt`; `get_draft` returns whatever was
+gathered, so check which revision it gave you. Then strip page headers, footers and form feeds from
+both, and diff:
 
 ```
 for f in OLD NEW; do

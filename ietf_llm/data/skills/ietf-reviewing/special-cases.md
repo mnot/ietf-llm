@@ -57,8 +57,8 @@ situation from one where this is the only review the document will see before La
 Where the current revision was written to answer a round that has closed -- a WGLC, a directorate
 review, an IESG ballot -- start here.
 
-Diff it against the revision the round read. New text has been reviewed by nobody, and a document
-answering reviews is where new text arrives.
+Diff it against the revision the round read -- `diff_draft` with `from_rev` set to it. New text
+has been reviewed by nobody, and a document answering reviews is where new text arrives.
 
 Which revision that is comes from *Survey review coverage* at Step 1, and there is usually more than
 one: a single round's reviews and positions are cast against different revisions, and the earliest
