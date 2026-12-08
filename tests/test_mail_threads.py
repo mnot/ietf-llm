@@ -1812,11 +1812,21 @@ def test_parallel_parse_matches_serial(
 ) -> None:
     from ietf_llm.gather.sources import mail_threads
 
-    _two_messages(isolated_home)
+    # One message per chunk across three workers, so results come back from
+    # different processes and must still line up with the input order.
+    for uid in range(1, 7):
+        _write_eml(
+            isolated_home, "wg", uid,
+            subject=f"Topic {uid}", sender=f"P{uid} <p{uid}@x>",
+            date=f"Mon, 0{uid} Jan 2025 10:00:00 +0000", message_id=f"<m{uid}@x>",
+        )
     paths = mail_threads._walk_imap_cache("wg")
     serial = mail_threads._parse_all(paths, Verbosity.STATUS)
-    monkeypatch.setattr(mail_threads, "_parse_workers", lambda count: 2)
-    assert mail_threads._parse_all(paths, Verbosity.STATUS) == serial
+    monkeypatch.setattr(mail_threads, "_parse_workers", lambda count: 3)
+    monkeypatch.setattr(mail_threads, "_PARSE_CHUNK", 1)
+    parallel = mail_threads._parse_all(paths, Verbosity.STATUS)
+    assert parallel == serial
+    assert [m.path for m in parallel if m] == paths
 
 
 def test_parse_falls_back_to_serial_without_a_pool(
@@ -1832,3 +1842,52 @@ def test_parse_falls_back_to_serial_without_a_pool(
     monkeypatch.setattr(mail_threads, "ProcessPoolExecutor", no_pool)
     paths = mail_threads._walk_imap_cache("wg")
     assert len(mail_threads._parse_all(paths, Verbosity.STATUS)) == 2
+
+
+def test_pool_worker_exits_once_its_parent_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A gather child killed mid-parse never shuts its pool down; each worker
+    # must notice it has been reparented and exit rather than wait forever.
+    import os
+    import threading
+
+    from ietf_llm.gather.sources import mail_threads
+
+    exited = threading.Event()
+    monkeypatch.setattr(os, "_exit", lambda code: exited.set())
+    mail_threads._exit_with_parent(-1)  # never our parent: already gone
+    assert exited.wait(5)
+
+
+@pytest.mark.parametrize(
+    "cpu_max, cpus",
+    [("max 100000\n", None), ("100000 100000\n", 1), ("150000 100000", 2),
+     ("400000 100000", 4), ("junk", None), ("0 100000", None)],
+)
+def test_cgroup_quota_caps_parse_workers(cpu_max: str, cpus: object) -> None:
+    from ietf_llm.gather.sources.mail_threads import _quota_cpus
+
+    assert _quota_cpus(cpu_max) == cpus
+
+
+@pytest.mark.parametrize(
+    "from_line",
+    [b"From: =?utf-8?b?YQpi?= <x@example.org>\n", b"From: (@<=0A):\\>\n"],
+)
+def test_odd_from_header_does_not_abort_registry(
+    isolated_home: Path, from_line: bytes
+) -> None:
+    # The registry reads every From header before threads are built, so a
+    # value the default policy raises on must not fail the gather there either.
+    from ietf_llm.people import Registry
+    from ietf_llm.people.build import _ingest_mail
+
+    imap_dir = isolated_home / ".cache" / "ietf-llm" / "imap-cache" / "wg" / "list"
+    imap_dir.mkdir(parents=True, exist_ok=True)
+    (imap_dir / "1.eml").write_bytes(
+        from_line + b"Subject: Odd\nMessage-Id: <odd@x>\n\nbody\n"
+    )
+    reg = Registry()
+    _ingest_mail("wg", reg, Verbosity.STATUS)
+    assert len(reg.persons) == 1

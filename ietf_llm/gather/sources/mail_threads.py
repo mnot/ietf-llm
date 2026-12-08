@@ -49,6 +49,8 @@ import multiprocessing
 import os
 import re
 import sys
+import threading
+import time
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -955,11 +957,53 @@ def _parse_workers(count: int) -> int:
     the MCP server, as `pipeline._limit_child_cpu` does for the embedder."""
     if count < PARALLEL_PARSE_MIN:
         return 1
-    if sys.platform == "linux":  # counts a container's CPU set, not the host's
+    return max(1, min(_PARSE_WORKERS_MAX, _cpu_budget() - 1, count // _PARSE_CHUNK))
+
+
+def _cpu_budget() -> int:
+    """CPUs this process may use. On Linux that is its affinity set, further
+    capped by a cgroup v2 quota: a container limited to one CPU on a large
+    host would otherwise start a worker per host core."""
+    cpus = os.cpu_count() or 1
+    if sys.platform == "linux":
         cpus = len(os.sched_getaffinity(0))
-    else:
-        cpus = os.cpu_count() or 1
-    return max(1, min(_PARSE_WORKERS_MAX, cpus - 1, count // _PARSE_CHUNK))
+        try:
+            with open("/sys/fs/cgroup/cpu.max", encoding="ascii") as fh:
+                quota = _quota_cpus(fh.read())
+        except OSError:
+            quota = None
+        if quota:
+            cpus = min(cpus, quota)
+    return cpus
+
+
+def _quota_cpus(cpu_max: str) -> Optional[int]:
+    """The whole CPUs a cgroup v2 `cpu.max` ("<quota> <period>" or "max
+    <period>") allows, rounded up; None for no quota or unreadable text."""
+    fields = cpu_max.split()
+    if len(fields) != 2 or fields[0] == "max":
+        return None
+    try:
+        quota, period = int(fields[0]), int(fields[1])
+    except ValueError:
+        return None
+    if quota <= 0 or period <= 0:
+        return None
+    return -(-quota // period)
+
+
+def _exit_with_parent(parent: int) -> None:
+    """Pool initializer: end this worker once the process that started it is
+    gone. A gather child killed by a stop never runs the pool's shutdown, and
+    each worker holds its own end of the call queue, so it would otherwise
+    block on it forever, reparented to init."""
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(1.0)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="exit-with-parent", daemon=True).start()
 
 
 def _parse_all(paths: List[str], verbose: Verbosity) -> List[Optional[ParsedMail]]:
@@ -976,7 +1020,10 @@ def _parse_all(paths: List[str], verbose: Verbosity) -> List[Optional[ParsedMail
         )
         try:
             with ProcessPoolExecutor(
-                max_workers=workers, mp_context=multiprocessing.get_context("spawn")
+                max_workers=workers,
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_exit_with_parent,
+                initargs=(os.getpid(),),
             ) as pool:
                 return list(pool.map(parse_mail, paths, chunksize=_PARSE_CHUNK))
         except (OSError, BrokenProcessPool) as exc:
