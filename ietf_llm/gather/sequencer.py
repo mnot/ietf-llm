@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
@@ -52,6 +52,7 @@ from ..paths import (
 )
 from ..people.build import build_registry
 from ..people.digest import write_people_digest
+from ..people.registry import Registry
 from ..singletons.catalog import CATALOG_DIR
 from ..singletons.groups import GROUPS_DIR
 from ..singletons.rfcs import RFC_DIR
@@ -100,7 +101,7 @@ from .sources.recent_drafts import fetch_new_draft_names, prune_drafts
 from .sources.repo_discovery import autotrack_github
 from .sources.transcript_context import enrich_transcripts
 from .sources.transcripts import process_transcripts
-from .stages import ProgressFn, StageTracker, stage_plan
+from .stages import ProgressFn, StageTracker
 
 SCOPE = "gather"
 
@@ -954,7 +955,7 @@ def _gather_one(
     (success, but nothing new to publish), `UNUSABLE` if the corpus
     name resolved to nothing, or `UNAVAILABLE` if Datatracker could not say
     whether it is a group (both logged). `progress`, when given, is called
-    as each stage begins (see `_stage_plan`).
+    as each stage begins (see `STAGES`).
 
     On the cloud backend the stages run against the corpus's own ETag file,
     flushed when they end: the sync that restores and uploads it runs in the
@@ -1036,7 +1037,7 @@ def _resolve_options(
     return replace(args, **merged)
 
 
-def _gather_stages(  # noqa: PLR0915
+def _gather_stages(
     args: GatherOptions,
     verbosity: Verbosity,
     progress: Optional[ProgressFn],
@@ -1089,216 +1090,24 @@ def _gather_stages(  # noqa: PLR0915
             print("Clear cache: re-downloading all materials.", file=sys.stderr)
         print("-" * 40, file=sys.stderr)
 
-    tracker = StageTracker(stage_plan(args, group_backed), progress)
-
-    # Charter / meetings / WG document list / transcripts — all
-    # Datatracker-sourced. Skipped for corpora with no backing group
-    # (synthetic and custom): there's no charter, no WG meetings,
-    # no auto-discoverable document set.
-    meeting_clusters: List[Any] = []
-    if group_backed:
-        tracker.begin("charter")
-        charter_file = paths.charter_path(cache_dir)
-        os.makedirs(os.path.dirname(charter_file) or cache_dir, exist_ok=True)
-        process_charter(args.wg, charter_file, verbose=verbosity)
-        # WG-level metadata (status / area / Additional Resources).
-        write_group_info(args.wg, cache_dir, verbose=verbosity)
-        # Returns the meeting clusters (date-spans → canonical codes)
-        # so transcripts can match interim transcripts to the right
-        # clustered meeting rather than orphaning them.
-        tracker.begin("meetings")
-        meeting_clusters = process_meetings(
-            args.wg,
-            cache_dir,
-            verbose=verbosity,
-            months=args.months,
-        )
-        # Per-meeting attendance rosters (Datatracker `attended` API). Writes
-        # attendance.md / attendance.json beside each meeting's minutes; the
-        # registry reads the sidecars back to link attendees by person id.
-        process_attendance(args.wg, cache_dir, meeting_clusters, verbose=verbosity)
-
-    # Mailing list. Auto-discovery (Datatracker → list name) skipped
-    # for synthetic corpora; --mailing-list extras still work.
-    tracker.begin("mailing list")
-
-    def _mail_progress(list_name: str, done: int, total: int) -> None:
-        # Surface the IMAP download as mid-stage detail so a poller sees this
-        # long stage moving (one stage covering tens of thousands of messages).
-        tracker.detail(f"{list_name}: {done}/{total} messages downloaded")
-
-    sync_mailing_list(
-        args.wg,
-        months=args.months,
-        extra_lists=args.mailing_list,
-        auto_discover=group_backed,
-        verbose=verbosity,
-        on_progress=_mail_progress,
-        note_fn=note_fn,
-    )
-
-    if group_backed:
-        # Transcripts: download, then prepend a meeting-context header
-        # to each so chunks deep in a 200KB transcript carry attribution.
-        # Interim transcripts (no meeting number) are matched to a
-        # meeting cluster by date span; only truly unmatched ones orphan.
-        tracker.begin("transcripts")
-        process_transcripts(
-            args.wg,
-            cache_dir,
-            verbose=verbosity,
-            months=args.months,
-            meeting_clusters=meeting_clusters,
-        )
-        enrich_transcripts(cache_dir, verbose=verbosity, wg=args.wg)
-
-        # Documents (drafts & RFCs) — only auto-discoverable for real WGs.
-        tracker.begin("documents")
-        process_documents(
-            args.wg,
-            cache_dir,
-            verbose=verbosity,
-            include_related=bool(args.include_related_drafts),
-            include_rfc_bodies=bool(args.rfcs),
-            note_fn=note_fn,
-        )
-    # Extra drafts added via --draft. These aren't attributed to the WG
-    # in the document API (often individual / author submissions the WG
-    # is tracking but doesn't own), so they need explicit naming. For
-    # synthetic corpora, this is the ONLY draft source. Paired with the
-    # generative draft sources (--author / --new-drafts) as one stage.
-    if args.draft or args.author or args.new_drafts:
-        tracker.begin("drafts")
-    if args.draft:
-        process_extra_drafts(args.draft, cache_dir, verbose=verbosity)
-
-    _gather_dynamic_drafts(args, cache_dir, persisted, verbosity, note_fn=note_fn)
-
-    # Extract text from any PDFs in the cache (slide decks, whiteboards,
-    # etc.). Writes a sibling .pdf.txt for each so the chunker picks
-    # them up — slides become searchable content rather than invisible
-    # binaries.
-    tracker.begin("pdf text")
-    extract_all_pdfs(cache_dir, verbose=verbosity, suppress_pdf=suppress_pdf)
-
-    # GitHub issues — download the JSON archives; the per-issue and per-PR
-    # files are rendered from them after the registry is built.
-    if args.github:
-        tracker.begin("github archives")
-    download_github_archives(args.github, cache_dir, verbosity, note_fn=note_fn)
-
-    # Identity registry — consolidates mail/GitHub/Datatracker/draft
-    # surface forms into canonical actors. Built BEFORE the per-issue and
-    # per-PR files are rendered so author lines come out canonical.
-    tracker.begin("identity registry")
-    registry = build_registry(
-        args.wg,
-        verbose=verbosity,
-        with_datatracker_roles=group_backed,
-    )
-
-    # Per-issue and per-PR .md files — symmetric with per-thread mail
-    # files; gives each GitHub issue and pull request a structured reading
-    # view with full comment history attributed to canonical names. Both
-    # read the same `github/<repo>.json` archives, so they share a stage.
-    tracker.begin("issue + PR files")
-    write_issue_files(args.wg, cache_dir, registry=registry, verbose=verbosity)
-    write_pull_files(cache_dir, registry=registry, verbose=verbosity)
-
-    # Per-thread reconstructions (depends on the registry so sender
-    # names are already canonical when threads are written).
-    tracker.begin("thread files")
-    write_thread_files(args.wg, cache_dir, registry=registry, verbose=verbosity)
-
-    # Cross-link drafts to threads / issues that cite them. Scans the
-    # per-thread and per-issue .md files we just wrote and emits
-    # digests/citations.md plus a citation count per draft that
-    # overview can surface inline. Has to run AFTER write_thread_files
-    # and write_issue_files; runs BEFORE generate_digests so the
-    # overview's documents section can pick up the counts.
-    tracker.begin("citations")
-    citations_map = scan_citations(cache_dir, verbose=verbosity)
-    write_citations_digest(cache_dir, citations_map, verbose=verbosity)
-    # --add-mentioned-drafts: pull drafts the corpus cites but doesn't
-    # have (reuses the citation scan we just ran).
-    _gather_mentioned_drafts(
-        args, cache_dir, citations_map.keys(), persisted, verbosity
-    )
-    # citation_counts() is used by overview at tool-call time; nothing
-    # consumes the in-memory map further in the gather pipeline. Kept
-    # imported so a future caller can compute it without re-scanning.
-    _ = citation_counts
-    # Message-level analogue: resolve archive-permalink URLs in bodies to
-    # the gathered message → message_citations.md (same prerequisites).
-    tracker.begin("message citations")
-    build_message_citations(cache_dir, verbose=verbosity)
-
-    # People digest
-    tracker.begin("people")
-    write_people_digest(args.wg, cache_dir, registry, verbose=verbosity)
-
-    # Timeline digest
-    tracker.begin("timeline")
-    write_timeline_digest(
-        args.wg,
+    applicable = _applicable(args, group_backed)
+    tracker = StageTracker(sum(ok for _, ok in applicable), progress)
+    run = _Run(
+        args,
+        group_backed,
+        persisted,
         cache_dir,
-        registry,
-        months=args.months,
-        verbose=verbosity,
-        group_backed=group_backed,
+        verbosity,
+        note_fn,
+        suppress_pdf,
+        tracker,
     )
-
-    # Digests
-    tracker.begin("digests")
-    summarize_model: Any = None
-    if args.summarize or args.summarize_model:
-        summarize_model = args.summarize_model or _default_llm_model(verbosity)
-    generate_digests(
-        args.wg,
-        cache_dir,
-        summarize_model=summarize_model,
-        verbose=verbosity,
-        registry=registry,
-    )
-
-    # Embedding index. Default-on now; opt out with --no-embed for
-    # the rare case (long-running first gather where the user wants
-    # to defer the embed cost).
-    if not args.no_embed:
-        tracker.begin("embedding index")
-        index_changed = build_index(
-            args.wg,
-            cache_dir,
-            model_name=args.embed_model or DEFAULT_EMBED_MODEL,
-            rebuild=args.rebuild_embeddings,
-            verbose=verbosity,
-            detail=tracker.detail,
-        )
-        _require_seeded_index(args.wg)
-        # Topic map: cluster the index into themes for `overview` (and centroid
-        # routing). Write-side (a `topics.json` sidecar beside the index that
-        # rides publish), and best-effort — a failure here must not fail an
-        # otherwise good gather. Recomputing is O(corpus) k-means, so skip it when
-        # the index didn't change and a sidecar already exists — the recompute is
-        # dead CPU on a no-op re-gather or a seeded corpus whose delta was zero
-        # (issue #190) — unless the sidecar was derived from an earlier build
-        # (a crash after the index was promoted but before the map was written).
-        tracker.begin("topic map")
-        try:
-            # The skip decision and the clustering both read the index; they
-            # must see the one just built, not the published version a cloud
-            # store would otherwise stage for reads. Keep any index-reading
-            # check (e.g. a staleness test) inside this block.
-            with index_reads_from_workspace():
-                if index_changed or not has_topics(args.wg) or topics_stale(args.wg):
-                    generate_topics(args.wg, verbose=verbosity)
-        except Exception as err:  # noqa: BLE001
-            log(
-                f"Topic map skipped ({type(err).__name__}: {err}).",
-                verbosity,
-                level=LogLevel.PROGRESS,
-            )
-
+    for stage, ok in applicable:
+        if ok:
+            tracker.begin(stage.name)
+            stage.run(run)
+        elif stage.prune_when_skipped is not None:
+            stage.prune_when_skipped(run)
     tracker.finish_stage()  # a host that cooled down mid-stage fails the gather
 
     _stamp_gathered(args.wg, verbosity, note_fn)
@@ -1309,3 +1118,326 @@ def _gather_stages(  # noqa: PLR0915
         print(http_metrics.current().summary_line(), file=sys.stderr)
         print(f"Cache populated at {cache_dir}.", file=sys.stderr)
     return GatherOutcome.GATHERED
+
+
+# --- the stage table ------------------------------------------------------
+
+
+@dataclass
+class _Run:
+    """What the stages of one gather share: their inputs, and what an earlier
+    stage hands a later one (meeting clusters, the registry, whether the index
+    changed)."""
+
+    args: GatherOptions
+    group_backed: bool
+    persisted: Dict[str, Any]
+    cache_dir: str
+    verbosity: Verbosity
+    note_fn: Optional[Callable[[str], None]]
+    suppress_pdf: bool
+    tracker: StageTracker
+    meeting_clusters: List[Any] = field(default_factory=list)
+    _registry: Optional[Registry] = None
+    index_changed: bool = False
+
+    @property
+    def registry(self) -> Registry:
+        if self._registry is None:
+            raise RuntimeError("a stage read the registry before it was built")
+        return self._registry
+
+    @registry.setter
+    def registry(self, registry: Registry) -> None:
+        self._registry = registry
+
+
+def _charter(run: _Run) -> None:
+    charter_file = paths.charter_path(run.cache_dir)
+    os.makedirs(os.path.dirname(charter_file) or run.cache_dir, exist_ok=True)
+    process_charter(run.args.wg, charter_file, verbose=run.verbosity)
+    # WG-level metadata (status / area / Additional Resources).
+    write_group_info(run.args.wg, run.cache_dir, verbose=run.verbosity)
+
+
+def _meetings(run: _Run) -> None:
+    # The meeting clusters (date-spans → canonical codes) let transcripts match
+    # interim transcripts to the right clustered meeting rather than orphaning
+    # them.
+    run.meeting_clusters = process_meetings(
+        run.args.wg, run.cache_dir, verbose=run.verbosity, months=run.args.months
+    )
+    # Per-meeting attendance rosters (Datatracker `attended` API). Writes
+    # attendance.md / attendance.json beside each meeting's minutes; the
+    # registry reads the sidecars back to link attendees by person id.
+    process_attendance(
+        run.args.wg, run.cache_dir, run.meeting_clusters, verbose=run.verbosity
+    )
+
+
+def _mailing_list(run: _Run) -> None:
+    # Auto-discovery (Datatracker → list name) only for a group; --mailing-list
+    # extras work for every corpus.
+    def _mail_progress(list_name: str, done: int, total: int) -> None:
+        # Surface the IMAP download as mid-stage detail so a poller sees this
+        # long stage moving (one stage covering tens of thousands of messages).
+        run.tracker.detail(f"{list_name}: {done}/{total} messages downloaded")
+
+    sync_mailing_list(
+        run.args.wg,
+        months=run.args.months,
+        extra_lists=run.args.mailing_list,
+        auto_discover=run.group_backed,
+        verbose=run.verbosity,
+        on_progress=_mail_progress,
+        note_fn=run.note_fn,
+    )
+
+
+def _transcripts(run: _Run) -> None:
+    # Download, then prepend a meeting-context header to each so chunks deep in
+    # a 200KB transcript carry attribution. Interim transcripts (no meeting
+    # number) are matched to a meeting cluster by date span; only truly
+    # unmatched ones orphan.
+    process_transcripts(
+        run.args.wg,
+        run.cache_dir,
+        verbose=run.verbosity,
+        months=run.args.months,
+        meeting_clusters=run.meeting_clusters,
+    )
+    enrich_transcripts(run.cache_dir, verbose=run.verbosity, wg=run.args.wg)
+
+
+def _documents(run: _Run) -> None:
+    # Drafts and RFCs: only auto-discoverable for a group.
+    process_documents(
+        run.args.wg,
+        run.cache_dir,
+        verbose=run.verbosity,
+        include_related=bool(run.args.include_related_drafts),
+        include_rfc_bodies=bool(run.args.rfcs),
+        note_fn=run.note_fn,
+    )
+
+
+def _drafts(run: _Run) -> None:
+    # Extra drafts named with --draft aren't attributed to the WG in the
+    # document API (often individual submissions the WG tracks but doesn't
+    # own), and for a synthetic corpus they are the only draft source. The
+    # generative sources (--author / --new-drafts) share the stage.
+    if run.args.draft:
+        process_extra_drafts(run.args.draft, run.cache_dir, verbose=run.verbosity)
+    _gather_dynamic_drafts(
+        run.args, run.cache_dir, run.persisted, run.verbosity, note_fn=run.note_fn
+    )
+
+
+def _pdf_text(run: _Run) -> None:
+    # A sibling .pdf.txt for each PDF (slide decks, whiteboards), so the
+    # chunker indexes slides rather than skipping binaries.
+    extract_all_pdfs(
+        run.cache_dir, verbose=run.verbosity, suppress_pdf=run.suppress_pdf
+    )
+
+
+def _github_archives(run: _Run) -> None:
+    # The JSON archives; the per-issue and per-PR files are rendered from them
+    # once the registry is built. Also prunes archives of repos no longer
+    # tracked.
+    download_github_archives(
+        run.args.github, run.cache_dir, run.verbosity, note_fn=run.note_fn
+    )
+
+
+def _prune_untracked_repos(run: _Run) -> None:
+    # A corpus with no repos still sheds the archives of any it used to track.
+    download_github_archives([], run.cache_dir, run.verbosity, note_fn=run.note_fn)
+
+
+def _identity_registry(run: _Run) -> None:
+    # Consolidates mail / GitHub / Datatracker / draft surface forms into
+    # canonical actors, before the files that name them are written.
+    run.registry = build_registry(
+        run.args.wg, verbose=run.verbosity, with_datatracker_roles=run.group_backed
+    )
+
+
+def _issue_and_pr_files(run: _Run) -> None:
+    # A reading view of each GitHub issue and pull request with its comment
+    # history under canonical names. Both read the same archives.
+    write_issue_files(
+        run.args.wg, run.cache_dir, registry=run.registry, verbose=run.verbosity
+    )
+    write_pull_files(run.cache_dir, registry=run.registry, verbose=run.verbosity)
+
+
+def _thread_files(run: _Run) -> None:
+    write_thread_files(
+        run.args.wg, run.cache_dir, registry=run.registry, verbose=run.verbosity
+    )
+
+
+def _citations(run: _Run) -> None:
+    # Cross-links drafts to the thread and issue files that cite them, so it
+    # follows those stages; the digests read its counts, so it precedes them.
+    citations_map = scan_citations(run.cache_dir, verbose=run.verbosity)
+    write_citations_digest(run.cache_dir, citations_map, verbose=run.verbosity)
+    # --add-mentioned-drafts reuses the scan to add drafts the corpus cites
+    # but doesn't have.
+    _gather_mentioned_drafts(
+        run.args, run.cache_dir, citations_map.keys(), run.persisted, run.verbosity
+    )
+    # citation_counts() is used by overview at tool-call time; nothing
+    # consumes the in-memory map further in the gather pipeline. Kept
+    # imported so a future caller can compute it without re-scanning.
+    _ = citation_counts
+
+
+def _message_citations(run: _Run) -> None:
+    # Archive-permalink URLs in message bodies resolved to the gathered
+    # message → message_citations.md.
+    build_message_citations(run.cache_dir, verbose=run.verbosity)
+
+
+def _people(run: _Run) -> None:
+    write_people_digest(run.args.wg, run.cache_dir, run.registry, verbose=run.verbosity)
+
+
+def _timeline(run: _Run) -> None:
+    write_timeline_digest(
+        run.args.wg,
+        run.cache_dir,
+        run.registry,
+        months=run.args.months,
+        verbose=run.verbosity,
+        group_backed=run.group_backed,
+    )
+
+
+def _digests(run: _Run) -> None:
+    summarize_model: Any = None
+    if run.args.summarize or run.args.summarize_model:
+        summarize_model = run.args.summarize_model or _default_llm_model(run.verbosity)
+    generate_digests(
+        run.args.wg,
+        run.cache_dir,
+        summarize_model=summarize_model,
+        verbose=run.verbosity,
+        registry=run.registry,
+    )
+
+
+def _embedding_index(run: _Run) -> None:
+    run.index_changed = build_index(
+        run.args.wg,
+        run.cache_dir,
+        model_name=run.args.embed_model or DEFAULT_EMBED_MODEL,
+        rebuild=run.args.rebuild_embeddings,
+        verbose=run.verbosity,
+        detail=run.tracker.detail,
+    )
+    _require_seeded_index(run.args.wg)
+
+
+def _topic_map(run: _Run) -> None:
+    # Clusters the index into themes for `overview` (and centroid routing): a
+    # `topics.json` sidecar beside the index that rides publish. Best-effort,
+    # so a failure here must not fail an otherwise good gather. Recomputing is
+    # O(corpus) k-means, so skip it when the index didn't change and a sidecar
+    # already exists (issue #190), unless the sidecar was derived from an
+    # earlier build (a crash after the index was promoted but before the map
+    # was written).
+    try:
+        # The skip decision and the clustering both read the index; they must
+        # see the one just built, not the published version a cloud store
+        # would otherwise stage for reads. Keep any index-reading check (e.g. a
+        # staleness test) inside this block.
+        with index_reads_from_workspace():
+            if (
+                run.index_changed
+                or not has_topics(run.args.wg)
+                or topics_stale(run.args.wg)
+            ):
+                generate_topics(run.args.wg, verbose=run.verbosity)
+    except Exception as err:  # noqa: BLE001
+        log(
+            f"Topic map skipped ({type(err).__name__}: {err}).",
+            run.verbosity,
+            level=LogLevel.PROGRESS,
+        )
+
+
+def _always(_args: GatherOptions, _group_backed: bool) -> bool:
+    return True
+
+
+def _group(_args: GatherOptions, group_backed: bool) -> bool:
+    # Charter, meetings, transcripts and the document list come from the
+    # group's Datatracker record; a synthetic or custom corpus has none.
+    return group_backed
+
+
+def _has_drafts(args: GatherOptions, _group_backed: bool) -> bool:
+    return bool(args.draft or args.author or args.new_drafts)
+
+
+def _has_github(args: GatherOptions, _group_backed: bool) -> bool:
+    return bool(args.github)
+
+
+def _embeds(args: GatherOptions, _group_backed: bool) -> bool:
+    # --no-embed defers the index (and so the topic map built from it).
+    return not args.no_embed
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One gather stage: its name, whether it applies to a corpus (given its
+    options and whether it is group-backed), and its work.
+    `prune_when_skipped`, when set, runs in the stage's place when it doesn't
+    apply, and reports no progress."""
+
+    name: str
+    applies: Callable[[GatherOptions, bool], bool]
+    run: Callable[[_Run], None]
+    prune_when_skipped: Optional[Callable[[_Run], None]] = None
+
+
+#: The gather stages, in the order they run. `stage_plan` and `_gather_stages`
+#: both read this, so the progress a client sees and the work done can't
+#: disagree.
+STAGES: List[Stage] = [
+    Stage("charter", _group, _charter),
+    Stage("meetings", _group, _meetings),
+    Stage("mailing list", _always, _mailing_list),
+    Stage("transcripts", _group, _transcripts),
+    Stage("documents", _group, _documents),
+    Stage("drafts", _has_drafts, _drafts),
+    Stage("pdf text", _always, _pdf_text),
+    Stage(
+        "github archives",
+        _has_github,
+        _github_archives,
+        prune_when_skipped=_prune_untracked_repos,
+    ),
+    Stage("identity registry", _always, _identity_registry),
+    Stage("issue + PR files", _always, _issue_and_pr_files),
+    Stage("thread files", _always, _thread_files),
+    Stage("citations", _always, _citations),
+    Stage("message citations", _always, _message_citations),
+    Stage("people", _always, _people),
+    Stage("timeline", _always, _timeline),
+    Stage("digests", _always, _digests),
+    Stage("embedding index", _embeds, _embedding_index),
+    Stage("topic map", _embeds, _topic_map),
+]
+
+
+def _applicable(args: GatherOptions, group_backed: bool) -> List[tuple[Stage, bool]]:
+    return [(stage, stage.applies(args, group_backed)) for stage in STAGES]
+
+
+def stage_plan(args: GatherOptions, group_backed: bool) -> List[str]:
+    """The names of the stages a gather of this corpus will run, in order."""
+    return [stage.name for stage, ok in _applicable(args, group_backed) if ok]

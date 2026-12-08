@@ -260,7 +260,7 @@ def test_pdf_download_429_starts_a_block(
 
 
 def _tracker() -> stages.StageTracker:
-    return stages.StageTracker(["one", "two"], None)
+    return stages.StageTracker(2, None)
 
 
 def test_stage_with_skipped_requests_fails_the_gather(
