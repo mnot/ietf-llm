@@ -307,15 +307,17 @@ class _ReleaseFails(_SpyStore):
         self.slot_raises = slot
         self.lease_raises = lease
 
+    release_error: Exception = OSError("bucket unreachable")
+
     def release_gather_slot(self, owner: str) -> None:
         super().release_gather_slot(owner)
         if self.slot_raises:
-            raise OSError("bucket unreachable")
+            raise self.release_error
 
     def release_lease(self, corpus: str, owner: str) -> None:
         super().release_lease(corpus, owner)
         if self.lease_raises:
-            raise OSError("bucket unreachable")
+            raise self.release_error
 
 
 def test_held_gather_releases_the_lease_when_the_slot_release_raises(isolated_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -350,16 +352,25 @@ def test_held_gather_failure_in_the_block_still_releases_both_when_one_raises(is
     assert "could not release fleet slot me:tls" in err and "could not release the lease on tls" in err
 
 
-def test_release_warning_is_a_structured_log_record(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_release_warnings_are_structured_log_records(
+    isolated_home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("IETF_LLM_LOG_FORMAT", "json")
-    lifecycle.release_lease(_ReleaseFails(lease=True), "tls", "me")
-    lifecycle.release_slot(_ReleaseFails(slot=True), "me:tls")
-    records = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
-    assert [(r["level"], r.get("corpus"), r.get("slot")) for r in records] == [
-        ("warn", "tls", None), ("warn", None, "me:tls")]
+    store = _ReleaseFails(slot=True, lease=True)
+    store.release_error = OSError("https://user:secret@bucket.example/ unreachable")
+    with lifecycle.held_gather(store, "tls", "me"):
+        pass
+    err = capsys.readouterr().err
+    records = [json.loads(line) for line in err.splitlines()]
+    assert [(r["level"], r.get("slot"), r.get("corpus"), r.get("owner")) for r in records] == [
+        ("warn", "me:tls", None, None), ("warn", None, "tls", "me")]
+    assert "held by me" in records[1]["msg"]
+    assert "secret" not in err
 
 
-def test_release_warning_survives_a_dead_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_held_gather_keeps_the_block_error_when_stderr_is_dead(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     class _Dead:
         def write(self, text: str) -> int:
             raise OSError("stderr gone")
@@ -368,7 +379,11 @@ def test_release_warning_survives_a_dead_stderr(monkeypatch: pytest.MonkeyPatch)
             raise OSError("stderr gone")
 
     monkeypatch.setattr("sys.stderr", _Dead())
-    lifecycle.release_lease(_ReleaseFails(lease=True), "tls", "me")  # does not raise
+    store = _ReleaseFails(slot=True, lease=True)
+    with pytest.raises(RuntimeError, match="gather failed"):
+        with lifecycle.held_gather(store, "tls", "me"):
+            raise RuntimeError("gather failed")
+    assert store.calls[-2:] == ["release_slot", "release_lease"]
 
 
 def test_held_gather_releases_a_slot_whose_acquire_raised(isolated_home: Path) -> None:

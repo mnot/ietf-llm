@@ -281,3 +281,17 @@ def log(
     if prefix and _use_color():
         prefix = f"{_LEVEL_COLOR[level]}{prefix.rstrip()}{_ANSI_RESET} "
     print(f"{prefix}{message}", file=sys.stderr)
+
+
+def log_quietly(
+    message: str,
+    *,
+    level: LogLevel,
+    fields: Optional[Dict[str, Any]] = None,
+) -> None:
+    """`log`, for a stop or release path: a stderr that is closed or whose reader
+    has gone must not keep gathers from being released, replace an exception in
+    flight, or change the exit status. A failed write points `sys.stderr` at the
+    null device for the rest of the process (see `_say`), which is not undone:
+    the stream that failed would fail again."""
+    _say(lambda: log(message, Verbosity.STATUS, level=level, fields=fields))

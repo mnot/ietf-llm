@@ -953,6 +953,29 @@ def test_worker_logs_a_failed_lease_release(
     assert "OSError: bucket unreachable" in err
 
 
+def test_a_failed_slot_release_still_balances_the_inflight_gauge(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ietf_llm.store.corpus import LocalCorpusStore
+
+    class _Store(LocalCorpusStore):
+        def release_gather_slot(self, owner: str) -> None:
+            raise OSError("bucket unreachable")
+
+    serve_metrics.reset()
+    _patch_store(monkeypatch, _Store())
+    monkeypatch.setattr(main_mod, "run_gather", lambda *a, **k: GatherOutcome.GATHERED)
+    assert gather_runner.start(gather_runner.GatherSpec(corpus="tls"))["started"]
+    assert _wait_terminal("tls")["state"] == "done"
+    deadline = time.time() + 5.0
+    while "tls" in gather_runner._jobs or serve_metrics.gathers_inflight():
+        assert time.time() < deadline
+        time.sleep(0.01)
+    assert 'ietf_llm_gathers_total{state="done"} 1' in serve_metrics.render()
+    err = capsys.readouterr().err
+    assert "[WARN] gather: could not release fleet slot" in err and ":tls" in err
+
+
 def test_enqueue_rollback_logs_a_failed_lease_release(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
