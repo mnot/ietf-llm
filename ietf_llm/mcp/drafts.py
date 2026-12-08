@@ -3,9 +3,10 @@ get_issue, draft_status, review_record."""
 
 from __future__ import annotations
 
+import functools
 import os
 import re
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
 from ..config.service import gather_suggestion
 from ..log import LogLevel, log
@@ -13,6 +14,7 @@ from ..formats.citations import normalize_draft_name
 from ..formats.documents_manifest import load_documents_manifest
 from ..paths import DIR_DRAFTS, drafts_dir, issue_path, issues_dir, pull_path, pulls_dir
 from ..store.blobs import parallel_each
+from ..store.corpus import VersionVanished
 from .annotations import live_read, offline_read
 from .banners import with_freshness
 from .common import LooseParam, LooseStr, float_section_note, loose_str
@@ -58,6 +60,9 @@ def _newest_revision(wg: str, pattern: "re.Pattern[str]") -> Optional[Tuple[int,
     """
     try:
         names = list_corpus_files(wg, DIR_DRAFTS)
+    except VersionVanished:
+        # Under `requires_corpus`, which re-runs the read on the new version.
+        raise
     except Exception as err:  # noqa: BLE001
         # A corpus that cannot answer holds nothing for this lookup; one bad
         # manifest or store hiccup must not fail it for every draft (as
@@ -72,23 +77,26 @@ def _newest_revision(wg: str, pattern: "re.Pattern[str]") -> Optional[Tuple[int,
     return max(hits) if hits else None
 
 
-def _find_latest_draft_file(name: str) -> Optional[str]:
-    """Locate the highest-revision cached `.txt` for a draft, or None.
+def _revision_pattern(name: str) -> "re.Pattern[str]":
+    base = normalize_draft_name(name)
+    return re.compile(rf"^{re.escape(base)}-(\d+)\.txt$")
+
+
+def _draft_corpus(name: str) -> Optional[str]:
+    """The corpus to read draft `name` from, or None when none caches it.
 
     The owning group's corpus is asked first, since it is where a draft is
     gathered, and a hit there ends the lookup: the owner's copy wins even if
     another corpus caches a newer revision. Otherwise every gathered corpus
-    is asked concurrently, and the highest revision found wins (the first in
-    sorted order on a tie, so the answer doesn't move between calls). Only the
-    corpus holding the winner is then staged (`corpus_files_dir`): on the cloud
-    backend a scan that staged each corpus would download the fleet to answer
-    one draft. Read-only.
+    is asked concurrently, and the one with the highest revision wins (the
+    first in sorted order on a tie, so the answer doesn't move between calls).
+    Lists without staging: on the cloud backend a scan that staged each corpus
+    would download the fleet to answer one draft. Read-only.
     """
-    base = normalize_draft_name(name)
-    pattern = re.compile(rf"^{re.escape(base)}-(\d+)\.txt$")
+    pattern = _revision_pattern(name)
     corpora = sorted(list_wgs())
     found: Optional[Tuple[str, str]] = None
-    owners = _owner_candidates(base, corpora)
+    owners = _owner_candidates(normalize_draft_name(name), corpora)
     for owner in owners:
         hit = _newest_revision(owner, pattern)
         if hit is not None:
@@ -109,14 +117,29 @@ def _find_latest_draft_file(name: str) -> Optional[str]:
             if wg in best and best[wg][0] > top:
                 top = best[wg][0]
                 found = (wg, best[wg][1])
-    if found is None:
-        return None
-    wg, fname = found
-    try:
-        cache = corpus_files_dir(wg)
-    except FileNotFoundError:
-        return None
-    return os.path.join(drafts_dir(cache), fname)
+    return found[0] if found is not None else None
+
+
+def _read_newest_draft(name: str, render: Callable[[str], str], missing: str) -> str:
+    """`render(path)` of the newest cached revision of draft `name`, read under
+    `requires_corpus`'s guard on the corpus `_draft_corpus` picks; `missing`
+    when no corpus caches it."""
+    wg = _draft_corpus(name)
+    if wg is None:
+        return missing
+    return _render_newest(wg, _revision_pattern(name), render, missing)
+
+
+@requires_corpus
+def _render_newest(
+    wg: str, pattern: "re.Pattern[str]", render: Callable[[str], str], missing: str
+) -> str:
+    # Listed again under the version pin, so the revision named is one the
+    # staged version holds even if a publish landed since `_draft_corpus`.
+    hit = _newest_revision(wg, pattern)
+    if hit is None:
+        return missing
+    return render(os.path.join(drafts_dir(corpus_files_dir(wg)), hit[1]))
 
 
 def tool_draft_authors(name: str) -> str:
@@ -135,10 +158,6 @@ def tool_draft_authors(name: str) -> str:
         name: The draft name (`draft-ietf-httpbis-resumable-upload`); the
             version suffix is optional (the newest cached revision is used).
     """
-    from ..formats.draft_authors import (  # noqa: PLC0415
-        parse_authors,
-    )
-
     name = (name or "").strip()
     if not name:
         return (
@@ -146,13 +165,20 @@ def tool_draft_authors(name: str) -> str:
             "(the version suffix is optional)."
         )
     base = normalize_draft_name(name)
-    path = _find_latest_draft_file(name)
-    if path is None:
-        return (
-            f"No cached copy of `{base}` in any gathered corpus. Gather the "
-            "owning corpus (its WG) first, then retry — author contacts are "
-            "read from the cached draft text."
-        )
+    return _read_newest_draft(
+        name,
+        functools.partial(_render_authors, base),
+        f"No cached copy of `{base}` in any gathered corpus. Gather the "
+        "owning corpus (its WG) first, then retry — author contacts are "
+        "read from the cached draft text.",
+    )
+
+
+def _render_authors(base: str, path: str) -> str:
+    from ..formats.draft_authors import (  # noqa: PLC0415
+        parse_authors,
+    )
+
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
@@ -599,17 +625,20 @@ def tool_get_draft(
     """The cached copy of draft `name` (its newest revision there): its outline,
     one section of it, or a verbatim line window. The owning WG's corpus is
     preferred; another corpus's copy is used only when the owner has none."""
-    path = _find_latest_draft_file(name)
-    if path is None:
-        return (
-            f"No cached draft matching '{name}'. The owning WG must be gathered "
-            f"— {gather_suggestion(normalize_draft_name(name), purpose='to fetch it')}, "
-            "or call `list_corpora` to see what is available."
-        )
     capped = min(max_lines, _DRAFT_MAX_LINES)
-    if start_line is not None:
-        return _read_file_window(path, start_line, capped)
-    return _draft_by_section(path, section, capped)
+
+    def _render(path: str) -> str:
+        if start_line is not None:
+            return _read_file_window(path, start_line, capped)
+        return _draft_by_section(path, section, capped)
+
+    return _read_newest_draft(
+        name,
+        _render,
+        f"No cached draft matching '{name}'. The owning WG must be gathered "
+        f"— {gather_suggestion(normalize_draft_name(name), purpose='to fetch it')}, "
+        "or call `list_corpora` to see what is available.",
+    )
 
 
 _ISSUE_NUMBER_RE = re.compile(r"[0-9]+")

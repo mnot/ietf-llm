@@ -244,6 +244,47 @@ def test_get_draft_miss_stages_nothing(cloud_drafts: Path) -> None:
     assert _staged(cloud_drafts) == set()
 
 
+@pytest.mark.parametrize("tool", [mcp.drafts.tool_get_draft, mcp.drafts.tool_draft_authors])
+def test_a_draft_read_stays_on_the_listed_version_across_a_publish(
+    isolated_home: Path,
+    inject_cloud_store: Callable[[CloudCorpusStore], None],
+    monkeypatch: pytest.MonkeyPatch,
+    tool: Callable[[str], str],
+) -> None:
+    # Issue #633: with resolve caching off, a publish between listing the
+    # draft's revisions and staging the corpus must not move the read onto a
+    # version that lacks the listed revision.
+    _clear_resolve_cache()
+    root = isolated_home / "cloud"
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(root / "bucket")),
+        str(root / "scratch"),
+        resolve_ttl=0,
+        cache_key="drafts",
+    )
+    ws = root / "ws-v1"
+    (ws / "files" / "drafts").mkdir(parents=True)
+    (ws / "files" / "drafts" / "draft-ietf-httpbis-foo-02.txt").write_text(_DRAFT_TEXT)
+    store.publish("httpbis", str(ws), version="v1")
+    inject_cloud_store(store)
+    real = mcp.drafts.corpus_files_dir
+
+    def publish_then_stage(wg: str) -> str:
+        if store.resolve_current(wg) == "v1":
+            ws = root / "ws-v2"
+            (ws / "files" / "drafts").mkdir(parents=True)
+            (ws / "files" / "drafts" / "draft-ietf-httpbis-foo-03.txt").write_text("new\n")
+            store.publish(wg, str(ws), version="v2")
+        return real(wg)
+
+    monkeypatch.setattr(mcp.drafts, "corpus_files_dir", publish_then_stage)
+    out = tool("draft-ietf-httpbis-foo")
+    assert store.resolve_current("httpbis") == "v2"
+    assert "Could not read" not in out, out
+    assert "draft-ietf-httpbis-foo-02.txt" in out, out
+
+
 def test_store_list_files_reads_the_manifest_then_the_staged_dir(
     cloud_drafts: Path,
 ) -> None:

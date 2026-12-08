@@ -519,6 +519,51 @@ async def test_a_draft_tool_answers_an_unknown_draft_without_a_cache_dir(
     assert not any((isolated_home / ".cache" / "ietf-llm").glob("*"))
 
 
+#: Tools that read gathered corpora without `requires_corpus`'s guard, and why.
+UNGUARDED: Dict[str, str] = {
+    "search_corpora": "cross-corpus discovery: a corpus mid-first-gather has no "
+    "index to search, and a listing is not use",
+}
+
+
+@pytest.mark.anyio
+async def test_every_corpus_reading_tool_is_guarded(
+    monkeypatch: pytest.MonkeyPatch, isolated_home: Path
+) -> None:
+    """Every tool that takes a corpus, a set of corpora, or a draft to find in
+    them refuses while the corpus's first gather runs, and records the access
+    otherwise -- what `requires_corpus` does, so a tool that skips it fails here."""
+    from ietf_llm.mcp import guards
+
+    write_cache_file(isolated_home, "wg", THREAD, "# MLKEM\n")
+    write_cache_file(isolated_home, "wg", f"drafts/{DRAFT}-00.txt", "Internet-Draft\n")
+    server = _server(monkeypatch, gather_on=False)
+    tools = {
+        name: tool
+        for name, tool in (await _tools(server)).items()
+        if {"corpus", "corpora", "name"} & set(tool.input_schema.get("properties", {}))
+    }
+    assert set(UNGUARDED) <= set(tools)
+    running = {"state": "running", "stage_index": 3, "stage_total": 19}
+    noted: List[str] = []
+    monkeypatch.setattr(guards, "note_access", noted.append)
+    unguarded = []
+    for name, tool in tools.items():
+        if name in UNGUARDED:
+            continue
+        monkeypatch.setattr(
+            gather_runner, "local_inflight", lambda wg: running if wg == "wg" else None
+        )
+        refused = _text(await server.call_tool(name, _sample(tool)))
+        monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
+        noted.clear()
+        await server.call_tool(name, _sample(tool))
+        if "First gather of 'wg'" not in refused or set(noted) != {"wg"}:
+            unguarded.append(f"{name}: noted {noted}, {refused[:80]!r}")
+    assert {"draft_authors", "get_draft", "search_corpus"} <= set(tools)
+    assert not unguarded
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "name,wire",
