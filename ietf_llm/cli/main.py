@@ -40,6 +40,7 @@ from . import admin as cli_admin
 from . import doctor
 from . import list as cli_list
 from . import search as cli_search
+from . import settings as cli_settings
 from .commands import completion_parser, parse_command
 from .completion import maybe_autocomplete, print_completion_snippet
 from .skill_install import install_skills, sync_if_pristine
@@ -344,6 +345,10 @@ def main() -> None:  # noqa: PLR0912
     # Reports a bad config as one of its checks instead of refusing it.
     if cmd.action == "doctor" and cmd.admin is not None:
         sys.exit(doctor.run(cmd.admin))
+
+    # Ahead of the check too: `config set` is how a bad setting gets fixed.
+    if cmd.action == "config" and cmd.admin is not None:
+        sys.exit(cli_settings.run(cmd.admin))
 
     config_check.enforce(config_check.check())
 

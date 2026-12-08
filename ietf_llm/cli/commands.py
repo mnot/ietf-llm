@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, cast
 
 from .. import __version__
+from ..config.registry import global_keys
 from ..gather.cli import (
     add_embed_arguments,
     add_gather_arguments,
@@ -31,8 +32,7 @@ from .completion import set_wg_completer, wg_completer
 from .search import add_search_arguments
 
 #: Each name here hides the corpus of the same name from `ietf-llm NAME`;
-#: `ietf-llm gather NAME` still reaches it. The admin verb `config` joins
-#: this tuple and `build_command_parser` when it lands.
+#: `ietf-llm gather NAME` still reaches it.
 SUBCOMMANDS = (
     "gather",
     "refresh",
@@ -47,10 +47,11 @@ SUBCOMMANDS = (
     "rollback",
     "unlock",
     "rm",
+    "config",
 )
 
 #: The operator subcommands whose parsed arguments travel as `Command.admin`.
-ADMIN_COMMANDS = ("doctor", "status", "versions", "rollback", "unlock", "rm")
+ADMIN_COMMANDS = ("doctor", "status", "versions", "rollback", "unlock", "rm", "config")
 
 SHELLS = ("bash", "zsh", "fish")
 
@@ -288,6 +289,34 @@ def build_command_parser() -> argparse.ArgumentParser:
     )
     set_wg_completer(rm.add_argument("corpus", metavar="NAME"))
     _add_yes(rm)
+
+    settings = _add(
+        commands,
+        "config",
+        "Show or change the global settings.",
+        "`show` lists every IETF_LLM_* setting with the value in force and where "
+        "it comes from: the environment, the global config file or the default. "
+        "Secrets are hidden. `set` and `unset` change the global config file, "
+        "which applies to every corpus; the environment still wins over it.",
+    )
+    setting_commands = settings.add_subparsers(
+        dest="config_command", required=True, metavar="COMMAND"
+    )
+    show = _add(
+        setting_commands, "show", "Show every setting and its source.", command="config"
+    )
+    _add_json(show)
+    keys = sorted(global_keys())
+    set_key = _add(setting_commands, "set", "Save a global setting.", command="config")
+    set_key.add_argument("key", choices=keys, metavar="KEY")
+    set_key.add_argument("value", metavar="VALUE")
+    unset_key = _add(
+        setting_commands,
+        "unset",
+        "Remove a global setting, so the default applies.",
+        command="config",
+    )
+    unset_key.add_argument("key", choices=keys, metavar="KEY")
     return parser
 
 

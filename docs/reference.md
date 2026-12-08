@@ -30,6 +30,8 @@ ietf-llm [OPTIONS] [NAME]
 | `rollback NAME` | Make an earlier stored version current. Takes `--to VERSION` and `--force`. See [Recover](operating.md#recover) | |
 | `unlock NAME` | Release a gather lease whose holder died, and its gather slot. Asks first; `--yes` for scripts | |
 | `rm NAME` | Delete everything the cloud store holds for a corpus. Asks first; `--yes` for scripts | |
+| `config show` | List every setting with its value and where it comes from (environment, `config.json` or default), secrets hidden; `--json` for scripts | |
+| `config set KEY VALUE`, `config unset KEY` | Save or remove a [global setting](#environment-variables) in `config.json`; the environment still wins | |
 
 ```bash
 ietf-llm gather httpbis tls --force
@@ -62,8 +64,8 @@ reuses them.
 
 ### Scope, index and disk
 
-The embedding, summary and seeding flags apply to this run only. `--init` saves the embedding and
-seeding flags as the default for every corpus; see
+The embedding, summary and seeding flags apply to this run only. `config set` (or `--init`, for the
+embedding and seeding flags) makes them the default for every corpus; see
 [Embeddings](embeddings.md#where-the-setting-lives).
 
 | Option | Meaning |
