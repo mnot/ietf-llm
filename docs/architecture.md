@@ -15,8 +15,9 @@ GitHub       ┼─> ietf-llm ────> │         embeddings.db │ ──
 minutes repo ┘   (gather)       └───────────────────────┘      └─> ietf-llm-mcp (stdio or HTTP)
 ```
 
-The cache is the single source of truth, gather is its only writer, and readers never need gather to
-know about them. Re-running a gather is idempotent: it fetches what's missing, re-fetches what
+The cache is the single source of truth, gather is the only writer of corpus content, and readers
+never need gather to know about them. "The serve path is read-only" lists the read path's small
+exceptions. Re-running a gather is idempotent: it fetches what's missing, re-fetches what
 changed, regenerates the digests and updates the index incrementally.
 
 What a change costs operators depends on which side it touches. A change to how tools *render*

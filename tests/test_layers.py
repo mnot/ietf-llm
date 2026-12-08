@@ -1,6 +1,7 @@
 """Read-side code must not import the gather package.
 
-The MCP server is read-only and offline; gather is the only writer and the only
+The MCP server is read-only and offline, bar the small exceptions
+`docs/architecture.md` lists; otherwise gather is the only writer and the only
 thing that fetches. A read-side module that imports `ietf_llm.gather` loads
 fetch code (and its dependencies) into every server, the read-only HTTP replica
 included. Helpers both sides need describe file formats and live in
