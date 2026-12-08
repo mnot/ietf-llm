@@ -113,7 +113,8 @@ SETTINGS: Tuple[Setting, ...] = (
         description=(
             "Register the gather tools and the live Datatracker lookups "
             "(`meeting_schedule`, `draft_status`, `review_record`, "
-            "`posted_drafts`, and `person_attendance`'s live answer)"
+            "`posted_drafts`, and `person_attendance`'s live answer), and "
+            "`diff_draft`, which fetches draft revisions from the IETF archive"
         ),
         section="MCP server",
     ),

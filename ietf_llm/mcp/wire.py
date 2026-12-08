@@ -8,7 +8,8 @@ things on the way:
 - a parameter the body calls `wg` or `k` is `corpus` or `limit` on the wire
   (`_WIRE_NAMES`);
 - a `LooseParam` parameter accepts a JSON number too, and reaches the body as
-  `loose_str(value)`;
+  `loose_str(value)`; when it is called `section` and arrives as a fraction,
+  the reply leads with `float_section_note`;
 - keyword-only parameters are for in-process callers and are not exposed.
 
 A tool whose wrapper does more than this is still written out by hand in its
@@ -32,7 +33,7 @@ from typing import (
 )
 
 from .annotations import ToolHints
-from .common import LOOSE, LooseStr, loose_str
+from .common import LOOSE, LooseStr, float_section_note, loose_str
 from .offload import offload_scan_tool, offload_tool
 
 if TYPE_CHECKING:
@@ -93,7 +94,10 @@ def register_tool(
             loose_str(value) if wire in loose else value
             for wire, value in bound.arguments.items()
         ]
-        return await offload(fn, *args)
+        note = (
+            float_section_note(bound.arguments["section"]) if "section" in loose else ""
+        )
+        return note + await offload(fn, *args)
 
     wrapper.__name__ = wrapper.__qualname__ = name
     wrapper.__doc__ = fn.__doc__

@@ -176,6 +176,13 @@ of two modes:
   what they report changes daily and a gathered cache is too stale for it.
   - `meeting_schedule`, `draft_status`, `review_record` and `posted_drafts` always read the
     Datatracker.
+  - `diff_draft` reads the IETF draft archive (`www.ietf.org/archive/id/`) for a revision no
+    corpus caches, and the Datatracker for the current revision number when it isn't given. A
+    gather keeps only each draft's current revision, so the other side of a diff usually isn't on
+    disk (a `--draft` pull, or a cache from before that change, keeps the whole stack). Archived revisions don't change, so their text is kept in process, bounded by
+    count, and never written. The replica doesn't get this tool: it would need gather to keep
+    previous revisions, which costs a second file per draft and an exclusion from the index, grep
+    and export (issue #353).
   - `suggest_github_repos` always reads GitHub.
   - `overview(live=True)` cross-checks the Datatracker.
   - `person_attendance` reads the Datatracker when the attendance record hasn't been gathered.

@@ -111,13 +111,21 @@ def _newest_revision(wg: str, pattern: "re.Pattern[str]") -> Optional[Tuple[int,
     return max(hits) if hits else None
 
 
-def _revision_pattern(name: str) -> "re.Pattern[str]":
+def _revision_pattern(name: str, rev: Optional[str] = None) -> "re.Pattern[str]":
+    """Matches the cached files of draft `name`, capturing the revision: any
+    revision, or only `rev` (two digits)."""
     base = normalize_draft_name(name)
-    return re.compile(rf"^{re.escape(base)}-(\d+)\.txt$")
+    revs = re.escape(rev) if rev is not None else r"\d+"
+    return re.compile(rf"^{re.escape(base)}-({revs})\.txt$")
 
 
-def _draft_corpus(name: str, exclude: AbstractSet[str] = frozenset()) -> Optional[str]:
+def _draft_corpus(
+    name: str,
+    exclude: AbstractSet[str] = frozenset(),
+    pattern: "Optional[re.Pattern[str]]" = None,
+) -> Optional[str]:
     """The corpus to read draft `name` from, or None when none caches it.
+    `pattern` narrows the files that count (default: any revision).
 
     The owning group's corpus is asked first, since it is where a draft is
     gathered, and a hit there ends the lookup: the owner's copy wins even if
@@ -133,11 +141,11 @@ def _draft_corpus(name: str, exclude: AbstractSet[str] = frozenset()) -> Optiona
     corpora = [wg for wg in sorted(list_wgs()) if wg not in exclude]
     gathering = [wg for wg in corpora if first_gather_running(wg)]
     ready = [wg for wg in corpora if wg not in gathering]
-    return _sweep(name, ready) or _sweep(name, gathering)
+    pattern = pattern or _revision_pattern(name)
+    return _sweep(name, ready, pattern) or _sweep(name, gathering, pattern)
 
 
-def _sweep(name: str, corpora: List[str]) -> Optional[str]:
-    pattern = _revision_pattern(name)
+def _sweep(name: str, corpora: List[str], pattern: "re.Pattern[str]") -> Optional[str]:
     found: Optional[Tuple[str, str]] = None
     owners = _owner_candidates(normalize_draft_name(name), corpora)
     for owner in owners:
@@ -167,18 +175,21 @@ def _sweep(name: str, corpora: List[str]) -> Optional[str]:
 _PINNED_MISS = "\x00no cached revision in the pinned version"
 
 
-def _read_newest_draft(name: str, render: Callable[[str], str], missing: str) -> str:
-    """`render(path)` of the newest cached revision of draft `name`, read under
-    `requires_corpus`'s guard on the corpus `_draft_corpus` picks; `missing`
-    when no corpus caches it."""
+def _read_newest_draft(
+    name: str, render: Callable[[str], str], missing: str, rev: Optional[str] = None
+) -> str:
+    """`render(path)` of the newest cached revision of draft `name` (or of
+    revision `rev`), read under `requires_corpus`'s guard on the corpus
+    `_draft_corpus` picks; `missing` when no corpus caches it."""
     tried: Set[str] = set()
+    pattern = _revision_pattern(name, rev)
     # Twice: the corpus picked can lose the draft (a re-gather in place, or a
     # publish) between the sweep and the pinned read.
     for _ in range(2):
-        wg = _draft_corpus(name, exclude=tried)
+        wg = _draft_corpus(name, exclude=tried, pattern=pattern)
         if wg is None:
             break
-        out = _render_newest(wg, _revision_pattern(name), render)
+        out = _render_newest(wg, pattern, render)
         if out != _PINNED_MISS:
             return out
         tried.add(wg)
