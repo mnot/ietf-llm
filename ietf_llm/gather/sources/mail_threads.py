@@ -50,10 +50,10 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from ...atomicio import normalise_newlines, write_if_changed
-from ...formats.thread_provenance import opened_by
+from ...formats.thread_provenance import opened_by, provenance_lines
 from ...log import LogLevel, Verbosity, log
 from ...paths import get_cache_dir, thread_path, threads_dir
 from ...people import Registry
@@ -1189,19 +1189,6 @@ def _thread_parts(
     return head, "\n".join(parts) + "\n"
 
 
-def _provenance_lines(opens: Optional[str], opened: Sequence[str]) -> List[str]:
-    """Header fields linking a thread to the one it opens by citing and to
-    those that open by citing it (`formats.thread_provenance`)."""
-    lines: List[str] = []
-    if opens:
-        lines.append(f"**Opens by citing:** `{opens}`  ")
-    if opened:
-        lines.append(
-            "**Opened by citing this:** " + ", ".join(f"`{f}`" for f in opened) + "  "
-        )
-    return lines
-
-
 def _render_thread(thread: Thread, registry: Optional["Registry"] = None) -> str:
     """Build the per-thread markdown document, without provenance lines."""
     head, rest = _thread_parts(thread, registry)
@@ -1239,7 +1226,11 @@ def write_thread_files(
     changed: List[str] = []
     expected: set[str] = set()
     used_slugs: Dict[str, int] = {}
-    rendered: Dict[str, Tuple[str, str]] = {}
+    # The provenance lines need every thread's citations, so each render is
+    # held (newlines as stored, one copy) until all are done, with the length
+    # of its header fields so the lines can be spliced in after them.
+    renders: Dict[str, str] = {}
+    head_len: Dict[str, int] = {}
     for thread in threads:
         slug = _thread_slug_for(thread)
         # Disambiguate collisions deterministically.
@@ -1249,23 +1240,20 @@ def write_thread_files(
         path = thread_path(cache_dir, slug)
         expected.add(os.path.basename(path))
         all_paths.append(path)
-        rendered[path] = _thread_parts(thread, registry)
+        rel = os.path.relpath(path, cache_dir)
+        head, rest = _thread_parts(thread, registry)
+        head = normalise_newlines(head)
+        head_len[rel] = len(head)
+        renders[rel] = head + "\n" + normalise_newlines(rest)
 
-    # The provenance lines need every thread's citations, so they are worked
-    # out from the renders (newlines as stored) before anything is written.
-    relpaths = {path: os.path.relpath(path, cache_dir) for path in all_paths}
-    opening = thread_openings(
-        {
-            relpaths[path]: normalise_newlines(f"{head}\n{rest}")
-            for path, (head, rest) in rendered.items()
-        }
-    )
+    opening = thread_openings(renders)
     followers = opened_by(opening)
     for path in all_paths:
-        head, rest = rendered[path]
-        rel = relpaths[path]
-        lines = _provenance_lines(opening.get(rel), followers.get(rel, []))
-        if write_if_changed(path, "\n".join([head, *lines, rest])):
+        rel = os.path.relpath(path, cache_dir)
+        text, cut = renders.pop(rel), head_len[rel]
+        lines = provenance_lines(opening.get(rel), followers.get(rel, []))
+        added = "".join(f"\n{line}" for line in lines)
+        if write_if_changed(path, text[:cut] + added + text[cut:]):
             changed.append(path)
 
     # Remove orphans — thread files from a previous gather whose thread

@@ -2,14 +2,25 @@
 
 One rule, shared by the gather that writes it into the thread file's header
 (`gather.sources.mail_threads`) and `find_message_citations`, which renders it
-from the message-citation digest, so the two cannot disagree.
+from the message-citation digest, so the two agree once a gather completes.
+`read_topic` reads the header fields back.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from typing import Callable, Dict, Iterable, List, NamedTuple, Optional, Set
+from typing import (
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 _THREAD_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 _REPLY_SUBJECT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)*re\s*:", re.IGNORECASE)
@@ -87,3 +98,35 @@ def opened_by(opening: Dict[str, str]) -> Dict[str, List[str]]:
     for src, tgt in sorted(opening.items()):
         out.setdefault(tgt, []).append(src)
     return out
+
+
+OPENS_FIELD = "**Opens by citing:**"
+OPENED_FIELD = "**Opened by citing this:**"
+_PATH_RE = re.compile(r"`([^`]+)`")
+
+
+def provenance_lines(opens: Optional[str], opened: Sequence[str]) -> List[str]:
+    """The thread-file header fields for one thread's links, each ending in
+    a markdown hard break like the fields above them."""
+    lines: List[str] = []
+    if opens:
+        lines.append(f"{OPENS_FIELD} `{opens}`  ")
+    if opened:
+        lines.append(f"{OPENED_FIELD} " + ", ".join(f"`{f}`" for f in opened) + "  ")
+    return lines
+
+
+def read_provenance(lines: Iterable[str]) -> Tuple[Optional[str], List[str]]:
+    """`(opens, opened)` from a thread file's header, read up to its first
+    `##` heading."""
+    opens: Optional[str] = None
+    opened: List[str] = []
+    for line in lines:
+        if line.startswith("##"):
+            break
+        if line.startswith(OPENS_FIELD):
+            found = _PATH_RE.findall(line)
+            opens = found[0] if found else None
+        elif line.startswith(OPENED_FIELD):
+            opened = _PATH_RE.findall(line)
+    return opens, opened

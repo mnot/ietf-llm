@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..embeddings import get_messages, search
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
+from ..formats.thread_provenance import OPENED_FIELD, OPENS_FIELD, read_provenance
 from ..log import Verbosity
 from ..people.positions import (
     extract_chair_statements,
@@ -161,6 +162,37 @@ def _topic_thread_map(
     return out
 
 
+def _thread_links(wg: str, files: List[str]) -> List[str]:
+    """The thread links gather writes into each shown thread's header
+    (`formats.thread_provenance`), which read_topic otherwise drops with
+    the header chunk. Empty when no shown thread has one."""
+    links: List[str] = []
+    for file in files:
+        path = safe_path(wg, file) if file.startswith("threads/") else None
+        if path is None:
+            continue
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                opens, opened = read_provenance(fh)
+        except OSError:
+            continue
+        if opens:
+            links.append(f"- `{file}` -- {OPENS_FIELD} `{opens}`")
+        if opened:
+            cited = ", ".join(f"`{f}`" for f in opened)
+            links.append(f"- `{file}` -- {OPENED_FIELD} {cited}")
+    if not links:
+        return []
+    return [
+        "## Thread links",
+        "_From each thread's header: the one other thread its first message "
+        "cites -- often a split or follow-on, sometimes just a reference "
+        "(`find_message_citations` for the messages)._",
+        *links,
+        "",
+    ]
+
+
 @requires_corpus
 def tool_read_topic(  # noqa: PLR0912, PLR0915
     wg: str,
@@ -218,7 +250,9 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     opens with a **thread map** — each thread the matches touch, how
     many matched vs. were shown, and the thread's real size — so you
     can spot a major cluster the slice barely sampled (read that one in
-    full) instead of assuming the slice covered the debate. For a
+    full) instead of assuming the slice covered the debate. **Thread
+    links** names, for each shown thread, the earlier thread it opens by
+    citing and the threads that open by citing it. For a
     question about *completeness* (e.g. "the whole controversy"), do
     not treat the slice as exhaustive: raise `limit`, scope with
     `file_pattern=` to cut cross-topic noise, read a thread end-to-end
@@ -451,6 +485,7 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     # signal), so a consumer can see which cluster is major and which
     # thread they have only partly seen — before reading the messages.
     out.extend(_topic_thread_map(wg, thread_issue_hits, rows))
+    out.extend(_thread_links(wg, files))
 
     # Global chronological numbers so a consumer can reference a message
     # unambiguously — the per-file `[N]` repeats across files in one
