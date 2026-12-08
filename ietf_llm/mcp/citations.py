@@ -66,8 +66,8 @@ def tool_find_citations(
     `digests/item_citations.md`. A URL names its repo; a bare `#N` in a
     thread is credited only when one gathered repo has that number and
     the message falls between the item's opening and 60 days after its
-    last update (`PR #N` naming a gathered PR: any time after it opened),
-    so a citation of an old item by number alone can be missing. A
+    last update, so a citation of an old item by number alone can be
+    missing. A
     `[subject]` entry is a thread whose first subject names the item —
     what the thread is about. Items cited by URL but not gathered are
     listed too, marked so.

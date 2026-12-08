@@ -144,12 +144,26 @@ def test_bare_number_outside_the_window_is_dropped(isolated_home: Path) -> None:
     assert _scan() == []
 
 
-def test_pr_number_naming_a_pull_needs_only_the_opening_bound(isolated_home: Path) -> None:
+def test_pr_number_gets_the_same_window(isolated_home: Path) -> None:
+    # Saying "PR" doesn't say which repo: other drafts' and labs' PRs collide.
     _pull(isolated_home, "o/r", 30, "2026-01-01", "2026-01-10")
-    _issue(isolated_home, "o/r", 31, "2026-01-01", "2026-01-10")
-    _thread(isolated_home, "a", "PR #30 raised it; PRs #31 too; and #30.", date="2026-08-19")
-    # `PR #31` names an issue, so the full window applies and it's dropped.
-    assert _edges(_scan()) == [("threads/a.md", 1, False, "o/r#30", "pulls/o-r/30.md")]
+    _thread(isolated_home, "late", "PR #30 raised it.", date="2026-08-19")
+    _thread(isolated_home, "in", "PR #30 raised it.", date="2026-02-01")
+    assert _edges(_scan()) == [("threads/in.md", 1, False, "o/r#30", "pulls/o-r/30.md")]
+
+
+def test_bare_number_defers_to_a_link_anywhere_in_its_message(isolated_home: Path) -> None:
+    _issue(isolated_home, "o/r", 104, "2026-01-01", "2026-02-01", title="Address IANA")
+    _issue(isolated_home, "o/r", 5, "2026-01-01", "2026-02-01")
+    # Digest mail wraps the entry's URL onto the next line.
+    _thread(isolated_home, "a",
+            "- #104 Trust Anchor Groups (10 by x)\n  https://github.com/o/other/pull/104",
+            "And #104 again, #5 too.", date="2026-01-15")
+    assert _edges(_scan()) == [
+        ("threads/a.md", 1, False, "o/other#104", None),
+        ("threads/a.md", 2, False, "o/r#104", "issues/o-r/104.md"),
+        ("threads/a.md", 2, False, "o/r#5", "issues/o-r/5.md"),
+    ]
 
 
 def test_bare_number_in_two_gathered_repos_is_ambiguous(isolated_home: Path) -> None:
@@ -182,6 +196,16 @@ def test_first_subject_gives_one_about_edge(isolated_home: Path) -> None:
     _thread(isolated_home, "a", "First.", "Second.", "Third.",
             subject="Empty lists (#781)", date="2026-01-15")
     assert _edges(_scan()) == [("threads/a.md", 1, True, "o/r#781", "issues/o-r/781.md")]
+
+
+def test_subject_edge_survives_a_body_link_to_the_same_item(isolated_home: Path) -> None:
+    _issue(isolated_home, "o/r", 781, "2026-01-01", "2026-02-01")
+    _thread(isolated_home, "a", "<https://github.com/o/r/issues/781>",
+            subject="Empty lists (#781)", date="2026-01-15")
+    assert _edges(_scan()) == [
+        ("threads/a.md", 1, False, "o/r#781", "issues/o-r/781.md"),
+        ("threads/a.md", 1, True, "o/r#781", "issues/o-r/781.md"),
+    ]
 
 
 def test_repo_tag_in_subject_names_the_repo(isolated_home: Path) -> None:
