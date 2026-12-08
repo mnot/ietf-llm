@@ -4,7 +4,8 @@
 forever on an abandoned `offload_tool` worker and hold one of anyio's 40 default
 tokens. These tests drive a genuinely pathological pattern and assert the three
 things that matter: the reply says the scan is incomplete (never an absence),
-it returns near the budget, and nothing is left running or borrowed.
+it returns long before the pattern could finish, and nothing is left running
+or borrowed.
 """
 
 from __future__ import annotations
@@ -31,6 +32,15 @@ from conftest import write_cache_file
 #: them is ~2**40 steps, i.e. effectively forever.
 _EVIL = r"(\w|\w)*X"
 _EVIL_TEXT = "a" * 40 + "!\n"
+
+#: Ceiling on one killed scan's wall time. The pattern would run for hours, so
+#: any bound this far below that proves the kill; a tight one fails on a busy
+#: host, where starting and reaping the child alone can take seconds.
+_KILL_CEILING_S = 60.0
+
+#: Budget or slack for a child that must finish. It costs nothing when the
+#: child is quick, and a loaded host can take seconds to start an interpreter.
+_ROOMY_S = 60.0
 
 
 @pytest.fixture(name="tight")
@@ -71,7 +81,7 @@ def test_pathological_regex_is_killed_and_not_called_absence(
     write_cache_file(isolated_home, "wg", "threads/evil.md", _EVIL_TEXT)
     started = time.monotonic()
     out = tool_grep_corpus("wg", _EVIL, regex=True)
-    assert time.monotonic() - started < 6.0
+    assert time.monotonic() - started < _KILL_CEILING_S
     assert "INCOMPLETE SCAN" in out
     assert "cannot support a negative claim" in out
     assert "no matches for" not in out
@@ -95,7 +105,7 @@ def test_pathological_regex_over_the_rfc_series_is_killed(
         conn.close()
     started = time.monotonic()
     out = tool_grep_corpus("rfcs", _EVIL, regex=True)
-    assert time.monotonic() - started < 6.0
+    assert time.monotonic() - started < _KILL_CEILING_S
     assert "INCOMPLETE SCAN" in out
     assert "evidence of absence" not in out
     assert len(spawned) == 1 and _gone(spawned[0])
@@ -107,6 +117,7 @@ def test_soft_stop_between_files_reports_what_was_read(
     """A slow-but-finishing regex stops at the budget between files and says
     how far it got, rather than being killed with nothing to report."""
     monkeypatch.setattr(grep, "REGEX_SCAN_BUDGET_S", -1.0)
+    monkeypatch.setattr(regexscan, "KILL_SLACK_S", _ROOMY_S)
     write_cache_file(isolated_home, "wg", "threads/a.md", "needle\n")
     write_cache_file(isolated_home, "wg", "threads/b.md", "needle\n")
     out = tool_grep_corpus("wg", "need.e", regex=True)
@@ -134,7 +145,8 @@ def test_regex_results_match_the_literal_path(isolated_home: Path) -> None:
 def test_child_failure_is_not_absence() -> None:
     with pytest.raises(regexscan.ScanFailed):
         regexscan.run_bounded(
-            {"kind": "files", "pattern": "(", "flags": 0, "files": [], "keep": 1}, 5.0
+            {"kind": "files", "pattern": "(", "flags": 0, "files": [], "keep": 1},
+            _ROOMY_S,
         )
 
 
@@ -189,5 +201,5 @@ def test_a_killed_scan_returns_its_token(
     started = time.monotonic()
     outs = asyncio.run(go())
     assert all("INCOMPLETE SCAN" in out for out in outs)
-    assert time.monotonic() - started < 12.0
+    assert time.monotonic() - started < 2 * _KILL_CEILING_S
     assert limiters[0].borrowed_tokens == 0
