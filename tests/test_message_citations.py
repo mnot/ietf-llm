@@ -169,9 +169,21 @@ def _graph(isolated_home: Path, files: dict[str, str]) -> None:
 _MSG = "https://mailarchive.ietf.org/arch/msg/tls/"
 
 
+_OPENS = "## Opens by citing"
+_OPENED = "## Threads that open by citing this"
+
+
+def _section(out: str, heading: str) -> str:
+    return out.split(heading, 1)[1].split("##", 1)[0] if heading in out else ""
+
+
+def _cites(file: str, chunk: int | None = None) -> str:
+    return mcp.citations.tool_find_message_citations("wg", f"threads/{file}", chunk)
+
+
 def test_split_thread_links_both_ways(isolated_home: Path) -> None:
-    # The opener of `split` cites only messages in `origin`: it follows from
-    # that thread, and `origin` is followed by it.
+    # The opener of `split` cites only a message in `origin`, so each names
+    # the other; a later message of `split` citing `origin` does not count.
     _graph(isolated_home, {
         "a-origin.md": _thread("Origin", [("Alice", "O1", "start"), ("Deb", "O2", "take it elsewhere")]),
         "b-split.md": _thread("Split", [
@@ -179,37 +191,73 @@ def test_split_thread_links_both_ways(isolated_home: Path) -> None:
             ("Deb", "S2", f"see also {_MSG}O1"),
         ]),
     })
-    split = mcp.citations.tool_find_message_citations("wg", "threads/b-split.md")
-    assert "## Follows from" in split
-    follows = split.split("## Follows from", 1)[1].split("##", 1)[0]
-    assert "`threads/a-origin.md` [chunk 2] (Deb" in follows
-    # A later message's citation is not provenance for the thread.
-    assert "[chunk 1]" not in follows
-    assert "## Followed by" not in split
+    opens = _section(_cites("b-split.md"), _OPENS)
+    assert "`threads/a-origin.md` [chunk 2] (Deb" in opens
+    assert "[chunk 1]" not in opens
+    assert _OPENED not in _cites("b-split.md")
 
-    origin = mcp.citations.tool_find_message_citations("wg", "threads/a-origin.md")
-    assert "## Followed by" in origin
-    followed = origin.split("## Followed by", 1)[1].split("##", 1)[0]
-    assert "`threads/b-split.md`" in followed
-    assert "## Follows from" not in origin
+    origin = _cites("a-origin.md")
+    assert _section(origin, _OPENED).strip().endswith("- `threads/b-split.md` → cites [chunk 2]")
+    assert _OPENS not in origin
 
-    # Scoped to the cited message, the origin still names the split; scoped
-    # to a later message of the split, there is no provenance to show.
-    assert "## Followed by" in mcp.citations.tool_find_message_citations("wg", "threads/a-origin.md", 2)
-    assert "## Followed by" not in mcp.citations.tool_find_message_citations("wg", "threads/a-origin.md", 1)
-    assert "## Follows from" in mcp.citations.tool_find_message_citations("wg", "threads/b-split.md", 1)
-    assert "## Follows from" not in mcp.citations.tool_find_message_citations("wg", "threads/b-split.md", 2)
+    # Scoped to the cited message the origin still names the split, without
+    # repeating the chunk; scoped to a later message of the split, nothing.
+    assert _section(_cites("a-origin.md", 2), _OPENED).strip().endswith("- `threads/b-split.md`")
+    assert _OPENED not in _cites("a-origin.md", 1)
+    assert _OPENS in _cites("b-split.md", 1)
+    assert _OPENS not in _cites("b-split.md", 2)
 
 
 def test_opener_citing_several_threads_is_not_a_split(isolated_home: Path) -> None:
-    # An opener that cites messages in two threads is listing evidence, not
-    # naming an origin: the edges stay in Outbound, with no provenance claim.
+    # An opener citing two threads is listing evidence: its edges stay in
+    # Outbound only. One citing two messages of a single thread still counts.
     _graph(isolated_home, {
-        "a-one.md": _thread("One", [("Alice", "A1", "one")]),
+        "a-one.md": _thread("One", [("Alice", "A1", "one"), ("Ann", "A2", "two")]),
         "b-two.md": _thread("Two", [("Bob", "B1", "two")]),
         "c-notice.md": _thread("Notice", [("Chair", "C1", f"[1] {_MSG}A1 [2] {_MSG}B1")]),
+        "d-follow.md": _thread("Follow", [("Dan", "D1", f"per {_MSG}A1 and {_MSG}A2")]),
     })
-    out = mcp.citations.tool_find_message_citations("wg", "threads/c-notice.md")
-    assert "Outbound" in out and "threads/a-one.md" in out and "threads/b-two.md" in out
-    assert "## Follows from" not in out
-    assert "## Followed by" not in mcp.citations.tool_find_message_citations("wg", "threads/a-one.md")
+    notice = _cites("c-notice.md")
+    assert "Outbound" in notice and "threads/b-two.md" in notice
+    assert _OPENS not in notice
+    opened = _section(_cites("a-one.md"), _OPENED)
+    assert "`threads/d-follow.md` → cites [chunk 1], [chunk 2]" in opened
+    assert "c-notice" not in opened
+
+
+def test_opener_citing_an_ungathered_message_is_not_a_split(isolated_home: Path) -> None:
+    _graph(isolated_home, {
+        "a-one.md": _thread("One", [("Alice", "A1", "one")]),
+        "b-complaint.md": _thread("Complaint", [("Eve", "B1", f"{_MSG}A1 and {_EXT}")]),
+    })
+    assert _OPENS not in _cites("b-complaint.md")
+    assert _OPENED not in _cites("a-one.md")
+
+
+def test_stock_footnote_series_is_not_an_origin(isolated_home: Path) -> None:
+    # Three openers cite only a recurring reminder (one file per posting), so
+    # the series is a footnote: dropped, it leaves the fourth opener citing
+    # its real origin.
+    files = {
+        f"2026-0{m}-01-reminder.md": _thread("Reminder", [("Chair", f"R{m}", "be nice")])
+        for m in (1, 2, 3)
+    }
+    files["2026-03-05-proposal.md"] = _thread("Proposal", [("Pat", "P1", "adopt?")])
+    for n, m in enumerate((1, 2, 3)):
+        files[f"2026-04-0{n + 1}-wglc-{n}.md"] = _thread("WGLC", [("Chair", f"W{n}", f"[1] {_MSG}R{m}")])
+    files["2026-04-09-adoption.md"] = _thread("Adoption", [("Chair", "AD", f"[1] {_MSG}P1 [2] {_MSG}R3")])
+    _graph(isolated_home, files)
+    assert _OPENS not in _cites("2026-04-01-wglc-0.md")
+    assert _OPENED not in _cites("2026-01-01-reminder.md")
+    assert "`threads/2026-03-05-proposal.md` [chunk 1]" in _section(_cites("2026-04-09-adoption.md"), _OPENS)
+
+
+def test_reply_opener_is_not_a_split(isolated_home: Path) -> None:
+    # The first gathered message is a reply (root outside the window): its
+    # citation is not where the thread began.
+    _graph(isolated_home, {
+        "a-one.md": _thread("One", [("Alice", "A1", "one")]),
+        "b-reply.md": _thread("[TLS] Re: [Ssh] Something", [("Ken", "B1", f"see {_MSG}A1")]),
+    })
+    assert _OPENS not in _cites("b-reply.md")
+    assert _OPENED not in _cites("a-one.md")

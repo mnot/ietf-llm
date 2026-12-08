@@ -254,20 +254,62 @@ def _parse_message_citations(
     return resolved, external
 
 
-def _follows_from(resolved: List[Dict[str, Any]], path: str) -> List[Dict[str, Any]]:
-    """The edges from thread `path`'s first message into an earlier thread,
-    when they all land in one other thread file -- a split or follow-on
-    thread naming its origin. An opener citing several threads is more
-    often listing evidence (a moderation notice, a complaint), so it gets
-    none."""
-    if not path.startswith("threads/"):
-        return []
-    edges = [
-        e
-        for e in resolved
-        if e["src_file"] == path and e["src_chunk"] == 1 and e["tgt_file"] != path
-    ]
-    return edges if len({e["tgt_file"] for e in edges}) == 1 else []
+_THREAD_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+_REPLY_SUBJECT_RE = re.compile(r"^(?:\[[^\]]*\]\s*)*re\s*:", re.IGNORECASE)
+# A thread series (a recurring subject, one file per posting) that is the
+# only thread cited by this many openers is a stock footnote -- the chairs'
+# monthly list-procedures reminder on tls -- not where those threads began.
+_REFERENCE_OPENERS = 3
+
+
+def _thread_series(path: str) -> str:
+    return _THREAD_DATE_RE.sub("", os.path.basename(path))
+
+
+def _opening_citations(
+    resolved: List[Dict[str, Any]], external: List[Dict[str, Any]]
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Map each thread file to the edges from its first gathered message,
+    when every message that opener cites lies in one other thread here.
+
+    An opener citing ungathered messages or several threads is usually
+    listing evidence (a moderation notice, a complaint), so it gets none;
+    a reference-series target is dropped before that test."""
+    openers: Dict[str, List[Dict[str, Any]]] = {}
+    for e in resolved:
+        src = e["src_file"]
+        if src.startswith("threads/") and e["src_chunk"] == 1 and e["tgt_file"] != src:
+            openers.setdefault(src, []).append(e)
+    for e in external:
+        if e["src_chunk"] == 1:
+            openers.pop(e["src_file"], None)
+    sole: Dict[str, int] = {}
+    for edges in openers.values():
+        series = {_thread_series(e["tgt_file"]) for e in edges}
+        if len(series) == 1:
+            name = series.pop()
+            sole[name] = sole.get(name, 0) + 1
+    references = {name for name, n in sole.items() if n >= _REFERENCE_OPENERS}
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for src, edges in openers.items():
+        kept = [e for e in edges if _thread_series(e["tgt_file"]) not in references]
+        if len({e["tgt_file"] for e in kept}) == 1:
+            out[src] = kept
+    return out
+
+
+def _opens_with_reply(cache: str, path: str) -> bool:
+    """Whether the thread's first gathered message is a reply, its root
+    outside the window or on another list; then it is no thread's opener."""
+    try:
+        with open(os.path.join(cache, path), "r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("_Subject:_"):
+                    subject = line[len("_Subject:_") :].strip()
+                    return bool(_REPLY_SUBJECT_RE.match(subject))
+    except OSError:
+        pass
+    return False
 
 
 @requires_corpus
@@ -288,9 +330,10 @@ def tool_find_message_citations(
     archive links this file cites, each resolved to a local
     `file` / `chunk_idx` to pivot on, or flagged external — a message
     not gathered here, often another list to gather and retry).
-    For a thread, **Follows from** names the earlier thread its first
-    message cites, when it cites only one -- a split or follow-on -- and
-    **Followed by** lists the later threads that open that way citing it.
+    For a thread, **Opens by citing** names the one other thread its
+    first gathered message cites, when it cites no other message, and
+    **Threads that open by citing this** gives the reverse. Often a split
+    or follow-on; a reply opener or a stock footnote shows neither.
 
     Use when:
       - Reading a message whose body footnotes an archive URL and you
@@ -328,13 +371,17 @@ def tool_find_message_citations(
     inbound = [e for e in resolved if _match(e["tgt_file"], e["tgt_chunk"])]
     out_resolved = [e for e in resolved if _match(e["src_file"], e["src_chunk"])]
     out_external = [e for e in external if _match(e["src_file"], e["src_chunk"])]
-    follows = [e for e in _follows_from(resolved, target) if _match(e["src_file"], 1)]
-    followed_by = [
-        e
-        for src in sorted({e["src_file"] for e in inbound})
-        for e in _follows_from(resolved, src)
-        if _match(e["tgt_file"], e["tgt_chunk"])
-    ]
+    opening = _opening_citations(resolved, external)
+    follows = [e for e in opening.get(target, []) if _match(e["src_file"], 1)]
+    if follows and _opens_with_reply(cache, target):
+        follows.clear()
+    followed_by: Dict[str, List[int]] = {}
+    for src, edges in sorted(opening.items()):
+        chunks = [
+            e["tgt_chunk"] for e in edges if _match(e["tgt_file"], e["tgt_chunk"])
+        ]
+        if chunks and not _opens_with_reply(cache, src):
+            followed_by[src] = sorted(chunks)
 
     if not inbound and not out_resolved and not out_external:
         scope = f" [chunk {chunk_idx}]" if chunk_idx is not None else ""
@@ -349,10 +396,10 @@ def tool_find_message_citations(
     scope = f" [chunk {chunk_idx}]" if chunk_idx is not None else ""
     lines = [f"# Message citations for `{target}`{scope} in {wg}\n"]
     if follows:
-        lines.append("## Follows from\n")
+        lines.append("## Opens by citing\n")
         lines.append(
-            "_This thread's first message cites only this earlier thread -- "
-            "a split or follow-on thread. Read it for the context it starts from._\n"
+            "_The thread's first message cites only this other thread -- "
+            "often a split or follow-on._\n"
         )
         for edge in sorted(follows, key=lambda x: x["tgt_chunk"]):
             lines.append(
@@ -361,16 +408,18 @@ def tool_find_message_citations(
             )
         lines.append("")
     if followed_by:
-        lines.append("## Followed by\n")
+        lines.append("## Threads that open by citing this\n")
         lines.append(
-            "_Later threads whose first message cites only this one -- splits "
-            "or follow-ons that may carry the discussion on._\n"
+            "_Their first message cites only this thread -- often a split or "
+            "follow-on._\n"
         )
-        for edge in sorted(followed_by, key=lambda x: (x["src_file"], x["tgt_chunk"])):
-            lines.append(
-                f"- `{edge['src_file']}` → cites [chunk {edge['tgt_chunk']}] "
-                f"— _{edge['ctx']}_"
+        for src, chunks in followed_by.items():
+            cites = (
+                ""
+                if chunk_idx is not None
+                else " → cites " + ", ".join(f"[chunk {n}]" for n in chunks)
             )
+            lines.append(f"- `{src}`{cites}")
         lines.append("")
     if inbound:
         lines.append("## Inbound — messages that cite this\n")
