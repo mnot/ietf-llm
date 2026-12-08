@@ -108,6 +108,8 @@ def _seed_corpus(root):
         fh.write("{}")  # a producer that itself seeds
     with open(os.path.join(corpus, "gather-status.json"), "w") as fh:
         fh.write("{}")
+    with open(os.path.join(corpus, ".held-version.json"), "w") as fh:
+        fh.write("{}")  # a cloud gather host's own record
     _make_db(os.path.join(corpus, "embeddings.db"))
     with open(os.path.join(corpus, "topics.json"), "w") as fh:
         fh.write("{}")
@@ -129,6 +131,7 @@ def test_iter_bundle_members_selection(tmp_path):
     assert "gather-metrics.json" not in arcs
     assert "seed-source" not in arcs
     assert "gather-status.json" not in arcs
+    assert ".held-version.json" not in arcs
 
 
 def test_iter_bundle_members_split_index(tmp_path):

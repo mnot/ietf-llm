@@ -24,6 +24,7 @@ prior version current and the staged blobs orphaned, never a torn read.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -53,6 +54,7 @@ from ..atomicio import (
     FLOCK_AVAILABLE,
     STALE_STAGING_SECONDS,
     TMP_SUFFIX,
+    atomic_open,
     carry_over_file,
     exclusive_if_free,
     hold_dir,
@@ -65,6 +67,7 @@ from ..atomicio import (
 from ..log import LogLevel, Verbosity, log
 from ..paths import (
     GATHER_STATUS_NAME,
+    HELD_VERSION_NAME,
     INDEX_FILE_NAMES,
     checked_corpus,
     get_index_dir,
@@ -199,6 +202,76 @@ def _content_prefix(corpus: str, version: str) -> str:
 def _versions_prefix(corpus: str) -> str:
     """The blob prefix under which every one of `corpus`'s version trees lives."""
     return f"{key_prefix(corpus)}/versions/"
+
+
+def _held_paths(corpus: str, workspace: str) -> Dict[str, str]:
+    """Version-relative path -> local path for what a publish of `workspace`
+    uploads: its tree, plus the index files a split `IETF_LLM_INDEX_DIR` keeps
+    apart (the round trip `seed_workspace` relocates). Workspace files win a
+    clash, as in `publish`."""
+    paths: Dict[str, str] = {}
+    index_dir = os.path.join(get_index_dir(), corpus)
+    if os.path.realpath(index_dir) != os.path.realpath(workspace):
+        for name in INDEX_FILE_NAMES:
+            path = os.path.join(index_dir, name)
+            if os.path.isfile(path):
+                paths[name] = path
+    for dirpath, _dirs, names in os.walk(workspace):
+        for name in names:
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, workspace).replace(os.sep, "/")
+            if not name.endswith(TMP_SUFFIX) and rel not in (
+                GATHER_STATUS_NAME,
+                HELD_VERSION_NAME,
+            ):
+                paths[rel] = path
+    return paths
+
+
+def _held_digest(paths: Dict[str, str]) -> str:
+    """A digest of each file's path, size and mtime: any write, removal or
+    addition changes it. Raises OSError if a file has gone.
+
+    A same-size rewrite within one mtime tick of the stat (coarse clocks tick
+    every few ms) would still match; nothing writes a workspace in that window."""
+    held = []
+    for rel, path in sorted(paths.items()):
+        stat = os.stat(path)
+        held.append((rel, stat.st_size, stat.st_mtime_ns))
+    return hashlib.sha256(json.dumps(held).encode("utf-8")).hexdigest()
+
+
+def _record_held(workspace: str, version: str, digest: str) -> None:
+    # Best effort: without the record, the next gather downloads the version.
+    try:
+        with atomic_open(os.path.join(workspace, HELD_VERSION_NAME)) as handle:
+            json.dump({"version": version, "digest": digest}, handle)
+    except OSError:
+        pass
+
+
+def _forget_held(workspace: str) -> None:
+    try:
+        os.remove(os.path.join(workspace, HELD_VERSION_NAME))
+    except OSError:
+        pass
+
+
+def _holds(corpus: str, workspace: str, version: str) -> bool:
+    """Whether `workspace` is still exactly `version` as last seeded or
+    published here."""
+    try:
+        with open(
+            os.path.join(workspace, HELD_VERSION_NAME), encoding="utf-8"
+        ) as handle:
+            record = json.load(handle)
+        return (
+            isinstance(record, dict)
+            and record.get("version") == version
+            and record.get("digest") == _held_digest(_held_paths(corpus, workspace))
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def build_cloud_stores() -> ProcessStores:
@@ -639,14 +712,30 @@ class CloudCorpusStore(CorpusStore):
         # A new version just landed on this replica's scratch; sweep older ones.
         self._reap_scratch(corpus, version)
 
+    def _current_uncached(self, corpus: str) -> Optional[str]:
+        # Past the resolve cache: a version another host published since this
+        # process last looked must not be mistaken for the one held here. The
+        # gather holds the lease, so nothing moves the pointer after this.
+        version = self._control.resolve_current(corpus)
+        self._cache_version(corpus, version)
+        return version
+
+    @override
+    def held_version(self, corpus: str, dest_root: str) -> Optional[str]:
+        version = self._current_uncached(corpus)
+        if version is None or not _holds(corpus, dest_root, version):
+            return None
+        return version
+
     @override
     def seed_workspace(self, corpus: str, dest_root: str) -> Optional[str]:
         # Materialise the current published version into the gather workspace so
         # an incremental gather on a fresh replica builds on prior output
         # instead of starting cold. Returns the version seeded, or None if none
-        # is published yet (first-ever gather — nothing to seed).
-        version = self.resolve_current(corpus)
-        if version is None:
+        # is published yet (first-ever gather — nothing to seed) or the
+        # workspace already holds it.
+        version = self._current_uncached(corpus)
+        if version is None or _holds(corpus, dest_root, version):
             return None
         index_dir = os.path.join(get_index_dir(), corpus)
         # In the default layout the index dir *is* the workspace, so the
@@ -712,6 +801,12 @@ class CloudCorpusStore(CorpusStore):
             for path in (tmp, index_tmp):
                 if path is not None and os.path.isdir(path):
                     shutil.rmtree(path, ignore_errors=True)
+        try:
+            _record_held(
+                dest_root, version, _held_digest(_held_paths(corpus, dest_root))
+            )
+        except OSError:
+            pass
         return version
 
     @override
@@ -1128,6 +1223,8 @@ class CloudCorpusStore(CorpusStore):
     ) -> str:
         version = version or _new_version()
         prefix = _content_prefix(corpus, version)
+        # Recorded again below only once the flip lands.
+        _forget_held(workspace)
         # Fence the flip (see the end of this method). The holder check here only
         # lets a zombie refuse before, rather than after, minutes of uploading;
         # the pointer token is read first so that a pass proves nobody else held
@@ -1151,13 +1248,21 @@ class CloudCorpusStore(CorpusStore):
                     continue  # an in-flight or leaked atomic-write temp
                 abs_path = os.path.join(dirpath, name)
                 rel = os.path.relpath(abs_path, workspace).replace(os.sep, "/")
-                if rel == GATHER_STATUS_NAME:
-                    continue  # this host's gather record, not corpus content
+                if rel in (GATHER_STATUS_NAME, HELD_VERSION_NAME):
+                    continue  # this host's own records, not corpus content
                 staged[rel] = abs_path
+        held: Optional[str] = None
         if is_singleton(corpus):
             staged = {
                 rel: path for rel, path in staged.items() if publishable(corpus, rel)
             }
+        elif staged == _held_paths(corpus, workspace):
+            # Taken before the upload, so a file that changes during it no
+            # longer matches when the next gather checks.
+            try:
+                held = _held_digest(staged)
+            except OSError:
+                pass
         files: List[str] = list(staged.keys())
         vanished: Set[str] = set()
 
@@ -1247,6 +1352,8 @@ class CloudCorpusStore(CorpusStore):
         # immediately, without waiting out the resolve TTL. Other replicas /
         # processes pick it up within the TTL.
         self._cache_version(corpus, version)
+        if held is not None and not vanished:
+            _record_held(workspace, version, held)
         if not is_singleton(corpus):  # a singleton is never in the listing
             with self._corpora_lock:
                 self._corpora = None

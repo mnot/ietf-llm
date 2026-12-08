@@ -78,6 +78,12 @@ INDEX_FILE_NAMES = frozenset(
 #: a seed bundle carries it, and seeding a workspace keeps the host's own.
 GATHER_STATUS_NAME = "gather-status.json"
 
+#: At the root of a cloud gather workspace: the published version it held when
+#: last seeded or published, with a digest of its files then, so a host that
+#: kept its disk need not download that version again (issue #543). Never
+#: published, nor shipped in a seed bundle.
+HELD_VERSION_NAME = ".held-version.json"
+
 
 def get_config_dir() -> str:
     """Return the configuration directory, creating it if necessary.
