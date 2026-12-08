@@ -26,7 +26,7 @@ from .banners import (
 )
 from .common import date_refusal
 from .guards import corpus_files_dir, requires_corpus, safe_path
-from .search import empty_search_message
+from .search import embed_failed_message, embed_for_search, empty_search_message
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -264,6 +264,9 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     # thread/issue chunks and still hit k. 3× covers most reasonable
     # WGs; the floor of 60 stops k=5 calls from over-narrowing.
     fetch_k = max(k * 3, 60)
+    model, q_vec = embed_for_search(wg, query)
+    if model is not None and q_vec is None:
+        return with_freshness(wg, embed_failed_message(model))
     hits = search(
         wg,
         query,
@@ -278,6 +281,8 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
         # chunk (chunk_idx=0) from the relevance shortlist.
         sort="date",
         verbose=Verbosity.QUIET,
+        q_vec=q_vec,
+        q_model=model,
     )
     if not hits:
         return with_freshness(

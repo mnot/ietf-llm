@@ -29,7 +29,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from ..embeddings.search import index_model, index_model_unavailable
+from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..embeddings.storage import (
     META_SOURCE_BUILD,
@@ -38,6 +38,7 @@ from ..embeddings.storage import (
     section_outline,
     section_rows,
 )
+from ..log import Verbosity
 from ..singletons.rfc_rank import rank_documents
 from ..singletons.rfcs import rfc_num_to_name
 from ..store.corpus import store_capabilities
@@ -156,13 +157,14 @@ def _number_of(file: str) -> str:
 
 
 def model_unavailable(model_id: str) -> str:
-    """The reply when the index exists but this server cannot embed a query for
+    """The reply when the index exists but the query could not be embedded for
     it: an outage of the semantic search, not an empty result."""
     return (
-        "`search_rfc_text` is unavailable on this server, so no search was run "
+        "`search_rfc_text` is unavailable, so no search was run "
         '(this is not a "no hits" result). The RFC full-text index was built '
-        f"with the embedding model `{model_id}`, which this server cannot load; "
-        "queries must be embedded with the same model. "
+        f"with the embedding model `{model_id}`, and the query could not be "
+        "embedded with it: this server cannot load the model, or the embedding "
+        "request failed (see the server log). "
         '`grep_corpus(corpus="rfcs")` (exact phrases) and `get_rfc_section` '
         "do not embed and still work, as does `search_rfc_index`."
     )
@@ -390,9 +392,9 @@ def tool_search_rfc_text(
     `rfc` narrows to a single document, which turns this into
     search-within-this-RFC — useful when the document is large.
 
-    A reply that says this search is **unavailable** (the index was built
-    with an embedding model this server cannot load) ran no search: it is
-    not "no hits", and `grep_corpus` and `get_rfc_section` still work.
+    A reply that says this search is **unavailable** (the query could not
+    be embedded with the index's model) ran no search: it is not "no
+    hits", and `grep_corpus` and `get_rfc_section` still work.
 
     Result size is clamped: `limit` to 50 RFCs, `sections_per_rfc` to 10
     and `snippet_chars` to 2000; the reply says when one was clamped.
@@ -424,19 +426,22 @@ def tool_search_rfc_text(
     file_pattern = rfc_file(rfc) if rfc else None
     if rfc and file_pattern is None:
         return f"'{rfc}' is not an RFC number."
+    model = index_model(RFC_CORPUS)
+    if model is None:
+        return not_available("semantic search over RFC text")
+    q_vec = embed_query(model, query, Verbosity.QUIET)
+    if q_vec is None:
+        return model_unavailable(model)
     hits = _search(
         RFC_CORPUS,
         query,
         k=_RETRIEVE_CHUNKS,
         file_pattern=file_pattern,
         diversify=False,
+        q_vec=q_vec,
+        q_model=model,
     )
     if not hits:
-        if index_model(RFC_CORPUS) is None:
-            return not_available("semantic search over RFC text")
-        unloadable = index_model_unavailable(RFC_CORPUS)
-        if unloadable is not None:
-            return model_unavailable(unloadable)
         return f"No hits for {query!r} in the RFC series text."
 
     ranked = rank_documents(
