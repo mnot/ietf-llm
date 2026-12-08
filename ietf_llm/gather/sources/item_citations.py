@@ -16,13 +16,15 @@ Detection rules:
 - A bare `#N` (also `PR #N`, `issue #N`) counts only in a thread file — in
   an issue or PR its repo is known, which is a separate problem — and only
   when exactly one gathered item N was opened on or before the message and
-  last updated no more than `WINDOW_DAYS` before it. Without
-  that window, numbers collide with repos that aren't gathered, and with
-  counters ("#4 of 5"). It also yields to the message's URLs: when the
-  message links an issue or PR numbered N in another repo, the `#N` is
-  that link's text (digest mail wraps the URL onto the next line). `issue N` /
-  `PR N` without a `#` are mostly noise ("Digest, Vol 29, Issue 50") and
-  are not matched at all.
+  last updated no more than `WINDOW_DAYS` before it (`LONG_WINDOW_DAYS`
+  for N from `LONG_WINDOW_FROM` up). Without that window, numbers collide
+  with repos that aren't gathered, and with counters ("#4 of 5"). A `#N`
+  after a label word ("section #5", "Comment #4", "slide #8") isn't one.
+  A bare `#N` also yields to the message's URLs: when the message links
+  an issue or PR numbered N in another repo, the `#N` is that link's text
+  (digest mail wraps the URL onto the next line). `issue N` / `PR N`
+  without a `#` are mostly noise ("Digest, Vol 29, Issue 50") and are not
+  matched at all.
 - Subjects repeat on every reply, so they aren't scanned as body text.
   Instead the thread's first message's `_Subject:_` gives one edge,
   marked `[subject]`: what the thread is about, usually GitHub
@@ -73,6 +75,17 @@ from ...paths import (
 
 #: How long after an item's last update a bare `#N` may still cite it.
 WINDOW_DAYS = 60
+#: The longer window for `#N` from `LONG_WINDOW_FROM` up. Small numbers
+#: are also list labels ("#2 seems odd", "Issue #1:"), and these still
+#: match the item that shares the number long after it went quiet.
+LONG_WINDOW_DAYS = 120
+LONG_WINDOW_FROM = 20
+
+
+def window_days(number: int) -> int:
+    """How long after its item's last update a bare `#number` may cite it."""
+    return LONG_WINDOW_DAYS if number >= LONG_WINDOW_FROM else WINDOW_DAYS
+
 
 #: Issue / PR number → the repos (lowercased) a message links it in.
 Linked = Dict[int, Set[str]]
@@ -85,7 +98,13 @@ _BARE_RE = re.compile(
     r"(?:(?<=\bPR)|(?<=\bissue)|(?<![\w#&/]))#(?P<num>\d{1,6})\b(?!\s+of\s+\d)",
     re.IGNORECASE,
 )
-_SECTION_WORD_RE = re.compile(r"\b(?:section|sec\.?)\s*$", re.IGNORECASE)
+# Words that make `#N` a label, not an item: "section #5", "Comment #4:",
+# "slide #8", "table #24" (hackathon tables), "PKCS #11".
+_LABEL_WORD_RE = re.compile(
+    r"\b(?:section|sec\.?|comments?|points?|concerns?|objections?|options?"
+    r"|slides?|tables?|pkcs)\s*$",
+    re.IGNORECASE,
+)
 _SUBJECT_REPO_RE = re.compile(r"\[(?P<repo>[A-Za-z0-9-]+/(?P<name>[A-Za-z0-9_.-]+))\]")
 _NOTIFY_SUFFIX_RE = re.compile(
     r"\((?:(?:Issue|PR)\s+)?#(?P<num>\d{1,6})\)\s*$", re.IGNORECASE
@@ -150,7 +169,9 @@ class ItemIndex:
             for item in self.by_number.get(number, [])
             if item.opened is not None
             and item.updated is not None
-            and item.opened <= when <= item.updated + timedelta(days=WINDOW_DAYS)
+            and item.opened
+            <= when
+            <= item.updated + timedelta(days=window_days(number))
         ]
         return candidates[0] if len(candidates) == 1 else None
 
@@ -228,7 +249,7 @@ def _line_refs(
     blanked = _blank_urls(line)
     for match in _BARE_RE.finditer(blanked):
         number = int(match.group("num"))
-        if _SECTION_WORD_RE.search(blanked[: match.start()]):
+        if _LABEL_WORD_RE.search(blanked[: match.start()]):
             continue
         target = index.bare(number, bare_when)
         if target is not None and linked.get(number, {target.repo.lower()}) == {
@@ -391,7 +412,8 @@ def write_item_citations_digest(
             "gathered repo, or a `[owner/repo]` tag in a subject names the "
             "repo. A bare `#N` counts only in a thread, only when exactly one "
             "gathered item N was opened before the message and last updated "
-            f"no more than {WINDOW_DAYS} days before it, and only when the "
+            f"no more than {WINDOW_DAYS} days before it ({LONG_WINDOW_DAYS} "
+            f"for N of {LONG_WINDOW_FROM} or more), and only when the "
             "message doesn't link an item N in another repo; otherwise it is "
             "left out, as are quoted lines and messages from bots (the weekly "
             f"activity digest). `{SUBJECT_MARK}` marks a thread whose "

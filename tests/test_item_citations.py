@@ -145,6 +145,15 @@ def test_bare_number_outside_the_window_is_dropped(isolated_home: Path) -> None:
     assert _scan() == []
 
 
+def test_numbers_from_20_get_a_longer_window(isolated_home: Path) -> None:
+    # A small number is often a list label, so it keeps the short window.
+    _issue(isolated_home, "o/r", 12, "2026-01-01", "2026-02-01")
+    _issue(isolated_home, "o/r", 34, "2026-01-01", "2026-02-01")
+    _thread(isolated_home, "a", "As #12 and #34 said.", date="2026-05-15")  # 103 days on
+    _thread(isolated_home, "b", "As #34 said.", date="2026-06-15")  # 134 days on
+    assert _edges(_scan()) == [("threads/a.md", 1, False, "o/r#34", "issues/o-r/34.md")]
+
+
 def test_pr_number_gets_the_same_window(isolated_home: Path) -> None:
     # Saying "PR" doesn't say which repo: other drafts' and labs' PRs collide.
     _pull(isolated_home, "o/r", 30, "2026-01-01", "2026-01-10")
@@ -200,6 +209,9 @@ def test_bare_number_noise_is_skipped(isolated_home: Path) -> None:
     _thread(isolated_home, "a",
             "Point #4 of 5. Section #4. Entity &#4; x#4, page/#4, "
             "https://example.com/doc#4, issue 4, PR 4.", date="2026-01-15")
+    _thread(isolated_home, "b",
+            "Comment #4: no. Your points #4 and #5. Concern #4, objection #4, "
+            "option #4, slide #4, table #4, PKCS #4.", date="2026-01-15")
     assert _scan() == []
 
 
