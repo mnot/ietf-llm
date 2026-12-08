@@ -26,6 +26,7 @@ import requests
 
 from .. import serve_metrics
 from ..config.registry import env_get
+from ..config.values import switch
 from ..log import LogLevel, Verbosity, log
 from ..tls import trust_store_adapter
 from . import oai_compat
@@ -69,7 +70,7 @@ def query_prefix(model_name: str) -> str:
     """The retrieval instruction to prepend to a **query** for `model_name`,
     or "" when the model doesn't take one.
 
-    Set `IETF_LLM_QUERY_PREFIX=off` to disable — an escape hatch for a
+    Turn `IETF_LLM_QUERY_PREFIX` off to disable — an escape hatch for a
     deployment whose own measurements disagree, and the switch to flip first
     if search quality regresses after this landed.
 
@@ -78,7 +79,7 @@ def query_prefix(model_name: str) -> str:
     query moves the score distribution that calibration was fitted to. Making
     routing use this means re-running `scripts/calibrate_routing.py` first.
     """
-    if env_get("IETF_LLM_QUERY_PREFIX", "").strip().lower() == "off":
+    if not switch("IETF_LLM_QUERY_PREFIX", True):
         return ""
     return _BGE_EN_QUERY_PREFIX if _BGE_EN_RE.search(model_name) else ""
 
@@ -130,13 +131,10 @@ _MODEL_CACHE: dict[str, Any] = {}
 _MODEL_LOAD_LOCK = threading.Lock()
 
 
-_TRUTHY = {"1", "true", "yes", "on"}
-
-
 def _debug_logging() -> bool:
     """Whether `IETF_LLM_DEBUG_LOG` is on. Mirrors `mcp.debug_log`; duplicated
     so the embeddings layer stays independent of the MCP layer."""
-    return env_get("IETF_LLM_DEBUG_LOG", "").strip().lower() in _TRUTHY
+    return switch("IETF_LLM_DEBUG_LOG", False)
 
 
 def _cuda_available() -> bool:

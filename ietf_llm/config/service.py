@@ -9,7 +9,7 @@ content and the compare-and-swap control keys, and setting it selects the cloud
 backend unless `IETF_LLM_STORE_BACKEND` is set. Its credentials are a secret,
 read from the standard AWS environment / instance-role chain only, never a file.
 This is the single place that resolves these knobs; `config/registry.py`
-declares them. See `docs/reference.md`.
+declares them and `config.values` parses them. See `docs/reference.md`.
 
 | key             | env var                    | global config.json | secret |
 |-----------------|----------------------------|--------------------|--------|
@@ -55,12 +55,11 @@ from its transport at startup, and the mode is set at startup only.
 
 from __future__ import annotations
 
-import math
 import os
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from ..paths import get_cache_dir
-from . import fs, registry
+from . import fs, registry, values
 
 
 def _knob(env: str) -> Tuple[str, str]:
@@ -80,6 +79,8 @@ GATHER_STALL_S: Tuple[str, str] = _knob("IETF_LLM_GATHER_STALL_S")
 RETAIN_VERSIONS: Tuple[str, str] = _knob("IETF_LLM_RETAIN_VERSIONS")
 SEED_URL: Tuple[str, str] = _knob("IETF_LLM_SEED_URL")
 SEED_ENABLED: Tuple[str, str] = _knob("IETF_LLM_SEED_ENABLED")
+EMBED_MODEL: Tuple[str, str] = _knob("IETF_LLM_EMBED_MODEL")
+NO_EMBED: Tuple[str, str] = _knob("IETF_LLM_NO_EMBED")
 
 #: The baked-in default seed-store mirror (opt-out): a covered corpus seeds from
 #: here with no configuration. Override with IETF_LLM_SEED_URL, or disable with
@@ -122,16 +123,28 @@ def _resolve(key: Tuple[str, str], default: Optional[str]) -> Optional[str]:
 
 
 def resolve_with_source(key: Tuple[str, str]) -> Tuple[Optional[str], Optional[str]]:
-    """`key`'s value and where it came from: `"env"`, `"config"`, or None when
-    unset in both."""
-    env_var, cfg_key = key
-    raw = registry.env_get(env_var)
-    if raw is not None and raw.strip():
-        return raw.strip(), "env"
-    value = fs.load_global().get(cfg_key)
-    if isinstance(value, str) and value.strip():
-        return value.strip(), "config"
-    return None, None
+    """Text setting `key`'s value and where it came from: `"env"`, `"config"`,
+    or None when unset in both."""
+    value, source = values.resolve(key[0], fs.load_global())
+    return value, source
+
+
+def _setting(key: Tuple[str, str], default: Any) -> Any:
+    """`key` parsed for its kind, env > global config, else `default`."""
+    value, _source = values.resolve(key[0], fs.load_global())
+    return default if value is None else value
+
+
+def embed_model() -> Optional[str]:
+    """The embedding model set in the environment or the global config, or
+    None for the default. The CLI's `--embed-model` sits between the two
+    (`config.merge_global`)."""
+    return _setting(EMBED_MODEL, None)
+
+
+def no_embed() -> bool:
+    """Whether the environment or the global config turns embedding off."""
+    return bool(_setting(NO_EMBED, False))
 
 
 def store_backend() -> str:
@@ -195,6 +208,8 @@ def seed_url() -> Optional[str]:
     value = fs.load_global().get(SEED_URL[1])
     if isinstance(value, str):
         return _seed_value(value)
+    if value is not None:
+        values.warn(f"{SEED_URL[1]} in config.json", value, "not text")
     return _DEFAULT_SEED_URL
 
 
@@ -209,19 +224,13 @@ def seeding_enabled(run: Optional[bool] = None) -> bool:
     """Whether seeding from the seed store is on (issue #182). Default **on**
     (opt-out). Resolves env `IETF_LLM_SEED_ENABLED` > `run` (this run's
     `--seed` / `--no-seed`, None when neither was given) > global
-    `seed_enabled` > default, reading `0`/`false`/`no`/`off` (case-insensitive)
-    as off."""
-    raw = registry.env_get(SEED_ENABLED[0])
-    if raw is not None and raw.strip():
-        return raw.strip().lower() not in ("0", "false", "no", "off")
+    `seed_enabled` > default."""
+    env = values.from_env(SEED_ENABLED[0])
+    if env is not None:
+        return bool(env)
     if run is not None:
         return run
-    value = fs.load_global().get(SEED_ENABLED[1])
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str) and value.strip():
-        return value.strip().lower() not in ("0", "false", "no", "off")
-    return True
+    return bool(_setting(SEED_ENABLED, True))
 
 
 def set_seeding_enabled(enabled: bool) -> None:
@@ -239,15 +248,8 @@ def resolve_ttl() -> float:
     disables). A new version becomes visible fleet-wide within this many seconds
     of a publish — the publishing process refreshes its own cache immediately,
     and since versions are immutable a stale read just serves a valid older
-    version. Invalid or negative values fall back to the default."""
-    raw = _resolve(RESOLVE_TTL, None)
-    if raw is None:
-        return _DEFAULT_RESOLVE_TTL
-    try:
-        ttl = float(raw)
-    except ValueError:
-        return _DEFAULT_RESOLVE_TTL
-    return ttl if ttl >= 0 else _DEFAULT_RESOLVE_TTL
+    version."""
+    return float(_setting(RESOLVE_TTL, _DEFAULT_RESOLVE_TTL))
 
 
 def gather_max_inflight() -> int:
@@ -256,33 +258,18 @@ def gather_max_inflight() -> int:
     to this many at once and the whole deployment never exceeds it either. Keeps
     aggregate load on shared upstreams (datatracker, mailarchive, GitHub)
     bounded while letting a second client's gather start without waiting. On the
-    local backend only the per-host pool applies (no control-plane slots).
-    Invalid or sub-1 values fall back to the default."""
-    raw = _resolve(GATHER_MAX_INFLIGHT, None)
-    if raw is None:
-        return _DEFAULT_GATHER_MAX_INFLIGHT
-    try:
-        value = int(raw)
-    except ValueError:
-        return _DEFAULT_GATHER_MAX_INFLIGHT
-    return value if value >= 1 else _DEFAULT_GATHER_MAX_INFLIGHT
+    local backend only the per-host pool applies (no control-plane slots)."""
+    return int(_setting(GATHER_MAX_INFLIGHT, _DEFAULT_GATHER_MAX_INFLIGHT))
 
 
 def gather_stall_s() -> float:
     """Seconds a running gather may go without progress before it is stopped; 0
-    disables. Unset (or invalid or negative), it is 6 hours on the cloud backend,
-    where a stuck gather holds a shared lease and fleet slot, and off locally.
-    Progress is any record the gather emits: a stage starting, a detail update
-    within a stage, or a note."""
+    disables. Unset, it is 6 hours on the cloud backend, where a stuck gather
+    holds a shared lease and fleet slot, and off locally. Progress is any record
+    the gather emits: a stage starting, a detail update within a stage, or a
+    note."""
     default = _DEFAULT_GATHER_STALL_S if store_backend() == "cloud" else 0.0
-    raw = _resolve(GATHER_STALL_S, None)
-    if raw is None:
-        return default
-    try:
-        value = float(raw)
-    except ValueError:
-        return default
-    return value if math.isfinite(value) and value >= 0 else default
+    return float(_setting(GATHER_STALL_S, default))
 
 
 def retain_versions() -> int:
@@ -292,16 +279,8 @@ def retain_versions() -> int:
     replica can be at most one version behind, so the version it still believes
     is current must outlive the publish that superseded it. Raise it for a
     deployment that wants more headroom (e.g. forced back-to-back re-gathers);
-    invalid or sub-1 values fall back to the default, and 1 is the hard floor
-    (the current version is never reaped)."""
-    raw = _resolve(RETAIN_VERSIONS, None)
-    if raw is None:
-        return _DEFAULT_RETAIN_VERSIONS
-    try:
-        value = int(raw)
-    except ValueError:
-        return _DEFAULT_RETAIN_VERSIONS
-    return value if value >= 1 else _DEFAULT_RETAIN_VERSIONS
+    1 is the floor (the current version is never reaped)."""
+    return int(_setting(RETAIN_VERSIONS, _DEFAULT_RETAIN_VERSIONS))
 
 
 #: Fallback for `gather_enabled()` when `IETF_LLM_ENABLE_GATHER` is unset.
@@ -312,9 +291,6 @@ def retain_versions() -> int:
 #: registration gate and the user-facing "go gather" hints read one
 #: resolved value and can't drift apart.
 _GATHER_DEFAULT = False
-
-_GATHER_TRUTHY = ("1", "true", "yes", "on")
-_GATHER_FALSY = ("0", "false", "no", "off")
 
 
 def set_gather_default(enabled: bool) -> None:
@@ -355,13 +331,9 @@ def deployment_mode() -> str:
 
 def _gather_env_override() -> Optional[bool]:
     """The explicit `IETF_LLM_ENABLE_GATHER` setting as a bool, or None when
-    unset (or unrecognised) so the caller falls back to `_GATHER_DEFAULT`."""
-    raw = registry.env_get("IETF_LLM_ENABLE_GATHER", "").strip().lower()
-    if raw in _GATHER_TRUTHY:
-        return True
-    if raw in _GATHER_FALSY:
-        return False
-    return None
+    unset (or invalid) so the caller falls back to `_GATHER_DEFAULT`."""
+    value = values.from_env("IETF_LLM_ENABLE_GATHER")
+    return None if value is None else bool(value)
 
 
 def gather_enabled() -> bool:

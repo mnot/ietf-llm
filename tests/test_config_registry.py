@@ -177,3 +177,66 @@ def test_docs_list_the_global_keys() -> None:
 def test_gather_global_scalars_match_registry() -> None:
     for arg, env, _default in GLOBAL_SCALARS:
         assert registry.lookup(env).key == arg
+
+
+_VALUES = _ROOT / "config" / "values.py"
+
+
+def _module_constants(tree: ast.Module) -> "dict[str, str]":
+    return {
+        node.targets[0].id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    }
+
+
+def _raw_reads(source: str) -> Iterator[Tuple[int, str]]:
+    """Each `env_get` / `env_present` call whose name is a literal or a
+    module-level constant, with that name."""
+    tree = ast.parse(source)
+    constants = _module_constants(tree)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and node.args):
+            continue
+        func = node.func
+        called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        if called not in ("env_get", "env_present"):
+            continue
+        arg = node.args[0]
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            yield node.lineno, arg.value
+        elif isinstance(arg, ast.Name) and arg.id in constants:
+            yield node.lineno, constants[arg.id]
+
+
+def _switch_reads(source: str) -> List[int]:
+    switches = {s.env for s in registry.SETTINGS if s.kind == "bool"}
+    return [line for line, name in _raw_reads(source) if name in switches]
+
+
+def test_switches_are_parsed_only_by_values() -> None:
+    # A reader with its own truthy words is how switches drifted apart.
+    found = [
+        f"{path.relative_to(_ROOT.parent)}:{line}"
+        for path in _modules()
+        if path != _VALUES
+        for line in _switch_reads(path.read_text(encoding="utf-8"))
+    ]
+    assert not found, f"read these through config.values.switch: {found}"
+
+
+def test_switch_read_detection() -> None:
+    source = (
+        '_ENV = "IETF_LLM_DEBUG_LOG"\n'
+        "env_get(_ENV)\n"
+        'registry.env_get("IETF_LLM_NO_EMBED", "")\n'
+        'env_get("IETF_LLM_CACHE_DIR")\n'
+        "env_get(name)\n"
+        'env_present("IETF_LLM_RECORD_ACCESS")\n'
+        'switch("IETF_LLM_DEBUG_LOG", False)\n'
+    )
+    assert _switch_reads(source) == [2, 3, 6]

@@ -15,10 +15,11 @@ import anyio
 from anyio.lowlevel import RunVar
 from typing_extensions import override
 
-from .. import __version__, config, serve_metrics
+from .. import __version__, serve_metrics
 from ..config import check as config_check
 from ..config import service as service_config
 from ..config.registry import env_get, env_present
+from ..config.values import switch
 from ..config.service import gather_enabled
 from ..embeddings import (
     DEFAULT_EMBED_MODEL,
@@ -633,31 +634,17 @@ def _effective_embed_model() -> str:
     Mirrors `config.merge_global`'s precedence with no CLI in play and no
     persistence side effect: env > global-persisted > default. Read-only,
     so it is safe to call at boot to validate the embed config."""
-    env = env_get("IETF_LLM_EMBED_MODEL", "").strip()
-    if env:
-        return env
-    persisted = config.load_global().get("embed_model")
-    if isinstance(persisted, str) and persisted.strip():
-        return persisted.strip()
-    return DEFAULT_EMBED_MODEL
+    return service_config.embed_model() or DEFAULT_EMBED_MODEL
 
 
 def _effective_no_embed() -> bool:
     """Whether gather would skip embedding (env > global-persisted)."""
-    env = env_get("IETF_LLM_NO_EMBED", "").strip()
-    if env:
-        return env.lower() in ("1", "true", "yes", "on")
-    return bool(config.load_global().get("no_embed", False))
+    return service_config.no_embed()
 
 
 def index_immutable_enabled() -> bool:
     """Whether IETF_LLM_INDEX_IMMUTABLE is set (matches storage's predicate)."""
-    return env_get("IETF_LLM_INDEX_IMMUTABLE", "").strip().lower() in (
-        "1",
-        "true",
-        "yes",
-        "on",
-    )
+    return switch("IETF_LLM_INDEX_IMMUTABLE", False)
 
 
 #: Prefix marking a local, torch-backed embedding model (mirrors

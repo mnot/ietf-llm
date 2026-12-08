@@ -18,7 +18,6 @@ import tempfile
 from dataclasses import asdict, dataclass
 from typing import Any, List, Optional, Tuple
 
-from .. import config
 from ..config import check as config_check
 from ..config import service
 from ..config.registry import env_get
@@ -236,19 +235,7 @@ def _embed_setting() -> Tuple[str, bool]:
     """The embedding model and whether gather embeds, resolved as a gather
     would (environment, then the global config, then the default) without
     writing the config back."""
-    saved = config.load_global()
-    model = (
-        env_get("IETF_LLM_EMBED_MODEL", "").strip()
-        or str(saved.get("embed_model") or "")
-        or DEFAULT_EMBED_MODEL
-    )
-    raw = env_get("IETF_LLM_NO_EMBED", "").strip()
-    off = (
-        raw.lower() in ("1", "true", "yes", "on")
-        if raw
-        else bool(saved.get("no_embed", False))
-    )
-    return model, not off
+    return service.embed_model() or DEFAULT_EMBED_MODEL, not service.no_embed()
 
 
 def _check_embedding(*, call: bool) -> Check:

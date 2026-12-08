@@ -81,13 +81,12 @@ from typing import Any, List, Optional
 
 from typing_extensions import override
 
-from .config.registry import env_get
+from .config.values import switch
 from .log import LogLevel, log
 
 #: Opt out of platform verification, falling back to certifi / OpenSSL defaults.
 _ENV = "IETF_LLM_SYSTEM_TRUST_STORE"
 
-_OFF = ("0", "false", "no", "off")
 
 #: Appended to whatever error we are already reporting. Deliberately does not
 #: assume the proxy case is the user's to fix: naming the two environment
@@ -119,7 +118,7 @@ _UNUSABLE = False
 
 
 def _opted_out() -> bool:
-    return env_get(_ENV, "").strip().lower() in _OFF
+    return not switch(_ENV, True)
 
 
 def _platform_verified_elsewhere() -> bool:
