@@ -247,3 +247,13 @@ def test_an_error_does_not_serve_the_stored_body_as_current(
         assert drafts.fetch_current_revs(names) == {}
     finally:
         _drop_store()
+
+
+def test_a_plain_lookup_404_is_logged(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert isolated_home
+    monkeypatch.delenv("IETF_LLM_LOG_FORMAT", raising=False)
+    monkeypatch.setattr(dt_client, "governed_get", lambda url, **_kw: _Resp(404))
+    assert drafts._fetch_rev_chunk_plain(["draft-x-a"]) is None
+    assert "404" in capsys.readouterr().err

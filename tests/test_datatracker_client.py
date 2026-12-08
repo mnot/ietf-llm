@@ -141,7 +141,7 @@ def test_unavailable_is_a_request_exception() -> None:
 def test_quiet_leaves_the_report_to_the_caller(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], isolated_home: Any
 ) -> None:
-    # The groups and catalog singletons report at PROGRESS, not as a warning.
+    # The groups singleton reports at PROGRESS, not as a warning.
     assert isolated_home
     monkeypatch.delenv("IETF_LLM_LOG_FORMAT", raising=False)
     _answer(monkeypatch, _Resp(414))

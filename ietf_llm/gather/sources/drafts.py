@@ -252,6 +252,9 @@ def _fetch_rev_chunk_plain(chunk: List[str]) -> Optional[Dict[str, int]]:
             return {**left, **right}
         log(f"Error fetching {url}: {err}", level=LogLevel.ERROR)
         return None
+    if body is None:
+        log(f"Error fetching {url}: 404 Not Found", level=LogLevel.ERROR)
+        return None
     return _parse_revs(body)
 
 

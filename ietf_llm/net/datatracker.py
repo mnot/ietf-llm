@@ -183,7 +183,7 @@ def _get(
     if not isinstance(result, dict):
         if not quiet:
             log(f"Datatracker: {url} is not a JSON object", level=LogLevel.WARN)
-        raise DatatrackerUnavailable(f"{url}: not a JSON object")
+        raise DatatrackerUnavailable("not a JSON object")
     if store is not None:
         etag = response.headers.get("ETag")
         if etag:
