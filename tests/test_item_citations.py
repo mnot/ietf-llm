@@ -47,11 +47,12 @@ def _pull(home: Path, repo: str, number: int, opened: str, updated: str,
 
 
 def _thread(home: Path, slug: str, *messages: str, subject: str = "T",
-            date: str = "2026-03-01") -> None:
+            date: str = "2026-03-01", senders: tuple[str, ...] = ()) -> None:
     parts = [f"# {subject}\n\n## Outline\n\n- **[1]** {date} 09:00 — Alice\n\n## Messages\n"]
     for n, body in enumerate(messages, 1):
         subj = subject if n == 1 else f"Re: {subject}"
-        parts.append(f"### [{n}] {date} 09:00 — Alice\n\n_Subject:_ {subj}\n"
+        sender = senders[n - 1] if n <= len(senders) else "Alice"
+        parts.append(f"### [{n}] {date} 09:00 — {sender}\n\n_Subject:_ {subj}\n"
                      f"_Archived-At:_ https://mailarchive.ietf.org/arch/msg/wg/{slug}{n}/\n\n{body}\n")
     write_cache_file(home, "wg", f"threads/{slug}.md", "\n".join(parts))
 
@@ -207,6 +208,26 @@ def test_link_text_repeating_a_url_number_is_one_citation(isolated_home: Path) -
     _issue(isolated_home, "x/y", 4, "2026-01-01", "2026-02-01")
     _thread(isolated_home, "a", "[#4](https://github.com/x/y/issues/4)", date="2026-01-15")
     assert _edges(_scan()) == [("threads/a.md", 1, False, "x/y#4", "issues/x-y/4.md")]
+
+
+def test_messages_from_bots_are_skipped(isolated_home: Path) -> None:
+    _issue(isolated_home, "o/r", 5, "2026-01-01", "2026-02-01")
+    _thread(isolated_home, "digest",
+            "- #5 Fix it (2 by alice)\n  https://github.com/o/r/issues/5",
+            "Human reply about #5.",
+            subject="Weekly github digest (#5)", date="2026-01-15",
+            senders=("Repository Activity Summary Bot", "Mark Nottingham (Chair)"))
+    _issue(isolated_home, "o/r", 6, "2026-01-01", "2026-02-01", comments=[
+        {"author": "dependabot[bot]", "createdAt": "2026-01-03T00:00:00Z",
+         "body": "Bumps https://github.com/o/r/issues/5"},
+        {"author": "carol", "createdAt": "2026-01-04T00:00:00Z",
+         "body": "See https://github.com/o/r/issues/5"},
+    ])
+    # The bot's first message gives no subject edge either.
+    assert _edges(_scan()) == [
+        ("issues/o-r/6.md", 3, False, "o/r#5", "issues/o-r/5.md"),
+        ("threads/digest.md", 2, False, "o/r#5", "issues/o-r/5.md"),
+    ]
 
 
 # --- subjects -------------------------------------------------------------

@@ -70,7 +70,8 @@ def tool_find_citations(
     missing. A
     `[subject]` entry is a thread whose first subject names the item —
     what the thread is about. Items cited by URL but not gathered are
-    listed too, marked so.
+    listed too, marked so. Messages from bots, such as the weekly
+    repository activity digest, aren't counted.
 
     `file_pattern` is a glob over the citing file's path (`issues/*`,
     `pulls/*`, `threads/2025-*`). A heavily cited draft can have

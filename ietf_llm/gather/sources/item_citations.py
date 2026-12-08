@@ -33,6 +33,9 @@ Detection rules:
   and `[HTTP/1.1]` are not tags.
 - Only message sections are scanned (not a file's title, header or
   outline), and not quoted (`> `) lines.
+- Messages from bots are skipped. The weekly repository activity digest
+  lists every active item, which says no more than the item's own file
+  does, and was three quarters of all citations before it was left out.
 - Dedupe per (file, chunk_idx, item); an item never cites itself. The
   first message's body citing what its subject names is the same
   citation, so only the `[subject]` edge is kept.
@@ -57,7 +60,9 @@ from ...formats.item_refs import (
     parse_date,
     parse_item_header,
 )
+from ...formats.mail_threads import THREAD_MSG_HEADER_RE
 from ...log import LogLevel, Verbosity, log
+from ...people.names import is_bot_name
 from ...paths import (
     digest_path,
     issues_dir,
@@ -298,14 +303,17 @@ def _scan_file(text: str, relpath: str, index: ItemIndex) -> List[ItemCitation]:
     chunk = 0
     when: Optional[date] = None
     linked: Linked = {}
+    from_bot = False
     for line in lines:
         section = _SECTION_RE.match(line)
         if section:
             chunk = int(section.group("idx"))
             when = parse_date(section.group("date") or "")
             linked = linked_by_chunk.get(chunk, {})
+            header = THREAD_MSG_HEADER_RE.match(line)
+            from_bot = header is not None and is_bot_name(header.group("sender"))
             continue
-        if chunk == 0 or line.lstrip().startswith(">"):
+        if chunk == 0 or from_bot or line.lstrip().startswith(">"):
             continue
         subject = _SUBJECT_RE.match(line)
         if subject:
@@ -385,7 +393,8 @@ def write_item_citations_digest(
             "gathered item N was opened before the message and last updated "
             f"no more than {WINDOW_DAYS} days before it, and only when the "
             "message doesn't link an item N in another repo; otherwise it is "
-            f"left out, as are quoted lines. `{SUBJECT_MARK}` marks a thread whose "
+            "left out, as are quoted lines and messages from bots (the weekly "
+            f"activity digest). `{SUBJECT_MARK}` marks a thread whose "
             "first message's subject names the item: what it is about, "
             "counted once rather than on every reply._\n\n"
         )
