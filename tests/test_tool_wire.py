@@ -519,6 +519,69 @@ async def test_a_draft_tool_answers_an_unknown_draft_without_a_cache_dir(
     assert not any((isolated_home / ".cache" / "ietf-llm").glob("*"))
 
 
+#: Registered tools that do not go through `requires_corpus`'s guard, and why.
+#: Every other registered tool must pass `test_every_tool_is_guarded_or_exempt`.
+UNGUARDED: Dict[str, str] = {
+    "list_corpora": "lists what is gathered; a listing is not use",
+    "find_efforts": "ranks chartered groups from the group mirror",
+    "which_corpus": "routes a query to a corpus; a listing is not use",
+    "search_corpora": "cross-corpus discovery: a corpus mid-first-gather has no "
+    "index to search, and a listing is not use",
+    "search_rfc_index": "reads the RFC index, not a gathered corpus",
+    "get_rfc_info": "reads the RFC index, not a gathered corpus",
+    "search_rfc_text": "reads the RFC text mirror, not a gathered corpus",
+    "get_rfc_section": "reads the RFC text mirror, not a gathered corpus",
+    "get_group_info": "reads the chartered-group mirror",
+    "search_groups": "reads the chartered-group mirror",
+    "list_milestones": "reads the chartered-group mirror",
+    "group_timeline": "reads the chartered-group mirror",
+    "read_ietf_interpretation_norms": "a packaged document",
+    "read_ietf_participation_norms": "a packaged document",
+    "person_attendance": "reads the Datatracker",
+    "draft_status": "reads the Datatracker",
+    "review_record": "reads the Datatracker",
+    "meeting_schedule": "reads the Datatracker",
+    "suggest_github_repos": "reads the Datatracker",
+    "start_gather": "creates the corpus",
+    "gather_status": "reports on gathers, including ones not yet cached",
+    "stop_gather": "acts on a gather token, not on cached files",
+    "get_session_log": "reads this process's debug log",
+}
+
+
+@pytest.mark.anyio
+async def test_every_tool_is_guarded_or_exempt(
+    monkeypatch: pytest.MonkeyPatch, isolated_home: Path
+) -> None:
+    """Every registered tool not in `UNGUARDED` refuses while the corpus's
+    first gather runs, and records the access otherwise -- what
+    `requires_corpus` does, so a new tool that skips it fails here."""
+    from ietf_llm.mcp import guards
+
+    write_cache_file(isolated_home, "wg", THREAD, "# MLKEM\n")
+    write_cache_file(isolated_home, "wg", f"drafts/{DRAFT}-00.txt", "Internet-Draft\n")
+    server = _server(monkeypatch, gather_on=True, debug=True)
+    tools = await _tools(server)
+    assert set(UNGUARDED) <= set(tools), "an exempt tool is no longer registered"
+    running = {"state": "running", "stage_index": 3, "stage_total": 19}
+    noted: List[str] = []
+    monkeypatch.setattr(guards, "note_access", noted.append)
+    unguarded = []
+    for name, tool in tools.items():
+        if name in UNGUARDED:
+            continue
+        monkeypatch.setattr(
+            gather_runner, "local_inflight", lambda wg: running if wg == "wg" else None
+        )
+        refused = _text(await server.call_tool(name, _sample(tool)))
+        monkeypatch.setattr(gather_runner, "local_inflight", lambda wg: None)
+        noted.clear()
+        await server.call_tool(name, _sample(tool))
+        if "First gather of 'wg'" not in refused or set(noted) != {"wg"}:
+            unguarded.append(f"{name}: noted {noted}, {refused[:80]!r}")
+    assert not unguarded
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "name,wire",

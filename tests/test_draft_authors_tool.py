@@ -64,17 +64,16 @@ def test_draft_authors_empty_name():
     assert "Provide a draft name" in mcp.drafts.tool_draft_authors("")
 
 
-def test_find_latest_draft_file_none_when_absent(isolated_home):
+def test_draft_corpus_none_when_absent(isolated_home):
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-bar-00.txt")
-    assert mcp.drafts._find_latest_draft_file("draft-ietf-xtest-foo") is None
+    assert mcp.drafts._draft_corpus("draft-ietf-xtest-foo") is None
 
 
 def test_revision_beats_a_lexically_larger_name(isolated_home):
     """-10 is newer than -9 (an int compare, not a string one)."""
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-9.txt")
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-10.txt")
-    path = mcp.drafts._find_latest_draft_file("draft-ietf-xtest-foo")
-    assert path is not None and path.endswith("draft-ietf-xtest-foo-10.txt")
+    assert "draft-ietf-xtest-foo-10.txt" in mcp.drafts.tool_draft_authors("draft-ietf-xtest-foo")
 
 
 def test_draft_held_by_a_non_owning_corpus_is_still_found(isolated_home):
@@ -82,14 +81,12 @@ def test_draft_held_by_a_non_owning_corpus_is_still_found(isolated_home):
     corpus (an individual-draft or topic corpus)."""
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-other-00.txt")
     write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-03.txt")
-    path = mcp.drafts._find_latest_draft_file("draft-ietf-xtest-foo")
-    assert path is not None
-    assert path.endswith("xother/files/drafts/draft-ietf-xtest-foo-03.txt")
+    assert mcp.drafts._draft_corpus("draft-ietf-xtest-foo") == "xother"
 
 
 def test_individual_draft_has_no_owner_but_is_found(isolated_home):
     write_cache_file(isolated_home, "xtest", "drafts/draft-someone-foo-01.txt")
-    assert mcp.drafts._find_latest_draft_file("draft-someone-foo") is not None
+    assert mcp.drafts._draft_corpus("draft-someone-foo") == "xtest"
 
 
 def test_owner_candidates_handle_hyphenated_acronyms():
@@ -101,6 +98,73 @@ def test_owner_candidates_handle_hyphenated_acronyms():
     # The draft's own name keeps at least one token, so a corpus named for it
     # is not mistaken for the owner.
     assert owners("draft-ietf-tls", corpora) == []
+
+
+_DRAFT_TOOLS = [mcp.drafts.tool_draft_authors, mcp.drafts.tool_get_draft]
+
+
+@pytest.mark.parametrize("tool", _DRAFT_TOOLS)
+def test_a_draft_tool_refuses_during_the_corpus_first_gather(_seeded, monkeypatch, tool):
+    from ietf_llm.gather import runner as gather_runner
+
+    monkeypatch.setattr(
+        gather_runner, "local_inflight",
+        lambda wg: {"state": "running", "stage_index": 5, "stage_total": 19}
+        if wg == "xtest" else None,
+    )
+    out = tool("draft-ietf-xtest-foo")
+    assert "First gather of 'xtest' is still in progress" in out, out
+    assert "alice@example.com" not in out
+
+
+@pytest.mark.parametrize("tool", _DRAFT_TOOLS)
+def test_an_owner_mid_first_gather_yields_to_a_gathered_copy(isolated_home, monkeypatch, tool):
+    from ietf_llm.gather import runner as gather_runner
+
+    write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-01.txt", _DRAFT)
+    write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-00.txt", _DRAFT)
+    monkeypatch.setattr(
+        gather_runner, "local_inflight",
+        lambda wg: {"state": "running", "stage_index": 5, "stage_total": 19}
+        if wg == "xtest" else None,
+    )
+    out = tool("draft-ietf-xtest-foo")
+    assert "draft-ietf-xtest-foo-00.txt" in out, out
+    assert "First gather" not in out
+
+
+@pytest.mark.parametrize("tool", _DRAFT_TOOLS)
+def test_a_draft_lost_after_the_sweep_is_read_from_another_corpus(
+    isolated_home, monkeypatch, tool
+):
+    """The corpus picked loses the draft before the pinned read (a re-gather in
+    place); the tool asks the others again rather than calling it uncached."""
+    lost = write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-01.txt", _DRAFT)
+    write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-00.txt", _DRAFT)
+    real = mcp.drafts._draft_corpus
+
+    def _then_lose(*args, **kwargs):
+        picked = real(*args, **kwargs)
+        if picked == "xtest":
+            Path(lost).unlink()
+        return picked
+
+    monkeypatch.setattr(mcp.drafts, "_draft_corpus", _then_lose)
+    out = tool("draft-ietf-xtest-foo")
+    assert "draft-ietf-xtest-foo-00.txt" in out, out
+
+
+@pytest.mark.parametrize("tool", _DRAFT_TOOLS)
+def test_a_draft_tool_stamps_access_on_the_corpus_it_read(isolated_home, monkeypatch, tool):
+    """Only the corpus the draft was read from counts as used, not every
+    corpus the lookup listed."""
+    write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-bar-00.txt")
+    write_cache_file(isolated_home, "xother", "drafts/draft-ietf-xtest-foo-03.txt", _DRAFT)
+    noted: list[str] = []
+    monkeypatch.setattr(mcp.guards, "note_access", noted.append)
+    out = tool("draft-ietf-xtest-foo")
+    assert "draft-ietf-xtest-foo-03.txt" in out, out
+    assert noted == ["xother"]
 
 
 def test_a_failing_corpus_does_not_fail_the_lookup(isolated_home, monkeypatch):
@@ -117,5 +181,4 @@ def test_a_failing_corpus_does_not_fail_the_lookup(isolated_home, monkeypatch):
         return real(wg, subdir)
 
     monkeypatch.setattr(mcp.drafts, "list_corpus_files", _flaky)
-    path = mcp.drafts._find_latest_draft_file("draft-ietf-xtest-foo")
-    assert path is not None and path.endswith("xother/files/drafts/draft-ietf-xtest-foo-03.txt")
+    assert mcp.drafts._draft_corpus("draft-ietf-xtest-foo") == "xother"

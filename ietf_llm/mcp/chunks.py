@@ -333,7 +333,7 @@ _REVISION_RE = re.compile(r"-(\d+)\.txt$")
 def _revision_sort_key(file: str) -> Tuple[int, str]:
     """Sort key for files stamped with one URL; the greatest is the newest.
 
-    Mirrors `drafts._find_latest_draft_file`: the `-NN` revision number is
+    Mirrors `drafts._newest_revision`: the `-NN` revision number is
     compared as an integer, so `-10` outranks `-09`. A file with no revision
     suffix ranks below any numbered one; ties break on the name.
     """
