@@ -177,7 +177,7 @@
     "find_message_citations": {
       "name": "find_message_citations",
       "title": "Find message citations",
-      "description": "Walk the message reference graph for a thread / issue / PR file —\nwhich messages cite it, and which archive links it cites.\n\nMessages cite *other messages* by archive permalink constantly:\nan appeal links the message being appealed, a split thread links the\nmessage it forked from, a reply footnotes the one it answers. The\ngather step resolves those links into `digests/message_citations.md`;\nthis reads the graph for one file.\n\nReturns **Inbound** (other messages that cite this file — the\nreverse index `get_by_url` can't give you) and **Outbound** (the\narchive links this file cites, each resolved to a local\n`file` / `chunk_idx` to pivot on, or flagged external — a message\nnot gathered here, often another list to gather and retry).\n\nUse when:\n  - Reading a message whose body footnotes an archive URL and you\n    want the message behind it (or `get_by_url` for one URL).\n  - Tracing a dispute / appeal / split thread back to its origin.\n  - Asking \"who else referenced this message or decision?\".\n\n`file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme\nresolution only (a `mailarchive` token is not bridged to a\n`w3.org/mid` Message-ID), so real targets can show as external on\na list that stamps the opposite scheme from what bodies cite.\n",
+      "description": "Walk the message reference graph for a thread / issue / PR file —\nwhich messages cite it, and which archive links it cites.\n\nMessages cite *other messages* by archive permalink constantly:\nan appeal links the message being appealed, a split thread links the\nmessage it forked from, a reply footnotes the one it answers. The\ngather step resolves those links into `digests/message_citations.md`;\nthis reads the graph for one file.\n\nReturns **Inbound** (other messages that cite this file — the\nreverse index `get_by_url` can't give you) and **Outbound** (the\narchive links this file cites, each resolved to a local\n`file` / `chunk_idx` to pivot on, or flagged external — a message\nnot gathered here, often another list to gather and retry).\nFor a thread, **Opens by citing** names the one other thread its\nfirst gathered message cites, when it cites no other message, and\n**Threads that open by citing this** gives the reverse. Often a split\nor follow-on; a reply opener or a stock footnote shows neither.\n\nUse when:\n  - Reading a message whose body footnotes an archive URL and you\n    want the message behind it (or `get_by_url` for one URL).\n  - Tracing a dispute / appeal / split thread back to its origin.\n  - Asking \"who else referenced this message or decision?\".\n\n`file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme\nresolution only (a `mailarchive` token is not bridged to a\n`w3.org/mid` Message-ID), so real targets can show as external on\na list that stamps the opposite scheme from what bodies cite.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -487,7 +487,7 @@
     "get_by_url": {
       "name": "get_by_url",
       "title": "Resolve URL to corpus content",
-      "description": "Resolve a citation URL to its cached content in a corpus.\n\nUse this whenever you meet an archive permalink in a message body,\na footnote, or another tool's output and want the gathered record\nbehind it; don't conclude \"not in the corpus\" from a bare URL\nwithout trying here first.\n\nMatching tolerates the incidental spelling differences a mail\nclient adds (trailing slash, `http`/`https`, leading `www.`,\n`<...>` wrapping, `#fragment`). By URL kind:\n\n- **Mailing-list `Archived-At:` permalink** matches one message and\n  returns that chunk, the same shape as `get_chunk_text`. The stored\n  form varies by list: most IETF lists use\n  `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.\n  httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;\n  paste whichever form you have.\n- **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)\n  returns the whole per-issue / per-PR file, not just its header.\n  Pull-request files are not embedded, so they are read from disk.\n- **Draft or charter URL**: a draft's\n  `https://datatracker.ietf.org/doc/<name>/` page or a charter's\n  `Source:` URL returns the file's concatenated content. A draft URL\n  is stamped on every revision, so only the latest revision is\n  rendered and the other revisions' files are listed (read one with\n  `get_chunk_text` / `read_file_section`). Output is capped at about\n  40,000 characters; a longer file ends in a `PARTIAL READ` banner\n  naming the `get_chunk_text` call that continues it.\n\nOne gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not\nresolve against a message stored under its `www.w3.org/mid` form\n(or the reverse); the opaque token and the Message-ID cannot be\nconverted into each other. Same list, different identifier scheme.\n",
+      "description": "Resolve a citation URL to its cached content in a corpus.\n\nUse this whenever you meet an archive permalink in a message body,\na footnote, or another tool's output and want the gathered record\nbehind it; don't conclude \"not in the corpus\" from a bare URL\nwithout trying here first.\n\nMatching tolerates the incidental spelling differences a mail\nclient adds (trailing slash, `http`/`https`, leading `www.`,\n`<...>` wrapping, `#fragment`). By URL kind:\n\n- **Mailing-list `Archived-At:` permalink** matches one message and\n  returns that chunk, the same shape as `get_chunk_text`. The stored\n  form varies by list: most IETF lists use\n  `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.\n  httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;\n  paste whichever form you have.\n- **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)\n  returns the whole per-issue / per-PR file, not just its header.\n  Pull-request files are not embedded, so they are read from disk.\n- **Draft or charter URL**: a draft's\n  `https://datatracker.ietf.org/doc/<name>/` page or a charter's\n  `Source:` URL returns the file's concatenated content. A draft URL\n  is stamped on every revision, so only the latest revision is\n  rendered and the other revisions' files are listed (read one with\n  `get_chunk_text` / `read_file_section`). Output is capped at about\n  40,000 characters; a longer file ends in a `PARTIAL READ` banner\n  naming the `get_chunk_text` call that continues it.\n- **Minutes or agenda URL**: a\n  `https://datatracker.ietf.org/meeting/<n>/materials/<minutes|agenda>-…`\n  link returns the windows of the gathered minutes or agenda holding\n  that session's document, capped the same way. Sessions that shared\n  one document each have a URL, and any of them resolves.\n\nOne gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not\nresolve against a message stored under its `www.w3.org/mid` form\n(or the reverse); the opaque token and the Message-ID cannot be\nconverted into each other. Same list, different identifier scheme.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -1149,7 +1149,7 @@
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
-        "openWorldHint": true
+        "openWorldHint": false
       }
     },
     "list_drafts": {
@@ -1511,6 +1511,44 @@
         "openWorldHint": true
       }
     },
+    "person_attendance": {
+      "name": "person_attendance",
+      "title": "Person attendance",
+      "description": "Which IETF **plenary** sessions a person was recorded as attending,\nand which IETF meetings they **registered** for (onsite, remote or\nhackathon, and whether they checked in), from the Datatracker's own\nrecords. Use it for \"has X attended IETF plenaries\" / \"which IETF\nmeetings did X go to\".\n\n`person` is a name (case, accents and `Last, First` order are folded;\nevery word must match) or a Datatracker person id. If several people\nmatch you get a candidate list with person ids — call again with the id;\nnever guess between them.\n\nOffline from a mirrored record, refreshed daily by `ietf-llm`\nhousekeeping, so it works on a read-only server. Where the record is not\ngathered yet and live lookups are enabled, it answers directly from the\nDatatracker.\n\nPlenary attendance only starts at **IETF 108 (July 2020)**, and\nregistration at the meeting the answer names: for earlier meetings\nthere is no data, so absence says nothing. Registering is not\nattending, and neither record is a position; do not state that someone\ndid not attend from them.\n",
+      "inputSchema": {
+        "properties": {
+          "person": {
+            "title": "Person",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person"
+        ],
+        "title": "person_attendanceArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "person_attendanceOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Person attendance",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
     "read_digest": {
       "name": "read_digest",
       "title": "Read digest",
@@ -1728,7 +1766,7 @@
     "read_file_section": {
       "name": "read_file_section",
       "title": "Read file section",
-      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n",
+      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. In a thread, issue or PR file the banner\nalso names the message the cut fell in and the messages not yet\nread. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n\n`author=\"<substring>\"` (thread, issue and PR files) returns only\nthe messages whose sender's name contains it, case-insensitively,\nin full -- \"everything Alice said in this thread\" -- and names the\nsenders it matched. It matches the name only, not the role tag after\nit, and not an email address: the files carry display names (a\nsender without one appears as the address's local part). Like\n`search_corpus(author=)` it matches the **sender**: their messages\nkeep the text they quote, and someone else quoting them is not\nmatched. `start_line` is still a line of the file; `max_lines` caps\nthe lines returned.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -1748,6 +1786,18 @@
             "default": 400,
             "title": "Max Lines",
             "type": "integer"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Author"
           }
         },
         "required": [
@@ -3046,7 +3096,7 @@
     "find_message_citations": {
       "name": "find_message_citations",
       "title": "Find message citations",
-      "description": "Walk the message reference graph for a thread / issue / PR file —\nwhich messages cite it, and which archive links it cites.\n\nMessages cite *other messages* by archive permalink constantly:\nan appeal links the message being appealed, a split thread links the\nmessage it forked from, a reply footnotes the one it answers. The\ngather step resolves those links into `digests/message_citations.md`;\nthis reads the graph for one file.\n\nReturns **Inbound** (other messages that cite this file — the\nreverse index `get_by_url` can't give you) and **Outbound** (the\narchive links this file cites, each resolved to a local\n`file` / `chunk_idx` to pivot on, or flagged external — a message\nnot gathered here, often another list to gather and retry).\n\nUse when:\n  - Reading a message whose body footnotes an archive URL and you\n    want the message behind it (or `get_by_url` for one URL).\n  - Tracing a dispute / appeal / split thread back to its origin.\n  - Asking \"who else referenced this message or decision?\".\n\n`file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme\nresolution only (a `mailarchive` token is not bridged to a\n`w3.org/mid` Message-ID), so real targets can show as external on\na list that stamps the opposite scheme from what bodies cite.\n",
+      "description": "Walk the message reference graph for a thread / issue / PR file —\nwhich messages cite it, and which archive links it cites.\n\nMessages cite *other messages* by archive permalink constantly:\nan appeal links the message being appealed, a split thread links the\nmessage it forked from, a reply footnotes the one it answers. The\ngather step resolves those links into `digests/message_citations.md`;\nthis reads the graph for one file.\n\nReturns **Inbound** (other messages that cite this file — the\nreverse index `get_by_url` can't give you) and **Outbound** (the\narchive links this file cites, each resolved to a local\n`file` / `chunk_idx` to pivot on, or flagged external — a message\nnot gathered here, often another list to gather and retry).\nFor a thread, **Opens by citing** names the one other thread its\nfirst gathered message cites, when it cites no other message, and\n**Threads that open by citing this** gives the reverse. Often a split\nor follow-on; a reply opener or a stock footnote shows neither.\n\nUse when:\n  - Reading a message whose body footnotes an archive URL and you\n    want the message behind it (or `get_by_url` for one URL).\n  - Tracing a dispute / appeal / split thread back to its origin.\n  - Asking \"who else referenced this message or decision?\".\n\n`file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme\nresolution only (a `mailarchive` token is not bridged to a\n`w3.org/mid` Message-ID), so real targets can show as external on\na list that stamps the opposite scheme from what bodies cite.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -3301,7 +3351,7 @@
     "get_by_url": {
       "name": "get_by_url",
       "title": "Resolve URL to corpus content",
-      "description": "Resolve a citation URL to its cached content in a corpus.\n\nUse this whenever you meet an archive permalink in a message body,\na footnote, or another tool's output and want the gathered record\nbehind it; don't conclude \"not in the corpus\" from a bare URL\nwithout trying here first.\n\nMatching tolerates the incidental spelling differences a mail\nclient adds (trailing slash, `http`/`https`, leading `www.`,\n`<...>` wrapping, `#fragment`). By URL kind:\n\n- **Mailing-list `Archived-At:` permalink** matches one message and\n  returns that chunk, the same shape as `get_chunk_text`. The stored\n  form varies by list: most IETF lists use\n  `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.\n  httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;\n  paste whichever form you have.\n- **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)\n  returns the whole per-issue / per-PR file, not just its header.\n  Pull-request files are not embedded, so they are read from disk.\n- **Draft or charter URL**: a draft's\n  `https://datatracker.ietf.org/doc/<name>/` page or a charter's\n  `Source:` URL returns the file's concatenated content. A draft URL\n  is stamped on every revision, so only the latest revision is\n  rendered and the other revisions' files are listed (read one with\n  `get_chunk_text` / `read_file_section`). Output is capped at about\n  40,000 characters; a longer file ends in a `PARTIAL READ` banner\n  naming the `get_chunk_text` call that continues it.\n\nOne gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not\nresolve against a message stored under its `www.w3.org/mid` form\n(or the reverse); the opaque token and the Message-ID cannot be\nconverted into each other. Same list, different identifier scheme.\n",
+      "description": "Resolve a citation URL to its cached content in a corpus.\n\nUse this whenever you meet an archive permalink in a message body,\na footnote, or another tool's output and want the gathered record\nbehind it; don't conclude \"not in the corpus\" from a bare URL\nwithout trying here first.\n\nMatching tolerates the incidental spelling differences a mail\nclient adds (trailing slash, `http`/`https`, leading `www.`,\n`<...>` wrapping, `#fragment`). By URL kind:\n\n- **Mailing-list `Archived-At:` permalink** matches one message and\n  returns that chunk, the same shape as `get_chunk_text`. The stored\n  form varies by list: most IETF lists use\n  `https://mailarchive.ietf.org/arch/msg/<list>/<token>`, some (e.g.\n  httpbis) use `https://www.w3.org/mid/<message-id>`. Both resolve;\n  paste whichever form you have.\n- **GitHub issue or pull-request URL** (`.../issues/N`, `.../pull/N`)\n  returns the whole per-issue / per-PR file, not just its header.\n  Pull-request files are not embedded, so they are read from disk.\n- **Draft or charter URL**: a draft's\n  `https://datatracker.ietf.org/doc/<name>/` page or a charter's\n  `Source:` URL returns the file's concatenated content. A draft URL\n  is stamped on every revision, so only the latest revision is\n  rendered and the other revisions' files are listed (read one with\n  `get_chunk_text` / `read_file_section`). Output is capped at about\n  40,000 characters; a longer file ends in a `PARTIAL READ` banner\n  naming the `get_chunk_text` call that continues it.\n- **Minutes or agenda URL**: a\n  `https://datatracker.ietf.org/meeting/<n>/materials/<minutes|agenda>-…`\n  link returns the windows of the gathered minutes or agenda holding\n  that session's document, capped the same way. Sessions that shared\n  one document each have a URL, and any of them resolves.\n\nOne gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not\nresolve against a message stored under its `www.w3.org/mid` form\n(or the reverse); the opaque token and the Message-ID cannot be\nconverted into each other. Same list, different identifier scheme.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -4224,6 +4274,44 @@
         "openWorldHint": false
       }
     },
+    "person_attendance": {
+      "name": "person_attendance",
+      "title": "Person attendance",
+      "description": "Which IETF **plenary** sessions a person was recorded as attending,\nand which IETF meetings they **registered** for (onsite, remote or\nhackathon, and whether they checked in), from the Datatracker's own\nrecords. Use it for \"has X attended IETF plenaries\" / \"which IETF\nmeetings did X go to\".\n\n`person` is a name (case, accents and `Last, First` order are folded;\nevery word must match) or a Datatracker person id. If several people\nmatch you get a candidate list with person ids — call again with the id;\nnever guess between them.\n\nOffline from a mirrored record, refreshed daily by `ietf-llm`\nhousekeeping, so it works on a read-only server. Where the record is not\ngathered yet and live lookups are enabled, it answers directly from the\nDatatracker.\n\nPlenary attendance only starts at **IETF 108 (July 2020)**, and\nregistration at the meeting the answer names: for earlier meetings\nthere is no data, so absence says nothing. Registering is not\nattending, and neither record is a position; do not state that someone\ndid not attend from them.\n",
+      "inputSchema": {
+        "properties": {
+          "person": {
+            "title": "Person",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person"
+        ],
+        "title": "person_attendanceArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "person_attendanceOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Person attendance",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
     "read_digest": {
       "name": "read_digest",
       "title": "Read digest",
@@ -4441,7 +4529,7 @@
     "read_file_section": {
       "name": "read_file_section",
       "title": "Read file section",
-      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n",
+      "description": "Read a bounded section of any file in a corpus's\nietf-llm cache (per-thread files, per-issue files, drafts,\nslides, transcripts, minutes; RFC bodies only when gathered with\n`--rfcs`; RFC text is otherwise `get_rfc_section`). Default 400 lines\nper call; the caller can raise `max_lines` up to a hard cap of 5000.\nA result is also cut at about 40,000 characters, whichever bound\ncomes first, so a thread with a pasted log can't blow the context\nwindow. A cut read carries a `PARTIAL READ` banner before and after\nthe file text, naming the `start_line` to continue from; the banner\nis not part of the file. In a thread, issue or PR file the banner\nalso names the message the cut fell in and the messages not yet\nread. Prefer `search_corpus` / `get_chunk_text` for very large\nfiles.\n\n`author=\"<substring>\"` (thread, issue and PR files) returns only\nthe messages whose sender's name contains it, case-insensitively,\nin full -- \"everything Alice said in this thread\" -- and names the\nsenders it matched. It matches the name only, not the role tag after\nit, and not an email address: the files carry display names (a\nsender without one appears as the address's local part). Like\n`search_corpus(author=)` it matches the **sender**: their messages\nkeep the text they quote, and someone else quoting them is not\nmatched. `start_line` is still a line of the file; `max_lines` caps\nthe lines returned.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -4461,6 +4549,18 @@
             "default": 400,
             "title": "Max Lines",
             "type": "integer"
+          },
+          "author": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Author"
           }
         },
         "required": [

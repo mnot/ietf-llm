@@ -2,8 +2,8 @@
 show what is available to fast-start.
 
 `cached_index` is a plain **offline** read of a local mirror. `refresh_mirror`
-keeps that mirror current under the gather gate (`gather_enabled` — the project's
-sanctioned networked-read exception, like the live Datatracker lookups), with
+keeps that mirror current where gather is enabled (`gather_enabled`, since the
+catalog offers corpora to gather; the seed store is our own, not upstream), with
 **stale-while-revalidate** semantics so a routine `list_corpora` never blocks:
 
 - **mirror present and fresh** → nothing to do;

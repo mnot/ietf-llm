@@ -21,10 +21,17 @@ from ..gather import lifecycle, runner
 from ..paths import get_cache_dir
 from ..store.capabilities import LeaseInfo, VersionInfo
 from ..store.corpus import CorpusStore, LeaseLost, get_corpus_store
-from ..store.singleton import CATALOG, GROUPS, RFC_META, RFC_TEXT, is_singleton
+from ..store.singleton import (
+    ATTENDANCE,
+    CATALOG,
+    GROUPS,
+    RFC_META,
+    RFC_TEXT,
+    is_singleton,
+)
 
 #: The fleet singletons, in the order `status` lists them.
-_SINGLETONS = (RFC_META, RFC_TEXT, CATALOG, GROUPS)
+_SINGLETONS = (RFC_META, RFC_TEXT, CATALOG, GROUPS, ATTENDANCE)
 
 #: How long `rollback` and `rm` hold a corpus's gather lease; `rm` extends it
 #: before each version it deletes. A killed command leaves the corpus locked
