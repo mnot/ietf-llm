@@ -1,8 +1,9 @@
 """Draft / issue tools: draft_authors, list_drafts, get_draft,
-get_issue, draft_status, review_record."""
+get_issue, draft_status, review_record, recent_drafts."""
 
 from __future__ import annotations
 
+import datetime
 import functools
 import itertools
 import os
@@ -16,6 +17,7 @@ from typing import (
     Optional,
     Set,
     Tuple,
+    Union,
 )
 
 from ..config.service import gather_suggestion
@@ -58,6 +60,7 @@ if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
     from ..live_lookup.reviews import ReviewRecord  # pragma: no cover
+    from ..live_lookup.submissions import Submission  # pragma: no cover
 
 
 _OWNED_DRAFT_RE = re.compile(r"draft-(?:ietf|irtf)-([a-z0-9-]+)")
@@ -1202,8 +1205,164 @@ def tool_review_record(name: str) -> str:
     return "\n".join(lines)
 
 
+_GROUP_ACRONYM = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+#: The most rows one `recent_drafts` call renders.
+_RECENT_MAX_LIMIT = 500
+
+
+def _recent_range(
+    since: str, until: str, today: datetime.date
+) -> Union[Tuple[datetime.date, datetime.date], str]:
+    """`(since, until)` from the caller's ISO dates, or the message refusing
+    them. Absent bounds default to the `MAX_SPAN_DAYS` ending today."""
+    from .. import live_lookup  # noqa: PLC0415
+
+    span = datetime.timedelta(days=live_lookup.MAX_SPAN_DAYS)
+    parsed: Dict[str, Optional[datetime.date]] = {}
+    for label, raw in (("since", since), ("until", until)):
+        raw = raw.strip()
+        try:
+            parsed[label] = datetime.date.fromisoformat(raw) if raw else None
+        except ValueError:
+            return f"`{label}` must be a date like `2026-11-30`, not `{raw}`."
+    start, end = parsed["since"], parsed["until"]
+    if end is None:
+        tomorrow = today + datetime.timedelta(days=1)
+        end = min(start + span, tomorrow) if start else tomorrow
+    if start is None:
+        start = end - span
+    if start >= end:
+        return (
+            f"`since` ({start}) must be before `until` ({end}); `until` is "
+            "exclusive, so one day is `since=2026-11-30, until=2026-12-01`."
+        )
+    if end - start > span:
+        return (
+            f"{start} to {end} is {(end - start).days} days; one call covers at "
+            f"most {live_lookup.MAX_SPAN_DAYS}. Split the range into weeks."
+        )
+    return start, end
+
+
+#: Links in an abstract, which `query` ignores: most abstracts carry the
+#: boilerplate Datatracker and mail-archive URLs, so `http` would match them all.
+_LINK = re.compile(r"\S+://\S+|mailto:\S+")
+
+
+def _matches(row: "Submission", terms: List[str]) -> bool:
+    text = _LINK.sub(" ", f"{row.name} {row.title} {row.abstract}").lower()
+    return all(term in text for term in terms)
+
+
+def tool_recent_drafts(  # noqa: PLR0913, PLR0917
+    since: str = "",
+    until: str = "",
+    group: str = "",
+    query: str = "",
+    abstracts: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+) -> str:
+    """**Which Internet-Draft revisions were posted in a date range**, across
+    every group and individual submissions too. **Live** from Datatracker.
+
+    Use this for "what drafts came out last week", "what's new on <topic>
+    since the meeting", or to find drafts relevant to a topic *before*
+    choosing a corpus to gather. It needs no gathered corpus. For one
+    draft's state use `draft_status`. For a gathered group's drafts over
+    their whole life use `list_drafts`.
+
+    One row per posted revision (a draft posted twice appears twice): date,
+    `name-rev`, the group it was submitted to (or `individual`), title and
+    Datatracker link. Newest first.
+
+    A busy week posts several hundred revisions, so narrow the result:
+
+    - `query`: words that must all appear in the name, title or abstract
+      (case-insensitive). `query="httpbis"` also finds individual drafts
+      named for the group, e.g. `draft-someone-httpbis-foo`.
+    - `group`: only revisions submitted to that group (`httpbis`).
+      Datatracker files most individual drafts under no group, so this
+      leaves them out; use `query` to include them.
+    - `abstracts=True` adds each abstract. Use it on a narrowed result.
+
+    Live (short TTL + freshness stamp; it reaches the network).
+
+    Args:
+        since: First day to include, `YYYY-MM-DD` (UTC). Defaults to seven
+            days before `until`.
+        until: First day to *exclude*, `YYYY-MM-DD` (UTC). Defaults to
+            seven days after `since`, or tomorrow, whichever is earlier, so
+            with neither the result covers the last seven days including
+            today. The range is at most seven days.
+        group: A group acronym (`httpbis`). Optional.
+        query: Words that must all appear in the name, title or abstract.
+            Optional.
+        abstracts: Include each revision's abstract.
+        limit: Rows to show (default 100, at most 500).
+        offset: Rows to skip, to page past `limit`.
+    """
+    # Imports `live_lookup` lazily; registered only behind the gather gate.
+    from .. import live_lookup  # noqa: PLC0415
+
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    bounds = _recent_range(since or "", until or "", today)
+    if isinstance(bounds, str):
+        return bounds
+    start, end = bounds
+    acronym = (group or "").strip().lower()
+    if acronym and not _GROUP_ACRONYM.match(acronym):
+        return f"`group` must be a group acronym such as `httpbis`, not `{group}`."
+    terms = (query or "").lower().split()
+    limit = max(1, min(limit, _RECENT_MAX_LIMIT))
+    offset = max(0, offset)
+
+    try:
+        result, fetched = live_lookup.fetch_recent_drafts(start, end, acronym or None)
+    except live_lookup.LiveUnavailable as err:
+        return live_lookup.unreachable_note(
+            f"the drafts posted {start} to {end}", err.tried_at
+        )
+    rows = [row for row in result.rows if _matches(row, terms)]
+    last_day = end - datetime.timedelta(days=1)
+    scope = f" to {acronym}" if acronym else ""
+    when = f"on {start}" if start == last_day else f"from {start} to {last_day}"
+    lines = [f"# Draft revisions posted{scope} {when}\n"]
+    count = f"**{len(rows)} revision{'s' if len(rows) != 1 else ''}**"
+    if terms:
+        count += f" matching `{' '.join(terms)}` (of {len(result.rows)} posted)"
+    page = rows[offset : offset + limit]
+    if page:
+        count += f"; showing {offset + 1}–{offset + len(page)}"
+    lines.append(count + ".")
+    if result.truncated:
+        lines.append(
+            "\n> Datatracker returned more revisions than one call reads; this "
+            "list is incomplete. Narrow the dates or add `group`."
+        )
+    lines.append("")
+    for row in page:
+        where = row.group or ("individual" if row.individual else "group unknown")
+        lines.append(
+            f"- {row.date} `{row.name}-{row.rev}` ({where}): {row.title} <{row.url}>"
+        )
+        if abstracts and row.abstract:
+            lines.append(f"  > {row.abstract}")
+    if not page and rows:
+        lines.append(f"_No rows past offset {offset}._")
+    if offset + limit < len(rows):
+        lines.append(f"\n_More: re-call with `offset={offset + limit}`._")
+    lines.append("")
+    lines.append(live_lookup.age_stamp(fetched))
+    return "\n".join(lines)
+
+
 def register_live(server: "MCPServer") -> None:
     register_tool(server, "draft_status", tool_draft_status, live_read("Draft status"))
     register_tool(
         server, "review_record", tool_review_record, live_read("Review record")
+    )
+    register_tool(
+        server, "recent_drafts", tool_recent_drafts, live_read("Recent drafts")
     )

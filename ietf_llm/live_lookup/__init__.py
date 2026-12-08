@@ -2,9 +2,10 @@
 
 These are among the read tools that reach upstream when gather is enabled
 (docs/architecture.md, "Upstream reads follow the gather gate").
-`meeting_schedule`, `draft_status` and `review_record` hit Datatracker *live*
-because the facts they serve — meeting schedules, IESG document states, who
-has reviewed which revision — change daily and a gather cache (a 36-month
+`meeting_schedule`, `draft_status`, `review_record` and `recent_drafts` hit
+Datatracker *live* because the facts they serve — meeting schedules, IESG
+document states, who has reviewed which revision, what was posted this week —
+change daily and a gather cache (a 36-month
 window, often days stale) is too coarse for an agenda, or for the question of
 whether anyone has read the text now on the telechat. They are gated exactly
 like the gather tools
@@ -36,6 +37,7 @@ Implementation is split across cohesive submodules:
   drafts.py    — per-draft live status + overview reconciliation
   reviews.py   — per-draft review assignments joined to ballot positions,
                  each keyed by the revision it was cast against
+  submissions.py — every draft revision posted in a date range, all groups
 
 Every externally-used symbol is re-exported here so callers can keep using
 `live_lookup.<name>`. The one exception is the network seam `_fetch_json`:
@@ -68,6 +70,12 @@ from .reviews import (
     ReviewRow,
     fetch_review_record,
 )
+from .submissions import (
+    MAX_SPAN_DAYS,
+    RecentDrafts,
+    Submission,
+    fetch_recent_drafts,
+)
 from .meetings import (
     MeetingSession,
     UpcomingMeeting,
@@ -95,6 +103,11 @@ __all__ = [
     "ReviewRow",
     "PositionRow",
     "fetch_review_record",
+    # Posted revisions
+    "MAX_SPAN_DAYS",
+    "RecentDrafts",
+    "Submission",
+    "fetch_recent_drafts",
     # Cache / rendering
     "LiveUnavailable",
     "age_stamp",

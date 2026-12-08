@@ -35,7 +35,8 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
   gather is enabled (the superset, since a given call may stay offline),
   closed-world on a read-only replica, where those paths can't run. The
   tools registered only when the gate is on (`meeting_schedule`,
-  `draft_status`, `review_record`, `suggest_github_repos`, `start_gather`)
+  `draft_status`, `review_record`, `recent_drafts`, `suggest_github_repos`,
+  `start_gather`)
   are statically open-world, because they never exist on a replica.
 - **Embedding backends don't make search tools open-world.** With a remote
   `openai-embed/` model the query text goes to the one endpoint the operator
