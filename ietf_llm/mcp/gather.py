@@ -514,7 +514,9 @@ def tool_stop_gather(corpus: str, token: str) -> str:
     Requires the `token` returned by the `start_gather` call that began
     this gather: it is the only capability that can stop it, so one
     client cannot cancel another client's gather. A wrong or missing
-    token is refused, as is a corpus with no gather in flight.
+    token is refused, as is a corpus with no gather in flight. A gather
+    running on another server instance can report that the stop was not
+    recorded because its status kept changing; call this again.
 
     Use this when a gather is taking too long or was started by mistake
     (e.g. an over-wide `months` window on a busy list) and you want to
