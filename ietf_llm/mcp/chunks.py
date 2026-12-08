@@ -9,7 +9,9 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..config.service import gather_enabled
 from ..embeddings import chunk_counts, find_chunks_by_url, get_chunk
-from ..paths import digest_kind_from_relpath
+from ..embeddings.chunking import _SESSION_BLOCK_RE
+from ..embeddings.storage import _citation_url_variants
+from ..paths import digest_kind_from_relpath, meetings_dir
 from .annotations import offline_read
 from .banners import append_participation_nudge, with_freshness
 from .common import MAX_CHUNK_RANGE, MAX_LINES_DEFAULT, MAX_LINES_HARD_CAP
@@ -83,6 +85,52 @@ def _github_url_from_file(wg: str, url: str) -> Optional[str]:
         return None
     relpath = os.path.relpath(path, corpus_files_dir(wg))
     return f"# {url}\n_file:_ `{relpath}`  ·  _(read from disk; not indexed)_\n\n{text}"
+
+
+# A Datatracker minutes / agenda material, the kinds the chunker stamps.
+_MATERIALS_URL_RE = re.compile(
+    r"datatracker\.ietf\.org/meeting/[^/]+/materials/(minutes|agenda)-",
+    re.IGNORECASE,
+)
+
+# The `URL:` lines after the first in a session block.
+_MORE_URLS_RE = re.compile(r"(?:\nURL: \S+)*")
+
+
+def _session_block_url(wg: str, url: str) -> Optional[str]:
+    """The URL stamped on the minutes / agenda block that lists `url`, or None
+    if no gathered block lists it.
+
+    A block shared by several sessions lists each of their URLs but its
+    chunks carry only the first, so the others resolve through this.
+    """
+    match = _MATERIALS_URL_RE.search(url)
+    if match is None:
+        return None
+    wanted = set(_citation_url_variants(url))
+    root = meetings_dir(corpus_files_dir(wg))
+    try:
+        codes = sorted(os.listdir(root))
+    except OSError:
+        return None
+    for code in codes:
+        try:
+            with open(
+                os.path.join(root, code, f"{match.group(1).lower()}.md"),
+                encoding="utf-8",
+                errors="replace",
+            ) as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        for block in _SESSION_BLOCK_RE.finditer(text):
+            more = _MORE_URLS_RE.match(text, block.end())
+            listed = [block.group(1)]
+            if more is not None:
+                listed += more.group(0).split("\nURL: ")[1:]
+            if any(wanted & set(_citation_url_variants(u)) for u in listed):
+                return block.group(1)
+    return None
 
 
 @requires_corpus
@@ -187,7 +235,8 @@ def tool_get_by_url(wg: str, url: str) -> str:
     - **Minutes or agenda URL**: a
       `https://datatracker.ietf.org/meeting/<n>/materials/<minutes|agenda>-…`
       link returns the windows of the gathered minutes or agenda holding
-      that session's document, capped the same way.
+      that session's document, capped the same way. Sessions that shared
+      one document each have a URL, and any of them resolves.
 
     One gap: a `mailarchive.ietf.org/arch/msg/<token>` link does not
     resolve against a message stored under its `www.w3.org/mid` form
@@ -199,6 +248,16 @@ def tool_get_by_url(wg: str, url: str) -> str:
     # message stored under its `www.w3.org/mid` form (or the reverse): the
     # token and the Message-ID are not convertible.
     matches = find_chunks_by_url(wg, url)
+    if not matches and _MATERIALS_URL_RE.search(url):
+        stamped = _session_block_url(wg, url)
+        if stamped is None:
+            return (
+                f"No cached chunk for {url}: no minutes or agenda gathered in "
+                f"`{wg}` lists it. It may be another group's material or a "
+                "meeting outside the gathered window (`list_meetings` shows "
+                "what is gathered)."
+            )
+        matches = find_chunks_by_url(wg, stamped)
     if not matches:
         # Per-PR files are not embedded, so a `…/pull/N` link can never
         # match a stamped chunk URL. Resolve it off the filesystem

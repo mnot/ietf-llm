@@ -181,6 +181,47 @@ def test_chunks_cite_their_session_block(
     assert "Alpha" not in out
 
 
+@pytest.mark.parametrize("kind", ["minutes", "agenda"])
+def test_get_by_url_resolves_every_url_of_a_shared_block(
+    isolated_home: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # Chunks cite a merged block's first URL; the block's other session URLs
+    # resolve to the same block, and a URL in no block is not blamed on the
+    # index.
+    def url(n: int) -> str:
+        return (
+            f"https://datatracker.ietf.org/meeting/interim-2025-aipref-0{n}"
+            f"/materials/{kind}-interim-2025-aipref-0{n}"
+        )
+
+    cluster = _cluster(
+        [
+            {
+                "number": f"interim-2025-aipref-0{n}",
+                "date": date,
+                "links": [{"type": kind, "url": url(n), "docname": f"{kind}-0{n}"}],
+            }
+            for n, date in ((1, "2025-04-08"), (2, "2025-04-09"), (3, "2025-04-10"))
+        ]
+    )
+    alpha = ("Alpha agenda.\n" + "Alpha discussion point. " * 200).strip()
+    beta = ("Beta agenda.\n" + "Beta discussion point. " * 200).strip()
+    _run(monkeypatch, cluster, {url(1): alpha, url(2): beta, url(3): alpha})
+    from test_search_filters import _build_with_stub
+
+    _build_with_stub(WG, isolated_home)
+    for spelling in (url(3), url(3).replace("https://", "http://") + "/"):
+        out = tool_get_by_url(WG, spelling)
+        assert "Alpha agenda." in out
+        assert "Beta" not in out
+
+    miss = tool_get_by_url(
+        WG, f"https://datatracker.ietf.org/meeting/99/materials/{kind}-99-aipref"
+    )
+    assert miss.startswith("No cached chunk")
+    assert "predate" not in miss
+
+
 def test_all_differing_bodies_keep_every_block(
     isolated_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
