@@ -185,7 +185,8 @@ def unknown_corpus_message(corpus: str) -> str:
 def corpus_exists(wg: str) -> bool:
     """True if `wg` has a cache directory. Read-only: unlike
     `get_wg_file_cache_dir`, it never creates one — so a typo'd corpus
-    name is not silently materialised by a query."""
+    name is not silently materialised by a query. Unlike the store's
+    `corpus_exists`, it first refuses a name `readable_corpus_name` rejects."""
     return readable_corpus_name(wg) and serve_metrics.timed_store(
         "corpus_exists", lambda: get_corpus_store().corpus_exists(wg)
     )
