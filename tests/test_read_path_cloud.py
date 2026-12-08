@@ -156,6 +156,41 @@ def test_tool_call_retries_when_pinned_version_is_reaped(
     assert "threads/v1.md" not in out
 
 
+def test_chunks_batch_reads_one_version_across_a_publish(
+    isolated_home: Path,
+    inject_cloud_store: Callable[[CloudCorpusStore], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Issue #632: with resolve caching off, a publish between two requests of
+    # one batch must not move the later requests onto the new version.
+    _clear_resolve_cache()
+    root = isolated_home / "cloud"
+    store = CloudCorpusStore(
+        KvControlPlane(InMemoryKvStore()),
+        FileBlobStore(str(root / "bucket")),
+        str(root / "scratch"),
+        resolve_ttl=0,
+        cache_key="batch",
+    )
+    _publish_version(store, root, "v1", "from v1")
+    inject_cloud_store(store)
+
+    def chunk_from_staged_version(
+        wg: str, file: str, chunk_idx: int
+    ) -> tuple[str, str, None, None]:
+        staged = Path(mcp.guards.corpus_files_dir(wg))
+        if store.resolve_current(wg) == "v1":
+            _publish_version(store, root, "v2", "from v2")
+        return (file, staged.parent.name, None, None)
+
+    monkeypatch.setattr(mcp.chunks, "get_chunk", chunk_from_staged_version)
+    requests = [{"file": f"threads/{n}.md", "chunk_idx": 0} for n in "ab"]
+    out = mcp.chunks.tool_get_chunks_batch("tls", requests)
+    assert store.resolve_current("tls") == "v2"
+    assert out.count("\n\nv1") == 2, out
+    assert "v2" not in out
+
+
 def test_files_dir_raises_without_current_version(cloud_replica: Path) -> None:
     # An empty cloud store: no corpus has a current version. corpus_files_dir
     # surfaces the error rather than fabricating a path (the requires_corpus

@@ -189,7 +189,7 @@ def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
         end = req.get("end_chunk_idx")
         end_val = int(end) if end is not None else None
         # Suppress the per-chunk footer; emit one for the whole batch below.
-        single = tool_get_chunk(
+        single = _get_chunk(
             wg, file, start, end_chunk_idx=end_val, add_nudge=False, stale=stale
         )
         out_parts.append(f"## {file} @ chunk {start}")
@@ -377,14 +377,8 @@ def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
 
 
 @requires_corpus
-def tool_get_chunk(  # noqa: PLR0911
-    wg: str,
-    file: str,
-    chunk_idx: int,
-    end_chunk_idx: Optional[int] = None,
-    *,
-    add_nudge: bool = True,
-    stale: Optional["set[str]"] = None,
+def tool_get_chunk(
+    wg: str, file: str, chunk_idx: int, end_chunk_idx: Optional[int] = None
 ) -> str:
     """Get full text of a chunk (or a consecutive range) from a
     corpus — typically a single
@@ -398,6 +392,21 @@ def tool_get_chunk(  # noqa: PLR0911
     Note: per-corpus digests (`digests/*.md`) are not chunked — use
     `read_digest` for those.
     """
+    return _get_chunk(wg, file, chunk_idx, end_chunk_idx)
+
+
+def _get_chunk(  # noqa: PLR0911
+    wg: str,
+    file: str,
+    chunk_idx: int,
+    end_chunk_idx: Optional[int] = None,
+    *,
+    add_nudge: bool = True,
+    stale: Optional["set[str]"] = None,
+) -> str:
+    """`tool_get_chunk` without its guard, for a caller that already holds the
+    corpus's version pin: a second guard resolves the version again and
+    replaces the pin, so a publish mid-call would move the rest of the call."""
     # Digest files aren't chunked — point the caller at read_digest
     # instead of returning the unhelpful "Chunk not found".
     digest_kind = _digest_kind_for_file(wg, file)
