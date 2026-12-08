@@ -8,15 +8,23 @@ the resolver/citation graph, render the digest, and read it back through
 from __future__ import annotations
 from ietf_llm import mcp
 
+import os
 from pathlib import Path
 
+from ietf_llm.gather.sources.mail_threads import write_thread_files
 from ietf_llm.gather.sources.message_citations import (
+    build_message_citations,
     canonical_archive_url,
     scan_message_citations,
     write_message_citations_digest,
 )
+from ietf_llm import embeddings
+from ietf_llm.embeddings.search import build_index
+from ietf_llm.log import Verbosity
+from ietf_llm.paths import get_wg_file_cache_dir
 
 from conftest import write_cache_file
+from test_mail_threads import _write_eml
 
 _AURL = "https://mailarchive.ietf.org/arch/msg/tls/TOKENA"
 _EXT = "https://mailarchive.ietf.org/arch/msg/uta/EXTERNALTOK"
@@ -295,3 +303,69 @@ def test_reply_opener_is_not_a_split(isolated_home: Path) -> None:
     })
     assert _OPENS not in _cites("b-reply.md")
     assert _OPENED not in _cites("a-one.md")
+
+
+def _mail(home: Path, uid: int, subject: str, day: int, body: str) -> None:
+    _write_eml(
+        home, "wg", uid, subject=subject, sender=f"P{uid} <p{uid}@x>",
+        date=f"Mon, {day:02d} Mar 2026 10:00:00 +0000", message_id=f"<m{uid}@x>",
+        body=body, archived_at=f"{_MSG}T{uid}",
+    )
+
+
+class _StubModel:
+    def embed(self, _text: str) -> list[float]:
+        return [1.0] + [0.0] * 7
+
+    def embed_multi(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed(t) for t in texts]
+
+
+def test_thread_header_carries_provenance(isolated_home: Path) -> None:
+    # Writer to reader: gather writes the link into both thread headers;
+    # find_message_citations, from the digest built from those files, and
+    # read_topic, from the headers, name the same thread. An opener that also
+    # cites an ungathered message gets neither.
+    _mail(isolated_home, 1, "Origin", 2, "start here")
+    _mail(isolated_home, 2, "Split", 9, f"Moving [1] to a separate thread.\n\n[1] {_MSG}T1\n")
+    _mail(isolated_home, 3, "Complaint", 16, f"see {_MSG}T1 and {_EXT}")
+    cache = get_wg_file_cache_dir("wg")
+    paths = write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    build_message_citations(cache, verbose=Verbosity.QUIET)
+    origin, split = "threads/2026-03-02-origin.md", "threads/2026-03-09-split.md"
+    complaint = "threads/2026-03-16-complaint.md"
+
+    head = mcp.chunks.tool_read_file_section("wg", split, max_lines=8)
+    assert f"**Opens by citing:** `{origin}`" in head
+    assert "Opened by citing this" not in head
+    assert f"**Opened by citing this:** `{split}`" in mcp.chunks.tool_read_file_section("wg", origin)
+    assert "citing" not in mcp.chunks.tool_read_file_section("wg", complaint)
+    assert f"`{origin}` [chunk 1]" in _section(_cites("2026-03-09-split.md"), _OPENS)
+    assert f"`{split}`" in _section(_cites("2026-03-02-origin.md"), _OPENED)
+    assert "complaint" not in _section(_cites("2026-03-02-origin.md"), _OPENED)
+
+    embeddings._MODEL_CACHE["stub"] = _StubModel()
+    build_index("wg", cache, model_name="stub", verbose=Verbosity.QUIET)
+    links = mcp.topic.tool_read_topic("wg", "thread", k=10).split("## Thread links", 1)[1].split("\n---", 1)[0]
+    assert f"- `{split}` -- **Opens by citing:** `{origin}`" in links
+    assert f"- `{origin}` -- **Opened by citing this:** `{split}`" in links
+    assert complaint not in links
+    assert "## Thread links" not in mcp.topic.tool_read_topic("wg", "thread", file_pattern=complaint)
+
+    # The header holds no archive URL, so re-gathering finds the same graph
+    # and leaves every file as it was.
+    before = {p: os.stat(p).st_mtime_ns for p in paths}
+    write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    assert {p: os.stat(p).st_mtime_ns for p in paths} == before
+
+
+def test_new_follower_rewrites_only_the_cited_thread(isolated_home: Path) -> None:
+    _mail(isolated_home, 1, "Origin", 2, "start here")
+    _mail(isolated_home, 2, "Other", 5, "unrelated")
+    cache = get_wg_file_cache_dir("wg")
+    paths = write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    before = {p: os.stat(p).st_mtime_ns for p in paths}
+    _mail(isolated_home, 3, "Split", 9, f"per {_MSG}T1")
+    after = {p: os.stat(p).st_mtime_ns for p in write_thread_files("wg", cache, verbose=Verbosity.QUIET)}
+    changed = {os.path.basename(p) for p in before if after[p] != before[p]}
+    assert changed == {"2026-03-02-origin.md"}

@@ -299,3 +299,8 @@ sender. `search_corpus(author=)` matches the **sender**, so a person quoted at
 length will not surface there; use `grep_corpus` to find their words.
 `read_file_section(corpus, file, author=…)` reads one sender's messages in a
 thread in full, on the same sender-only terms.
+
+A header's **Opens by citing** names the one other thread that the thread's
+first message cites, and **Opened by citing this** the threads whose first
+message cites only this one. It is a heuristic -- often a split or follow-on,
+sometimes just a reference; `find_message_citations` shows the cited messages.
