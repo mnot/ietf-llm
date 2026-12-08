@@ -21,6 +21,7 @@ from ietf_llm.formats.transcripts import (
     TranscriptPage,
     _parse_directive,
     chunk_urls,
+    load_page,
     paragraphs,
     parse_page_url,
 )
@@ -184,9 +185,51 @@ def test_fallback_to_an_earlier_unique_timestamp(tmp_path: Path) -> None:
         f"{base}%5B00%3A00%3A01%5D", f"{base}%5B00%3A00%3A01%5D",
         f"{base}%5B00%3A00%3A01%5D", f"{base}%5B00%3A00%3A12%5D",
     ]
-    # A transcript without timestamps cites the page alone.
-    plain = "**Sean:** All right.\n\n**Sean:** Next slide."
-    assert chunk_urls(str(tmp_path), rel, WG, plain, [1, 3]) == [f"{PAGE}/ietf125/cfrg-transcript.html"] * 2
+
+
+def test_session_without_timestamps_anchors_on_text(isolated_home: Path) -> None:
+    paras = [f"**{who}:** Point {i} is " + "about this. " * 90 for i, who in enumerate("ABABAB")]
+    paras.insert(3, "Point 0 & so on " + "with no speaker. " * 60)
+    paras.insert(5, "Re-stated, " + "with no speaker. " * 60)
+    dest = _gather({"IETF125-CFRG-20260317-0330.md": "\n\n".join(paras)})
+    rel = "meetings/ietf125/transcripts/202603170330.md"
+    chunks = _chunks(dest, rel)
+    assert len(chunks) > 5
+    page = load_page(dest, "ietf125")
+    for c in chunks:
+        directive = _parse_directive(":~:text=" + (c.url or "").split("#:~:text=")[1])
+        assert directive is not None
+        # Each lands on the paragraph its chunk starts in.
+        assert page.locate(directive) == (rel, _expected_line(dest, rel, c))
+    anchors = {c.url.split("#:~:text=")[1] for c in chunks if c.url}
+    # `&`, `-` and `,` are encoded.
+    assert {"A%3A", "B%3A", "A%3A%20Point%202", "Point%200%20%26", "Re%2Dstated%2C"} <= anchors
+
+
+def test_mixed_page_and_repeated_block(tmp_path: Path) -> None:
+    files = tmp_path / "meetings" / "ietf125" / "transcripts"
+    files.mkdir(parents=True)
+    timed = "[00:00:05] **Sean**: All right. Welcome.\n\n[00:00:09] **Ann**: Hi."
+    (files / "202603170100.md").write_text(timed, encoding="utf-8")
+    base = f"{PAGE}/ietf125/cfrg-transcript.html#:~:text="
+    # The timestamped session keeps its timestamps; the other must not stop
+    # at a start the earlier session already shows.
+    assert chunk_urls(str(tmp_path), "meetings/ietf125/transcripts/202603170100.md", WG, timed, [1, 3]) == [
+        f"{base}%5B00%3A00%3A05%5D", f"{base}%5B00%3A00%3A09%5D",
+    ]
+    rel = "meetings/ietf125/transcripts/202603170330.md"
+    plain = "**Sean:** All right. Next.\n\n**Ann:** Hi."
+    # "Ann: Hi." first matches in the timestamped session, so the second
+    # paragraph falls back to the first.
+    assert chunk_urls(str(tmp_path), rel, WG, plain, [1, 3]) == [f"{base}Sean%3A%20All%20right.%20Next."] * 2
+    # A repeated block defers to the last unrepeated paragraph within reach,
+    # and past `_MAX_FALLBACK` paragraphs cites the page alone.
+    block = [f"Line {n} said." for n in range(7)]
+    session = "\n\n".join(["Opening words.", *block, *block])
+    got = chunk_urls(str(tmp_path), rel, WG, session, [2 * k + 1 for k in range(15)])
+    assert got[1] == f"{base}Line" and got[2] == f"{base}Line%201"
+    assert got[8] == f"{base}Line%206" and got[12] == f"{base}Line%206"
+    assert got[13] == got[14] == f"{PAGE}/ietf125/cfrg-transcript.html"
 
 
 def test_parse_directive_and_page_url() -> None:

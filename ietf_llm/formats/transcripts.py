@@ -9,10 +9,11 @@ sessions in chronological order, one paragraph per line of the text we cache,
 `[00:03:27] **Speaker**: words` rendering as `[00:03:27] Speaker: words`.
 
 The pages carry no `id`s, so a chunk is anchored with a URL text directive
-(`#:~:text=`, WICG "URL Fragment Text Directives") holding a paragraph's
-`[hh:mm:ss]` timestamp alone. A browser scrolls to the directive's first
-match, so only a timestamp that occurs once on the page -- across the sibling
-sessions on disk -- is used.
+(`#:~:text=`, WICG "URL Fragment Text Directives"). A browser scrolls to the
+directive's first match, which is judged against the sibling sessions on
+disk. A session with timestamps is anchored on a `[hh:mm:ss]` alone, one that
+occurs once on the page. A session without any is anchored on the shortest
+start of a paragraph whose first match on the page is that paragraph.
 """
 
 from __future__ import annotations
@@ -61,7 +62,21 @@ _UTTERANCE_RE = re.compile(
 
 _TIMESTAMP_RE = re.compile(r"\[\d{2}:\d{2}:\d{2}\]")
 
+# Characters whose markdown rendering may differ from the cached text; a
+# directive stops before a word holding one.
+_UNSAFE = frozenset("*_`[]<>\\|~#")
+
 _MD_LINK_RE = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")
+
+# A first word that markdown turns into a list, quote or heading marker.
+_BLOCK_MARKER_RE = re.compile(r"^(?:\d+[.)]|[-+>#=]+)$")
+
+# Words a directive may grow to before giving up.
+_MAX_WORDS = 16
+
+# How many paragraphs back a chunk without timestamps may be anchored when
+# its own paragraph cannot be; further back would land far from its text.
+_MAX_FALLBACK = 5
 
 # `https://ietfminutes.org/minutes/<key>/<wg>[-transcript].html[#…]`, also
 # the `.txt` Markdown version the page links to.
@@ -204,6 +219,32 @@ def _fold(text: str) -> str:
     return " ".join(stripped.casefold().split())
 
 
+def _encode(term: str) -> str:
+    # `-`, `,` and `&` delimit directive terms, so they are encoded too.
+    return quote(term, safe="").replace("-", "%2D")
+
+
+def _candidates(para: Paragraph) -> List[str]:
+    """Starts of untimestamped `para` as rendered, shortest first, that are
+    safe to match. Each ends at a space in the text, so at a word boundary."""
+    out: List[str] = []
+    words = ""
+    if para.speaker is not None:
+        if _UNSAFE.intersection(para.speaker):
+            return out
+        words = f"{para.speaker}:"
+        out.append(words)
+    tokens = para.body.split(" ")
+    if para.speaker is None and tokens and _BLOCK_MARKER_RE.match(tokens[0]):
+        return out
+    for token in tokens[:_MAX_WORDS]:
+        if not token or _UNSAFE.intersection(token):
+            break
+        words = f"{words} {token}" if words else token
+        out.append(words)
+    return out
+
+
 def _session_files(directory: str, key: str) -> List[str]:
     """Basenames of the sessions in `directory` on page `key`, in page order."""
     try:
@@ -283,6 +324,17 @@ class TranscriptPage:
         stamp = f"[{para.timestamp}]"
         return quote(stamp, safe="") if self._stamps[stamp] == 1 else None
 
+    def text_directive(self, name: str, para: Paragraph) -> Optional[str]:
+        """The encoded `text=` value whose first match on the page is `para`
+        in session `name`, or None if no start of the paragraph is one."""
+        target = self._offset.get((name, para.line))
+        if target is None:
+            return None
+        for candidate in _candidates(para):
+            if self._text.find(_fold(candidate)) == target:
+                return _encode(candidate)
+        return None
+
     def locate(self, directive: TextDirective) -> Optional[Tuple[str, int]]:
         """`(name, line)` of the paragraph where `directive` first matches."""
         start = _fold(directive.start)
@@ -323,11 +375,14 @@ def chunk_urls(
     files_dir: str, relpath: str, wg: str, text: str, first_lines: Sequence[int]
 ) -> List[Optional[str]]:
     """The citation URL for each chunk of transcript `relpath` (whose content
-    is `text`), given the first line holding each chunk's text: its page,
-    anchored at the nearest paragraph in this session at or before that line
-    whose timestamp is unique on the page (a chunk starting in the header,
-    which is not on the page, starts at the first paragraph). With no such
-    paragraph the chunk cites the page alone."""
+    is `text`), given the first line holding each chunk's text: its page with
+    an anchor, or the page alone if none qualifies. A chunk starting in the
+    header, which is not on the page, starts at the first paragraph.
+
+    A session with timestamps anchors at the nearest paragraph at or before
+    the chunk whose timestamp is unique on the page. One without any anchors
+    at the paragraph the chunk starts in by its text, or failing that at one
+    of the `_MAX_FALLBACK` paragraphs before it."""
     key = page_key(relpath)
     if key is None:
         return [None] * len(first_lines)
@@ -336,13 +391,19 @@ def chunk_urls(
     if not paras:
         return [base] * len(first_lines)
     page = load_page(files_dir, key, (relpath, text))
-    # The anchor in force at each paragraph: its own, else the last before it.
-    current: List[Optional[str]] = []
-    for para in paras:
-        current.append(page.directive(para) or (current[-1] if current else None))
     lines = [p.line for p in paras]
+    anchors: List[Optional[str]] = []
+    if any(p.timestamp for p in paras):
+        # The anchor in force at each paragraph: its own, else the last before.
+        for para in paras:
+            anchors.append(page.directive(para) or (anchors[-1] if anchors else None))
+    else:
+        own = [page.text_directive(relpath, p) for p in paras]
+        for k in range(len(paras)):
+            back = range(k, max(k - _MAX_FALLBACK - 1, -1), -1)
+            anchors.append(next((own[j] for j in back if own[j]), None))
     out: List[Optional[str]] = []
     for line in first_lines:
-        found = current[max(bisect.bisect_right(lines, line) - 1, 0)]
+        found = anchors[max(bisect.bisect_right(lines, line) - 1, 0)]
         out.append(f"{base}#:~:text={found}" if found else base)
     return out
