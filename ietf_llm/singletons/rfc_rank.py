@@ -41,11 +41,12 @@ median RFC (3 cites) but +0.17 at the most cited (over 5,000), a wider spread
 than the title term's whole range. That let a hugely-cited adjacent document
 outrank the on-topic one -- "how does QUIC do key update" put RFC 9846 (TLS
 1.3, ~1,900 cites) above RFC 9001, whose section 6 is "Key Update" and which
-won on both passages and title (issue #233). The cap sits between the 90th
-(24) and 99th (~190) percentiles, so it bounds the outliers and leaves the
-ordinary range -- where the 0.02 weight was swept -- untouched. Swept over caps of 25 to 500 on the
-same 87 queries: recall@10 held, and 100 gave the best MRR (0.641 against
-0.595 uncapped). Below about 50, MRR falls under the uncapped figure.
+won on both passages and title (issue #233). A cap of 100 sits at about the
+98th percentile, so it bounds the outliers and leaves the range below it --
+where the 0.02 weight was swept -- untouched. Swept over caps of 25 to 500
+on the same 87 queries, 100 gave the best MRR (0.641 against 0.595
+uncapped) with recall@10 unchanged. Below about 50, MRR falls under the
+uncapped figure.
 
 The trade is stated rather than hidden: aggregating over sections favours
 broad documents. "when must a cache not store a response" ranks RFC 9110
@@ -60,7 +61,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, Generic, List, Sequence, TypeVar
+from typing import Callable, Dict, Generic, List, Optional, Sequence, TypeVar
 
 #: Sections that contribute to a document's score, and the fixed divisor.
 DEFAULT_TOP_SECTIONS = 3
@@ -120,7 +121,7 @@ def rank_documents(
     top_sections: int = DEFAULT_TOP_SECTIONS,
     title_weight: float = DEFAULT_TITLE_WEIGHT,
     citation_weight: float = DEFAULT_CITATION_WEIGHT,
-    citation_cap: int = DEFAULT_CITATION_CAP,
+    citation_cap: Optional[int] = DEFAULT_CITATION_CAP,
 ) -> List[RankedDocument[T]]:
     """Group `hits` by document and order the documents by the scheme above.
 
@@ -128,7 +129,8 @@ def rank_documents(
     show the sections that matched; only the top `top_sections` of them
     contribute to the ordering. The lookups are injected rather than imported
     so this stays a pure function over its inputs -- the metadata lives in
-    the `_rfc/` mirror, which the caller owns.
+    the `_rfc/` mirror, which the caller owns. `citation_cap=None` leaves
+    the count uncapped, for measuring the cap.
     """
     grouped: Dict[str, List[T]] = {}
     for hit in hits:
@@ -140,10 +142,13 @@ def rank_documents(
         # Fixed divisor: see the module docstring. `top_sections` is both how
         # many count and what we divide by.
         passages = sum(score_of(h) for h in ordered[:top_sections]) / top_sections
+        citations = max(0, citations_of(doc))
+        if citation_cap is not None:
+            citations = max(0, min(citations, citation_cap))
         score = (
             passages
             + title_weight * title_overlap(query, title_of(doc))
-            + citation_weight * math.log1p(min(citation_cap, max(0, citations_of(doc))))
+            + citation_weight * math.log1p(citations)
         )
         ranked.append(RankedDocument(doc=doc, score=score, hits=ordered))
 
