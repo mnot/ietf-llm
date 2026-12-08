@@ -245,15 +245,6 @@ def test_a_long_diff_is_cut_between_changes() -> None:
     assert len(out) <= 40_000
 
 
-def test_utf8_read_as_latin1_is_put_right() -> None:
-    from ietf_llm.mcp.draft_diff import _unmojibake
-
-    assert _unmojibake("Thom\u00c3\u00a9") == "Thom\u00e9"
-    # Real Latin-1, and text that is already right, are left alone.
-    assert _unmojibake("Thom\u00e9") == "Thom\u00e9"
-    assert _unmojibake("\u2014 \u00e9") == "\u2014 \u00e9"
-
-
 # --- The tool: which revisions, and where their text comes from ------------
 
 OLD = _layout("01", SECTIONS, 20, 1)

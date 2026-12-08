@@ -324,19 +324,6 @@ def _unnumbered_headings(lines: List[str], first_numbered: int) -> List[Heading]
     return out
 
 
-def _unmojibake(text: str) -> str:
-    """`text` with UTF-8 that was decoded as Latin-1 put right. Older gathers
-    stored a draft served without a charset that way (`ThomÃ©`), and the
-    archive copy of the other revision is decoded properly, so the two would
-    differ on every non-ASCII word."""
-    if text.isascii():
-        return text
-    try:
-        return text.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
-        return text
-
-
 def _parse(text: str, base: str, rev: str) -> _Revision:
     lines, breaks = _strip_pages(text)
     # Headings from the text before `_clean`, which strips the dot leaders
@@ -676,7 +663,7 @@ def _cached_text(base: str, rev: str) -> Optional[str]:
 
     # Also None when `requires_corpus` refuses the read (a first gather).
     _read_newest_draft(base, _read, "", rev=rev)
-    return _unmojibake(found[0]) if found and found[0].strip() else None
+    return found[0] if found and found[0].strip() else None
 
 
 def _revision_text(base: str, rev: str) -> Optional[str]:

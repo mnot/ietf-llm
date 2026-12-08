@@ -40,9 +40,10 @@ def _fetch_text(url: str) -> Optional[str]:
     if response.status_code == 404:
         return None
     response.raise_for_status()
-    # The archive does not always declare a charset, and requests would then
-    # decode `text/plain` as Latin-1; xml2rfc v3 output is UTF-8.
-    return response.content.decode("utf-8", errors="replace")
+    # Decoded as gather decodes it (`_download_one`), so a revision fetched
+    # here and one read from a corpus compare equal. Some archived drafts are
+    # double-encoded UTF-8; that is their text, and is diffed as it stands.
+    return response.text
 
 
 def fetch_draft_text(name: str, rev: str) -> Optional[str]:
