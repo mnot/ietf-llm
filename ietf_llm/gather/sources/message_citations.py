@@ -24,12 +24,9 @@ Detection rules:
 - Two list-archive flavours: IETF mailarchive (an opaque token) and the
   W3C `mid` redirector (an RFC 5322 Message-ID). Both appear as
   `_Archived-At:_` lines *and* inline in bodies.
-- Resolution is *within-scheme* (trailing slash / scheme / `www.`): a
-  `mailarchive` token is NOT mapped to a `w3.org/mid` Message-ID — the
-  two are different identifiers for the same message and not
-  string-convertible. A body citing the opposite scheme from the one a
-  list stamps therefore lands in "External" even when the target is
-  technically gathered. Documented limitation, same as `get_by_url`.
+- Matching tolerates trailing slash / scheme / `www.`, and a body citing
+  the other form from the one a list stamps still finds the message
+  (`formats.archive_urls`), as `get_by_url` does.
 - Skip quoted blocks (`> ` prefix) and each message's own
   `_Archived-At:_` line, so a message neither cites itself nor
   double-counts a URL it merely quoted.
@@ -52,6 +49,7 @@ from ...paths import (
     remove_stale_digest,
     threads_dir,
 )
+from ...formats.archive_urls import ArchiveUrlBridge
 from ...formats.mail_threads import THREAD_MSG_HEADER_RE
 from ...formats.thread_provenance import (
     CitationEdge,
@@ -109,7 +107,7 @@ def canonical_archive_url(url: str) -> str:
     Normalises scheme (→ https), a leading `www.`, a trailing slash, and
     drops a `#fragment`. Host is lowercased; the *path* is left as-is
     because a `w3.org/mid` Message-ID is case-sensitive. Mirrors the
-    tolerance of `find_chunks_by_url`, but never bridges schemes.
+    tolerance of `find_chunks_by_url`; `_resolve` bridges the two forms.
     """
     text = _trim_url(url).split("#", 1)[0]
     match = re.match(r"^(https?)://([^/]+)(.*)$", text, re.IGNORECASE)
@@ -215,8 +213,22 @@ def build_resolver(cache_dir: str) -> Dict[str, MessageRef]:
     return index
 
 
+def _resolve(
+    url: str, resolver: Dict[str, MessageRef], bridge: ArchiveUrlBridge
+) -> Optional[MessageRef]:
+    """The gathered message `url` names, in either archive form."""
+    target = resolver.get(url)
+    if target is None:
+        stored = bridge.counterpart(url)
+        target = resolver.get(stored) if stored is not None else None
+    return target
+
+
 def _scan_text(
-    text: str, relpath: str, resolver: Dict[str, MessageRef]
+    text: str,
+    relpath: str,
+    resolver: Dict[str, MessageRef],
+    bridge: ArchiveUrlBridge,
 ) -> List[MessageCitation]:
     """Scan one thread / issue file's text for archive-URL citations,
     deduped per (file, chunk_idx, url). A URL that resolves to the *same*
@@ -232,7 +244,7 @@ def _scan_text(
         if key in seen:
             continue
         seen.add(key)
-        target = resolver.get(url)
+        target = _resolve(url, resolver, bridge)
         if target and target.file == relpath and target.chunk_idx == chunk_idx:
             continue
         lo, hi = _message_bounds(cleaned, sections, match.start())
@@ -258,11 +270,12 @@ def scan_message_citations(
     against the gathered messages. Returns the flat citation list in
     stable order (by source file, then chunk)."""
     resolver = build_resolver(cache_dir)
+    bridge = ArchiveUrlBridge(resolver)
     out: List[MessageCitation] = []
     n_files = 0
     for path, relpath in iter_thread_issue_md_files(cache_dir):
         n_files += 1
-        out.extend(_scan_text(_read(path), relpath, resolver))
+        out.extend(_scan_text(_read(path), relpath, resolver, bridge))
     out.sort(key=lambda c: (c.src_file, c.src_chunk_idx, c.url))
     n_resolved = sum(1 for c in out if c.target)
     log(
@@ -384,10 +397,11 @@ def thread_openings(threads: Dict[str, str]) -> Dict[str, str]:
     resolver: Dict[str, MessageRef] = {}
     for relpath in sorted(threads):
         _index_thread(relpath, threads[relpath], resolver)
+    bridge = ArchiveUrlBridge(resolver)
     edges = [
         CitationEdge(c.src_file, c.src_chunk_idx, c.target.file if c.target else None)
         for relpath, text in threads.items()
-        for c in _scan_text(text, relpath, resolver)
+        for c in _scan_text(text, relpath, resolver, bridge)
     ]
     return opening_citations(
         edges, lambda relpath: opens_with_reply(threads[relpath].splitlines())

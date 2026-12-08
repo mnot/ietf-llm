@@ -298,10 +298,9 @@ def tool_find_message_citations(
       - Asking "who else referenced this message or decision?".
 
     `file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,
-    `pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. Within-scheme
-    resolution only (a `mailarchive` token is not bridged to a
-    `w3.org/mid` Message-ID), so real targets can show as external on
-    a list that stamps the opposite scheme from what bodies cite.
+    `pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. A
+    link in either archive form (`mailarchive.ietf.org/arch/msg/…` or
+    `w3.org/mid/…`) resolves to a message stored under the other.
     """
     cache = corpus_files_dir(wg)
     md = digest_path(cache, "message_citations")

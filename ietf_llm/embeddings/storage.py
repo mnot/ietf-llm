@@ -1079,11 +1079,10 @@ def _citation_url_variants(url: str) -> List[str]:
     only in those incidentals (a lone trailing slash caused a real
     "not in the corpus" miss). Return the small set of forms to match.
 
-    This bridges *within-scheme* variance only. It deliberately does
-    not map a `mailarchive.ietf.org/arch/msg/<token>` permalink to a
-    `www.w3.org/mid/<message-id>` one (or vice versa): the token is an
-    opaque hash and the mid is the RFC 5322 Message-ID, so the two are
-    not string-convertible without an identity map we do not hold.
+    This bridges *within-scheme* variance only. Mapping a
+    `mailarchive.ietf.org/arch/msg/<token>` permalink to a
+    `www.w3.org/mid/<message-id>` one (or the reverse) takes the stored
+    URLs as a whole: see `archive_urls` and `formats.archive_urls`.
     """
     text = url.strip()
     if text.startswith("<") and text.endswith(">"):
@@ -1164,6 +1163,26 @@ def find_chunks_by_url(
                 )
             )
         return out
+    finally:
+        conn.close()
+
+
+def archive_urls(wg: str) -> List[str]:
+    """Every list-archive permalink (`mailarchive.ietf.org/arch/msg/…` or
+    `w3.org/mid/…`) stamped on a chunk, for `formats.archive_urls` to bridge
+    a citation in the other form."""
+    conn = _try_connect_ro(wg)
+    if conn is None:
+        return []
+    try:
+        have = {r[1] for r in conn.execute("PRAGMA table_info(chunks)")}
+        if "url" not in have:
+            return []
+        cur = conn.execute(
+            "SELECT DISTINCT url FROM chunks WHERE url LIKE '%mailarchive.ietf.org/arch/msg/%' "
+            "OR url LIKE '%w3.org/mid/%'"
+        )
+        return [str(row[0]) for row in cur.fetchall()]
     finally:
         conn.close()
 
