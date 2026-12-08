@@ -19,7 +19,7 @@ dependencies = [
     "requests",
     # Floor: 2.6 bounds decompression per streamed read (CVE-2025-66471), which
     # the gh-pages archive size cap relies on. requests alone allows 1.26.
-    "urllib3>=2.6",
+    "urllib3>=2.8.0",
     "beautifulsoup4",
     "pypdf",
     # `override` (typing.override is 3.12+; we support 3.10), and
