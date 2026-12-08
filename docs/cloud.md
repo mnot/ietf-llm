@@ -28,8 +28,10 @@ default).
   - The `rollback`, `unlock` and `rm` commands ([Recover](operating.md#recover)) need the gather
     job's credentials; the replica's aren't enough.
 - **An embedding endpoint** ([Embeddings](embeddings.md#use-a-remote-endpoint)). The container image
-  has no torch. `search_rfc_text` can't embed its query on a torch-free replica and says so; the other
-  RFC tools work.
+  has no torch. `search_rfc_text` can't embed its query on a torch-free replica and says so, unless
+  `IETF_LLM_QUERY_MODEL` names an endpoint model that reproduces the RFC index's vectors
+  ([Embeddings](embeddings.md#search-an-index-built-on-device-from-a-torch-free-server)); the other RFC
+  tools work either way.
 - **Scratch space** on each host, in `IETF_LLM_SCRATCH_DIR` (default `<cache dir>/.scratch`), on a
   local filesystem such as tmpfs or ext4, since NFS and EFS refuse the `flock` its cleanup needs. It
   holds the corpora the host serves, with room for a second copy of each while a new version

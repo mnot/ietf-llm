@@ -196,7 +196,9 @@ def embed_endpoint() -> Iterator[str]:
         server = http.server.ThreadingHTTPServer((_HOST, 0), _EmbedHandler)
     except OSError as exc:
         _unavailable(f"cannot bind a loopback port: {exc}")
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     try:
         yield f"http://{_HOST}:{server.server_address[1]}/v1"
     finally:

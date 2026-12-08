@@ -92,9 +92,31 @@ To review a specification that uses HTTP, go through the following steps.
 3. Check every protocol element the document names -- each method, status code, field, cache directive and validator -- against its definition in RFC 9110 or RFC 9111, not against what the name suggests. This is a separate pass from step 2, and the one that gets skipped: a design-level read finds the wrong shape, and finds nothing when the shape is right and the directive is wrong.
 4. Read every example message as though implementing from it, because someone will. Check each field against its definition, each status code against the situation it illustrates, and any intermediary's behaviour against what a cache actually does.
 5. Double check the document's references for currency and correctness (see "References").
-6. Produce findings per the `ietf-reviewing` skill. The template below is for the review text, if one is asked for.
+6. Classify and order the findings per "Classifying Findings".
+7. Produce findings per the `ietf-reviewing` skill. The template below is for the review text, if one is asked for.
 
 If the specification is a revision, check for prior HTTP reviews (from this reviewer or others, e.g. HTTPDIR) and reconcile against them: note which points were addressed and which recur unchanged.
+
+### Classifying Findings
+
+Raise a finding as an issue -- one that should block approval, however small the fix -- when:
+
+* the text contradicts a MUST or MUST NOT in HTTP, BCP 56 or BCP 190, or changes what a method, status code or field means;
+* the normative text leaves something observable on the wire undefined; or
+* a design choice that recurs through the document defeats something HTTP provides (see "Goals for Using HTTP").
+
+Raise the rest as comments: points the authors can answer without changing the design. Promote a comment to an issue once it turns out to be an instance of one of the above.
+
+Raise a recurring choice once, as one issue that leads with the cause and cites each section where it shows. Problem types with no status code, per-item results inside a 200, and a `status` member that differs from the response's are one issue -- problem details used outside their intended use -- not three.
+
+Order issues by kind:
+
+1. departures from a MUST or MUST NOT in BCP 56 or BCP 190;
+2. redefinition of generic semantics;
+3. behaviour left undefined;
+4. pointers to other reviews (e.g., security).
+
+Don't rate the review result higher because the fixes are small.
 
 ### Review Template
 
@@ -109,9 +131,13 @@ _assess, at a high level, how likely the specification is to benefit from using 
 
 _assess, at a high level, how Web-compatible the specification is; see "Web Compatibility"_
 
-## Technical Recommendations
+## Issues
 
-_For each relevant skill section, create a `###` subsection and evaluate the specification's conformance, making concrete recommendations. Omit sections that don't apply. Where it aids the authors, separate factual defects that have a single correct answer (state the correction) from design choices that need an author decision (pose these as questions rather than diffs) -- the former are harder to leave unaddressed when they can't be reframed as matters of taste._
+_One `###` subsection per issue, per "Classifying Findings" and in the order it gives. Lead with the cause, then cite the sections where it shows. For a factual defect with a single correct answer, state the correction; for a design choice that needs an author decision, pose a question rather than a diff._
+
+## Comments
+
+_One numbered item each: the section, the text, and a question or a correction._
 
 ## Editorial Nits
 
@@ -174,6 +200,8 @@ Assuming that a server's namespace (or a portion of it) is exclusively for one a
 
 Specifications that use HTTP MUST NOT specify fixed paths for their resources. For example, specifying that `/app/widget.xml` is the path for a particular resource in the protocol is not allowed. See [BCP 190 / RFC 8820](https://www.rfc-editor.org/rfc/rfc8820) for details.
 
+A RECOMMENDED or default path is still a fixed path, and so is a path that examples or a machine-readable model (e.g., OpenAPI) present as the one to use.
+
 The one exception to this is a `/.well-known` URI -- see "Discovery".
 
 Instead of statically defining URI paths, it is RECOMMENDED that applications define and use typed links -- either by adding URIs with specific semantics to application-specific representation formats, or by using the generically-typed link relations defined in [RFC 8288](https://www.rfc-editor.org/info/rfc8288/).
@@ -211,6 +239,28 @@ If an application needs redirects to be followed automatically, it MUST say so, 
 Redirects can be cached when appropriate cache directives are present, but they aren't "sticky": redirecting one URI doesn't imply that similar URIs (e.g., with different query parameters) are redirected.
 
 Applications are encouraged to specify that 301 and 302 change the subsequent request method from POST (but no other method) to GET, for compatibility with browsers. A redirected request's header fields are generally copied from the original, but some change -- e.g., Authorization and Cookie will change if the origin (and sometimes path) changes. If a request header field the application defines needs to be modified or removed on redirect, say so -- but don't rely on it, since generic clients won't be aware of the requirement.
+
+### Content Negotiation
+
+Proactive content negotiation is most often used to negotiation compression of the message content, using Accept-Encoding. Formats can be negotiated with Accept, and language with Accept-Language.
+
+Be aware that using proactive content negotiation can impact cache efficiency, and requires Vary to be sent on responses. In most cases, reactive content negotiation (i.e., allowing clients to pick between multiple links) is more efficient.
+
+Proactive content negotiation headers like Accept state the client's preferences for the response (for Accept, the media type). They don't choose the status code, whether the response has content, or which operation the server performs.
+
+A client that wants no content in a successful response can send `Prefer: return=minimal` (Section 4.2 of RFC 7240); the server still decides.
+
+### Callbacks and Webhooks
+
+Where the application sends requests to a server someone else runs -- a callback, a webhook, a notification -- the specification defines an HTTP client for that exchange. Specify:
+
+* the method;
+* the media type and shape of the content;
+* which status codes count as delivery;
+* whether redirects are followed (see "Redirection"); and
+* what happens on failure or timeout, including retries (see "Retries and Overload").
+
+Registering a URL for the server to request lets a client point the server at hosts it can reach and the client can't: server-side request forgery (SSRF). Raise it for the security review.
 
 ## Content
 
@@ -260,6 +310,21 @@ POST is the appropriate method for data processing, and for resource creation or
 
 Because a browser can be coaxed into cross-site request forgery (CSRF) from an arbitrary site, an application whose state can be changed with POST needs to consider browsers even if it doesn't intend to be used by one; see "Security".
 
+### PUT
+
+PUT replaces the whole state of the target resource with the enclosed representation (Section 9.3.4 of HTTP). Check that:
+
+* the target is a resource a client can GET, since a successful PUT suggests a later GET returns an equivalent representation;
+* a partial update uses PATCH, POST, or a PUT to a separately identified resource holding that part (Section 14.5 of HTTP), not a PUT carrying only the members being changed;
+* a request that applies several independent changes and reports a result for each is not a PUT (see "Batch Operations"); and
+* success is 201 (Created) when the PUT creates the resource, and otherwise 200 or 204 -- both MUST-level in Section 9.3.4.
+
+### DELETE
+
+* On success, a server SHOULD send 202 (not yet enacted), 204, or 200 with a representation describing the status (Section 9.3.5 of HTTP).
+* Content in a DELETE request has no generally defined semantics and cannot alter the meaning or target of the request (Section 9.3.5 of HTTP). Don't define one.
+* The target URI says what is deleted. Don't let an omitted optional parameter widen it -- a DELETE with no identifier must not mean "delete everything".
+
 ### PATCH
 
 PATCH allows a client to deterministically update the state of a resource using a patch format. When specifying use of PATCH, the specific patching algorithm MUST be determined by the media type of the request; resources MUST NOT assume a patch type without this information.
@@ -305,6 +370,19 @@ Therefore, applications should:
 
 Applications MUST only use registered status codes, and MUST NOT re-specify their semantics -- even by copying their definition. It is NOT RECOMMENDED that specific reason phrases be required; the reason phrase has no function in HTTP, isn't guaranteed to be preserved, and isn't carried at all in HTTP/2 or HTTP/3.
 
+One response that carries the result of several independent operations needs a status code for the whole as well as a result for each. 207 (Multi-Status) provides one (Section 11.1 of RFC 4918). Its default content is XML (Section 13 of RFC 4918), so a document using another format has to define it. See also "Batch Operations".
+
+### Problem Details
+
+[Problem Details](https://www.rfc-editor.org/rfc/rfc9457) are designed for a specific use -- adding information to an existing HTTP status code in a response, so that the application doesn't have to define its own format. They are not a generic warning or error reporting mechanism in HTTP, and should map one-to-one with a status code (or small set of them). If a use falls outside of this, recommend defining a separate format.
+
+Where a document uses them, check that:
+
+* each problem type documents its type URI, a title, and the status code it is used with (Section 4 of RFC 9457);
+* the `status` member, where present, equals the response's status code (Section 3.1.2 of RFC 9457) -- so a problem details object describes the response it is in, and doesn't fit as a per-item entry in a response that reports several results;
+* nothing expects clients to parse `detail` (Section 3.1.4 of RFC 9457); information a client acts on goes in an extension member; and
+* application-specific types are documented in the application's own specification, since the HTTP Problem Types registry doesn't accept them (Section 4.2 of RFC 9457).
+
 ### Defining New Status Codes
 
 Extending HTTP with new status codes is rare, and requires a new IETF consensus specification. Most often, the HTTP Working Group (httpbis) is the appropriate venue for their discussion, although other Working Groups that are chartered to work on specific HTTP extensions might too.
@@ -327,6 +405,7 @@ Otherwise, it is usually better to convey application-specific information elsew
 
 The semantics of existing fields MUST NOT be redefined without updating their registration or defining an extension to them (where that is allowed). For example, an application cannot specify that the Location header field has a special meaning in a certain context.
 
+
 Request header fields used to select ("vary") a response have consequences for caching, and need careful consideration; see "Caching". Fields that carry application state (e.g., Cookie) have their own considerations; see "Security".
 
 ### Defining New Fields
@@ -335,7 +414,27 @@ New fields MUST be registered.
 
 HTTP fields defined in the IETF should be [Structured Fields](https://httpwg.org/specs/rfc9651.html). This isn't an official policy, but many participants will argue that their interoperability and security benefits override most other concerns, so failing to use them may cause issues during Last Call.
 
-Field names should be short -- there is overhead even when field compression is used -- but appropriately specific. A field that is specific to an application can use an identifier for that application as a prefix, separated by a hyphen; e.g., the "example" application might define "example-foo", "example-bar", and "example-baz". The motivation is to avoid consuming more generic field names, not to reserve a portion of the namespace for the application.
+Field names should be short -- there is overhead even when field compression is used -- but appropriately specific. A field that is specific to an application can use an identifier for that application as a prefix, separated by a hyphen; e.g., the "example" application might define "example-foo", "example-bar", and "example-baz". The motivation is to avoid consuming more generic field names, not to reserve a portion of the namespace for the application. Don't repeat context the message already supplies (that the field is in a response, or the application's full name), and don't take a generic term such as "Desc" -- the namespace is shared.
+
+Compression is one consideration in designing a field; see "Field Compression".
+
+### Field Compression
+
+Compression is one input to a field's design, alongside its semantics, how clear it is to humans reading it, its data model, its extensibility, and whether intermediaries add values to it where appropriate (a field that each hop appends to can't be split into per-member fields). Where they conflict with the list below, make the trade-off explicitly; compression alone rarely decides it.
+
+HTTP/2 compresses fields with HPACK (RFC 7541) and HTTP/3 with QPACK (RFC 9204). Neither behaves like GZIP: each indexes a whole field line (name and value), and a later message can refer to an entry only if the line matches it exactly. A field whose values churn the table evicts entries for other fields, so the cost isn't confined to the field itself.
+
+Where nothing else argues against it, design each new field to fit:
+
+* Prefer a field whose value doesn't change over the life of a connection. It goes on the wire once and is referenced thereafter, so the more messages carry it, the more it saves.
+* Avoid a field whose value changes often. Each distinct value takes a table entry (name, value, and 32 octets of overhead), evicts other entries, and is sent as a literal every time if it's too big to index. `Date` is the example.
+* Keep values small. 20 to 100 octets is fine; a 2 KiB value takes half the default 4096-octet table, and many implementations won't index one that size.
+* Give each independently varying value its own field. One field combining members with 20, 2, 10 and 2 possible values has 800 distinct values, each needing its own entry; four fields have 34 between them.
+* Define separate fields rather than one field that senders are expected to split across several field lines. Senders forget to, and intermediaries may combine the lines again.
+* Specify a canonical serialisation: one form of quoting, whitespace, punctuation and member order, so equivalent values are byte-identical. Structured Fields supply this. Intermediaries merge many clients onto one connection, so implementations that vary will be seen together.
+* Don't tune for a compressor's internals, such as which characters get short Huffman codes. They differ between HPACK and QPACK and are likely to change.
+
+In review, check every field whose value can vary from message to message against this list, including one defined as a Structured Fields Dictionary or List. Raise a hit as a question about the trade-off, not as a defect.
 
 ## Caching
 
@@ -462,6 +561,18 @@ Tunnelling indicates that the application is unlikely to realise most of the ben
 
 Tunnelling is not forbidden in specifications, but careful attention needs to be paid to how HTTP is used, because authors that do not engage deeply with the protocol often make invalid assumptions about how the protocol is deployed -- for example, assuming that connections are stateful.
 
+### Endpoints
+
+A specification organised around "endpoints" -- each a path and a method naming an operation -- has usually designed a remote procedure call interface and mapped it onto HTTP. BCP 56 has applications focus their specifications on their resources (Section 3.1 of RFC 9205), and specify server behaviour as resources identified by link relations, the media types they consume and produce, and the fields they use (Section 4.2 of RFC 9205). Neither BCP 56 nor BCP 190 uses "endpoint"; RFC 9110 uses it only for the ends of the communication chain.
+
+Where a document lists endpoints, check for:
+
+* fixed paths (see "Linking");
+* operations named in the path or the content instead of expressed through method semantics (see "Tunnelling");
+* state a client can only get as the result of an operation, with no resource to GET, which gives up caching and linking.
+
+Recast each endpoint as a resource type: what its state is, which formats represent it, which methods apply, and how a client finds it. See "Define Your Resources and Representations".
+
 ### Stateful Connections
 
 HTTP's use of the underlying transport protocol is stateless. Just because two messages occurred on the same connection does not guarantee that they will remain on the same connection when forwarded to a downstream recipient.
@@ -475,6 +586,13 @@ Cookies re-establish the association between messages, but a cookie only identif
 The generic HTTP syntax allows a GET request to contain content, but only so that message parsers can be generic. Content in a GET is not recommended, has no meaning, and will be ignored or rejected by generic HTTP software -- intermediaries, caches, servers, and client libraries. Use the query component of the URI, POST, or QUERY; see "GET".
 
 Specifications MUST NOT use GET with content.
+
+### Batch Operations
+
+An endpoint that accepts several operations in one request and returns their results together hides those operations from intermediaries -- caches, WAFs and logs see one request -- and needs machinery of its own for correlation, partial failure and asynchronous completion. HTTP/2 and HTTP/3 already multiplex concurrent requests on one connection.
+
+Ask what the batch provides that concurrent requests don't -- ordering with stop on failure, or atomicity -- and whether the document specifies it.
+
 
 ### Mandatory Features
 

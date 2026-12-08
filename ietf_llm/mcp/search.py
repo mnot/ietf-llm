@@ -15,6 +15,12 @@ from ..embeddings import (
     related,
     search,
 )
+from ..embeddings.models import query_prefix
+from ..embeddings.query_model import (
+    accepted_query_model,
+    query_model_for,
+    stand_in_note,
+)
 from ..log import Verbosity
 from .annotations import offline_read
 from .banners import (
@@ -92,15 +98,50 @@ def embed_for_search(wg: str, query: str) -> "Tuple[Optional[str], Any]":
     model = index_model(wg)
     if model is None:
         return None, None
-    return model, embed_query(model, query, Verbosity.QUIET)
+    return model, embed_query(model, query, Verbosity.QUIET, corpus=wg)
+
+
+def _corpus_query_vector(
+    corpus: str, model: str, query: str, q_vecs: Dict[Tuple[str, str], Any]
+) -> Tuple[Tuple[str, str], Any]:
+    """The model `query` is embedded with for `corpus` (whose index records
+    `model`) and its vector, embedding only on a miss in `q_vecs`. That cache
+    is keyed by the query model, which IETF_LLM_QUERY_MODEL can make differ
+    from the index's own, and by the instruction prefix, which follows the
+    index's model. Returns that (query model, prefix) key with the vector:
+    corpora are comparable only when their keys match."""
+    q_model = query_model_for(corpus, model)
+    key = (q_model, query_prefix(model))
+    if key not in q_vecs:
+        q_vecs[key] = embed_query(model, query, Verbosity.QUIET, query_model=q_model)
+    return key, q_vecs[key]
+
+
+def _group_label(key: Tuple[str, str], groups: Dict[Tuple[str, str], Any]) -> str:
+    """How the mixed-model notice names a group: its query model, plus
+    whether the query carried the instruction prefix when another group
+    shares the model without it."""
+    model, prefix = key
+    if sum(1 for other in groups if other[0] == model) == 1:
+        return f"`{model}`"
+    return f"`{model}` ({'with' if prefix else 'without'} the query instruction)"
 
 
 def embed_failed_message(model: str) -> str:
-    """The reply when the query could not be embedded, so no search ran."""
+    """The reply when the query could not be embedded, so no search ran.
+    `model` is the index's; the message names the stand-in model when
+    `IETF_LLM_QUERY_MODEL` was the one that failed."""
+    stand_in = accepted_query_model(model)
+    why = (
+        f"`{stand_in}`, which stands in for the index's `{model}`: the "
+        "embedding request failed"
+        if stand_in
+        else f"`{model}`: the model is unavailable or the embedding request failed"
+    )
     return (
-        f"(no search was run — the query could not be embedded with `{model}`: "
-        "the model is unavailable or the embedding request failed; see the "
-        "server log. Retry, or use `grep_corpus` for exact wording.)"
+        f"(no search was run — the query could not be embedded with {why}; "
+        f"see the server log. {stand_in_note(model)}Retry, or use `grep_corpus` "
+        "for exact wording.)"
     )
 
 
@@ -681,7 +722,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     # Per corpus: read its embedding-model id (governs score comparability),
     # then run the same single-corpus search() and tag the hits.
     per_corpus: Dict[str, List[Any]] = {}
-    model_by_corpus: Dict[str, str] = {}
+    model_by_corpus: Dict[str, Tuple[str, str]] = {}
     no_index: List[str] = []
     empty: List[str] = []
     dropped_versions = 0
@@ -690,7 +731,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
     # A model whose embed fails is not retried per corpus (each retry can cost
     # the full timeout while pinning a worker); its corpora are reported as
     # skipped rather than as having no hits.
-    q_vecs: Dict[str, Any] = {}
+    q_vecs: Dict[Tuple[str, str], Any] = {}
     embed_failed: Dict[str, List[str]] = {}
     for corpus in known:
         try:
@@ -698,10 +739,9 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
             if model is None:
                 no_index.append(corpus)
                 continue
-            if model not in q_vecs:
-                q_vecs[model] = embed_query(model, query, Verbosity.QUIET)
-            if q_vecs[model] is None:
-                embed_failed.setdefault(model, []).append(corpus)
+            vec_key, q_vec = _corpus_query_vector(corpus, model, query, q_vecs)
+            if q_vec is None:
+                embed_failed.setdefault(vec_key[0], []).append(corpus)
                 continue
             # Over-fetch when collapsing draft revisions so each corpus can
             # still contribute k distinct items to the merge.
@@ -718,7 +758,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
                 role=role,
                 snippet_chars=snippet_chars,
                 verbose=Verbosity.QUIET,
-                q_vec=q_vecs[model],
+                q_vec=q_vec,
                 q_model=model,
             )
         except IndexUnreadable as err:
@@ -732,7 +772,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
             empty.append(corpus)
             continue
         per_corpus[corpus] = hits[:k]
-        model_by_corpus[corpus] = model
+        model_by_corpus[corpus] = vec_key
 
     # Skip diagnostics — surfaced whether or not any hits came back, so a
     # caller always learns which requested corpora contributed nothing.
@@ -773,9 +813,12 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
         body += [f"_Skipped — {n}._" for n in skip_notes] + unreadable_lines
         return "\n".join(body)
 
-    # Group corpora by embedding-model id (insertion order = first-seen).
-    # Scores are directly comparable only within a group; see index_model.
-    groups: Dict[str, List[str]] = {}
+    # Group corpora by the query vector they were searched with: the model it
+    # was embedded with and its instruction prefix (insertion order =
+    # first-seen). Scores are directly comparable only within a group (see
+    # index_model); an index whose stand-in query model passed its check is
+    # in that model's space.
+    groups: Dict[Tuple[str, str], List[str]] = {}
     for corpus in known:
         if corpus in per_corpus:
             groups.setdefault(model_by_corpus[corpus], []).append(corpus)
@@ -816,10 +859,10 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
             "comparable across them — grouped by model and interleaved by "
             "rank:_"
         )
-        for model, members in groups.items():
-            lines.append(f"_  • `{model}`: {', '.join(members)}_")
+        for key, members in groups.items():
+            lines.append(f"_  • {_group_label(key, groups)}: {', '.join(members)}_")
     else:
-        only_model = next(iter(groups))
+        only_model = next(iter(groups))[0]
         lines.append(
             f"_Ranked across {len(queried)} corpora ({', '.join(queried)}); "
             f"all share embedding model `{only_model}`, so scores are "

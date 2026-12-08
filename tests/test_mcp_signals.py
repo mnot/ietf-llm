@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import pytest
 
+from ietf_llm.gather import runner
 from ietf_llm.store.control import KvControlPlane
 
 from signal_mcp_server import build_control
@@ -621,11 +622,14 @@ def test_sigterm_then_ctrl_c_during_the_drain_still_releases(
 
 
 def test_a_release_that_gave_up_is_not_repeated(start: Callable[..., _Run]) -> None:
-    run, _ = _gathering(start, "http", stuck_release=True, real_budgets=True)
+    run, _ = _gathering(start, "http", stuck_release=True)
+    budget = runner.SHUTDOWN_WAIT_S * _TIME_SCALE
     begun = time.monotonic()
     run.proc.send_signal(signal.SIGINT)
     run.wait(timeout=15.0)
-    assert time.monotonic() - begun < 8.0, "one 5 second budget, not two"
+    # A repeat costs a whole second budget; the 0.5s is for the exit, which
+    # the scale does not shorten, on a loaded runner.
+    assert time.monotonic() - begun < 2 * budget + 0.5, "one budget, not two"
     assert run.stderr.count("gave up on tls") == 1
     assert run.stderr.count("gather: server stopping") == 1
 

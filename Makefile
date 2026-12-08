@@ -18,11 +18,13 @@ tidy: tidy_py
 # (pytest-xdist, one worker per CPU). Work stealing keeps a run of slow tests
 # in one file (test_mcp_signals.py) from landing on a single worker.
 # `make test PYTEST_WORKERS=0` runs it serially, in one process.
+# --durations lists the slowest tests, so a new one that waits shows up in
+# the CI log rather than only as a longer run.
 PYTEST_WORKERS ?= auto
 
 .PHONY: test
 test: venv
-	$(VENV)/python -m pytest -n $(PYTEST_WORKERS) --dist worksteal tests/
+	$(VENV)/python -m pytest -n $(PYTEST_WORKERS) --dist worksteal --durations=10 tests/
 
 # Rewrite tests/tool_schemas.json, the snapshot of every tool as a client sees
 # it, after an intended change to a tool's name, description, schema or hints.

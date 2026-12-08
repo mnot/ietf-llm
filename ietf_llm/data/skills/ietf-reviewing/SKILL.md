@@ -1,7 +1,7 @@
 ---
 name: ietf-reviewing
 description: How to review an Internet-Draft. Use when asked to review, critique, or assess a draft or specification -- a directorate or IETF Last Call review, a WGLC response, a dispatch or call-for-adoption assessment, or an informal "what do you make of this draft". Produces findings for a human reviewer rather than finished review text; writing the review is a separate, optional step.
-compatibility: Built around the ietf-llm MCP server for the gathered IETF record and live Datatracker state; an informal read works without it, but a review for the record degrades badly -- see the skill body. Uses rfcdiff for revision diffs, and the ietf-http skill for two of the architectural lens texts; both degrade gracefully. Dispatches subagents at two steps; where the harness requires the user to request them, Step 0 asks.
+compatibility: Built around the ietf-llm MCP server for the gathered IETF record and live Datatracker state; an informal read works without it, but a review for the record degrades badly -- see the skill body. Uses the ietf-http skill for two of the architectural lens texts, and degrades gracefully without it. Dispatches subagents at three steps; where the harness requires the user to request them, Step 0 asks.
 license: CC-BY-4.0
 ---
 
@@ -16,35 +16,35 @@ separate step in `delivering.md`, taken after those decisions.
 
 ## How the steps run
 
-Run them in order, one at a time, except around Step 4's dispatches. Step 3 fires with them. Steps
-5 to 7 run while they are out, taking Step 6 when the actor table lands. Bring it all back for
-Step 8, which dispatches again over what survives its scope questions. Step 10 dispatches once more,
-over what survives Step 9.
+Run them in order, one at a time, except around Step 3's dispatches: Steps 4 to 7 run while they
+are out, taking Step 6 when the actor table lands. Bring it all back for Step 8, which dispatches
+again over what survives its scope questions. Step 10 dispatches once more, over what survives
+Step 9.
 
-Five files sit beside this one, each read at the point it is called for:
+These files sit beside this one, each read at the point it is called for:
 
 - `special-cases.md` -- what a particular kind of review or document adds before the method
   starts. Step 1.
-- `nits.md` -- running idnits, and the checks it does not reach. Step 4.
+- `nits.md` -- running idnits, and the checks it does not reach. Step 3.
+- `nits-by-hand.md` -- the idnits checks, by hand, where idnits is not installed. Step 3, from
+  `nits.md`.
 - `quoting.md` -- checking a quote against the text it came from. Step 8.
 - `findings.md` -- the shape of the output. Step 11.
 - `delivering.md` -- writing the review, or filing issues. Optional, and after Step 11.
 
-## 0. Establish what the run has
+## 0. Establish tool availability
 
-**Check each tool before relying on it.** A tool named in your instructions is not a tool you have.
+**Check each tool before relying on it.** A tool named in your instructions is not a tool you have. If a tool is available, strongly prefer it to doing things yourself. In particular, if `ietf-llm` is available, you should only use tools like `curl` when you use it first and it doesn't return what you need.
 
-- **`ietf-llm`** -- the MCP server carrying the gathered record. Call `list_corpora`.
-- **`rfcdiff`** -- the revision differ. Run `rfcdiff --version`.
+- **`ietf-llm`** -- the MCP server carrying the gathered record. Call `list_corpora` to check its proper operation.
 - **The `ietf-http` skill** -- the text behind the `rfc8820` and `rfc9205` rubrics. Resolve either
   one's `Text:` path.
 
-**If your harness requires user permission to use subagents, get it now.** Steps 4, 8 and 10 are
-written around them -- roughly a dozen at Step 4, one for the record search at Step 8, and one per
-claim at Step 10 on a WGLC or later review. Ask once, for all three.
+**If your harness requires user permission to use subagents, get it now.** Steps 3, 8 and 10 are
+written around them. Ask once, for all three.
 
-**Then name each absence and what it costs, in one message before Step 1.** The list below carries
-both.
+**Then, if any are absent, list them and warn what this will cost, in one message before Step 1.** 
+See below for details.
 
 ### Without the tooling
 
@@ -64,17 +64,13 @@ both.
   They take different filters, and neither takes the obvious `?doc=`. On the ballot endpoint that
   errors; on the assignment endpoint it is *ignored*, returning every assignment in the datatracker
   in a well-formed response. Keep the revision field on both -- it is the whole value of the join.
-- **No `rfcdiff`.** A single script, no install:
-  <https://raw.githubusercontent.com/ietf-tools/rfcdiff/main/rfcdiff>
-  Failing that, strip page headers, footers and form feeds before a raw `diff`.
-- **No subagents, or no permission to use them.** Steps 4, 8 and 10 are written around dispatch,
+- **No subagents, or no permission to use them.** Steps 3, 8 and 10 are written around dispatch,
   and Step 0 settles which case you are in. Run the passes serially, in the order they are listed,
-  and expect several times the wall-clock.
-
-  Concurrency is only cost. Isolation is not: Step 4's research contexts keep other people's
-  material out of yours, and Step 10 tests a claim with something that did not build it. Run in
-  your own context they lose both, so record it in *Could not obtain* and count neither as
-  independent.
+  and expect several times the wall-clock. 
+  
+  Subagents are also used for isolation: Step 3's research contexts keep other people's material
+  out of yours, and Step 10 tests a claim with something that did not build it. Run in your own
+  context they lose both, so record it in *Could not obtain* and count neither as independent.
 
 ### Obtaining RFC text
 
@@ -84,11 +80,11 @@ also shipped beside their rubrics -- each rubric's **Text:** line names its copy
 fallback without `ietf-llm`. For any other RFC without `ietf-llm`, use the plain-text file at
 `https://www.rfc-editor.org/rfc/rfcNNNN.txt`.
 
-Name this route in every dispatch that may need RFC words; a fresh context does not know it.
+Give this instruction to every dispatch that may need RFC access; a fresh context does not know it.
 
 ## 1. Establish the review question
 
-A review answers the question in front of the audience:
+The underlying question (and your stance) will change depending on the stage of a review:
 
 | Stage | The question |
 |---|---|
@@ -99,45 +95,41 @@ A review answers the question in front of the audience:
 | IETF Last Call / directorate | Is there a blocking problem? |
 | Approved, RFC Editor queue | Must anything be fixed before publication, and can AUTH48 fix it? |
 
-The table is about the document's stage. The review type is a separate axis: an early directorate
-review asks "what has to change" whatever the stage.
-
 Answer the stage's own question even when the group is about to move past it. Chairs contemplating
 a Last Call on a document nominally in progress add a second question -- is it ready for the next
 stage -- rather than replacing the first.
 
-`draft_status` reports the WG stream state, where a declared Last Call shows and an intended one
-does not.
+`draft_status` reports the document state, but note that this does not account for upcoming transitions.
 
 Write the question down before reading. Your provisional view, in Step 9, is the answer to it. If
 the request carried a note from the AD or chair, read it first -- it usually says what they actually
 want looked at.
 
-### The revision and the stage
+### Lock the draft revision
 
-**Establish both before you read anything.** If you are working from a
+**Establish the correct draft revision before you read anything.** If you are working from a
 gathered corpus, compare it against the live state now. If the corpus is behind or missing, start
 the gather now. Verify the text you are about to read cold against the authoritative source.
 
-### The review coverage
+### Survey review coverage
 
-**At or past WGLC, establish it before you read the draft.** `review_record(name)`
+**At or past WGLC, establish review coverage before you read the draft.** `review_record(name)`
 gives every review and ballot position with the revision it was cast against, and leads with
 whether anything has examined the current one.
 
-Coverage, not content. What a reviewer found waits for Step 4A, which dispatches it to a context of
-its own so it stays out of the cold read; the ballot text and the gathered `ballots/` digest belong
-there too, not here.
+Only establish coverage at this point, not content. What a reviewer found waits for Step 3A, which
+dispatches it to a context of its own so it stays out of the cold read; the ballot text and the
+gathered `ballots/` digest belong there too, not here.
 
-Read the two halves separately, as it reports them. Reviews and ballot routinely disagree -- an AD
-who has re-balloted on the current text while the directorate reviews stop two revisions back is not
-a document anyone has re-read. Where a half has examined nothing current, say so first: a concern in
-text no reviewer has seen is a different concern.
+Reviews and ballot positions routinely stop at different revisions -- read them separately rather
+than folding them into one coverage judgement. For example, an AD may have re-balloted on the
+current text while the directorate reviews stop two revisions back. Where reviews or ballot
+positions have examined nothing current, note that first, and identify the revision they stop at.
 
-Read the rows that produced nothing, too. A rejected assignment and a directorate that never
-returned are facts about the coverage, and they are the rows the eye skips.
+Read the rows that produced nothing, too: a rejected assignment and a directorate that never
+returned are coverage facts, not rows to skip past.
 
-### The corpus
+### Ground the corpus
 
 **Check its source inventory, not the gather's status.** A gather reports `done` while
 saying nothing about a source it never had, so `gather_status` will not tell you the issue tracker
@@ -161,18 +153,20 @@ licenses claims that a point was never raised anywhere:
 
 Gather what is missing now. What you cannot gather bounds every negative the review makes -- Step 8.
 
-### The reviewer's own standing
+### Note the reviewer's standing
 
 Two things about the person whose name this goes out under change what the findings have to say.
 What is their role in this group -- chair, AD, author or editor of this document? And did they write
-or edit anything the draft normatively references? Ask rather than infer; the reference list and the
-RFCs' own author lines settle the second.
+or edit anything the draft normatively references? 
+
+Ask rather than infer the first; the reference list and the RFCs' own author lines settle the
+second.
 
 Where either holds it goes in *Your call* at Step 11. Neither softens a finding.
 
-### Special cases
+### Check for special cases
 
-Read the section that applies in `special-cases.md` before going on:
+If one applies, read the section that applies in `special-cases.md` before going on. This currently covers:
 
 - a directorate assignment
 - a revision of a published document
@@ -204,54 +198,26 @@ confirm or refute a point is unavailable -- an RFC body, a registration template
 specification -- raise the point with the uncertainty stated. Say "I could not verify X" and make
 the concern anyway. Better still, get the text and cite by section.
 
-## 3. Verify the draft's fit to the venue
+## 3. Dispatch review tasks
 
-_Abandon the Step 4 dispatches if this step ends the review._
-
-If this is a proposal to or an adopted draft of an active Working Group, that group's charter is a
-primary artefact and the draft should be evaluated within it. If the draft is out of defined scope
-of the charter, point out why and stop here.
-
-The charter check does not apply to a DISPATCH group, which exists to figure out where the proposal
-should go.
-
-### The institutional questions
-
-Ask each of these questions against the cold read and the charter. Each one the document does not
-answer is a concern.
-
-- Does something this depends on live in another SDO, and if so, what is its status? Who holds
-  change control over the semantics?
-- Does this depend on policy defined elsewhere? Can the technical work be evaluated without seeing
-  that policy?
-- Is the mechanism narrower than its framing? If chartered under framing X, would the artefact
-  serve purposes X disclaims?
-- What is the incremental deployment story, and what does the first implementer get?
-
-On an adoption or DISPATCH review, consider: is the IETF the right venue for this work, and is the
-necessary locus of expertise here? Add a concern where the answer is not clearly yes.
-
-## 4. Dispatch tasks
+Dispatch to subagents -- these are the slowest tasks and they are independent.
 
 **Say what you are about to do, and how long, before you dispatch.** One short message: the revision
 and where it came from, the question you took from the table, which sources exist, and the lenses
 going out. The tooling was settled at Step 0 and does not need restating. Then the estimate --
-fifteen to thirty minutes, longer if a gather has to run first.
+fifteen to thirty minutes, longer if a gather has to finish first.
 
-Dispatch to subagents -- these are the slowest tasks and they are independent.
-
-Send these first; none needs more than the cold read:
+Send these first; they only need the cold read:
 
 - **A**, the research contexts. Wait for any gather kicked off at Step 1 to finish; nothing else
   here does.
 - **The actor pass.**
 - **`bcp14.md`**, which always fires.
-- **The nits pass** in `nits.md`. The gate is stage, and it is yours: on an adoption or DISPATCH
-  review do not send it, and record the skip. Otherwise send the stage from Step 1 with it;
-  `nits.md` holds what each stage returns.
+- **The nits pass** in `nits.md`. On an adoption or DISPATCH review do not send it, and record the
+  skip. Otherwise send the stage from Step 1 with it; `nits.md` holds what each stage returns.
 
-Read the rubrics while those run, and send the surviving lenses as soon as you are done. Then run
-Steps 5 to 7 while everything is out.
+Read the rubrics for the lenses while those run, and send the surviving lenses as soon as you are
+done. Then run Steps 4 to 7 while everything is out.
 
 ### A. Research other views
 
@@ -288,7 +254,7 @@ What is this system, who are the parties, and does the design match positions th
 written down? Two passes, and the actors come first: it is the general one, and it is what the
 second is checked against.
 
-#### The actors
+#### Assess the actors
 
 Dispatch this with A. For any draft describing a system, list *every* party the architecture names
 or implies, and for each:
@@ -354,8 +320,7 @@ which is the usual case, send it with them. It is not reliably the first thing b
 `rfc8890.md` when it arrives rather than holding the batch for it. Every other lens, `bcp14.md`
 included, takes the table only if it is already in hand.
 
-Write the surviving list down before dispatching anything, and dispatch exactly that list. A lens
-held back for the actor table is on the list, not off it.
+Write the surviving lenses down before dispatching, and send exactly that list. rfc8890.md, held back for the actor table, still belongs on it -- held back is not ruled out.
 
 **Give the lens the draft, the rubric and the question. Withhold your reading of the draft.** The
 numbered questions of A do not carry here. A research context is answering about the record, so
@@ -385,11 +350,36 @@ Each reads its rubric and returns:
 - what it produces -- a concern, support for one you already hold, a result that the lens does not
   apply, or a result that the lens *supports* the design.
 
+## 4. Verify the draft's fit to the venue
+
+_Abandon the Step 3 dispatches if this step ends the review._
+
+If this is a proposal to or an adopted draft of an active Working Group, that group's charter is a
+primary artefact and the draft should be evaluated within it. If the draft is out of defined scope
+of the charter, point out why and stop here.
+
+The charter check does not apply to a DISPATCH group, which exists to figure out where the proposal
+should go.
+
+### The institutional questions
+
+Ask each of these questions against the cold read and the charter. Each one the document does not
+answer is a concern.
+
+- Does something this depends on live in another SDO, and if so, what is its status? Who holds
+  change control over the semantics?
+- Does this depend on policy defined elsewhere? Can the technical work be evaluated without seeing
+  that policy?
+- Is the mechanism narrower than its framing? If chartered under framing X, would the artefact
+  serve purposes X disclaims?
+- What is the incremental deployment story, and what does the first implementer get?
+
+On an adoption or DISPATCH review, consider: is the IETF the right venue for this work, and is the
+necessary locus of expertise here? Add a concern where the answer is not clearly yes.
+
 ## 5. Review related material
 
-Write down what you currently expect the answer to the Step 1 question to be. The verdict is Step 9
-and has a specification; this is here only so you notice when something moves your expectation, and
-can say what moved it.
+Write down what you currently expect the answer to the Step 1 question to be. The verdict comes at Step 9, which spells out how to form it; this note is only so you notice when something moves your expectation, and can say what moved it.
 
 Then, probe the charter, the slides, prior revisions, related and competing drafts, the author's
 introductory mail, and the referenced specifications a concern of yours actually turns on -- just
@@ -401,19 +391,25 @@ grep the revisions for the one string (flattened, per `quoting.md`) rather than 
 
 **Fetch both sides rather than assuming either is on disk.** Older revisions are at
 `https://www.ietf.org/archive/id/draft-...-NN.txt`; `get_draft` returns whatever was gathered, so
-check which revision it gave you. Then `rfcdiff --diff --stdout old new`, which strips page headers,
-footers and form feeds -- the default mode writes a two-column HTML file and emits nothing.
-`--ab-diff --stdout` gives labelled OLD/NEW blocks where a finding needs both texts.
+check which revision it gave you. Then strip page headers, footers and form feeds from both, and
+diff:
+
+```
+for f in OLD NEW; do
+  tr -d '\r\f' < "$f" | grep -v -E '\[Page [0-9ivx]+\] *$|^(Internet-Draft|RFC [0-9]+) .* [0-9]{4} *$' > "$f.strip"
+done
+diff -u OLD.strip NEW.strip
+```
 
 **Find the predecessor, which is often not an earlier revision of this name.** Work that was
-adopted, renamed or re-chartered leaves its history under a different draft name, and `rfcdiff`
+adopted, renamed or re-chartered leaves its history under a different draft name, and a diff
 against -00 stops at the rename. `find_related` names it, as do the draft's own abstract and changes
 section, and the repo where one draft's source replaced another's.
 
 Then compare the predecessor's section list against this one's, not only its prose. A subsection
-present there and absent here is a deletion, and a deletion is evidence where silence is not: it
-converts *the document does not say* into *the document used to say*. Where a normative sentence
-bounded a permissive one and only the bound is gone, the permission is now unowned.
+the predecessor had and this one lacks is a deletion, not silence -- deletion is evidence: it shows
+the document used to say something, not just that it doesn't say it now. Where a bounding sentence
+was cut but the permission it bounded stayed, that permission is now unowned.
 
 If you have reviewed this draft before, your own prior findings are an input -- but after the cold
 read, not before it. Anything on that list which did not reappear either gets re-derived or gets
@@ -476,7 +472,7 @@ Spot-check the quotes your findings rest on against the files before anything go
 bug, so check what comes back against the authoritative fetch.
 
 Record the lenses you ruled out without dispatching -- each with the criterion it fails, quoted from
-its rubric's `Firing` section, per Step 4 -- and the ones that came back not applying or supporting
+its rubric's `Firing` section, per Step 3 -- and the ones that came back not applying or supporting
 the design. Keep both so the next reviewer does not rediscover them; they go to *Checked, not
 raised*.
 
@@ -517,7 +513,7 @@ matches the registry, whether IANA will accept them -- IANA reviews that itself,
 IANA concern that is not about procedure is settled by *Filter IANA concerns* below.
 
 **Dispatch the survivors.** Hand over the concerns *with the annotations they already carry*, and
-require evidence per verdict: issue number, commit, revision, message URL. Step 4A asked what
+require evidence per verdict: issue number, commit, revision, message URL. Step 3A asked what
 people said about a concern; this asks what changed the text and what was never raised at all. A
 concern the research already answered goes out with that answer attached, so the search extends it
 rather than redoing it.
@@ -555,7 +551,7 @@ distinctive string, which scans every gathered file, embedded or not, and states
 Match within a line -- search `8890`, not `RFC 8890` -- since a phrase split across a mail wrap
 misses.
 
-**A negative names the corpora it scanned**, from *The corpus* at Step 1. A stage-required corpus
+**A negative names the corpora it scanned**, from *Ground the corpus* at Step 1. A stage-required corpus
 you could not gather goes in *Could not obtain* and beside the provisional view, and bounds every
 negative resting on it.
 
@@ -656,7 +652,7 @@ and what fails the tests alone was never a finding.
 
 ### Issues
 
-The test: *would this remain regardless of editorial work?* An ambiguity that leaves two
+The test: *would this concern remain regardless of editorial work?* An ambiguity that leaves two
 implementers building different things is an issue even though a sentence fixes it, because the
 authors have to decide something first. A concern where the decision is already made and only the
 wording is missing is not.
@@ -738,7 +734,7 @@ you are not ready to say it yet. And never fold or delete an issue to make room 
 ### Nits
 
 Typos, stale references, wrong section numbers -- anything an editor fixes without asking
-anyone a question. What the Step 4 nits pass returned lands here, less the shapes `nits.md` ranks
+anyone a question. What the Step 3 nits pass returned lands here, less the shapes `nits.md` ranks
 above a nit.
 
 Form: quoted text, then one short question or one flat statement. No numbering, no interleaved
@@ -748,16 +744,13 @@ harder to dismiss than asserting a defect.
 ### Rank the set
 
 The tests settled each concern's category. What follows works across the whole set rather than one
-concern at a time, and severity is its own judgement -- how much rides on the decision. Finish all
-of it before you write a line of Step 11.
+concern at a time.
 
 - **Merge.** Find the concerns that are one decision before writing either up; this is where a
   split finding comes back together. Where one decision fixes only part of two concerns, merge the
   shared part and leave the residue as its own issue, cross-linked by *Related*.
 - **Chain.** Where several issues trace to one revision change, work that out now and decide which
   carry a *Caused by*.
-- **Calibrate.** Rate the whole set in one pass; severity and confidence are comparative. A set
-  where every rating is the same has not been calibrated.
 - **Reconcile.** Walk the concern list as it stands after Step 8 and account for every record on
   it: ranked, merged into another, or dropped with a reason. A concern on neither the findings nor
   that account was lost rather than decided, and **From** is what makes the walk possible. What a

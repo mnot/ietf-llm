@@ -213,7 +213,11 @@ An index stores its embedding model, chunker version and vector dimension, and s
 same backend from it. Vectors from different models aren't comparable, so a change of model or
 dimension re-embeds on the next gather, while a chunker change re-chunks and reuses stored vectors. The
 model id selects the backend by prefix: `sentence-transformers/` loads the on-device model,
-`openai-embed/<model>` calls a remote endpoint, and anything else goes through `llm`. An index
+`openai-embed/<model>` calls a remote endpoint, and anything else goes through `llm`. The one
+exception is `IETF_LLM_QUERY_MODEL`, which embeds queries with another model so a torch-free server can
+search a seeded index built on-device (#384). Because a shared name doesn't guarantee a shared vector
+space, it's used for an index only after re-embedding some of that index's chunks reproduces their
+stored vectors (`embeddings/query_model.py`). An index
 schema can upgrade in place on a read, but only cheaply, and never when immutable; otherwise the tool
 tells the user to gather.
 

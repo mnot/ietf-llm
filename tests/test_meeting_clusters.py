@@ -27,6 +27,7 @@ from ietf_llm.gather.sources.meetings import (
 )
 from ietf_llm.gather.sources.transcripts import _match_interim_cluster
 from ietf_llm.log import Verbosity
+from ietf_llm.net import transport
 
 
 def _row(number: str, date: str) -> Dict[str, Any]:
@@ -522,6 +523,9 @@ def test_gone_deck_is_requested_once(tmp_path: Path, monkeypatch, status: int) -
 def test_transient_failure_is_requested_again(
     tmp_path: Path, monkeypatch, session: _Gets
 ) -> None:
+    # Two 429s in a row pause the host, which the third request would sleep
+    # out for real; test_http_cooldown.py covers the pause.
+    monkeypatch.setattr(transport, "COOLDOWN_SHORT", 0.0)
     manifest: Dict[str, str] = {}
     _gathers(tmp_path, monkeypatch, session, manifest)
     assert len(session.asked) == 3 and not manifest
