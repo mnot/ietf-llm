@@ -1356,12 +1356,32 @@ class CloudCorpusStore(CorpusStore):
 
     @override
     def record_singleton_check(
-        self, name: str, at: datetime, info: Optional[Dict[str, Any]] = None
+        self,
+        name: str,
+        at: datetime,
+        info: Optional[Dict[str, Any]] = None,
+        *,
+        lease_owner: Optional[str] = None,
     ) -> None:
         stamp = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self._control.set_checked(
-            name, json.dumps({**(info or {}), "at": stamp}, sort_keys=True)
-        )
+        payload = json.dumps({**(info or {}), "at": stamp}, sort_keys=True)
+        if lease_owner is None:
+            self._control.set_checked(name, payload)
+            return
+        # A host that lost the lease would overwrite the new holder's record
+        # with a stamp (and build) for content that may no longer be published.
+        # The token is read before the lease is proven, so a holder that takes
+        # over after the proof (`ietf-llm unlock` frees a lease at any moment)
+        # and records its own check makes this put fail.
+        record = self._control.checked_record(name)
+        if not self._control.confirm_lease(name, lease_owner):
+            raise LeaseLost(name, "taken over; the check was not recorded")
+        expect: object = ABSENT if record is None else record[1]
+        if not self._control.set_checked(name, payload, expect=expect):
+            # A transport retry of a put that landed fails its own precondition.
+            landed = self._control.checked_record(name)
+            if landed is None or landed[0] != payload:
+                raise LeaseLost(name, "the check record changed; not recorded")
 
     @override
     def fresh_singleton_version(self, name: str) -> Optional[str]:

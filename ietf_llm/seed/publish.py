@@ -348,7 +348,14 @@ def publish_store(
     `PublishReport`; raises `PublishError` only on an unusable request.
 
     Holds an exclusive lock on the store for the whole run: two publishers
-    interleaving would each drop the bundle the other's manifest names."""
+    interleaving would each drop the bundle the other's manifest names.
+
+    Refused when the cloud backend is configured. The run bundles the local
+    cache, which on cloud is scratch, and its gathers and in-process singleton
+    refreshes would publish into the bucket; a refresh that finds another
+    host holding the lease refreshes nothing, leaving a stale workspace to be
+    bundled."""
+    _refuse_cloud()
     lock: ContextManager[None] = (
         nullcontext()
         if dry_run
@@ -366,6 +373,20 @@ def publish_store(
             prune=prune,
             dry_run=dry_run,
             gather=gather,
+        )
+
+
+def _refuse_cloud() -> None:
+    # Read from config rather than by building the store, so a cloud backend
+    # with no store URL is refused here too instead of failing mid-run.
+    from ..store.capabilities import LOCAL  # noqa: PLC0415
+    from ..store.corpus import store_capabilities  # noqa: PLC0415
+
+    if store_capabilities().name != LOCAL.name:
+        raise PublishError(
+            "the cloud store backend is configured (IETF_LLM_STORE_BACKEND, "
+            "IETF_LLM_STORE_URL or config.json); seeds are published from the "
+            "local backend"
         )
 
 

@@ -479,11 +479,18 @@ class Singletons(VersionReads):
         return None
 
     def record_singleton_check(
-        self, name: str, at: datetime, info: Optional[Dict[str, Any]] = None
+        self,
+        name: str,
+        at: datetime,
+        info: Optional[Dict[str, Any]] = None,
+        *,
+        lease_owner: Optional[str] = None,
     ) -> None:
         """Record that singleton `name` was confirmed current at `at`, with
         `info` alongside. Default no-op; written by the refresh that did the
-        confirming, never by a reader."""
+        confirming, never by a reader. With `lease_owner`, raises `LeaseLost`
+        and writes nothing unless that owner still holds `name`'s lease, as
+        `publish` does."""
 
     def fresh_singleton_version(self, name: str) -> Optional[str]:
         """The current version of singleton `name`, read past any resolve cache

@@ -559,13 +559,26 @@ def test_a_skipped_gather_publishes_nothing(
 # --- first gather seeds from the public seed store (issue #374) ------------
 
 
+def _local_seed_store(
+    path: Path, monkeypatch: pytest.MonkeyPatch, **kw: object
+) -> str:
+    """`test_seed_gather._store`, built on the local backend: the seed publisher
+    refuses to run on cloud."""
+    from test_seed_gather import _store
+
+    with monkeypatch.context() as local:
+        for var in _STORE_ENV:
+            local.delenv(var, raising=False)
+        return str(_store(path, **kw))
+
+
 def _seed_store_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Publish an `httpbis` snapshot built with a remote embedding model (so the
     index is not usable by the default client), wipe it from the local cache,
     and point the client at it."""
-    from test_seed_gather import _REMOTE, _store
+    from test_seed_gather import _REMOTE
 
-    seed_url = _store(tmp_path / "seedhome", model=_REMOTE)
+    seed_url = _local_seed_store(tmp_path / "seedhome", monkeypatch, model=_REMOTE)
     shutil.rmtree(Path(get_cache_dir()) / "httpbis")
     monkeypatch.setenv("IETF_LLM_SEED_URL", seed_url)
 
@@ -661,9 +674,10 @@ def test_cloud_leftover_workspace_is_never_reseeded(
     # cold install applies on cloud, so neither --refresh-base nor an old
     # workspace re-seeds over it.
     from ietf_llm.log import Verbosity
-    from test_seed_gather import _seed_args, _store
+    from test_seed_gather import _seed_args
 
-    seed_url = _store(tmp_path / "seedhome")  # default model: full-index compatible
+    # Default model: full-index compatible.
+    seed_url = _local_seed_store(tmp_path / "seedhome", monkeypatch)
     marker = Path(get_cache_dir()) / "httpbis" / "files" / "LOCAL"
     marker.write_text("x")
     (Path(get_cache_dir()) / "httpbis" / "last-gathered").write_text(

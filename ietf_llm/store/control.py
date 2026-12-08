@@ -552,12 +552,20 @@ class KvControlPlane:
 
     # --- singleton freshness (fleet-visible, last-writer-wins) -------------
 
-    def set_checked(self, name: str, payload: str) -> None:
-        self._kv.put(_checked_key(name), payload.encode("utf-8"))
+    def set_checked(self, name: str, payload: str, *, expect: object = ANY) -> bool:
+        """Write the record; False if `expect` (a `checked_record` token, or
+        `ABSENT`) no longer holds."""
+        put = self._kv.put(_checked_key(name), payload.encode("utf-8"), expect=expect)
+        return put is not None
 
     def get_checked(self, name: str) -> Optional[str]:
         record = self._kv.get(_checked_key(name))
         return record[0].decode("utf-8") if record else None
+
+    def checked_record(self, name: str) -> Optional[Tuple[str, str]]:
+        """The record and its token, or None when there is none."""
+        record = self._kv.get(_checked_key(name))
+        return None if record is None else (record[0].decode("utf-8"), record[1])
 
     # --- per-WG config (fleet-visible, last-writer-wins) -------------------
     #
