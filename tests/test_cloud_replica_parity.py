@@ -74,6 +74,7 @@ EXEMPT: dict[str, str] = {
     "draft_status": "live Datatracker lookup",
     "review_record": "live Datatracker lookup",
     "posted_drafts": "live Datatracker lookup",
+    "diff_draft": "live IETF archive lookup, gather-gated",
     "meeting_schedule": "live Datatracker lookup",
     "suggest_github_repos": "live GitHub lookup, gather-gated",
     "start_gather": "writes; gather control plane",

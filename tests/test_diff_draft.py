@@ -1,0 +1,278 @@
+"""diff_draft: what changed between two revisions of a draft.
+
+Fixtures are laid out the way xml2rfc paginates text output -- a running
+footer, a form feed and a running header at every page break, paragraphs split
+across pages -- because pagination is where a diff of draft text goes wrong:
+an edit early in the document moves every later page break, and a diff that
+sees the furniture reports the whole document as changed.
+"""
+
+from __future__ import annotations
+
+import textwrap
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+import requests
+
+from ietf_llm import live_lookup
+from ietf_llm.live_lookup import draft_text
+from ietf_llm.mcp.draft_diff import _parse, render_diff, tool_diff_draft
+
+from conftest import write_cache_file
+
+BASE = "draft-ietf-xtest-foo"
+
+INTRO = (
+    "This document describes a protocol for exchanging widgets between a "
+    "client and a server, where each widget carries a name, a size and a "
+    "colour, and where the server keeps a record of every widget it has seen "
+    "so that it can refuse a duplicate without asking the client again."
+)
+CLIENT = (
+    "A client MUST send the widget name in the first message, followed by "
+    "the size and the colour, and a client that has no colour to send leaves "
+    "that field empty rather than inventing one, because the server treats "
+    "an invented colour as a different widget."
+)
+SERVER = (
+    "A server receiving a widget it has already recorded answers with the "
+    "record it holds, and otherwise stores the widget and answers with the "
+    "new record, so that a client can always tell which of the two happened "
+    "from the answer alone without a second round trip."
+)
+SECURITY = (
+    "Widgets carry no secrets, but a server that records every widget can be "
+    "made to store an unbounded number of them, so a server limits how many "
+    "it keeps for each client and forgets the oldest first."
+)
+
+Section = Tuple[str, List[str]]
+
+
+def _layout(rev: str, sections: List[Section], page: int, day: int) -> str:
+    """A draft's text as xml2rfc lays it out, `page` lines to a page."""
+    body = [
+        f"XTEST                                                       A. Author",
+        f"Internet-Draft                                           Example Corp",
+        f"Intended status: Standards Track                      {day} March 2026",
+        f"Expires: {day} September 2026",
+        "",
+        "",
+        "                            The Widget Protocol",
+        f"                         {BASE}-{rev}",
+        "",
+        "Abstract",
+        "",
+        "   This document defines widgets.",
+        "",
+        f"   This Internet-Draft will expire on {day} September 2026.",
+        "",
+    ]
+    for heading, paras in sections:
+        body += [heading, ""]
+        for para in paras:
+            body += textwrap.wrap(para, 69, initial_indent="   ", subsequent_indent="   ")
+            body.append("")
+    out: List[str] = []
+    number = 1
+    for start in range(0, len(body), page):
+        chunk = body[start : start + page]
+        out += chunk + [""] * (page - len(chunk) + 2)
+        out.append(f"Author                  Expires {day} September 2026          [Page {number}]")
+        if start + page < len(body):
+            out.append("\f")
+            out.append("Internet-Draft            The Widget Protocol                March 2026")
+            out += ["", ""]
+        number += 1
+    return "\n".join(out) + "\n"
+
+
+SECTIONS: List[Section] = [
+    ("1.  Introduction", [INTRO]),
+    ("2.  Protocol", []),
+    ("2.1.  Client", [CLIENT]),
+    ("2.2.  Server", [SERVER]),
+    ("3.  Security Considerations", [SECURITY]),
+]
+
+
+def _diff(old: str, new: str, section: Optional[str] = None) -> str:
+    return render_diff(BASE, _parse(old, BASE, "01"), _parse(new, BASE, "02"), section)
+
+
+def _with(sections: List[Section], label: str, paras: List[str]) -> List[Section]:
+    return [(h, paras if h.startswith(label) else p) for h, p in sections]
+
+
+@pytest.mark.parametrize("page", [9, 13, 17, 23])
+def test_pagination_and_dates_alone_are_no_change(page: int) -> None:
+    """The same text paginated differently, with a different date and expiry
+    -- what every revision differs by -- has nothing to report."""
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", SECTIONS, page, 9))
+    assert "No changes to the text" in out, out
+
+
+def test_a_changed_word_is_a_word_diff_under_its_section() -> None:
+    edited = _with(SECTIONS, "2.1.", [CLIENT.replace("MUST send", "SHOULD send")])
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 15, 9))
+    assert "1 modified, 0 added, 0 removed" in out, out
+    assert "## §2.1 Client" in out, out
+    assert "[-MUST-] {+SHOULD+}" in out, out
+    # Only the edit: the rest of the document is not repeated.
+    assert SERVER[:40] not in out, out
+
+
+def test_a_new_section_is_named_and_section_narrows() -> None:
+    added = [*SECTIONS[:4], ("2.3.  Proxy", ["A proxy forwards widgets unchanged."]),
+             SECTIONS[4]]
+    edited = _with(added, "1.", [INTRO.replace("widgets", "gadgets", 1)])
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 20, 1))
+    assert "**New in -02:** §2.3 Proxy" in out, out
+    assert "+ A proxy forwards widgets unchanged." in out, out
+    assert "Sections with changes:** §1, §2.3" in out, out
+
+    narrowed = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 20, 1), "2")
+    assert "section 2" in narrowed.splitlines()[0], narrowed
+    assert "gadgets" not in narrowed, narrowed
+    assert "A proxy forwards" in narrowed, narrowed
+
+
+def test_an_unchanged_section_says_so() -> None:
+    edited = _with(SECTIONS, "1.", [INTRO.replace("widgets", "gadgets", 1)])
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 20, 1), "3")
+    assert "No changes to section 3" in out, out
+
+
+def test_an_unknown_section_is_refused() -> None:
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", SECTIONS, 20, 1), "9")
+    assert "has a section 9" in out, out
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", SECTIONS, 20, 1), "??")
+    assert "not a section label" in out, out
+
+
+def test_a_moved_paragraph_is_counted_not_shown() -> None:
+    moved = _with(_with(SECTIONS, "2.1.", [CLIENT, SECURITY]), "3.", [])
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", moved, 20, 1))
+    assert "1 paragraph(s) moved unchanged, and no other changes" in out, out
+    edited = _with(moved, "1.", [INTRO.replace("widgets", "gadgets", 1)])
+    out = _diff(_layout("01", SECTIONS, 20, 1), _layout("02", edited, 20, 1))
+    assert "1 moved unchanged (not shown)" in out, out
+    assert SECURITY[:40] not in out, out
+
+
+# --- The tool: which revisions, and where their text comes from ------------
+
+OLD = _layout("01", SECTIONS, 20, 1)
+NEW = _layout("02", _with(SECTIONS, "2.1.", [CLIENT.replace("MUST", "SHOULD", 1)]), 20, 9)
+
+
+@pytest.fixture(autouse=True)
+def _clean_caches(isolated_home: Path):
+    live_lookup._reset_cache()
+    draft_text._reset_texts()
+    yield
+    live_lookup._reset_cache()
+    draft_text._reset_texts()
+
+
+@pytest.fixture
+def archive(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
+    """The archive as a dict of URL to text; records every fetch."""
+    state: Dict[str, Any] = {"texts": {}, "fetched": [], "down": False}
+
+    def fetch(url: str) -> Optional[str]:
+        state["fetched"].append(url)
+        if state["down"]:
+            raise requests.ConnectionError("simulated outage")
+        return state["texts"].get(url)
+
+    monkeypatch.setattr(draft_text, "_fetch_text", fetch)
+    return state
+
+
+def _datatracker(monkeypatch: pytest.MonkeyPatch, rev: Optional[str]) -> None:
+    def fetch(url: str, timeout: Any = None) -> Optional[Dict[str, Any]]:
+        if rev is None:
+            raise requests.ConnectionError("simulated outage")
+        if f"/doc/document/{BASE}/" in url:
+            return {"name": BASE, "rev": rev, "states": [], "expires": "2026-09-09"}
+        return None
+
+    monkeypatch.setattr(live_lookup.cache, "_fetch_json", fetch)
+
+
+def test_cached_revisions_are_read_without_the_archive(
+    isolated_home: Path, archive: Dict[str, Any]
+) -> None:
+    write_cache_file(isolated_home, "xtest", f"drafts/{BASE}-01.txt", OLD)
+    write_cache_file(isolated_home, "xtest", f"drafts/{BASE}-02.txt", NEW)
+    out = tool_diff_draft(BASE, "1", "02")
+    assert f"# {BASE}: -01 → -02" in out, out
+    assert "[-MUST-] {+SHOULD+}" in out, out
+    assert archive["fetched"] == []
+
+
+def test_an_uncached_revision_is_fetched_once(
+    isolated_home: Path, archive: Dict[str, Any]
+) -> None:
+    write_cache_file(isolated_home, "xtest", f"drafts/{BASE}-02.txt", NEW)
+    archive["texts"][draft_text.archive_url(BASE, "01")] = OLD
+    for _ in range(2):
+        assert "[-MUST-] {+SHOULD+}" in tool_diff_draft(BASE, to_rev="2")
+    assert archive["fetched"] == [f"https://www.ietf.org/archive/id/{BASE}-01.txt"]
+
+
+def test_to_rev_defaults_to_the_current_revision(
+    isolated_home: Path, archive: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _datatracker(monkeypatch, "02")
+    archive["texts"][draft_text.archive_url(BASE, "01")] = OLD
+    archive["texts"][draft_text.archive_url(BASE, "02")] = NEW
+    out = tool_diff_draft(BASE)
+    assert f"# {BASE}: -01 → -02" in out, out
+    assert "-02 is the current revision" in out, out
+
+
+def test_a_version_suffix_sets_to_rev(archive: Dict[str, Any]) -> None:
+    archive["texts"][draft_text.archive_url(BASE, "01")] = OLD
+    archive["texts"][draft_text.archive_url(BASE, "02")] = NEW
+    out = tool_diff_draft(f"{BASE}-02")
+    assert f"# {BASE}: -01 → -02" in out, out
+    assert "current revision" not in out, out
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ((f"{BASE}-00",), "is the first revision"),
+        ((BASE, "3", "2"), "must be earlier than"),
+        ((BASE, "x", "2"), "is not a revision number"),
+        (("rfc9110",), "is not a draft name"),
+        (("",), "Provide a draft name"),
+    ],
+)
+def test_revisions_that_cannot_be_diffed(args: Tuple[str, ...], expected: str) -> None:
+    assert expected in tool_diff_draft(*args)
+
+
+def test_a_revision_the_archive_lacks(archive: Dict[str, Any]) -> None:
+    out = tool_diff_draft(BASE, "1", "2")
+    assert f"The IETF archive has no `{BASE}-01`" in out, out
+
+
+def test_an_archive_outage_is_not_a_missing_revision(archive: Dict[str, Any]) -> None:
+    archive["down"] = True
+    out = tool_diff_draft(BASE, "1", "2")
+    assert "Could not reach www.ietf.org" in out, out
+    assert "has no" not in out, out
+
+
+def test_a_datatracker_outage_suggests_to_rev(
+    archive: Dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _datatracker(monkeypatch, None)
+    out = tool_diff_draft(BASE)
+    assert "Could not reach Datatracker" in out, out
+    assert "`to_rev`" in out, out

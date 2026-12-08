@@ -1,5 +1,97 @@
 {
   "gather_enabled": {
+    "diff_draft": {
+      "name": "diff_draft",
+      "title": "Diff draft",
+      "description": "**What changed between two revisions of an Internet-Draft** — for\n\"what's new in -07\", checking that a revision addressed review comments,\nor catching up on a draft. Prefer it to reading both revisions and\ncomparing them, which misses and misreports changes, and to the author's\nannouncement, which can leave things out.\n\nDefaults to the previous revision → the current one (asked live of\nDatatracker). Returns a summary (paragraph counts, sections added and\nremoved by title, the sections with changes), then each change under the\nheading of the section it is in: a changed paragraph as a word diff\n(`[-old-]{+new+}`), an added or removed one with `+` / `-`, and figures\nand tables as line diffs. Page layout, the expiry date and table of\ncontents page numbers are ignored.\n\nLive: a revision not cached in a gathered corpus is fetched from the IETF\narchive. A large rewrite is capped; narrow it with `section`.\n\nArgs:\n    name: The draft name (`draft-ietf-httpbis-resumable-upload`). A\n        version suffix (`...-07`) sets `to_rev`.\n    from_rev: The earlier revision (`5` or `\"05\"`). Defaults to the one\n        before `to_rev`. Pass it to diff across several revisions.\n    to_rev: The later revision. Defaults to the current one.\n    section: Only changes in this section and those beneath it, numbered\n        as in `to_rev` (`\"4.2\"`, `\"A\"`); a removal counts where it was in\n        `from_rev`. Pass it as a string: a JSON number drops trailing\n        zeros (`4.10` arrives as `4.1`).\n",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "from_rev": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "From Rev"
+          },
+          "to_rev": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "To Rev"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Section"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "diff_draftArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "diff_draftOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Diff draft",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
     "draft_authors": {
       "name": "draft_authors",
       "title": "Draft authors",

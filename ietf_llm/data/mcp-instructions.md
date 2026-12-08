@@ -128,8 +128,12 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   **which revision**), `posted_drafts` (live — every revision posted in a
   date range of up to a week, across all groups and individual drafts; no
   corpus needed, so use it to find drafts on a topic before choosing what to
-  gather), `draft_authors`, `get_draft` (verbatim text).
-  A live tool that says it **could not reach Datatracker** has given no
+  gather), `diff_draft` (live — what changed between two revisions, by
+  default the previous one to the current one, as word diffs grouped by
+  section; a gather keeps only the current revision, so don't compare two
+  `get_draft` reads by eye), `draft_authors`, `get_draft` (verbatim text).
+  A live tool that says it **could not reach Datatracker** (or the IETF
+  archive) has given no
   answer: that is an outage, not evidence the draft, review or meeting does
   not exist. Retry rather than reporting it as missing.
 - **Before reviewing or commenting on a draft at WGLC / Last Call / a

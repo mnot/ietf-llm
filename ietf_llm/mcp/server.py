@@ -33,6 +33,7 @@ from . import (
     corpus,
     debug_log,
     digest,
+    draft_diff,
     drafts,
     gather,
     grep,
@@ -265,6 +266,7 @@ SERVER_FEATURES: tuple[str, ...] = (
     "live-lookup",  # overview(live=), draft_status, draft_authors, meeting_schedule
     "review-record",  # review_record — reviews + ballot positions, per revision
     "posted-drafts",  # posted_drafts — revisions posted in a date range, all groups
+    "draft-diff",  # diff_draft — what changed between two revisions of a draft
     "label-digest",  # read_digest(label=) — label-filtered issue/thread digests
     "person-attendance",  # person_attendance — plenary attendance for a person
 )
@@ -429,11 +431,13 @@ def _register_tools(server: Any) -> None:
     # defaults on for local stdio and off for the shared HTTP replica;
     # IETF_LLM_ENABLE_GATHER overrides either way. `meeting_schedule` and
     # `draft_status` / `review_record` / `posted_drafts` reach Datatracker
-    # live, so they ride the same gate.
+    # live, and `diff_draft` the IETF draft archive, so they ride the same
+    # gate.
     if gather_enabled():
         gather.register(server)
         meetings.register_live(server)
         drafts.register_live(server)
+        draft_diff.register_live(server)
 
 
 _USAGE = """usage: ietf-llm-mcp [-h | --help] [--version]

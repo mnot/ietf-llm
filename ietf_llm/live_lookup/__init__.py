@@ -38,6 +38,9 @@ Implementation is split across cohesive submodules:
   reviews.py   — per-draft review assignments joined to ballot positions,
                  each keyed by the revision it was cast against
   submissions.py — every draft revision posted in a date range, all groups
+  draft_text.py — one draft revision's text from the IETF archive (not
+                 Datatracker), for `diff_draft`; immutable, so cached in
+                 process with no TTL and never on disk
 
 Every externally-used symbol is re-exported here so callers can keep using
 `live_lookup.<name>`. The one exception is the network seam `_fetch_json`:
