@@ -75,8 +75,9 @@ def parse_locator(locator: str) -> Tuple[str, str]:
 
 
 #: Per-attempt connect and read timeouts, and total attempts, for the control
-#: plane's small records: a silent bucket fails a call in about 10s. Read at
-#: construction, so a test can shorten them.
+#: plane's small records: a silent bucket fails a call in about 10s (up to 13s
+#: with older botocore's 1s retry backoff). Read at construction, so a test can
+#: shorten them.
 CONTROL_CONNECT_TIMEOUT_S = 3.0
 CONTROL_READ_TIMEOUT_S = 3.0
 CONTROL_ATTEMPTS = 3
@@ -109,13 +110,16 @@ class S3Bucket:
         # A lease, pointer or slot record is a few hundred bytes, so a reply not
         # started within seconds is not coming. The bulk client's settings hold
         # one such call on a silent bucket for 6 attempts of 60s each, past a
-        # container's stop grace period. A shorter wait cannot turn a slow
-        # success into a lost lease: a timeout is an error, never a refused
-        # compare-and-swap.
+        # container's stop grace period. A write that lands but whose reply
+        # times out is retried and refused by its own precondition, so each
+        # conditional write's caller re-reads before calling a refusal a lost
+        # race. Same pool as the bulk client: a replica's concurrent requests
+        # each resolve a pointer and stamp access.
         self.control_client = boto3.client(
             "s3",
             endpoint_url=endpoint,
             config=Config(
+                max_pool_connections=max(blob_concurrency(), 10),
                 connect_timeout=CONTROL_CONNECT_TIMEOUT_S,
                 read_timeout=CONTROL_READ_TIMEOUT_S,
                 retries={"total_max_attempts": CONTROL_ATTEMPTS, "mode": "standard"},

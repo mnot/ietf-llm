@@ -17,8 +17,10 @@ from ietf_llm.gather import lifecycle
 from ietf_llm.store import s3
 from ietf_llm.store.cloud import CloudCorpusStore, build_cloud_stores
 
-#: Three attempts at 0.1s each, plus botocore's backoff, is under a second.
-_BOUND_S = 3.0
+#: Three attempts at 0.1s each, plus botocore's backoff between them: well
+#: under a second with a 50ms backoff base, up to about 3.3s with the 1s base
+#: older botocore uses for every retry. A heartbeat beat makes two such calls.
+_BOUND_S = 10.0
 
 
 @pytest.fixture
