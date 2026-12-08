@@ -89,7 +89,7 @@ class S3BlobStore(BlobStore):
             # Credentials are the problem, so the cleanup calls would be refused too.
             raise
         except BaseException:
-            if size > _MULTIPART_THRESHOLD:
+            if size >= _MULTIPART_THRESHOLD:
                 self._abort_multipart(s3_key)
             raise
 

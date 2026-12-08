@@ -166,9 +166,9 @@ def _incomplete_uploads() -> list[str]:
     return [u["Key"] for u in resp.get("Uploads", [])]
 
 
-def _fail_third_part(store: S3BlobStore, *, refuse_aborts: int) -> None:
-    """Fail the third part, then refuse the first `refuse_aborts` abort calls
-    (s3transfer's own abort comes first)."""
+def _fail_part(store: S3BlobStore, *, refuse_aborts: int, part: int = 3) -> None:
+    """Fail upload part number `part`, then refuse the first `refuse_aborts`
+    abort calls (s3transfer's own abort comes first)."""
     client = store._s3
     real_upload_part = client.upload_part
     real_abort = client.abort_multipart_upload
@@ -176,7 +176,7 @@ def _fail_third_part(store: S3BlobStore, *, refuse_aborts: int) -> None:
 
     def flaky_part(**kwargs: object) -> object:
         calls["parts"] += 1
-        if calls["parts"] == 3:
+        if calls["parts"] == part:
             raise ClientError({"Error": {"Code": "InternalError"}}, "UploadPart")
         return real_upload_part(**kwargs)
 
@@ -213,11 +213,25 @@ def test_failed_put_file_aborts_what_s3transfer_could_not(
         Bucket="test-bucket", Key="base/tls/v1/other.db"
     )
     # s3transfer's abort fails once (a transient error); the store's retry works.
-    _fail_third_part(store, refuse_aborts=1)
+    _fail_part(store, refuse_aborts=1)
     with pytest.raises(Exception, match="InternalError"):
         store.put_file("tls/v1/embeddings.db", str(_big_file(tmp_path)))
     # Its own upload is gone; an in-flight upload to another key is untouched.
     assert _incomplete_uploads() == ["base/tls/v1/other.db"]
+    assert warnings_logged == []
+
+
+def test_failed_put_file_at_exactly_the_threshold_is_aborted(
+    s3_bucket: None, tmp_path: Path, warnings_logged: list[str]
+) -> None:
+    # s3transfer goes multipart at the threshold itself, not only above it.
+    store = S3BlobStore("s3://test-bucket/base")
+    src = tmp_path / "edge.db"
+    src.write_bytes(b"x" * TransferConfig().multipart_threshold)
+    _fail_part(store, refuse_aborts=1, part=1)
+    with pytest.raises(Exception, match="InternalError"):
+        store.put_file("tls/v1/embeddings.db", str(src))
+    assert _incomplete_uploads() == []
     assert warnings_logged == []
 
 
@@ -227,7 +241,7 @@ def test_failed_put_file_with_every_abort_refused_leaves_the_parts_and_logs_once
     # The role lacks s3:AbortMultipartUpload: the store cannot help, the original
     # error still surfaces, and the leftover is for a lifecycle rule to clear.
     store = S3BlobStore("s3://test-bucket/base")
-    _fail_third_part(store, refuse_aborts=99)
+    _fail_part(store, refuse_aborts=99)
     with pytest.raises(Exception, match="InternalError"):
         store.put_file("tls/v1/embeddings.db", str(_big_file(tmp_path)))
     assert _incomplete_uploads() == ["base/tls/v1/embeddings.db"]
