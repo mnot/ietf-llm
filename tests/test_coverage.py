@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -183,7 +184,9 @@ def test_built_date_comes_from_the_archive(isolated_home: Path) -> None:
         timestamp="2026-08-06T01:49:14.562886+00:00",
     )
     line = coverage.record_edge_line(coverage.github_records(_files_dir("wg")))
-    assert line == "org/a through #7 (archive built 2026-08-06)"
+    assert re.fullmatch(
+        r"org/a through #7 \(archive built 2026-08-06T01:49Z, \d+ days ago\)", line
+    )
 
 
 def test_built_dropped_when_timestamp_unusable(isolated_home: Path) -> None:
@@ -199,9 +202,10 @@ def test_record_edge_line_joins_repos(isolated_home: Path) -> None:
     _write_archive(isolated_home, "wg", "a", "org/a", issues=[7])
     _write_archive(isolated_home, "wg", "b", "org/b", pulls=[12])
     line = coverage.record_edge_line(coverage.github_records(_files_dir("wg")))
-    assert line == (
-        "org/a through #7 (archive built 2026-01-01); "
-        "org/b through #12 (archive built 2026-01-01)"
+    assert re.fullmatch(
+        r"org/a through #7 \(archive built 2026-01-01T00:00Z, \d+ days ago\); "
+        r"org/b through #12 \(archive built 2026-01-01T00:00Z, \d+ days ago\)",
+        line,
     )
 
 

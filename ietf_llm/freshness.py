@@ -167,6 +167,26 @@ def parse_iso(raw: str) -> Optional[datetime]:
     return when.astimezone(timezone.utc)
 
 
+def stamp_with_age(when: datetime, now: Optional[datetime] = None) -> str:
+    """`2026-12-08T21:14Z, 11 h ago` — the instant in UTC plus how long ago it
+    was, for a reader-facing note. Elapsed time rather than a calendar label
+    ("today"), so it can't disagree with the UTC stamps live lookups carry or
+    hide most of a day's staleness. A future instant (clock skew) reads as
+    `just now`."""
+    now = now or datetime.now(timezone.utc)
+    secs = max(0, int((now - when).total_seconds()))
+    if secs < 60:
+        age = "just now"
+    elif secs < 3600:
+        age = f"{secs // 60} min ago"
+    elif secs < 48 * 3600:
+        age = f"{secs // 3600} h ago"
+    else:
+        age = f"{secs // 86400} days ago"
+    stamp = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    return f"{stamp}, {age}"
+
+
 def _write_sentinel(wg: str, name: str) -> None:
     """Stamp `wg`'s `name` sentinel with the current UTC time.
 

@@ -25,7 +25,7 @@ it was built and false from then on, so a `grep_corpus` zero over `issues/` is
 bounded above by a number nothing used to state — the difference between "no
 one raised this" and "no one raised this in the part of the record we hold".
 The bound is reported as the highest issue/PR number present, with the
-archive's own build date rather than the gather date: the archive is fetched
+archive's own build time rather than the gather time: the archive is fetched
 from the repo's published `archive.json` when there is one, so it can be days
 older than the gather that pulled it, and stamping it with the gather date
 would overstate how current the ceiling is.
@@ -35,14 +35,13 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import paths
 from .config import load as load_config
-from .freshness import last_gathered
+from .freshness import last_gathered, parse_iso, stamp_with_age
 from .months import DEFAULT_MONTHS
 
 #: The gather config persists under this scope (matches `corpus._GATHER_SCOPE`).
@@ -66,7 +65,7 @@ class RepoRecord:
 
     repo: str  # verbatim owner/repo
     ceiling: Optional[int]  # highest issue/PR number held; None if unreadable
-    built: Optional[str]  # YYYY-MM-DD the archive was built, where stated
+    built: Optional[datetime]  # when the archive was built, where stated
 
 
 @dataclass
@@ -129,14 +128,6 @@ def coverage_start_label(wg: str) -> Optional[str]:
 # --- Source detection -------------------------------------------------------
 
 
-#: An archive timestamp we'll quote. The gh-pages archives carry an ISO
-#: instant (`2026-08-06T01:49:14.562886+00:00`); the API fallback writes a
-#: naive `datetime.now().isoformat()`. Only the date part is reported, so both
-#: shapes reduce to the same thing and anything else is dropped rather than
-#: rendered as a bogus date.
-_ISO_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
-
-
 def _archive_ceiling(data: Dict[str, Any]) -> Optional[int]:
     """The highest issue/PR number in one parsed archive, or None when it holds
     no numbered record. Both arrays are scanned — see `RepoRecord.ceiling`."""
@@ -181,11 +172,10 @@ def github_records(files_dir: str) -> List[RepoRecord]:
         if not isinstance(repo, str) or not repo:
             continue
         stamp = data.get("timestamp")
-        match = _ISO_DATE_RE.match(stamp) if isinstance(stamp, str) else None
         by_repo[repo] = RepoRecord(
             repo=repo,
             ceiling=_archive_ceiling(data),
-            built=match.group(1) if match else None,
+            built=parse_iso(stamp) if isinstance(stamp, str) else None,
         )
     return [by_repo[repo] for repo in sorted(by_repo)]
 
@@ -309,7 +299,8 @@ def _fullset_clause(sources: Sources) -> str:
 
 def record_edge_line(records: List[RepoRecord]) -> str:
     """Where each tracked repo's record stops: `owner/repo through #N (archive
-    built YYYY-MM-DD)`, joined by `;`. Empty when nothing is known.
+    built 2026-08-06T01:49Z, 3 days ago)`, joined by `;`. Empty when nothing is
+    known.
 
     This is what makes a `grep_corpus` zero over `issues/` / `pulls/` a bounded
     claim instead of an open one — the reader can see that #3504 was never
@@ -318,7 +309,9 @@ def record_edge_line(records: List[RepoRecord]) -> str:
     for record in records:
         if record.ceiling is None:
             continue
-        built = f" (archive built {record.built})" if record.built else ""
+        built = (
+            f" (archive built {stamp_with_age(record.built)})" if record.built else ""
+        )
         parts.append(f"{record.repo} through #{record.ceiling}{built}")
     return "; ".join(parts)
 

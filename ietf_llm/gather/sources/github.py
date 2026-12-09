@@ -609,7 +609,7 @@ def download_github_issues(
                 if isinstance(archive_data, list):
                     archive_data = {
                         "repo": f"{owner}/{repo}",
-                        "timestamp": datetime.now().isoformat(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
                         "issues": archive_data,
                     }
                 elif isinstance(archive_data, dict) and "issues" not in archive_data:
@@ -618,7 +618,7 @@ def download_github_issues(
                     # or some other format and wrap if it's not our expected schema.
                     archive_data = {
                         "repo": f"{owner}/{repo}",
-                        "timestamp": datetime.now().isoformat(),
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
                         "issues": [archive_data],
                     }
                 archive_data = normalise_archive(
