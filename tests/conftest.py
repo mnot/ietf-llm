@@ -122,6 +122,32 @@ def real_gather_child(
     monkeypatch.setattr(pipeline, "_child_command", _no_stray_gather_child)
 
 
+_REAL_NUDGE_CLAIM: Any = None
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _short_nudge_everywhere() -> Iterable[None]:
+    """The first participation reminder in a process is the full text and every
+    later one a single line, so a test comparing two calls (wire vs direct, cloud
+    vs local) would see them differ. Give every call the short form; tests of the
+    once-per-process behaviour opt back in with `once_per_process_nudge`."""
+    global _REAL_NUDGE_CLAIM  # noqa: PLW0603
+    from ietf_llm.mcp import banners
+
+    _REAL_NUDGE_CLAIM = banners._claim_full_nudge
+    banners._claim_full_nudge = lambda: False
+    yield
+    banners._claim_full_nudge = _REAL_NUDGE_CLAIM
+
+
+@pytest.fixture
+def once_per_process_nudge(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ietf_llm.mcp import banners
+
+    monkeypatch.setattr(banners, "_claim_full_nudge", _REAL_NUDGE_CLAIM)
+    monkeypatch.setattr(banners, "_full_nudge_shown", False)
+
+
 @pytest.fixture(autouse=True)
 def _no_seed_network(monkeypatch: pytest.MonkeyPatch) -> None:
     # Never reach the real seed store over the network during tests (the baked

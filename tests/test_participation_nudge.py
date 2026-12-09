@@ -15,6 +15,8 @@ from ietf_llm import mcp
 from pathlib import Path
 from typing import Iterable, List
 
+import pytest
+
 from ietf_llm import embeddings
 from ietf_llm.embeddings.search import build_index
 from ietf_llm.log import Verbosity
@@ -157,3 +159,51 @@ def test_get_chunks_batch_emits_single_nudge(isolated_home: Path) -> None:
         ],
     )
     assert out.count(_MARKER) == 1
+
+
+# --- once per process on stdio, one line otherwise --------------------------
+
+
+def test_full_reminder_once_then_one_line_on_stdio(once_per_process_nudge: None) -> None:
+    first = mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+    later = mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+    assert "MUST call" in first and "MUST call" not in later
+    # The later one still names the tool and keeps the marker, on one line.
+    assert _MARKER in later
+    assert "read_ietf_participation_norms" in later
+    assert "\n" not in later
+    assert len(later) < len(first) / 2
+
+
+def test_a_file_that_does_not_fire_does_not_use_up_the_full_reminder(once_per_process_nudge: None) -> None:
+    assert mcp.banners.participation_nudge("drafts/d-00.txt") == ""
+    assert "MUST call" in mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+
+
+def test_http_always_gets_the_one_line(
+    monkeypatch: pytest.MonkeyPatch, once_per_process_nudge: None
+) -> None:
+    from ietf_llm.config import service
+
+    monkeypatch.setattr(service, "_DEPLOYMENT_MODE", "http")
+    for _ in range(2):
+        out = mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+        assert _MARKER in out and "MUST call" not in out
+    # Nothing was consumed: back on stdio the next call is a first.
+    monkeypatch.setattr(service, "_DEPLOYMENT_MODE", "stdio")
+    assert "MUST call" in mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+
+
+def test_only_one_of_many_concurrent_first_calls_gets_the_full_reminder(
+    once_per_process_nudge: None,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        outs = list(
+            pool.map(
+                lambda _i: mcp.banners.participation_nudge("threads/2026-04-09-x.md"),
+                range(64),
+            )
+        )
+    assert sum("MUST call" in o for o in outs) == 1

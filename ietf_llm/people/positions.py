@@ -39,7 +39,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Collection, Dict, List, Optional, Sequence, Tuple
 
 from ..digest.query import parse_md_tables
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
@@ -663,14 +663,20 @@ def _is_low_coverage(total: int, coverage_pct: int) -> bool:
 
 
 def _coverage_banner(
-    total: int, classified: int, coverage_pct: int, has_chair_statements: bool
+    total: int,
+    classified: int,
+    coverage_pct: int,
+    has_chair_statements: bool,
+    has_listing: bool = True,
 ) -> List[str]:
     """A prominent top-of-output warning when coverage is too low to trust
     the counts. Empty when coverage is adequate. Points the reader at the
     grounded signals (chair statements, the messages themselves) instead of
     the numbers, which are withheld below. The Chair statements clause is only
     included when that section is actually rendered — chair prose can stay
-    elided in older caches, leaving no chair statements to point at."""
+    elided in older caches, leaving no chair statements to point at. With
+    `has_listing` false (`sections` left out every listing) there are no chunk
+    indices to point at either."""
     if not _is_low_coverage(total, coverage_pct):
         return []
     if coverage_pct == 0:
@@ -690,8 +696,10 @@ def _coverage_banner(
             "read the **Chair statements** section and the messages at the chunk "
             "indices listed below"
         )
-    else:
+    elif has_listing:
         pointer = "read the messages at the chunk indices listed below"
+    else:
+        pointer = "read the messages"
     return [
         f"> ⚠️ {lead} — this is **not** evidence the thread is unopinionated. "
         "IETF participants here likely express support or opposition in prose, "
@@ -701,8 +709,31 @@ def _coverage_banner(
     ]
 
 
+#: What `render_tally` can leave out. The header, coverage banner and Summary
+#: always show. `chair` covers the Chair statements of this thread and of a
+#: renamed successor; `positions` the Support / Conditional / Oppose rows;
+#: `unclassified` the No-detectable-position list.
+SECTIONS = ("chair", "polls", "authors", "positions", "unclassified")
+
+
+def _first_authors(names: Sequence[str], limit: Optional[int]) -> Tuple[List[str], int]:
+    """The first `limit` distinct names in order, and how many more there were.
+    `limit=None` keeps all."""
+    distinct = list(dict.fromkeys(names))
+    if limit is None or len(distinct) <= limit:
+        return distinct, 0
+    return distinct[:limit], len(distinct) - limit
+
+
+def _more_authors_line(omitted: int, limit: Optional[int]) -> str:
+    return f"- _… and {omitted} more author(s) not shown (`max_authors={limit}`)._"
+
+
 def _render_poll_section(
-    positions: List[Position], low_coverage: bool, coverage_pct: int
+    positions: List[Position],
+    low_coverage: bool,
+    coverage_pct: int,
+    max_authors: Optional[int] = None,
 ) -> List[str]:
     """The per-option poll section: each voter with their confidence and
     chunk indices, so a low-confidence vote is visible beside the name. At low
@@ -741,12 +772,18 @@ def _render_poll_section(
         by_voter: Dict[Tuple[str, str], List[int]] = {}
         for pos in votes:
             by_voter.setdefault((pos.sender, pos.confidence), []).append(pos.chunk_idx)
+        shown, omitted = _first_authors(
+            sorted({sender for sender, _conf in by_voter}), max_authors
+        )
         voters = "; ".join(
             f"{sender} ({conf}) [{_chunk_ref(chunks)}]"
             for (sender, conf), chunks in sorted(
                 by_voter.items(), key=lambda kv: (kv[0][0], kv[0][1] != "high")
             )
+            if sender in shown
         )
+        if omitted:
+            voters += f"; … and {omitted} more (`max_authors={max_authors}`)"
         if low_coverage:
             out.append(f"- **Option {choice}**: {voters}")
             continue
@@ -778,6 +815,8 @@ def _render_by_author(
     low_coverage: bool,
     role_lookup: Optional[Dict[str, str]],
     affiliation_lookup: Optional[Dict[str, str]],
+    max_authors: Optional[int] = None,
+    rows_listed: bool = True,
 ) -> List[str]:
     """One row per author with a classified message, each stance carrying its
     confidence and chunk indices so a name is never shown beside a bare
@@ -795,10 +834,16 @@ def _render_by_author(
         return [
             "## By author\n",
             "_Withheld — coverage too low for per-author labels to be "
-            "reliable. Check each message listed in the other sections._\n",
+            "reliable. "
+            + (
+                "Check each message listed in the other sections._\n"
+                if rows_listed
+                else "Read the messages themselves._\n"
+            ),
         ]
     out = [f"## By author ({len(by_author)})\n"]
-    for sender in sorted(by_author):
+    shown, omitted = _first_authors(sorted(by_author), max_authors)
+    for sender in shown:
         entries = by_author[sender]
         # Group by (stance, confidence) in first-seen order, so high and low
         # matches for the same stance stay apart.
@@ -823,6 +868,8 @@ def _render_by_author(
         out.append(
             f"- **{sender}{tag}** — {'; '.join(parts)}  _(in {n_msgs} message(s))_"
         )
+    if omitted:
+        out.append(_more_authors_line(omitted, max_authors))
     out.append("")
     return out
 
@@ -854,16 +901,22 @@ def _kind_counts(statements: List[ChairStatement]) -> str:
 def _rename_lines(
     renamed_from: Optional[str],
     renamed_as: Sequence[Tuple[str, List[ChairStatement]]],
+    chair_shown: bool = True,
 ) -> List[str]:
     """Top-of-output pointers to the threads linked to this one by a renamed
-    subject (`New (was: Old)`)."""
+    subject (`New (was: Old)`). `chair_shown` is false when `sections` left the
+    chair statements out, so the later thread's are not promised."""
     out: List[str] = []
     for later, _statements in renamed_as:
+        listed = (
+            "listed below this thread's."
+            if chair_shown
+            else "not listed here: pass `sections` including `chair`."
+        )
         out.append(
             f"> **Renamed as `{later}`** -- a later thread whose subject says it "
             "`(was: …)` this one: a continuation or a split. A call's outcome is "
-            "often posted under a new subject, so its chair statements are "
-            "listed below this thread's."
+            f"often posted under a new subject, so its chair statements are {listed}"
         )
     if renamed_from:
         out.append(
@@ -885,6 +938,8 @@ def render_tally(  # noqa: PLR0913
     chair_statements: Optional[List[ChairStatement]] = None,
     renamed_from: Optional[str] = None,
     renamed_as: Sequence[Tuple[str, List[ChairStatement]]] = (),
+    sections: Optional[Collection[str]] = None,
+    max_authors: Optional[int] = None,
 ) -> str:
     """Render the tally as a markdown response. `role_lookup` and
     `affiliation_lookup` map canonical sender names to inline tags
@@ -892,7 +947,15 @@ def render_tally(  # noqa: PLR0913
     Either or both may be empty; missing entries are silently skipped.
     `renamed_from` and `renamed_as` are the threads linked to this one by a
     renamed subject, the later ones with their own chair statements.
+    `sections` (names from `SECTIONS`; None = all) picks which sections follow
+    the always-shown header and Summary, and `max_authors` stops each
+    per-person list after that many authors; the counts still cover the whole
+    thread.
     """
+
+    def want(name: str) -> bool:
+        return sections is None or name in sections
+
     total = len(positions)
     c_count = summary.get("conditional", 0)
     n_count = summary.get("no-position", 0)
@@ -900,7 +963,7 @@ def render_tally(  # noqa: PLR0913
 
     out: List[str] = []
     out.append(f"# Position tally: `{file}`\n")
-    out.extend(_rename_lines(renamed_from, renamed_as))
+    out.extend(_rename_lines(renamed_from, renamed_as, want("chair")))
     # Banner first when coverage is low — it must be read before the (withheld)
     # numbers so a 0 is never lifted out of context.
     out.extend(
@@ -908,15 +971,28 @@ def render_tally(  # noqa: PLR0913
             total,
             total - n_count,
             coverage_pct,
-            bool(chair_statements) or any(st for _, st in renamed_as),
+            want("chair")
+            and (bool(chair_statements) or any(st for _, st in renamed_as)),
+            sections is None or bool(sections),
         )
     )
+    # The chair and poll pointers in the full note name sections that
+    # `sections` may have left out.
+    if sections is None or set(SECTIONS) <= set(sections):
+        lead = (
+            "_Best for **surfacing the chair's procedural call** (see Chair "
+            "statements) and for **explicit option polls** (`option N` / `#N` / "
+            "`I prefer N`). Every row below is a keyword match, not a read of the "
+            "message, and carries a confidence tag: verify poll rows against the "
+            "messages before quoting a split. "
+        )
+    else:
+        lead = (
+            "_Every row here is a keyword match, not a read of the message, "
+            "and carries a confidence tag. "
+        )
     out.append(
-        "_Best for **surfacing the chair's procedural call** (see Chair "
-        "statements) and for **explicit option polls** (`option N` / `#N` / "
-        "`I prefer N`). Every row below is a keyword match, not a read of the "
-        "message, and carries a confidence tag: verify poll rows against the "
-        "messages before quoting a split. The support/oppose tally "
+        lead + "The support/oppose tally "
         "matches canonical phrasings (`+1`, `-1`, `I support`, `I object`, "
         "`LGTM`, `DISCUSS`, …) near the start of each message and **misses "
         "prose-form positions** — a thread can be full of clearly-argued "
@@ -925,6 +1001,7 @@ def render_tally(  # noqa: PLR0913
         "low-coverage count as the level of support._\n"
     )
     p_count = summary.get("poll", 0)
+    polls_below = want("polls")
     out.append("**Summary:**")
     if _is_low_coverage(total, coverage_pct):
         out.append(
@@ -942,17 +1019,20 @@ def render_tally(  # noqa: PLR0913
             f"- Oppose: **{o_high}** high confidence, **{o_low}** low confidence"
         )
     if p_count and _is_low_coverage(total, coverage_pct):
-        out.append(
-            "- Poll choices: _counts withheld — the voters are listed, without "
-            "counts, in the Poll choices section below._"
+        where = (
+            "the voters are listed, without counts, in the Poll choices section "
+            "below"
+            if polls_below
+            else "coverage too low for them to mean anything"
         )
+        out.append(f"- Poll choices: _counts withheld — {where}._")
     elif p_count:
         p_low = sum(1 for p in positions if p.label == "poll" and p.confidence == "low")
         low_note = f", {p_low} low confidence" if p_low else ""
+        see = " — see Poll choices section below" if polls_below else ""
         out.append(
             f"- Poll choices: **{p_count}**  (`option N` / `#N` / "
-            f"`I prefer N` keyword matches{low_note} — see Poll choices "
-            "section below)"
+            f"`I prefer N` keyword matches{low_note}{see})"
         )
     out.append(
         f"- No-position: **{n_count}**  (the heuristic couldn't classify; "
@@ -963,12 +1043,24 @@ def render_tally(  # noqa: PLR0913
         f"- **Coverage: {coverage_pct}%** ({total - n_count}/{total} messages classified)"
     )
     out.append("")
+    if sections is not None:
+        left_out = [name for name in SECTIONS if name not in sections]
+        if left_out:
+            out.append(
+                f"_Partial output: {', '.join(left_out)} left out. Pass `sections` "
+                "to include them._\n"
+            )
 
     # Chair statements rendered FIRST when present — they're the
     # load-bearing posts in a contentious thread. A consumer reading
     # top-down sees the chair's procedural declarations before
     # scrolling through hundreds of position rows.
-    if chair_statements:
+    against = (
+        "the per-author tally below"
+        if want("authors") or want("positions")
+        else "the messages themselves"
+    )
+    if want("chair") and chair_statements:
         out.append(
             f"## Chair statements ({len(chair_statements)}: "
             f"{_kind_counts(chair_statements)})\n"
@@ -978,7 +1070,7 @@ def render_tally(  # noqa: PLR0913
             "procedural language (`rough consensus`, `consensus call`, "
             "`WGLC`, `adopting`, `closing this thread`, etc.). These "
             "are the chairs' load-bearing posts — verify the chair's "
-            "declaration against the per-author tally below before "
+            f"declaration against {against} before "
             "relaying their characterisation. Each is typed by its "
             "phrasing, a keyword guess: **call** starts one, **outcome** "
             "declares a result or closes a call, **reminder** is a deadline "
@@ -988,7 +1080,7 @@ def render_tally(  # noqa: PLR0913
         )
         out.extend(_chair_statement_rows(chair_statements, affiliation_lookup))
         out.append("")
-    for later, statements in renamed_as:
+    for later, statements in renamed_as if want("chair") else ():
         if not statements:
             out.append(
                 f"## Chair statements in `{later}` (0)\n\n"
@@ -1009,7 +1101,7 @@ def render_tally(  # noqa: PLR0913
 
     def _render_section(label: str, title: str) -> None:
         rows = [p for p in positions if p.label == label]
-        if not rows:
+        if not rows or not want("positions"):
             return
         # At low coverage the aggregate count is withheld in the summary; drop
         # it from the section header too so a quotable number does not leak here
@@ -1021,7 +1113,11 @@ def render_tally(  # noqa: PLR0913
             else f" ({high} high, {low} low)" if low else f" ({high})"
         )
         out.append(f"## {title}{count}\n")
+        names, omitted = _first_authors([p.sender for p in rows], max_authors)
+        shown = set(names)
         for pos in rows:
+            if pos.sender not in shown:
+                continue
             tag_bits: List[str] = []
             if role_lookup and pos.sender in role_lookup:
                 tag_bits.append(role_lookup[pos.sender])
@@ -1034,30 +1130,39 @@ def render_tally(  # noqa: PLR0913
             )
             if pos.excerpt:
                 out.append(f"  > {pos.excerpt}")
+        if omitted:
+            out.append(_more_authors_line(omitted, max_authors))
         out.append("")
 
     # Poll choices rendered before per-side breakdowns: for an option-poll
     # thread with adequate coverage, the per-option counts are the answer.
-    out.extend(
-        _render_poll_section(
-            positions, _is_low_coverage(total, coverage_pct), coverage_pct
+    if want("polls"):
+        out.extend(
+            _render_poll_section(
+                positions,
+                _is_low_coverage(total, coverage_pct),
+                coverage_pct,
+                max_authors,
+            )
         )
-    )
 
-    out.extend(
-        _render_by_author(
-            positions,
-            _is_low_coverage(total, coverage_pct),
-            role_lookup,
-            affiliation_lookup,
+    if want("authors"):
+        out.extend(
+            _render_by_author(
+                positions,
+                _is_low_coverage(total, coverage_pct),
+                role_lookup,
+                affiliation_lookup,
+                max_authors,
+                want("positions") or want("polls"),
+            )
         )
-    )
 
     _render_section("support", "Support")
     _render_section("conditional", "Conditional support")
     _render_section("oppose", "Oppose")
 
-    if n_count:
+    if n_count and want("unclassified"):
         out.append(f"## No detectable position ({n_count})\n")
         out.append(
             "_The heuristic found no canonical position phrasing in these "
@@ -1073,9 +1178,12 @@ def render_tally(  # noqa: PLR0913
             if pos.label != "no-position":
                 continue
             by_sender.setdefault(pos.sender, []).append(pos.chunk_idx)
-        for sender in sorted(by_sender):
+        shown_senders, omitted = _first_authors(sorted(by_sender), max_authors)
+        for sender in shown_senders:
             chunks = ", ".join(str(i) for i in by_sender[sender])
             out.append(f"- {sender}  [chunks {chunks}]")
+        if omitted:
+            out.append(_more_authors_line(omitted, max_authors))
         out.append("")
 
     return "\n".join(out)

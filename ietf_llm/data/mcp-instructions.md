@@ -216,7 +216,10 @@ corpus, meeting)` for what a meeting recorded. A poll tally is a sense of the
 room, not a decision — consensus is the chair's to declare — and
 `tally_positions` rows, poll choices included, are keyword matches with a
 confidence tag, not a read of the messages: check them against the text, and
-quote its high- and low-confidence counts separately, never as one total.
+quote its high- and low-confidence counts separately, never as one total. On a long
+thread, `tally_positions(…, sections=["chair"])` returns the coverage figure and
+the chair's procedural posts without the per-author listings (`max_authors=N`
+caps those instead).
 
 **A draft is bigger than one result.** `get_draft(name)` returns its
 **outline** — every section with its title and length — and

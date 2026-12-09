@@ -1123,3 +1123,166 @@ def test_low_coverage_banner_points_at_a_renamed_threads_statements() -> None:
     later = [ChairStatement("Chair P", 1, "there is consensus", "there is consensus", "Chair", "outcome")]
     out = render_tally("threads/a.md", positions, summary, renamed_as=[("threads/b.md", later)])
     assert "Chair statements** section" in out
+
+
+# --- sections= and max_authors= (#666) -------------------------------------
+
+
+def _busy_thread() -> str:
+    # Many supporters and opponents, a poll, a chair call, some unclassified.
+    lines = ["# Busy\n", "## Messages\n"]
+    msgs = [("Cara Chair (Chair)", "Please send support or objections; WGLC ends 2026-04-24.")]
+    msgs += [(f"Pro{i}", "I support adoption of this draft.") for i in range(6)]
+    msgs += [(f"Con{i}", "I object to this approach.") for i in range(4)]
+    msgs += [("Voter1", "Option 1."), ("Voter2", "Option 1."), ("Voter3", "Option 2.")]
+    msgs += [(f"Talker{i}", "The scope seems too broad for our charter.") for i in range(6)]
+    for i, (who, body) in enumerate(msgs, 1):
+        lines.append(f"### [{i}] 2026-04-{i:02d} 09:00 — {who}\n")
+        lines.append(f"{body}\n")
+    return "\n".join(lines)
+
+
+def test_sections_default_is_the_full_output() -> None:
+    from ietf_llm.people.positions import SECTIONS
+
+    positions, summary = tally_thread(_busy_thread())
+    full = render_tally("threads/b.md", positions, summary)
+    every = render_tally("threads/b.md", positions, summary, sections=list(SECTIONS))
+    assert every == full
+    assert "Partial output" not in full
+
+
+def test_sections_keeps_header_and_summary_and_drops_the_rest() -> None:
+    positions, summary = tally_thread(_busy_thread())
+    cs = [ChairStatement("Cara Chair", 1, "WGLC ends", "WGLC", "Chair", "call")]
+    out = render_tally(
+        "threads/b.md", positions, summary, chair_statements=cs, sections=["chair"]
+    )
+    assert "# Position tally" in out and "**Summary:**" in out
+    assert "Coverage:" in out
+    assert "## Chair statements" in out
+    for dropped in ("## Poll choices", "## By author", "## Support", "## Oppose",
+                    "## No detectable position"):
+        assert dropped not in out, dropped
+    assert "Partial output: polls, authors, positions, unclassified left out" in out
+    # Without the chair section the low-coverage pointer must not name it.
+    low, low_summary = tally_thread(_prose_thread(6))
+    out = render_tally("threads/a.md", low, low_summary, chair_statements=cs, sections=["polls"])
+    assert "Chair statements** section" not in out
+
+
+def test_max_authors_caps_every_per_person_list() -> None:
+    positions, summary = tally_thread(_busy_thread())
+    out = render_tally("threads/b.md", positions, summary, max_authors=2)
+    # Counts and headers still describe the whole thread.
+    assert "Support: **6** high confidence" in out
+    assert "## Support (6)" in out
+    assert "## Oppose (4)" in out
+    # By author, Support, Oppose and the unclassified list each stop at two.
+    assert out.count("… and 4 more author(s) not shown (`max_authors=2`)") == 1  # Support
+    assert out.count("… and 2 more author(s) not shown (`max_authors=2`)") == 1  # Oppose
+    assert "Pro0" in out and "Pro1" in out and "Pro2" not in out
+    assert "Talker0" in out and "Talker2" not in out
+    # Poll voters per option.
+    assert "Voter1 (high)" in out
+    positions, summary = tally_thread(_busy_thread())
+    out1 = render_tally("threads/b.md", positions, summary, max_authors=1)
+    assert "… and 1 more (`max_authors=1`)" in out1  # Option 1 has two voters
+
+
+def test_max_authors_shrinks_a_long_thread() -> None:
+    lines = ["# Long\n", "## Messages\n"]
+    for i in range(1, 201):
+        lines.append(f"### [{i}] 2026-04-01 09:00 — Person{i}\n")
+        lines.append("I support adoption of this draft.\n")
+    positions, summary = tally_thread("\n".join(lines))
+    full = render_tally("threads/l.md", positions, summary)
+    capped = render_tally("threads/l.md", positions, summary, max_authors=10)
+    assert len(capped) < len(full) / 5
+
+
+def test_tool_rejects_bad_sections_and_max_authors(isolated_home: Path) -> None:
+    write_cache_file(isolated_home, "wg", "threads/2026-04-10-wglc.md", _wglc_thread())
+    out = mcp.topic.tool_tally_positions(
+        "wg", "threads/2026-04-10-wglc.md", sections=["chair", "authers"]
+    )
+    assert "Unknown section" in out and "`authers`" in out and "`authors`" in out
+    out = mcp.topic.tool_tally_positions(
+        "wg", "threads/2026-04-10-wglc.md", max_authors=0
+    )
+    assert "positive integer" in out
+    out = mcp.topic.tool_tally_positions(
+        "wg", "threads/2026-04-10-wglc.md", sections=["polls"], max_authors=1
+    )
+    assert "**Summary:**" in out and "## Support" not in out
+
+
+def test_nothing_points_at_a_section_that_was_left_out() -> None:
+    # Low coverage, with a poll vote and a chair call, but `sections` lists nothing.
+    lines = ["# T\n", "## Messages\n"]
+    msgs = [("Pat Chair (Chair)", "Please send support or objections; WGLC ends soon."),
+            ("Voter1", "Option 2.")]
+    msgs += [(f"Talker{i}", "The scope seems too broad for our charter.") for i in range(8)]
+    for i, (who, body) in enumerate(msgs, 1):
+        lines.append(f"### [{i}] 2026-04-{i:02d} 09:00 — {who}\n")
+        lines.append(f"{body}\n")
+    positions, summary = tally_thread("\n".join(lines))
+    cs = [ChairStatement("Pat Chair", 1, "WGLC ends", "WGLC", "Chair", "call")]
+    out = render_tally("threads/t.md", positions, summary, chair_statements=cs, sections=[])
+    assert "Low coverage" in out
+    for stale in ("chunk indices listed below", "Chair statements** section",
+                  "Poll choices section below", "per-author tally below",
+                  "see Chair statements", "verify poll rows"):
+        assert stale not in out, stale
+    assert "Poll choices: _counts withheld" in out
+    # With polls kept, the Summary points at the section again.
+    out = render_tally("threads/t.md", positions, summary, sections=["polls"])
+    assert "Poll choices section below" in out
+    # A normal-coverage poll line names no section when polls is left out.
+    positions, summary = tally_thread(_poll_thread())
+    out = render_tally("threads/p.md", positions, summary, sections=["chair"])
+    assert "Poll choices: **3**" in out and "Poll choices section below" not in out
+
+
+def test_renamed_banner_does_not_promise_chair_statements_that_were_dropped() -> None:
+    positions, summary = tally_thread(_busy_thread())
+    later = [ChairStatement("Chair P", 1, "there is consensus", "there is consensus", "Chair", "outcome")]
+    out = render_tally("threads/a.md", positions, summary,
+                       renamed_as=[("threads/b.md", later)], sections=["polls"])
+    assert "Renamed as `threads/b.md`" in out
+    assert "listed below this thread's" not in out and "including `chair`" in out
+    assert "Chair statements in" not in out
+    out = render_tally("threads/a.md", positions, summary,
+                       renamed_as=[("threads/b.md", later)], sections=["chair"])
+    assert "listed below this thread's" in out and "Chair statements in `threads/b.md`" in out
+
+
+def test_chair_note_does_not_cite_a_tally_that_was_left_out() -> None:
+    positions, summary = tally_thread(_busy_thread())
+    cs = [ChairStatement("Cara Chair", 1, "WGLC ends", "WGLC", "Chair", "call")]
+    only = render_tally("threads/b.md", positions, summary, chair_statements=cs, sections=["chair"])
+    assert "per-author tally below" not in only and "the messages themselves" in only
+    both = render_tally("threads/b.md", positions, summary, chair_statements=cs,
+                        sections=["chair", "authors"])
+    assert "per-author tally below" in both
+
+
+def test_tool_arguments_are_checked_like_grep_corpus(isolated_home: Path) -> None:
+    write_cache_file(isolated_home, "wg", "threads/2026-04-10-wglc.md", _wglc_thread())
+    f = "threads/2026-04-10-wglc.md"
+    for bad in (0, -1, True, False, "abc", float("inf"), float("nan")):
+        out = mcp.topic.tool_tally_positions("wg", f, max_authors=bad)  # type: ignore[arg-type]
+        assert "positive integer" in out, bad
+    assert "**Summary:**" in mcp.topic.tool_tally_positions("wg", f, max_authors="2")  # type: ignore[arg-type]
+    out = mcp.topic.tool_tally_positions("wg", f, sections="chair")  # type: ignore[arg-type]
+    assert "takes a list" in out
+
+
+def test_a_real_tool_goes_from_the_full_reminder_to_one_line(
+    isolated_home: Path, once_per_process_nudge: None
+) -> None:
+    write_cache_file(isolated_home, "wg", "threads/2026-04-10-wglc.md", _wglc_thread())
+    first = mcp.grep.tool_grep_corpus("wg", "support")
+    second = mcp.grep.tool_grep_corpus("wg", "support")
+    assert "MUST call" in first and "MUST call" not in second
+    assert "read_ietf_participation_norms" in second
