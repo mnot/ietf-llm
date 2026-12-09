@@ -19,6 +19,7 @@ from ietf_llm.gather.sources.mail_threads import (
     build_threads,
     elide_quotes,
     parse_eml,
+    renamed_from,
     thread_slug,
     write_thread_files,
 )
@@ -40,10 +41,11 @@ def _write_eml(
     references: str = "",
     body: str = "body",
     archived_at: str = "",
+    mailing_list: str = "list",
 ) -> Path:
     """Like the conftest helper but lets us set Message-Id / In-Reply-To."""
     imap_dir = (
-        isolated_home / ".cache" / "ietf-llm" / "imap-cache" / wg / "list"
+        isolated_home / ".cache" / "ietf-llm" / "imap-cache" / wg / mailing_list
     )
     imap_dir.mkdir(parents=True, exist_ok=True)
     msg = email.message.EmailMessage(policy=email.policy.default)
@@ -1891,3 +1893,109 @@ def test_odd_from_header_does_not_abort_registry(
     reg = Registry()
     _ingest_mail("wg", reg, Verbosity.STATUS)
     assert len(reg.persons) == 1
+
+
+# --- renamed subjects: `New (was: Old)` ------------------------------------
+
+
+def _post(
+    home: Path, uid: int, subject: str, date: str, *, reply_to: str = "", mailing_list: str = "list"
+) -> None:
+    _write_eml(
+        home, "wg", uid, subject=subject, sender=f"P{uid} <p{uid}@x>", date=date,
+        message_id=f"<r{uid}@x>", in_reply_to=reply_to, mailing_list=mailing_list,
+    )
+
+
+def _headers(home: Path) -> dict[str, str]:
+    cache = get_wg_file_cache_dir("wg")
+    write_thread_files("wg", cache, verbose=Verbosity.QUIET)
+    out = {}
+    for path in sorted((Path(cache) / "threads").iterdir()):
+        out[path.name] = path.read_text(encoding="utf-8").split("## Outline")[0]
+    return out
+
+
+_CALL = "threads/2025-01-06-wglc-draft-x.md"
+_OUTCOME = "threads/2025-01-27-wglc-outcome-was-re-wg-wglc-draft-x.md"
+
+
+def test_renamed_subject_links_the_two_threads(isolated_home: Path) -> None:
+    _post(isolated_home, 1, "[wg] WGLC: draft-x", "Mon, 06 Jan 2025 10:00:00 +0000")
+    _post(isolated_home, 2, "Re: [wg] WGLC: draft-x", "Tue, 07 Jan 2025 10:00:00 +0000", reply_to="<r1@x>")
+    # Sent as a new message: no reply headers, so threading alone can't link it.
+    _post(isolated_home, 3, "[wg] WGLC outcome (was: Re: [wg] WGLC:  draft-x)", "Mon, 27 Jan 2025 10:00:00 +0000")
+    heads = _headers(isolated_home)
+    assert len(heads) == 2
+    assert f"**Renamed from:** `{_CALL}`" in heads["2025-01-27-wglc-outcome-was-re-wg-wglc-draft-x.md"]
+    assert f"**Renamed as:** `{_OUTCOME}`" in heads["2025-01-06-wglc-draft-x.md"]
+    # read_topic relays the header links.
+    from ietf_llm.mcp.topic import _thread_links
+    links = "\n".join(_thread_links("wg", [_CALL, _OUTCOME]))
+    assert f"- `{_CALL}` -- **Renamed as:** `{_OUTCOME}`" in links
+    assert f"- `{_OUTCOME}` -- **Renamed from:** `{_CALL}`" in links
+
+
+def test_renamed_subject_not_linked_outside_the_window(isolated_home: Path) -> None:
+    _post(isolated_home, 1, "WGLC: draft-x", "Mon, 06 Jan 2025 10:00:00 +0000")
+    _post(isolated_home, 2, "WGLC outcome (was: WGLC: draft-x)", "Mon, 02 Jun 2025 10:00:00 +0000")
+    assert not any("Renamed" in head for head in _headers(isolated_home).values())
+
+
+def test_renamed_subject_not_linked_across_lists(isolated_home: Path) -> None:
+    _post(isolated_home, 1, "WGLC: draft-x", "Mon, 06 Jan 2025 10:00:00 +0000", mailing_list="one")
+    _post(isolated_home, 2, "WGLC outcome (was: WGLC: draft-x)", "Mon, 27 Jan 2025 10:00:00 +0000", mailing_list="two")
+    assert not any("Renamed" in head for head in _headers(isolated_home).values())
+
+
+def test_renamed_subject_links_the_latest_earlier_thread(isolated_home: Path) -> None:
+    # Two threads share the old subject; the one that starts after the rename
+    # can't be what it continues, so the earlier one is linked.
+    _post(isolated_home, 1, "Status", "Mon, 06 Jan 2025 10:00:00 +0000")
+    _post(isolated_home, 2, "Detail (was: Status)", "Mon, 13 Jan 2025 10:00:00 +0000")
+    _post(isolated_home, 3, "Status", "Mon, 20 Jan 2025 10:00:00 +0000")
+    heads = _headers(isolated_home)
+    assert "**Renamed from:** `threads/2025-01-06-status.md`" in heads["2025-01-13-detail-was-status.md"]
+    assert "Renamed as" not in heads["2025-01-20-status.md"]
+
+
+def test_renamed_from_reads_the_old_subject() -> None:
+    assert renamed_from("Re: [tls] New (was Re: [tls] Old (Ends 2026-07-08))") == "old (ends 2026-07-08)"
+    assert renamed_from('Props (was "Re: Some  thoughts.")') == "some thoughts."
+    assert renamed_from("Outer [was: Re: Mid (was: Inner)]") == "mid (was: inner)"
+    assert renamed_from("Foo (was: Bar) and more (baz)") == "bar"
+    assert renamed_from("x [Re: Moving on (was Re: Rough: y)]") == "rough: y"
+    assert renamed_from("z (was; Re: Back from leave)") == "back from leave"
+    assert renamed_from("Re: Plain subject") is None
+    assert renamed_from("Washington (state) meeting") is None
+
+
+def test_cross_post_keeps_both_lists_and_links_across_them(isolated_home: Path) -> None:
+    # The old thread is cross-posted to lists one and two; a rename sent to two
+    # alone still links to it.
+    for name in ("one", "two"):
+        _post(isolated_home, 1, "WGLC: draft-x", "Mon, 06 Jan 2025 10:00:00 +0000", mailing_list=name)
+    _post(isolated_home, 2, "WGLC outcome (was: WGLC: draft-x)", "Mon, 27 Jan 2025 10:00:00 +0000", mailing_list="two")
+    call = next(t for t in build_threads("wg") if t.root.message_id == "<r1@x>")
+    assert call.lists == {"one", "two"}
+    assert "**Renamed from:** `threads/2025-01-06-wglc-draft-x.md`" in _headers(isolated_home)[
+        "2025-01-27-wglc-outcome-was-wglc-draft-x.md"
+    ]
+
+
+def test_undated_rename_is_not_linked(isolated_home: Path) -> None:
+    _post(isolated_home, 1, "WGLC: draft-x", "Mon, 06 Jan 2025 10:00:00 +0000")
+    _post(isolated_home, 2, "WGLC outcome (was: WGLC: draft-x)", "")
+    assert not any("Renamed" in head for head in _headers(isolated_home).values())
+
+
+def test_rename_link_names_the_right_file_when_slugs_collide(isolated_home: Path) -> None:
+    # Two same-day threads called "Status" get slugs `…-status` and
+    # `…-status-2`; the rename continues the later one.
+    _post(isolated_home, 1, "Status", "Mon, 06 Jan 2025 09:00:00 +0000")
+    _post(isolated_home, 2, "Status", "Mon, 06 Jan 2025 15:00:00 +0000")
+    _post(isolated_home, 3, "Detail (was: Status)", "Tue, 07 Jan 2025 10:00:00 +0000")
+    heads = _headers(isolated_home)
+    assert "**Renamed from:** `threads/2025-01-06-status-2.md`" in heads["2025-01-07-detail-was-status.md"]
+    assert "**Renamed as:**" in heads["2025-01-06-status-2.md"]
+    assert "Renamed" not in heads["2025-01-06-status.md"]
