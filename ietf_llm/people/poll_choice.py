@@ -53,14 +53,14 @@ def contrast_follows(text: str, start: int) -> bool:
     return end is not None and _CONTRAST_OPENER_RE.match(text, end.start()) is not None
 
 
-def _negated(text: str, start: int) -> bool:
+def negated(text: str, start: int) -> bool:
     """Whether the phrase beginning at `start` is directly negated."""
     return _NEGATION_BEFORE_RE.search(text[max(0, start - 16) : start]) is not None
 
 
 def first_unnegated(pattern: re.Pattern[str], text: str) -> Optional[re.Match[str]]:
     for match in pattern.finditer(text):
-        if not _negated(text, match.start()):
+        if not negated(text, match.start()):
             return match
     return None
 
@@ -218,7 +218,7 @@ def extract_poll_choice(
             return (choice, bare, _poll_confidence(text, bare))
 
     for direct in _POLL_DIRECT_RE.finditer(text):
-        if _negated(text, direct.start()):
+        if negated(text, direct.start()):
             continue
         choice = (direct.group("d_choice") or "").upper()
         if choice:

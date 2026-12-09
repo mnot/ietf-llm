@@ -692,7 +692,14 @@ def tool_tally_positions(wg: str, file: str) -> str:
         (the heuristic looks for canonical phrasings, not
         sentiment).
       - Quoted text is stripped, so a `+1` quoted in someone
-        else's reply doesn't double-count.
+        else's reply doesn't double-count; a phrase reported as
+        someone else's words (`the words "I support"`, `Bob said
+        I support …`) is ignored too.
+      - `I do not support` / `don't support` / `cannot support`
+        anywhere in a message's opening counts as low-confidence
+        oppose, even after an `I agree`.
+      - The **By author** rollup gives each stance its confidence
+        and chunk indices, and is withheld when coverage is low.
       - Bare `LGTM` / `+1` count as full support; conditional
         phrasings (`support with…`, `agree but…`) get their own
         bucket so a tally doesn't conflate yes with yes-if.

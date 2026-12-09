@@ -809,3 +809,83 @@ def test_summary_reports_high_and_low_confidence_separately() -> None:
     assert "- Oppose: **1** high confidence, **0** low confidence" in out
     assert "## Support (2 high, 2 low)" in out
     assert "## Oppose (1)" in out
+
+
+def test_support_phrase_reported_as_someone_elses_words_is_not_support() -> None:
+    for body in (
+        'Several people have said "I support adoption", which seems odd to me.\n',
+        "Reading back, Bob used the words I support adoption without a reason.\n",
+        "Responding to Carol saying I support this draft: the issues remain.\n",
+        "Replies such as ‘I support this’ do not help the chairs.\n",
+    ):
+        assert extract_position(body)[0] == "no-position", body
+    # The author's own statement later in the message still counts, and a
+    # "that said" is a discourse marker, not a report of someone's words.
+    label, conf, _excerpt, _poll = extract_position(
+        "That said, I do support discussing these ideas.\n"
+    )
+    assert (label, conf) == ("support", "low")
+    label, conf, _excerpt, _poll = extract_position(
+        'Alice wrote "I object" earlier. Having read it again, I support adoption.\n'
+    )
+    assert (label, conf) == ("support", "low")
+
+
+def test_stated_refusal_to_support_is_oppose_even_after_i_agree() -> None:
+    for body in (
+        "I agree with Alice on the threat model, and therefore I do not support"
+        " adoption.\n",
+        "I agree, and therefore I do not support adoption.\n",
+        "Thanks for this. I can not support adoption.\n",
+        "Thanks for this. I don’t support adoption.\n",
+    ):
+        label, conf, excerpt, _poll = extract_position(body)
+        assert (label, conf) == ("oppose", "low"), body
+        assert "support" in excerpt
+    label, conf, _excerpt, _poll = extract_position("I do not support adoption.\n")
+    assert (label, conf) == ("oppose", "high")
+    # A capability statement is not a refusal.
+    for body in (
+        "Browsers don't support this header yet. I support adoption.\n",
+        "Clients that use it, and do not support this, break. I support"
+        " adoption.\n",
+    ):
+        assert extract_position(body)[0] == "support", body
+    # Nor is one reported as someone else's words.
+    label, _conf, _excerpt, _poll = extract_position(
+        'I support adoption. Bob said "I do not support it" but gave no reason.\n'
+    )
+    assert label == "support"
+
+
+def _two_sided_thread() -> str:
+    return (
+        "# T\n\n## Messages\n\n"
+        "### [1] 2026-05-01 10:00 — Alice\n\nI support adoption.\n\n"
+        "### [2] 2026-05-02 10:00 — Bob\n\n+1\n\n"
+        "### [3] 2026-05-03 10:00 — Alice\n\nThanks. I do object to section 4.\n\n"
+        "### [4] 2026-05-04 10:00 — Alice\n\nI support this.\n\n"
+        "### [5] 2026-05-05 10:00 — Carol\n\nI agree.\n"
+    )
+
+
+def test_by_author_rows_carry_confidence_and_chunks() -> None:
+    positions, summary = tally_thread(_two_sided_thread())
+    out = render_tally("threads/t.md", positions, summary)
+    assert "## By author (3)" in out
+    assert (
+        "- **Alice** — support (high) [chunks 1, 4]; oppose (low) [chunk 3]"
+        "  _(in 3 message(s))_"
+    ) in out
+    assert "- **Bob** — support (high) [chunk 2]" in out
+    assert "- **Carol** — support (low) [chunk 5]" in out
+
+
+def test_by_author_block_withheld_at_low_coverage() -> None:
+    positions, summary = tally_thread(_mixed_low_coverage_thread())
+    out = render_tally("threads/mixed.md", positions, summary)
+    by_author = out[out.index("## By author") : out.index("## Support")]
+    assert "Withheld" in by_author
+    assert "Late Supporter" not in by_author
+    # The per-message row, with its confidence and excerpt, survives below.
+    assert "**Late Supporter** — *high confidence*  [chunk 10]" in out
