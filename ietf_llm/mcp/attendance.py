@@ -26,6 +26,7 @@ from ..formats.plenary_attendance import (
     recorded_sessions,
     sessions_attended,
 )
+from ..freshness import age_phrase
 from ..singletons import attendance as mirror
 from ..store.singleton import ATTENDANCE, pins_singletons
 from .annotations import gated_read
@@ -65,14 +66,7 @@ def _age_line() -> str:
     age = mirror.age_seconds()
     if age is None:
         return ""
-    days, hours = int(age // 86400), int(age // 3600)
-    if days:
-        ago = f"{days} day{'s' if days != 1 else ''} ago"
-    elif hours:
-        ago = f"{hours} hour{'s' if hours != 1 else ''} ago"
-    else:
-        ago = "less than an hour ago"
-    return f"_Attendance records last refreshed {ago}._"
+    return f"_Attendance records last refreshed {age_phrase(age)}._"
 
 
 def _session_line(sess: PlenarySession) -> str:

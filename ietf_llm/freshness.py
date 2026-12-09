@@ -167,6 +167,44 @@ def parse_iso(raw: str) -> Optional[datetime]:
     return when.astimezone(timezone.utc)
 
 
+def format_stamp(when: datetime) -> str:
+    """`2026-12-08T21:14Z` — the one spelling reader-facing notes use for a UTC
+    instant, so a gather time and a live-fetch time read alike. A naive `when`
+    is read as UTC, as `parse_iso` does."""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def age_phrase(seconds: float) -> str:
+    """`just now` / `N min ago` / `N h ago` / `N days ago` — the one spelling
+    reader-facing notes use for elapsed time. Hours run to 48 so a day and a
+    half reads `36 h ago`, not `1 days ago`. More than a minute negative
+    (clock skew) reads `in the future`."""
+    secs = int(seconds)
+    if secs < -60:
+        return "in the future"
+    if secs < 60:
+        return "just now"
+    if secs < 3600:
+        return f"{secs // 60} min ago"
+    if secs < 48 * 3600:
+        return f"{secs // 3600} h ago"
+    return f"{secs // 86400} days ago"
+
+
+def stamp_with_age(when: datetime, now: Optional[datetime] = None) -> str:
+    """`2026-12-08T21:14Z, 11 h ago` — the instant in UTC plus how long ago it
+    was, for a reader-facing note. Elapsed time rather than a calendar label
+    ("today"), so it can't disagree with the UTC stamps live lookups carry or
+    hide most of a day's staleness. A naive `when` is read as UTC, as
+    `parse_iso` does."""
+    now = now or datetime.now(timezone.utc)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return f"{format_stamp(when)}, {age_phrase((now - when).total_seconds())}"
+
+
 def _write_sentinel(wg: str, name: str) -> None:
     """Stamp `wg`'s `name` sentinel with the current UTC time.
 

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 import requests
 
+from ietf_llm import coverage
 from ietf_llm.gather.sources import datatracker, github
 from ietf_llm.log import Verbosity
 
@@ -113,6 +114,32 @@ def test_a_second_gather_revalidates_and_a_304_reconfirms_the_same_archive(
     second.pop("archiveConfirmedAt")
     assert second == first
     assert net.api == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [{"number": 1, "title": "an issue", "state": "open"}],
+        {"number": 1, "title": "an issue", "state": "open"},
+    ],
+)
+def test_a_wrapped_archive_claims_no_build_time(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, payload: Any
+) -> None:
+    # An archive that is not the documented object says nothing about when it
+    # was built; stamping the download time would pass a days-old archive off
+    # as fresh, both in coverage's "archive built" and in the staleness check.
+    _Net(monkeypatch, _Resp(200, payload, ETAG))
+    assert _run(tmp_path)
+    saved = _saved(tmp_path)
+    assert [i["number"] for i in saved["issues"]] == [1]
+    assert "timestamp" not in saved
+    # Read back as coverage does: the ceiling stays, with no build time.
+    files = tmp_path / "files"
+    (files / "github").mkdir(parents=True)
+    (files / "github" / "o-r.json").write_text(json.dumps(saved))
+    records = coverage.github_records(str(files))
+    assert coverage.record_edge_line(records) == "o/r through #1"
 
 
 def test_a_200_after_revalidation_replaces_the_archive(

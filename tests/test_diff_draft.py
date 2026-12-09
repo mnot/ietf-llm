@@ -9,6 +9,7 @@ sees the furniture reports the whole document as changed.
 
 from __future__ import annotations
 
+import re
 import textwrap
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -415,6 +416,7 @@ def test_an_archive_outage_is_not_a_missing_revision(archive: Dict[str, Any]) ->
     archive["down"] = True
     out = tool_diff_draft(BASE, "1", "2")
     assert "Could not fetch" in out, out
+    assert re.search(r"tried at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\)", out), out
     assert "has no" not in out, out
 
 

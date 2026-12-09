@@ -27,6 +27,7 @@ import requests
 
 from ..atomicio import atomic_open, file_lock
 from ..config.registry import env_get
+from ..freshness import age_phrase, format_stamp
 from ..net.datatracker import (
     API_BASE,
     SITE,
@@ -357,18 +358,17 @@ def age_stamp(fetched_at: datetime.datetime) -> str:
     stale-on-failure fallback).
     """
     age = max(0, int((_now_utc() - fetched_at).total_seconds()))
-    stamp = fetched_at.strftime("%Y-%m-%d %H:%M:%SZ")
+    stamp = format_stamp(fetched_at)
     if age <= 1:
         return f"_Live from Datatracker, fetched just now ({stamp})._"
     return (
-        f"_Live from Datatracker, fetched {age}s ago ({stamp}); "
+        f"_Live from Datatracker, fetched {age_phrase(age)} ({stamp}); "
         f"cached up to {int(_ttl_seconds())}s._"
     )
 
 
 def _age_phrase(when: datetime.datetime) -> str:
-    age = max(0, int((_now_utc() - when).total_seconds()))
-    return "just now" if age <= 1 else f"{age}s ago"
+    return age_phrase(max(0.0, (_now_utc() - when).total_seconds()))
 
 
 def unreachable_note(what: str, tried_at: datetime.datetime) -> str:
@@ -378,7 +378,7 @@ def unreachable_note(what: str, tried_at: datetime.datetime) -> str:
     nothing about whether the thing exists or has any reviews, positions or
     sessions.
     """
-    stamp = tried_at.strftime("%Y-%m-%d %H:%M:%SZ")
+    stamp = format_stamp(tried_at)
     return (
         f"Could not reach Datatracker to look up {what} (last tried "
         f"{_age_phrase(tried_at)}, {stamp}). That is an outage, not an answer: "
