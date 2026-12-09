@@ -13,6 +13,7 @@ from ietf_llm import mcp
 
 from pathlib import Path
 
+from ietf_llm.formats.thread_provenance import provenance_lines
 from ietf_llm.people.positions import (
     _SENDER_ROLE_SUFFIX,
     ChairStatement,
@@ -812,7 +813,7 @@ def test_summary_reports_high_and_low_confidence_separately() -> None:
     assert "## Oppose (1)" in out
 
 
-# --- chair statement kinds (issue #662) ------------------------------------
+# --- chair statement kinds and renamed-subject successors (issue #662) -----
 
 
 def _chair_thread(*bodies: str, title: str = "WGLC", head: str = "") -> str:
@@ -850,3 +851,29 @@ def test_conditional_consensus_is_not_an_outcome() -> None:
     text = _chair_thread("We will judge whether there is rough consensus after the WGLC.")
     [statement] = extract_chair_statements(text, {"Cara Chair": "Chair"})
     assert statement.kind == "other"
+
+
+def test_tool_tally_positions_shows_the_renamed_successor(isolated_home: Path) -> None:
+    call, outcome = "threads/2026-04-10-wglc.md", "threads/2026-05-01-outcome-was-wglc.md"
+    write_cache_file(isolated_home, "wg", "digests/people.md", (
+        "| Name | Roles |\n|---|---|\n| Cara Chair | Chair |\n"
+    ))
+    write_cache_file(isolated_home, "wg", call, _chair_thread(
+        _CALL_MSG, _REMINDER_MSG, head="\n".join(provenance_lines(None, [], None, [outcome])) + "\n",
+    ))
+    write_cache_file(isolated_home, "wg", outcome, _chair_thread(
+        _OUTCOME_MSG, title="Outcome (was: WGLC)",
+        head="\n".join(provenance_lines(None, [], call)) + "\n",
+    ))
+    out = mcp.topic.tool_tally_positions("wg", call)
+    top = out.split("**Summary:**")[0]
+    assert f"**Renamed as `{outcome}`**" in top
+    successor = out.split(f"## Chair statements in `{outcome}` (1: 1 outcome)", 1)[1]
+    assert "**[outcome]** **Cara Chair (Chair)**" in successor
+    assert "consensus to publish" in successor
+    own = out.split("## Chair statements (2: 1 call, 1 reminder)", 1)[1].split("## Chair statements in")[0]
+    assert own.index("[call]") < own.index("[reminder]")
+
+    back = mcp.topic.tool_tally_positions("wg", outcome)
+    assert f"**Renamed from `{call}`**" in back.split("**Summary:**")[0]
+    assert "## Chair statements in" not in back

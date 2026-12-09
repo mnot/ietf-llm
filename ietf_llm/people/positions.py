@@ -39,7 +39,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from ..digest.query import parse_md_tables
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
@@ -687,18 +687,47 @@ def _kind_counts(statements: List[ChairStatement]) -> str:
     return ", ".join(f"{n} {kind}" for kind, n in counts.items())
 
 
-def render_tally(
+def _rename_lines(
+    renamed_from: Optional[str],
+    renamed_as: Sequence[Tuple[str, List[ChairStatement]]],
+) -> List[str]:
+    """Top-of-output pointers to the threads linked to this one by a renamed
+    subject (`New (was: Old)`)."""
+    out: List[str] = []
+    for later, _statements in renamed_as:
+        out.append(
+            f"> **Renamed as `{later}`** -- a later thread whose subject says it "
+            "`(was: …)` this one: a continuation or a split. A call's outcome is "
+            "often posted under a new subject, so its chair statements are "
+            "listed below this thread's."
+        )
+    if renamed_from:
+        out.append(
+            f"> **Renamed from `{renamed_from}`** -- this thread's subject says "
+            "it `(was: …)` that one; the earlier traffic, and any call this "
+            "concludes, are there (`tally_positions` on that file)."
+        )
+    if out:
+        out.append("")
+    return out
+
+
+def render_tally(  # noqa: PLR0913
     file: str,
     positions: List[Position],
     summary: Dict[str, int],
     role_lookup: Optional[Dict[str, str]] = None,
     affiliation_lookup: Optional[Dict[str, str]] = None,
     chair_statements: Optional[List[ChairStatement]] = None,
+    renamed_from: Optional[str] = None,
+    renamed_as: Sequence[Tuple[str, List[ChairStatement]]] = (),
 ) -> str:
     """Render the tally as a markdown response. `role_lookup` and
     `affiliation_lookup` map canonical sender names to inline tags
     (e.g. "Chair", "Cloudflare") that get appended to each entry.
     Either or both may be empty; missing entries are silently skipped.
+    `renamed_from` and `renamed_as` are the threads linked to this one by a
+    renamed subject, the later ones with their own chair statements.
     """
     total = len(positions)
     c_count = summary.get("conditional", 0)
@@ -707,6 +736,7 @@ def render_tally(
 
     out: List[str] = []
     out.append(f"# Position tally: `{file}`\n")
+    out.extend(_rename_lines(renamed_from, renamed_as))
     # Banner first when coverage is low — it must be read before the (withheld)
     # numbers so a 0 is never lifted out of context.
     out.extend(
@@ -782,6 +812,24 @@ def render_tally(
             "first, reminders last._\n"
         )
         out.extend(_chair_statement_rows(chair_statements, affiliation_lookup))
+        out.append("")
+    for later, statements in renamed_as:
+        if not statements:
+            out.append(
+                f"## Chair statements in `{later}` (0)\n\n"
+                "_No chair message in that thread matched procedural "
+                "language; read it with `read_file_section`._\n"
+            )
+            continue
+        out.append(
+            f"## Chair statements in `{later}` ({len(statements)}: "
+            f"{_kind_counts(statements)})\n"
+        )
+        out.append(
+            "_From the thread that renames this one's subject; "
+            "chunk numbers are that file's._\n"
+        )
+        out.extend(_chair_statement_rows(statements, affiliation_lookup))
         out.append("")
 
     def _render_section(label: str, title: str) -> None:

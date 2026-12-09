@@ -1,9 +1,12 @@
-"""Which earlier thread a mail thread opens by citing.
+"""Which earlier thread a mail thread opens by citing, and the header fields
+that link threads.
 
-One rule, shared by the gather that writes it into the thread file's header
-(`gather.sources.mail_threads`) and `find_message_citations`, which renders it
-from the message-citation digest, so the two agree once a gather completes.
-`read_topic` reads the header fields back.
+The citation rule is shared by the gather that writes it into the thread
+file's header (`gather.sources.mail_threads`) and `find_message_citations`,
+which renders it from the message-citation digest, so the two agree once a
+gather completes. The header also carries the renamed-subject link
+(`New (was: Old)`) that gather finds by subject. `read_topic` and
+`tally_positions` read the header fields back.
 """
 
 from __future__ import annotations
@@ -19,7 +22,6 @@ from typing import (
     Optional,
     Sequence,
     Set,
-    Tuple,
 )
 
 _THREAD_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-")
@@ -102,31 +104,64 @@ def opened_by(opening: Dict[str, str]) -> Dict[str, List[str]]:
 
 OPENS_FIELD = "**Opens by citing:**"
 OPENED_FIELD = "**Opened by citing this:**"
+RENAMED_FROM_FIELD = "**Renamed from:**"
+RENAMED_AS_FIELD = "**Renamed as:**"
 _PATH_RE = re.compile(r"`([^`]+)`")
 
 
-def provenance_lines(opens: Optional[str], opened: Sequence[str]) -> List[str]:
+class ThreadLinks(NamedTuple):
+    """A thread file's header links. `renamed_from` is the thread whose subject
+    this one's `(was: …)` names; `renamed_as` the threads whose `(was: …)`
+    names this one. A rename marks a continuation or a split alike."""
+
+    opens: Optional[str]
+    opened: List[str]
+    renamed_from: Optional[str]
+    renamed_as: List[str]
+
+
+def _field(name: str, files: Sequence[str]) -> str:
+    return f"{name} " + ", ".join(f"`{f}`" for f in files) + "  "
+
+
+def provenance_lines(
+    opens: Optional[str],
+    opened: Sequence[str],
+    renamed_from: Optional[str] = None,
+    renamed_as: Sequence[str] = (),
+) -> List[str]:
     """The thread-file header fields for one thread's links, each ending in
     a markdown hard break like the fields above them."""
     lines: List[str] = []
+    if renamed_from:
+        lines.append(_field(RENAMED_FROM_FIELD, [renamed_from]))
+    if renamed_as:
+        lines.append(_field(RENAMED_AS_FIELD, renamed_as))
     if opens:
-        lines.append(f"{OPENS_FIELD} `{opens}`  ")
+        lines.append(_field(OPENS_FIELD, [opens]))
     if opened:
-        lines.append(f"{OPENED_FIELD} " + ", ".join(f"`{f}`" for f in opened) + "  ")
+        lines.append(_field(OPENED_FIELD, opened))
     return lines
 
 
-def read_provenance(lines: Iterable[str]) -> Tuple[Optional[str], List[str]]:
-    """`(opens, opened)` from a thread file's header, read up to its first
-    `##` heading."""
-    opens: Optional[str] = None
-    opened: List[str] = []
+def read_provenance(lines: Iterable[str]) -> ThreadLinks:
+    """The links in a thread file's header, read up to its first `##`
+    heading."""
+    single: Dict[str, Optional[str]] = {OPENS_FIELD: None, RENAMED_FROM_FIELD: None}
+    multi: Dict[str, List[str]] = {OPENED_FIELD: [], RENAMED_AS_FIELD: []}
     for line in lines:
         if line.startswith("##"):
             break
-        if line.startswith(OPENS_FIELD):
-            found = _PATH_RE.findall(line)
-            opens = found[0] if found else None
-        elif line.startswith(OPENED_FIELD):
-            opened = _PATH_RE.findall(line)
-    return opens, opened
+        for name in single:
+            if line.startswith(name):
+                found = _PATH_RE.findall(line)
+                single[name] = found[0] if found else None
+        for name in multi:
+            if line.startswith(name):
+                multi[name] = _PATH_RE.findall(line)
+    return ThreadLinks(
+        single[OPENS_FIELD],
+        multi[OPENED_FIELD],
+        single[RENAMED_FROM_FIELD],
+        multi[RENAMED_AS_FIELD],
+    )
