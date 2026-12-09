@@ -560,7 +560,6 @@ def test_chunk_attribution_is_right_for_blank_led_draft(isolated_home: Path) -> 
     # Datatracker drafts start with blank lines. Chunk line spans once ignored
     # them, so a hit within a few lines of a window boundary was tagged with
     # the neighbouring chunk (and the file's last lines with none).
-    import re
 
     rel = "drafts/draft-ietf-foo-bar-00.txt"
     rows = [

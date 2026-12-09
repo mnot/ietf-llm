@@ -36,12 +36,12 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import paths
 from .config import load as load_config
-from .freshness import last_gathered, parse_iso, stamp_with_age
+from .freshness import last_gathered, stamp_with_age
 from .months import DEFAULT_MONTHS
 
 #: The gather config persists under this scope (matches `corpus._GATHER_SCOPE`).
@@ -65,7 +65,9 @@ class RepoRecord:
 
     repo: str  # verbatim owner/repo
     ceiling: Optional[int]  # highest issue/PR number held; None if unreadable
-    built: Optional[datetime]  # when the archive was built, where stated
+    # When the archive was built, where stated: an instant when the stamp
+    # carries a zone, else only its date (see `_archive_built`).
+    built: "datetime | date | None"
 
 
 @dataclass
@@ -143,6 +145,21 @@ def _archive_ceiling(data: Dict[str, Any]) -> Optional[int]:
     return top
 
 
+def _archive_built(stamp: object) -> "datetime | date | None":
+    """An archive's `timestamp` as an aware instant when it carries a zone.
+    A naive or date-only stamp yields just its date: an older writer stamped
+    naive *local* time, so reading one as UTC would print a precise but wrong
+    instant, possibly hours after the gather that fetched it. Anything
+    unparseable is None."""
+    if not isinstance(stamp, str):
+        return None
+    try:
+        when = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else when.date()
+
+
 def github_records(files_dir: str) -> List[RepoRecord]:
     """One `RepoRecord` per `github/<slug>.json` archive — the verbatim repo
     name (the non-lossy source of truth; the dir slug replaces `/` with `-`),
@@ -175,7 +192,7 @@ def github_records(files_dir: str) -> List[RepoRecord]:
         by_repo[repo] = RepoRecord(
             repo=repo,
             ceiling=_archive_ceiling(data),
-            built=parse_iso(stamp) if isinstance(stamp, str) else None,
+            built=_archive_built(stamp),
         )
     return [by_repo[repo] for repo in sorted(by_repo)]
 
@@ -309,9 +326,12 @@ def record_edge_line(records: List[RepoRecord]) -> str:
     for record in records:
         if record.ceiling is None:
             continue
-        built = (
-            f" (archive built {stamp_with_age(record.built)})" if record.built else ""
-        )
+        if isinstance(record.built, datetime):
+            built = f" (archive built {stamp_with_age(record.built)})"
+        elif record.built is not None:
+            built = f" (archive built {record.built.isoformat()})"
+        else:
+            built = ""
         parts.append(f"{record.repo} through #{record.ceiling}{built}")
     return "; ".join(parts)
 

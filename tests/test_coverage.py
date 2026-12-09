@@ -17,6 +17,8 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from ietf_llm import config, coverage
 from ietf_llm.freshness import _sentinel_path
 from ietf_llm.months import DEFAULT_MONTHS
@@ -202,11 +204,20 @@ def test_record_edge_line_joins_repos(isolated_home: Path) -> None:
     _write_archive(isolated_home, "wg", "a", "org/a", issues=[7])
     _write_archive(isolated_home, "wg", "b", "org/b", pulls=[12])
     line = coverage.record_edge_line(coverage.github_records(_files_dir("wg")))
-    assert re.fullmatch(
-        r"org/a through #7 \(archive built 2026-01-01T00:00Z, \d+ days ago\); "
-        r"org/b through #12 \(archive built 2026-01-01T00:00Z, \d+ days ago\)",
-        line,
+    assert line == (
+        "org/a through #7 (archive built 2026-01-01); "
+        "org/b through #12 (archive built 2026-01-01)"
     )
+
+
+@pytest.mark.parametrize("timestamp", ["2026-12-05T15:38:47.652353", "2026-12-05"])
+def test_built_without_a_zone_is_dated_only(isolated_home: Path, timestamp: str) -> None:
+    # A naive stamp was written in the gathering host's local time, so reading
+    # it as UTC would print a precise but wrong instant; a bare date has no
+    # time to print. Both report the date alone, with no age.
+    _write_archive(isolated_home, "wg", "a", "org/a", issues=[7], timestamp=timestamp)
+    line = coverage.record_edge_line(coverage.github_records(_files_dir("wg")))
+    assert line == "org/a through #7 (archive built 2026-12-05)"
 
 
 # --- detect_sources --------------------------------------------------------

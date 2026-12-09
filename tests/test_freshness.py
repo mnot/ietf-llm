@@ -171,6 +171,7 @@ def test_freshness_line_does_not_call_a_previous_day_gather_today(
 @pytest.mark.parametrize(
     "delta, age",
     [
+        (timedelta(days=-1), "in the future"),
         (timedelta(seconds=-30), "just now"),
         (timedelta(seconds=59), "just now"),
         (timedelta(minutes=5), "5 min ago"),
@@ -185,6 +186,12 @@ def test_stamp_with_age(delta: timedelta, age: str) -> None:
     assert freshness.stamp_with_age(when, now) == (
         f"{when.astimezone(timezone.utc):%Y-%m-%dT%H:%MZ}, {age}"
     )
+
+
+def test_stamp_with_age_reads_naive_as_utc() -> None:
+    now = datetime(2026, 12, 9, 8, 14, tzinfo=timezone.utc)
+    when = datetime(2026, 12, 8, 21, 14)
+    assert freshness.stamp_with_age(when, now) == "2026-12-08T21:14Z, 11 h ago"
 
 
 def test_stamp_with_age_renders_in_utc() -> None:

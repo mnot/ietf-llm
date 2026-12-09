@@ -171,11 +171,16 @@ def stamp_with_age(when: datetime, now: Optional[datetime] = None) -> str:
     """`2026-12-08T21:14Z, 11 h ago` — the instant in UTC plus how long ago it
     was, for a reader-facing note. Elapsed time rather than a calendar label
     ("today"), so it can't disagree with the UTC stamps live lookups carry or
-    hide most of a day's staleness. A future instant (clock skew) reads as
-    `just now`."""
+    hide most of a day's staleness. A naive `when` is read as UTC, as
+    `parse_iso` does. More than a minute ahead of `now` reads as `in the
+    future` (clock skew), not `just now`."""
     now = now or datetime.now(timezone.utc)
-    secs = max(0, int((now - when).total_seconds()))
-    if secs < 60:
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    secs = int((now - when).total_seconds())
+    if secs < -60:
+        age = "in the future"
+    elif secs < 60:
         age = "just now"
     elif secs < 3600:
         age = f"{secs // 60} min ago"
