@@ -1,5 +1,5 @@
 """Chartered-group tools: get_group_info, search_groups, list_milestones,
-group_timeline, and the charter-aware find_efforts.
+and the charter-aware find_efforts.
 
 Thin wrappers over `singletons.groups` (the mirror) plus the one thing that
 reader keeps out, semantic search over the charter index. All read-only and
@@ -19,6 +19,7 @@ from ..singletons import groups as mirror
 from ..singletons.catalog import render_efforts
 from ..store.singleton import CATALOG, GROUPS, pins_singletons
 from .annotations import offline_read
+from .common import LooseParam
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -274,7 +275,9 @@ def tool_find_efforts(query: str, limit: int = 15) -> str:
 
 
 @pins_singletons(GROUPS)
-def tool_get_group_info(acronym: str, include_charter: bool = True) -> str:
+def tool_get_group_info(
+    acronym: str, include_charter: bool = True, timeline: LooseParam = ""
+) -> str:
     """Everything the IETF/IRTF record holds about **one chartered group**,
     active or concluded: type, state, area, current charter text,
     milestones with their status and due dates, and a recent timeline.
@@ -291,8 +294,23 @@ def tool_get_group_info(acronym: str, include_charter: bool = True) -> str:
     are often stale; `overdue` means open and past due.
 
     `include_charter=False` omits the charter body for a compact summary.
+
+    **`timeline="all"`** (or a year, `timeline=2024`) returns instead the
+    group's dated history, newest first: state changes (chartered, concluded),
+    charter revisions and IESG approvals, milestones added, moved, completed or
+    dropped, chair changes as far back as the Datatracker's event log goes (a
+    group's founding chairs have no event), and the RFCs it published. It does
+    **not** cover document adoption or meetings; for a group you have gathered,
+    `read_digest(kind="timeline")` is fuller.
     """
-    return mirror.render_group(acronym, include_charter)
+    when = timeline.strip().lower()
+    if not when:
+        return mirror.render_group(acronym, include_charter)
+    if when == "all":
+        return mirror.render_timeline(acronym, None)
+    if not (when.isascii() and when.isdigit()):
+        return f'`timeline` takes "all" or a year such as 2024, not `{timeline}`.'
+    return mirror.render_timeline(acronym, int(when))
 
 
 @pins_singletons(GROUPS)
@@ -334,22 +352,6 @@ def tool_list_milestones(
     )
 
 
-@pins_singletons(GROUPS)
-def tool_group_timeline(acronym: str, year: Optional[int] = None) -> str:
-    """Dated history of **one chartered group**: state changes (chartered,
-    concluded), charter revisions and IESG approvals, milestones added,
-    moved, completed or dropped, and the RFCs it published. Newest first,
-    grouped by year; `year` narrows to one.
-
-    Chair appointments and departures are included, as far back as the
-    Datatracker's event log goes (a group's founding chairs have no
-    event). It does **not** cover document adoption or meetings.
-    For a group you have gathered, `read_digest` has a fuller timeline
-    built from its own mail, drafts and meetings.
-    """
-    return mirror.render_timeline(acronym, year)
-
-
 def register(server: "MCPServer") -> None:
     register_tool(
         server, "get_group_info", tool_get_group_info, offline_read("Group info")
@@ -359,9 +361,6 @@ def register(server: "MCPServer") -> None:
     )
     register_tool(
         server, "list_milestones", tool_list_milestones, offline_read("List milestones")
-    )
-    register_tool(
-        server, "group_timeline", tool_group_timeline, offline_read("Group timeline")
     )
 
 

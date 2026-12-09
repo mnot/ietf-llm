@@ -5,7 +5,7 @@ has that in hand is when a drafting decision gets made. So — mirroring the
 read-side grounding frame — the material-acquisition tools append a one-line
 nudge pointing at `read_ietf_participation_norms`. It fires only for
 `threads/` / `issues/` content (what a reply quotes), never for drafts / RFCs /
-digests, and a tool that fans out to another read tool (get_chunks_batch →
+digests, and a tool that fans out to another read tool (get_chunk_text's batch →
 get_chunk) emits a single nudge, not one per chunk.
 """
 
@@ -146,14 +146,12 @@ def test_get_chunk_silent_for_draft_chunk(isolated_home: Path) -> None:
     assert _MARKER not in out
 
 
-def test_get_chunks_batch_emits_single_nudge(isolated_home: Path) -> None:
+def test_get_chunk_requests_emits_single_nudge(isolated_home: Path) -> None:
     # The batch fans out to get_chunk per request; the nudge must appear ONCE
     # for the whole batch, not once per chunk.
     _seed_thread(isolated_home)
     _build_with_stub("wg")
-    out = mcp.chunks.tool_get_chunks_batch(
-        "wg",
-        [
+    out = mcp.chunks.tool_get_chunk("wg", requests=[
             {"file": "threads/2026-04-10-mlkem.md", "chunk_idx": 1},
             {"file": "threads/2026-04-10-mlkem.md", "chunk_idx": 2},
         ],

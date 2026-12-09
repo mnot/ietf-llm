@@ -132,8 +132,8 @@ def test_chunk_reads_omit_the_range_for_a_changed_file(isolated_home: Path) -> N
     assert "(lines " not in chunks.tool_get_chunk("wg", _THREAD, bob, end_chunk_idx=bob)
     by_url = chunks.tool_get_by_url("wg", _BOB_URL)
     assert "beta needle line" in by_url and "(lines " not in by_url
-    batch = chunks.tool_get_chunks_batch(
-        "wg", [{"file": _THREAD, "chunk_idx": bob}, {"file": _OTHER, "chunk_idx": carol}]
+    batch = chunks.tool_get_chunk(
+        "wg", requests=[{"file": _THREAD, "chunk_idx": bob}, {"file": _OTHER, "chunk_idx": carol}]
     )
     changed, unchanged = batch.split(f"## {_OTHER} @ chunk")
     assert "beta needle line" in changed and "(lines " not in changed

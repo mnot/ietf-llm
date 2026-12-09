@@ -1,4 +1,4 @@
-"""`list_meetings` date column: minutes header, then agenda header, then the
+"""`meetings` listing date column: minutes header, then agenda header, then the
 earliest transcript's filename."""
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ def test_date_falls_back_to_agenda_then_transcript(isolated_home: Path) -> None:
     )
     write_cache_file(isolated_home, "wg", "meetings/interim2/polls/x.md", "poll")
 
-    out = mcp.meetings.tool_list_meetings("wg")
+    out = mcp.meetings.tool_meetings("wg")
     assert "2026-03-14" in _row(out, "ietf125")
     assert "2026-07-20" in _row(out, "ietf126")
     assert "2026-05-12" in _row(out, "interim1")  # earliest transcript
@@ -39,4 +39,4 @@ def test_date_falls_back_to_agenda_then_transcript(isolated_home: Path) -> None:
 def test_minutes_date_wins_over_agenda(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "meetings/ietf125/minutes.md", "Date: 2026-03-14\n")
     write_cache_file(isolated_home, "wg", "meetings/ietf125/agenda.md", "Date: 2026-03-01\n")
-    assert "2026-03-14" in _row(mcp.meetings.tool_list_meetings("wg"), "ietf125")
+    assert "2026-03-14" in _row(mcp.meetings.tool_meetings("wg"), "ietf125")

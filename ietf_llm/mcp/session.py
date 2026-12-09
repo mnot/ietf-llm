@@ -140,15 +140,14 @@ def session_section() -> str:
             f"{gather_status_call('…')} and keep the user posted rather than "
             "going silent. For live, daily-changing facts use `draft_status` / "
             "`meeting_schedule` / `posted_drafts`; otherwise the offline "
-            "`list_drafts` / `list_meetings` / `read_minutes`."
+            "`list_drafts` / `meetings`."
         )
     else:
         guidance = (
             "This server can't gather, and has no live Datatracker lookups. To "
             "add a corpus `list_corpora` doesn't show, tell the user to run "
             "`ietf-llm gather <name>` locally, then query it here; for draft and meeting "
-            "facts use the offline `list_drafts` / `list_meetings` / "
-            "`read_minutes`."
+            "facts use the offline `list_drafts` / `meetings`."
         )
     return f"{facts}\n\n{guidance}"
 

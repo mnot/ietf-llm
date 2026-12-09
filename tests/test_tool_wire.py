@@ -132,8 +132,24 @@ CASES: Dict[str, Case] = {
     ),
     "get_chunk_text": Case(
         chunks.tool_get_chunk,
-        {"corpus": "wg", "file": THREAD, "chunk_idx": 0, "end_chunk_idx": 1},
-        {"wg": "wg", "file": THREAD, "chunk_idx": 0, "end_chunk_idx": 1},
+        {
+            "corpus": "wg",
+            "file": THREAD,
+            "chunk_idx": 0,
+            "end_chunk_idx": 1,
+            "requests": [{"file": THREAD, "chunk_idx": 2}],
+            "replies": True,
+            "max_messages": 7,
+        },
+        {
+            "wg": "wg",
+            "file": THREAD,
+            "chunk_idx": 0,
+            "end_chunk_idx": 1,
+            "requests": [{"file": THREAD, "chunk_idx": 2}],
+            "replies": True,
+            "max_messages": 7,
+        },
     ),
 }
 
@@ -156,13 +172,13 @@ SAMPLE: Dict[str, Any] = {
     "chunk_idx": 0,
     "corpora": ["wg"],
     "corpus": "wg",
-    "draft_name": DRAFT,
     "file": THREAD,
     "name": DRAFT,
     "number": "1",
     "pattern": "MLKEM",
     "query": "mlkem",
     "requests": [{"file": THREAD, "chunk_idx": 0}],
+    "target": DRAFT,
     "rfc": "9111",
     "token": "tok",
     "url": "https://mailarchive.ietf.org/arch/msg/wg/aaa/",
@@ -412,6 +428,14 @@ def _seeded(isolated_home: Path) -> Path:
     return isolated_home
 
 
+#: One call per way `get_chunk_text` reads, which no single argument set covers.
+_CHUNK_MODES: List[Dict[str, Any]] = [
+    {"file": THREAD, "chunk_idx": 0, "end_chunk_idx": 1},
+    {"requests": [{"file": THREAD, "chunk_idx": 1}]},
+    {"file": THREAD, "chunk_idx": 1, "replies": True, "max_messages": 7},
+]
+
+
 @pytest.mark.anyio
 async def test_the_wire_call_returns_what_the_direct_call_does(
     monkeypatch: pytest.MonkeyPatch, seeded: Path
@@ -431,6 +455,13 @@ async def test_the_wire_call_returns_what_the_direct_call_does(
             direct = case.target(**params)
             if over_the_wire != direct or over_the_wire.startswith("Error"):
                 wrong.append(f"{name} ({label}): {over_the_wire[:80]!r}")
+    for mode in _CHUNK_MODES:
+        over_the_wire = _text(
+            await server.call_tool("get_chunk_text", {"corpus": "wg", **mode})
+        )
+        direct = chunks.tool_get_chunk("wg", **mode)
+        if over_the_wire != direct or over_the_wire.startswith(("Error", "Pass ")):
+            wrong.append(f"get_chunk_text {mode}: {over_the_wire[:80]!r}")
     assert not wrong
 
 
@@ -468,8 +499,7 @@ async def test_every_corpus_tool_rejects_an_unknown_corpus_without_a_cache_dir(
         "find_related",
         "get_issue",
         "list_drafts",
-        "list_meetings",
-        "read_minutes",
+        "meetings",
         "grep_corpus",
     } <= checked
 
@@ -534,7 +564,6 @@ UNGUARDED: Dict[str, str] = {
     "get_group_info": "reads the chartered-group mirror",
     "search_groups": "reads the chartered-group mirror",
     "list_milestones": "reads the chartered-group mirror",
-    "group_timeline": "reads the chartered-group mirror",
     "read_ietf_interpretation_norms": "a packaged document",
     "read_ietf_participation_norms": "a packaged document",
     "person_attendance": "reads the Datatracker",

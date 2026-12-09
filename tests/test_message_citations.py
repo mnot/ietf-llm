@@ -2,7 +2,7 @@
 
 Covers the writer→reader round-trip: build thread files, scan them into
 the resolver/citation graph, render the digest, and read it back through
-`find_message_citations`.
+`find_citations` on a message file.
 """
 
 from __future__ import annotations
@@ -103,8 +103,8 @@ def test_digest_and_tool_roundtrip(isolated_home: Path) -> None:
     write_message_citations_digest(cache, scan_message_citations(cache))
 
     # Outbound for Bob's message: the resolved Alice target + the external.
-    out = mcp.citations.tool_find_message_citations(
-        "wg", "threads/2026-02-01-fork.md", 1
+    out = mcp.citations.tool_find_citations(
+        "wg", "threads/2026-02-01-fork.md", chunk_idx=1
     )
     assert "Outbound" in out
     assert "threads/2026-01-01-origin.md` [chunk 1]" in out
@@ -113,8 +113,8 @@ def test_digest_and_tool_roundtrip(isolated_home: Path) -> None:
     assert "gather `uta`?" in out  # external list hint
 
     # Inbound for Alice's message: Bob cites it.
-    inb = mcp.citations.tool_find_message_citations(
-        "wg", "threads/2026-01-01-origin.md", 1
+    inb = mcp.citations.tool_find_citations(
+        "wg", "threads/2026-01-01-origin.md", chunk_idx=1
     )
     assert "Inbound" in inb
     assert "threads/2026-02-01-fork.md` [chunk 1]" in inb
@@ -156,7 +156,7 @@ def test_context_stays_inside_citing_message(isolated_home: Path) -> None:
 
 def test_tool_missing_digest_message(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "charter.txt", "x")
-    out = mcp.citations.tool_find_message_citations("wg", "threads/x.md")
+    out = mcp.citations.tool_find_citations("wg", "threads/x.md")
     assert "No message-citations digest" in out
 
 
@@ -174,7 +174,7 @@ def test_write_digest_removes_stale_on_empty(isolated_home: Path) -> None:
     # Re-gather with nothing cited (narrower window / quotes only).
     assert write_message_citations_digest(cache, []) is None
     assert not Path(path).exists()
-    out = mcp.citations.tool_find_message_citations("wg", "threads/2026-02-01-fork.md", 1)
+    out = mcp.citations.tool_find_citations("wg", "threads/2026-02-01-fork.md", chunk_idx=1)
     assert "No message-citations digest" in out
 
 
@@ -184,7 +184,7 @@ def test_tool_no_citations_for_file(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "threads/2026-02-01-fork.md", _fork())
     cache = mcp.guards.corpus_files_dir("wg")
     write_message_citations_digest(cache, scan_message_citations(cache))
-    out = mcp.citations.tool_find_message_citations("wg", "threads/nope.md")
+    out = mcp.citations.tool_find_citations("wg", "threads/nope.md")
     assert "No message citations recorded" in out
 
 
@@ -220,7 +220,7 @@ def _section(out: str, heading: str) -> str:
 
 
 def _cites(file: str, chunk: int | None = None) -> str:
-    return mcp.citations.tool_find_message_citations("wg", f"threads/{file}", chunk)
+    return mcp.citations.tool_find_citations("wg", f"threads/{file}", chunk_idx=chunk)
 
 
 def test_split_thread_links_both_ways(isolated_home: Path) -> None:
@@ -323,7 +323,7 @@ class _StubModel:
 
 def test_thread_header_carries_provenance(isolated_home: Path) -> None:
     # Writer to reader: gather writes the link into both thread headers;
-    # find_message_citations, from the digest built from those files, and
+    # find_citations, from the digest built from those files, and
     # read_topic, from the headers, name the same thread. An opener that also
     # cites an ungathered message gets neither.
     _mail(isolated_home, 1, "Origin", 2, "start here")

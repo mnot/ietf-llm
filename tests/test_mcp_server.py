@@ -638,7 +638,7 @@ def test_collapse_draft_versions_single_rev_kept() -> None:
     assert len(kept) == 1 and dropped == 0
 
 
-def test_list_labels_prefix_example_is_templated(isolated_home: Path) -> None:
+def test_labels_digest_prefix_example_is_templated(isolated_home: Path) -> None:
     # The subject-prefix example must use one of THIS corpus's prefixes,
     # not a hardcoded `[mlkem]` (which is a TLS prefix).
     write_cache_file(
@@ -647,7 +647,7 @@ def test_list_labels_prefix_example_is_templated(isolated_home: Path) -> None:
         "threads/2026-01-01-x.md",
         "### [1] Re: [foo] hello\n\n_Subject:_ Re: [foo] hello\n\nbody\n",
     )
-    out = mcp.corpus.tool_list_labels("wg")
+    out = mcp.digest.tool_read_digest("wg", kind="labels")
     assert "[mlkem]" not in out
     if "subject=" in out:
         assert "[foo]" in out
@@ -1172,10 +1172,10 @@ def test_read_digest_without_include_bodies_unchanged(
 # --- Next-step pointers on discovery tools ------------------------------
 
 
-def test_list_labels_includes_next_call_signatures(
+def test_labels_digest_includes_next_call_signatures(
     isolated_home: Path,
 ) -> None:
-    # Consumer feedback: discovery tools (list_labels in particular)
+    # Consumer feedback: discovery tools (the label listing in particular)
     # are useless without their companion tools, but the harness
     # lazy-loads. Embedding concrete next-call signatures in the
     # output gives the consuming LLM the names it needs for the next
@@ -1189,7 +1189,7 @@ def test_list_labels_includes_next_call_signatures(
             "| 1 | OPEN | A | top-level | 1 | 2026-05-14 | Alice |\n"
         ),
     )
-    out = mcp.corpus.tool_list_labels("wg")
+    out = mcp.digest.tool_read_digest("wg", kind="labels")
     assert "read_digest" in out
     assert "include_bodies=True" in out  # the recommended new shape
     assert "search_corpus" in out
@@ -1214,13 +1214,13 @@ def test_list_corpora_includes_next_call_signatures(
     assert "search_corpus" in out
 
 
-# --- list_labels ----------------------------------------------------------
+# --- read_digest(kind="labels") ----------------------------------------------------------
 
 
-def test_list_labels_returns_frequencies(isolated_home: Path) -> None:
-    # Consumer feedback: there was no list_labels tool, so the consumer
+def test_labels_digest_returns_frequencies(isolated_home: Path) -> None:
+    # Consumer feedback: there was no label listing, so the consumer
     # had to guess label="top-level". Expose the same data the overview
-    # samples, but unbounded and as a dedicated tool.
+    # samples, but unbounded.
     write_cache_file(
         isolated_home, "wg", "digests/issues.md",
         (
@@ -1232,7 +1232,7 @@ def test_list_labels_returns_frequencies(isolated_home: Path) -> None:
             "| 3 | OPEN | C | vocab | 1 | 2026-05-12 | Carol |\n"
         ),
     )
-    out = mcp.corpus.tool_list_labels("wg")
+    out = mcp.digest.tool_read_digest("wg", kind="labels")
     # Both labels are listed with their counts.
     assert "`top-level` | 2" in out
     assert "`vocab` | 2" in out
@@ -1240,7 +1240,7 @@ def test_list_labels_returns_frequencies(isolated_home: Path) -> None:
     assert "(2 distinct)" in out
 
 
-def test_list_labels_shows_the_repos_own_label_descriptions(
+def test_labels_digest_shows_the_repos_own_label_descriptions(
     isolated_home: Path,
 ) -> None:
     # Reader-side: the meanings come from the archive already on disk, so
@@ -1260,17 +1260,17 @@ def test_list_labels_shows_the_repos_own_label_descriptions(
         isolated_home, "wg", "org/repo", [],
         labels=[{"name": "blocking", "description": "Must land before WGLC"}],
     )
-    out = mcp.corpus.tool_list_labels("wg")
+    out = mcp.digest.tool_read_digest("wg", kind="labels")
     assert "| `blocking` | 1 | Must land before WGLC |" in out
 
 
-def test_list_labels_handles_no_vocabulary(isolated_home: Path) -> None:
+def test_labels_digest_handles_no_vocabulary(isolated_home: Path) -> None:
     # No issues digest AND no threads dir → friendly empty response,
     # not a crash. (The "no vocabulary" wording replaced the older
     # "no labels recorded" when the tool grew its subject-prefix
     # section.)
     write_cache_file(isolated_home, "wg", "digests/index.md", "# index\n")
-    out = mcp.corpus.tool_list_labels("wg")
+    out = mcp.digest.tool_read_digest("wg", kind="labels")
     assert "No curation vocabulary" in out
 
 
@@ -1570,10 +1570,10 @@ def test_get_by_url_returns_helpful_miss_message(
     assert "ietf-llm gather wg" in out  # the recovery hint
 
 
-# --- get_chunks_batch (cross-file batch reads) ---------------------------
+# --- get_chunk_text(requests=) (cross-file batch reads) ---------------------------
 
 
-def test_get_chunks_batch_concatenates_multiple_files(
+def test_get_chunk_requests_concatenates_multiple_files(
     isolated_home: Path,
 ) -> None:
     # Seed two per-issue files; verify a single batch call returns
@@ -1593,7 +1593,7 @@ def test_get_chunks_batch_concatenates_multiple_files(
     from test_search_filters import _build_with_stub  # noqa: F401
 
     _build_with_stub("wg", isolated_home)
-    out = mcp.chunks.tool_get_chunks_batch("wg", [
+    out = mcp.chunks.tool_get_chunk("wg", requests=[
         {"file": "issues/org-repo/1.md", "chunk_idx": 1},
         {"file": "issues/org-repo/2.md", "chunk_idx": 1},
     ])
@@ -1604,39 +1604,75 @@ def test_get_chunks_batch_concatenates_multiple_files(
     assert "issues/org-repo/2.md @ chunk 1" in out
 
 
-def test_get_chunks_batch_caps_total_chunks(isolated_home: Path) -> None:
+def test_get_chunk_requests_caps_total_chunks(isolated_home: Path) -> None:
     # 21 chunks across requests exceeds the cap. The error message
     # names the cap so the consumer can split sensibly.
     write_cache_file(isolated_home, "wg", "x.txt", "hi")
-    out = mcp.chunks.tool_get_chunks_batch("wg", [
+    out = mcp.chunks.tool_get_chunk("wg", requests=[
         {"file": "f.md", "chunk_idx": 0, "end_chunk_idx": 20},
     ])
     assert "max per call is 20" in out
 
 
-def test_get_chunks_batch_rejects_inverted_range(
+def test_get_chunk_requests_rejects_inverted_range(
     isolated_home: Path,
 ) -> None:
     write_cache_file(isolated_home, "wg", "x.txt", "hi")
-    out = mcp.chunks.tool_get_chunks_batch("wg", [
+    out = mcp.chunks.tool_get_chunk("wg", requests=[
         {"file": "f.md", "chunk_idx": 5, "end_chunk_idx": 2},
     ])
     assert "must be >= chunk_idx" in out
 
 
-def test_get_chunks_batch_rejects_non_numeric_index(
+def test_get_chunk_requests_rejects_non_numeric_index(
     isolated_home: Path,
 ) -> None:
     # A non-numeric chunk_idx must return a clean message, not raise an opaque
     # protocol error out of the worker thread.
     write_cache_file(isolated_home, "wg", "x.txt", "hi")
-    out = mcp.chunks.tool_get_chunks_batch("wg", [
+    out = mcp.chunks.tool_get_chunk("wg", requests=[
         {"file": "f.md", "chunk_idx": "first"},
     ])
     assert "must be integers" in out
     # A non-dict entry is also handled gracefully.
-    out2 = mcp.chunks.tool_get_chunks_batch("wg", ["not-a-dict"])
+    out2 = mcp.chunks.tool_get_chunk("wg", requests=["not-a-dict"])
     assert "must be an object" in out2
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"file": "threads/a.md"},
+        {"chunk_idx": 0},
+        {"file": "threads/a.md", "requests": [{"file": "threads/a.md", "chunk_idx": 0}]},
+        {"replies": True, "requests": [{"file": "threads/a.md", "chunk_idx": 0}]},
+        {"file": "threads/a.md", "chunk_idx": 1, "end_chunk_idx": 2, "replies": True},
+    ],
+)
+def test_get_chunk_text_refuses_missing_or_mixed_arguments(
+    isolated_home: Path, arguments: dict
+) -> None:
+    write_cache_file(isolated_home, "wg", "threads/a.md", "# T\n")
+    out = mcp.chunks.tool_get_chunk("wg", **arguments)
+    assert "Pass " in out or "leave out" in out, out
+
+
+def test_find_citations_refuses_arguments_that_do_not_apply(isolated_home: Path) -> None:
+    write_cache_file(isolated_home, "wg", "threads/a.md", "# T\n")
+    out = mcp.citations.tool_find_citations("wg", "draft-ietf-foo", chunk_idx=1)
+    assert "`chunk_idx` scopes a message file" in out
+    out = mcp.citations.tool_find_citations("wg", "threads/a.md", file_pattern="issues/*")
+    assert "`file_pattern` doesn't apply" in out
+    out = mcp.citations.tool_find_citations("wg", "threads/a")
+    assert "doesn't end `.md`" in out
+
+
+def test_labels_digest_rejects_filters(isolated_home: Path) -> None:
+    write_cache_file(isolated_home, "wg", "threads/a.md", "# T\n")
+    out = mcp.digest.tool_read_digest("wg", kind="labels", label="x")
+    assert "`label` is not a filter for kind='labels'" in out
+    assert "labels" in mcp.digest.tool_read_digest("wg", kind="nonsense")
 
 
 def test_descendants_is_cycle_safe() -> None:
@@ -1650,7 +1686,7 @@ def test_descendants_is_cycle_safe() -> None:
     assert _descendants({1: [2, 3], 2: [4]}, 1) == [2, 3, 4]
 
 
-def test_get_chunks_batch_tolerates_single_dict_input(
+def test_get_chunk_requests_tolerates_single_dict_input(
     isolated_home: Path,
 ) -> None:
     # Defensive: if the MCP serialiser passes a lone dict instead of
@@ -1663,9 +1699,9 @@ def test_get_chunks_batch_tolerates_single_dict_input(
     from test_search_filters import _build_with_stub  # noqa: F401
 
     _build_with_stub("wg", isolated_home)
-    out = mcp.chunks.tool_get_chunks_batch(
+    out = mcp.chunks.tool_get_chunk(
         "wg",
-        {"file": "issues/org-repo/1.md", "chunk_idx": 1},  # type: ignore[arg-type]
+        requests={"file": "issues/org-repo/1.md", "chunk_idx": 1},  # type: ignore[arg-type]
     )
     assert "body" in out
 
@@ -1860,7 +1896,7 @@ def test_get_issue_number_and_repo_cannot_traverse(isolated_home: Path) -> None:
     assert "legit" in mcp.drafts.tool_get_issue("wg", "1", repo="o-r")
 
 
-def test_read_minutes_meeting_cannot_traverse(isolated_home: Path) -> None:
+def test_meetings_meeting_cannot_traverse(isolated_home: Path) -> None:
     write_cache_file(isolated_home, "wg", "meetings/ietf125/minutes.md", "legit minutes")
     cache = isolated_home / ".cache" / "ietf-llm"
     # files/meetings/../../../outside2 is <cache>/outside2
@@ -1868,10 +1904,10 @@ def test_read_minutes_meeting_cannot_traverse(isolated_home: Path) -> None:
     (cache / "outside2" / "minutes.md").write_text("TOP SECRET LINE")
     (cache / "outside2" / "polls" / "p.md").write_text("TOP SECRET POLL")
     for meeting in ("../../../outside2", "/abs", "ietf125/../../../../outside2", "."):
-        out = mcp.meetings.tool_read_minutes("wg", meeting)
+        out = mcp.meetings.tool_meetings("wg", meeting)
         assert "TOP SECRET" not in out, meeting
         assert "No minutes gathered" in out
-    assert "legit minutes" in mcp.meetings.tool_read_minutes("wg", "ietf125")
+    assert "legit minutes" in mcp.meetings.tool_meetings("wg", "ietf125")
 
 
 # --- the store's own check --------------------------------------------------

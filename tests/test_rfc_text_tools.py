@@ -463,7 +463,7 @@ async def test_every_numeric_looking_text_parameter_takes_a_bare_number() -> Non
         ("search_rfc_text", "rfc"),
         ("get_draft", "section"),
         ("get_issue", "number"),
-        ("read_minutes", "meeting"),
+        ("meetings", "meeting"),
         ("meeting_schedule", "meeting"),
     ]:
         schema = tools[tool][param]

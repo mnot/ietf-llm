@@ -459,7 +459,9 @@ def render_group(acronym: str, include_charter: bool = True) -> str:
     if recent:
         lines += ["", "## Recent timeline", ""]
         lines += [f"- {e['t']} · {e.get('title', '')}" for e in reversed(recent)]
-        lines.append(f"\n`group_timeline({acronym!r})` has the full history.")
+        lines.append(
+            f'\n`get_group_info({acronym!r}, timeline="all")` has the full history.'
+        )
     return "\n".join(lines)
 
 

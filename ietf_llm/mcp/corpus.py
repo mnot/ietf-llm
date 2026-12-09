@@ -1,5 +1,5 @@
 """Orientation tools: list_corpora, find_efforts, which_corpus,
-overview, list_labels, list_files."""
+overview, list_files."""
 
 from __future__ import annotations
 
@@ -12,14 +12,11 @@ from ..atomicio import TMP_SUFFIX
 from ..config.service import gather_enabled, gather_suggestion
 from ..corpus import describe, kind_status, status_cell
 from ..digest.overview import (
-    _label_frequencies,
-    _subject_prefix_frequencies,
     build_overview,
 )
 from ..embeddings import chunk_counts
 from ..freshness import seed_source
-from ..formats.github import label_descriptions
-from ..paths import digest_kind_from_relpath, github_dir
+from ..paths import digest_kind_from_relpath
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read
 from .banners import with_freshness
@@ -48,7 +45,7 @@ _NEXT_TOOLS_HINT = (
     "\n\n_Next: `overview(wg)` for orientation · "
     "`read_digest(wg, kind=..., ...filters)` for catalogue queries · "
     "`search_corpus(wg, query, ...)` for substantive content · "
-    "`list_labels(wg)` for the corpus's curation vocabulary._"
+    '`read_digest(wg, kind="labels")` for the corpus\'s curation vocabulary._'
 )
 
 
@@ -332,7 +329,8 @@ def tool_overview(wg: str, live: bool = False) -> str:
         `read_digest(corpus, kind="issues", label="...",
         include_bodies=True)` — the issue catalogue plus each
         opening description in one call beats semantic search for
-        coverage (`list_labels` first if you don't know the labels).
+        coverage (`read_digest(corpus, kind="labels")` first if you
+        don't know the labels).
       - "what did the WG decide about X?" / "what's the WG's
         position on X?" → the outcome is whatever the chairs
         declared, so go to their words: `search_corpus(corpus, "X",
@@ -359,7 +357,7 @@ def tool_overview(wg: str, live: bool = False) -> str:
 
     Other ietf-llm tools: `read_digest`, `search_corpus`,
     `read_topic`, `get_chunk_text`, `read_file_section`,
-    `list_files`, `list_labels`.
+    `list_files`.
 
     **Collective-outcome claims are gated:** before asserting that
     something is settled / decided / agreed / rejected, that there is
@@ -430,81 +428,6 @@ def tool_overview(wg: str, live: bool = False) -> str:
         )
     body += _overview_live_reconciliation(wg, live)
     return with_freshness(wg, body, sources=src)
-
-
-@requires_corpus
-def tool_list_labels(wg: str) -> str:
-    """List the corpus's curation vocabulary — GitHub issue labels
-    AND mailing-list `[xxx]`-style subject prefixes — with
-    frequencies. Call this before picking a `label=` filter for
-    `read_digest` / `search_corpus`, or a `subject="[xxx]"`
-    filter for `read_digest(kind="threads")`.
-
-    Two sections because IETF WGs split by management style:
-    - **GitHub issue labels** — used by issue-driven groups
-      (`httpbis`, `aipref`).
-    - **Mailing list subject prefixes** — used by mail-driven
-      groups (`tls` with `[mlkem]` / `[ech]`).
-
-    A WG may have one, the other, or both. The empty case
-    (neither) is rare and gets a clear "no vocabulary" message.
-    """
-    # Two sources because issue-driven groups tag with GitHub labels and
-    # mail-driven ones cluster on subject prefixes; both render, so the caller
-    # need not know which style the group uses.
-    cache = corpus_files_dir(wg)
-    labels = _label_frequencies(cache, wg)
-    prefixes = _subject_prefix_frequencies(cache)
-    if not labels and not prefixes:
-        return with_freshness(
-            wg,
-            f"No curation vocabulary recorded for {wg}. "
-            "(No GitHub issue labels AND no `[xxx]`-style subject "
-            "prefixes seen in mailing list traffic.)",
-        )
-    lines: List[str] = [f"# {wg}: curation vocabulary\n"]
-    if labels:
-        # The repo's own descriptions for its labels, straight from the
-        # archive. Without them a label like `ready to close` has to be
-        # inferred from the issues carrying it — which is exactly the kind
-        # of guess that turns into a wrong claim about what a WG decided.
-        descriptions = label_descriptions(github_dir(cache))
-        lines.append(f"## GitHub issue labels ({len(labels)} distinct)\n")
-        lines.append("| Label | Issues | Meaning |")
-        lines.append("|-------|--------|---------|")
-        for label, count in labels:
-            gloss = descriptions.get(label, "").replace("|", "\\|")
-            lines.append(f"| `{label}` | {count} | {gloss} |")
-        lines.append("")
-        lines.append(
-            "_Meanings are the repo's own label descriptions; blank means "
-            "the repo defined the label without one._"
-        )
-        lines.append("")
-        lines.append(
-            f'_Use with `read_digest("{wg}", kind="issues", '
-            'label="X", include_bodies=True)` or '
-            f'`search_corpus("{wg}", "...", label="X")`._'
-        )
-        lines.append("")
-    if prefixes:
-        lines.append(
-            f"## Mailing list subject prefixes ({len(prefixes)} " "distinct)\n"
-        )
-        lines.append("| Prefix | Messages |")
-        lines.append("|--------|----------|")
-        for prefix, count in prefixes:
-            lines.append(f"| `{prefix}` | {count} |")
-        lines.append("")
-        example_prefix = prefixes[0][0]
-        lines.append(
-            f'_Use with `read_digest("{wg}", kind="threads", '
-            f'subject="{example_prefix}")` to read every thread carrying '
-            "the prefix, or with subject in `search_corpus` `file_pattern`."
-            "_"
-        )
-        lines.append("")
-    return with_freshness(wg, "\n".join(lines))
 
 
 #: Most globs the directory summary names for one directory.
@@ -768,12 +691,6 @@ def register(server: "MCPServer") -> None:
 
     # Open-world only where gather is enabled: `live=True` reads Datatracker.
     register_tool(server, "overview", tool_overview, gated_read("Corpus overview"))
-    register_tool(
-        server,
-        "list_labels",
-        tool_list_labels,
-        offline_read("List labels and subject prefixes"),
-    )
     register_tool(
         server, "list_files", tool_list_files, offline_read("List corpus files")
     )

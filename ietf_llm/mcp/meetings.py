@@ -1,4 +1,4 @@
-"""Meeting tools: list_meetings, read_minutes, meeting_schedule."""
+"""Meeting tools: meetings, meeting_schedule."""
 
 from __future__ import annotations
 
@@ -118,8 +118,7 @@ def _session_artifacts(cache: str, code: str) -> str:
 
 
 def _sessions_listing(wg: str, cache: str) -> str:
-    """Body of `tool_list_meetings` (undecorated) so `read_minutes` can reuse
-    it without re-entering the corpus-version pin."""
+    """The listing `meetings` returns when no meeting is named."""
     mdir = meetings_dir(cache)
     codes = (
         sorted(
@@ -141,19 +140,9 @@ def _sessions_listing(wg: str, cache: str) -> str:
     lines = [f"{c.ljust(code_w)}  {d.ljust(date_w)}  {a}".rstrip() for c, d, a in rows]
     return (
         f"Gathered meetings for {wg} (code · date · artifacts). "
-        f'Read one with `read_minutes(corpus="{wg}", meeting="<code>")`.\n\n'
+        f'Read one with `meetings(corpus="{wg}", meeting="<code>")`.\n\n'
         + "\n".join(lines)
     )
-
-
-@requires_corpus
-def tool_list_meetings(wg: str) -> str:
-    """List a corpus's gathered meetings — each meeting code with its date
-    and which artifacts are present (minutes, agenda, transcripts, polls).
-    Offline, from the cache. Use it to find the `meeting` code to pass to
-    `read_minutes`, or to see which meetings were captured.
-    """
-    return with_freshness(wg, _sessions_listing(wg, corpus_files_dir(wg)))
 
 
 def _read_polls(cache: str, code: str) -> str:
@@ -173,26 +162,25 @@ def _read_polls(cache: str, code: str) -> str:
 
 
 @requires_corpus
-def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
-    """Read the gathered minutes for one meeting, plus any recorded poll
-    tallies. Offline, from the cache; the authoritative record of what a
-    meeting discussed and decided.
+def tool_meetings(wg: str, meeting: LooseParam = "") -> str:
+    """A corpus's gathered meetings. Offline, from the cache.
 
-    Requires the `meeting` code (e.g. `ietf125`, `interim20260401`) — call
-    `list_meetings` first to find it. The appended polls are raw
-    sense-of-the-room tallies, NOT decisions — the chair declares consensus
-    (see `read_ietf_interpretation_norms`). When an attendance record
-    exists, a count and a pointer to the full roster are appended;
-    attendance is presence, not a position.
+    **Omit `meeting`** to list them: each meeting code with its date and which
+    artifacts are present (minutes, agenda, transcripts, polls). Agendas and
+    transcripts are files under `meetings/<code>/` (`list_files`,
+    `read_file_section`).
+
+    Pass a `meeting` code from that list (e.g. `ietf125`, `interim20260401`)
+    to read its minutes plus any recorded poll tallies: the authoritative
+    record of what the meeting discussed and decided. The appended polls are
+    raw sense-of-the-room tallies, NOT decisions — the chair declares consensus
+    (see `read_ietf_interpretation_norms`). When an attendance record exists, a
+    count and a pointer to the full roster are appended; attendance is
+    presence, not a position.
     """
     cache = corpus_files_dir(wg)
     if not meeting:
-        return with_freshness(
-            wg,
-            "Pass a `meeting` code (e.g. `ietf125`). Call "
-            f'`list_meetings("{wg}")` to see the gathered meetings and their '
-            "codes.",
-        )
+        return with_freshness(wg, _sessions_listing(wg, cache))
     # `meeting` becomes a directory name; a code that is not a plain segment
     # cannot be one we gathered.
     path = minutes_path(cache, meeting) if _MEETING_RE.fullmatch(meeting) else ""
@@ -200,7 +188,7 @@ def tool_read_minutes(wg: str, meeting: LooseParam = "") -> str:
         return with_freshness(
             wg,
             f"No minutes gathered for meeting '{meeting}' in {wg}. Call "
-            f'`list_meetings("{wg}")` to see which meetings were gathered.',
+            f'`meetings("{wg}")` to see which meetings were gathered.',
         )
     minutes_text = _read_text_capped(
         path, _MINUTES_MAX_LINES, relpath=os.path.relpath(path, cache)
@@ -253,7 +241,7 @@ def tool_meeting_schedule(corpus: str, meeting: LooseParam = "") -> str:
     """A group's **live** meeting schedule from Datatracker — its session
     logistics at an IETF meeting (building an agenda is the obvious
     case). The live counterpart to the offline gathered record
-    (`list_meetings` / `read_minutes`).
+    (`meetings`).
 
     Handles both **numbered** meetings (e.g. `126`) and **interim**
     meetings (e.g. `interim-2026-aipref-05`). Returns every session the
@@ -342,12 +330,7 @@ def _render_meeting_sessions(corpus: str, meeting: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    register_tool(
-        server, "list_meetings", tool_list_meetings, offline_read("List meetings")
-    )
-    register_tool(
-        server, "read_minutes", tool_read_minutes, offline_read("Read meeting minutes")
-    )
+    register_tool(server, "meetings", tool_meetings, offline_read("Meetings"))
 
 
 def register_live(server: "MCPServer") -> None:

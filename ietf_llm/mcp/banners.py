@@ -374,8 +374,8 @@ def append_participation_nudge(
 ) -> str:
     """Append the write-side nudge as a footer to `body`, when one fires and
     `enabled`. `enabled=False` lets a tool that fans out to another read tool
-    (get_chunks_batch → get_chunk) suppress the inner per-chunk footer and emit
-    a single one at its own boundary instead."""
+    (the `requests=` batch → `_get_chunk`) suppress the inner per-chunk footer
+    and emit a single one at its own boundary instead."""
     if not enabled:
         return body
     nudge = participation_nudge(files)

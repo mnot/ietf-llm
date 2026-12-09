@@ -8,7 +8,7 @@ each mirrored to a leading-underscore dir under the cache root (kept out of
   rfcs.py     — the RFC-series index (`_rfc/`), behind `search_rfc_index` / `get_rfc_info`
   groups.py   — every chartered WG / RG with charters, milestones and timeline
                 (`_groups/`), behind `get_group_info` / `list_milestones` /
-                `group_timeline`; also the wider candidate set for `find_efforts`
+                `get_group_info(timeline=)`; also the wider candidate set for `find_efforts`
 
 Each is the read side of a `gather/sources/` writer twin (`sources/catalog.py`,
 `sources/rfcs.py`) and owns the on-disk location its writer mirrors into — so

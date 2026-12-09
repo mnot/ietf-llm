@@ -406,7 +406,7 @@ def _subject_prefix_frequencies(cache_dir: str) -> List[tuple[str, int]]:
     issue labels — they cluster topics on the mailing list via
     bracketed subject prefixes: `[mlkem] consensus call`,
     `[ech] negotiation`. This gives consumers the same shape of
-    curation vocabulary `list_labels` provides for GitHub-driven
+    curation vocabulary `read_digest(kind="labels")` provides for GitHub-driven
     WGs, derived from data the WG actually maintains.
 
     Walks the per-thread `.md` files under `threads/`, pulls each
@@ -903,7 +903,7 @@ def build_overview(wg: str, cache_dir: str) -> str:
     out.append(
         '- _"arguments for/against X"_ / _"scope debate about X"_ → '
         f'`search_corpus("{wg}", "X", label="...")` '
-        f'(labels are the WG\'s own curation; call `list_labels("{wg}")` '
+        f'(labels are the WG\'s own curation; call `read_digest("{wg}", kind="labels")` '
         "first if you don't know the vocabulary)."
     )
     out.append(

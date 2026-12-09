@@ -508,7 +508,7 @@ def test_published_corpus_is_served_to_a_fresh_replica(
         "overview": ({"corpus": "wg"}, "# wg \u2014 overview"),
         "read_digest": ({"corpus": "wg"}, "hello from v1"),
         "list_files": ({"corpus": "wg"}, "digests/index.md"),
-        "read_minutes": ({"corpus": "wg", "meeting": "ietf125"}, "Alice said things"),
+        "meetings": ({"corpus": "wg", "meeting": "ietf125"}, "Alice said things"),
         "search_corpus": ({"corpus": "wg", "query": "mlkem"}, "MLKEM"),
         # The singletons, published to the store rather than read from a cache dir.
         "get_rfc_info": ({"rfc": "9111"}, "HTTP Caching"),

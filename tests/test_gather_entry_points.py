@@ -2,7 +2,7 @@
 
 Each runs against canned upstream answers (`upstream_fake`), then the result is
 read back through the tool that serves it
-(`list_drafts`, `get_draft`, `list_meetings`, `read_file_section`), so the writer and the reader are tested against each other.
+(`list_drafts`, `get_draft`, `meetings`, `read_file_section`), so the writer and the reader are tested against each other.
 The outage side is in `test_gather_outage_invariants.py`.
 """
 
@@ -389,7 +389,7 @@ def test_an_author_without_new_drafts_adds_and_never_prunes(upstream: Upstream) 
     assert upstream.requested("/submit/submission/") == []
 
 
-# --- process_transcripts -> list_meetings / read_file_section ----------------
+# --- process_transcripts -> meetings / read_file_section ----------------
 
 
 class _Repo:
@@ -459,7 +459,7 @@ def test_transcripts_land_under_their_meeting_and_read_back(
         "meetings/ietf126/transcripts/202607200900.md",
         "meetings/interim20260414/transcripts/202604151315.md",
     ]
-    listing = mcp.meetings.tool_list_meetings("twg")
+    listing = mcp.meetings.tool_meetings("twg")
     assert "ietf125" in listing and "1 transcript" in listing
     assert "interim20260414" in listing
     row = next(ln for ln in listing.splitlines() if ln.startswith("ietf125"))

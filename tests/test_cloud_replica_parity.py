@@ -99,9 +99,12 @@ EXEMPT: dict[str, str] = {
 PARITY: dict[str, list[dict[str, Any]]] = {
     "overview": [{"corpus": CORPUS}],
     "list_files": [{"corpus": CORPUS}],
-    "list_labels": [{"corpus": CORPUS}],
     "which_corpus": [{"query": "mlkem key exchange"}],
-    "read_digest": [{"corpus": CORPUS}, {"corpus": CORPUS, "kind": "issues"}],
+    "read_digest": [
+        {"corpus": CORPUS},
+        {"corpus": CORPUS, "kind": "issues"},
+        {"corpus": CORPUS, "kind": "labels"},
+    ],
     "search_corpus": [{"corpus": CORPUS, "query": "mlkem"}],
     "search_corpora": [
         {"corpora": [CORPUS], "query": "mlkem"},
@@ -109,11 +112,11 @@ PARITY: dict[str, list[dict[str, Any]]] = {
     ],
     "find_related": [{"corpus": CORPUS, "file": THREAD, "chunk_idx": 0}],
     "read_topic": [{"corpus": CORPUS, "query": "MLKEM", "limit": 5}],
-    "find_replies": [{"corpus": CORPUS, "file": THREAD, "chunk_idx": 1}],
     "tally_positions": [{"corpus": CORPUS, "file": THREAD}],
-    "get_chunk_text": [{"corpus": CORPUS, "file": THREAD, "chunk_idx": 0}],
-    "get_chunks_batch": [
-        {"corpus": CORPUS, "requests": [{"file": THREAD, "chunk_idx": 0}]}
+    "get_chunk_text": [
+        {"corpus": CORPUS, "file": THREAD, "chunk_idx": 0},
+        {"corpus": CORPUS, "requests": [{"file": THREAD, "chunk_idx": 0}]},
+        {"corpus": CORPUS, "file": THREAD, "chunk_idx": 1, "replies": True},
     ],
     "read_file_section": [{"corpus": CORPUS, "file": THREAD}],
     "get_by_url": [{"corpus": CORPUS, "url": MSG_URL}],
@@ -121,26 +124,27 @@ PARITY: dict[str, list[dict[str, Any]]] = {
     "get_draft": [{"name": DRAFT}, {"name": INDIVIDUAL}],
     "draft_authors": [{"name": DRAFT}, {"name": INDIVIDUAL}],
     "list_drafts": [{"corpus": CORPUS}],
-    "list_meetings": [{"corpus": CORPUS}],
-    "read_minutes": [{"corpus": CORPUS, "meeting": "ietf125"}],
+    "meetings": [{"corpus": CORPUS}, {"corpus": CORPUS, "meeting": "ietf125"}],
     "grep_corpus": [{"corpus": CORPUS, "pattern": "MLKEM"}],
-    "find_citations": [{"corpus": CORPUS, "draft_name": DRAFT}],
-    "find_message_citations": [{"corpus": CORPUS, "file": THREAD, "chunk_idx": 1}],
-    "get_group_info": [{"acronym": CORPUS}],
+    "find_citations": [
+        {"corpus": CORPUS, "target": DRAFT},
+        {"corpus": CORPUS, "target": THREAD, "chunk_idx": 1},
+    ],
+    "get_group_info": [{"acronym": CORPUS}, {"acronym": CORPUS, "timeline": "all"}],
     "list_milestones": [{"group": CORPUS}],
-    "group_timeline": [{"acronym": CORPUS}],
     "list_corpora": [{}],
 }
 
 #: Text the seeded data must put in a tool's answer, so that a tool that answers
 #: "no digest" or "no replies" on both sides cannot pass for parity.
+#: Keyed by tool and the argument that selects a mode ("" for the plain call).
 MUST_SHOW = {
-    "find_citations": THREAD,
-    "find_message_citations": FORK,
-    "find_replies": "Bob",
-    "list_milestones": "Submit the foo draft",
-    "group_timeline": "Charter approved",
-    "get_group_info": "Submit the foo draft",
+    ("find_citations", ""): THREAD,
+    ("find_citations", "chunk_idx"): FORK,
+    ("get_chunk_text", "replies"): "Bob",
+    ("list_milestones", ""): "Submit the foo draft",
+    ("get_group_info", ""): "Submit the foo draft",
+    ("get_group_info", "timeline"): "Charter approved",
 }
 
 #: What each tool says when the corpus is not on the replica. Anything not
@@ -153,7 +157,6 @@ ABSENT_SAYS = {
     "draft_authors": "No cached copy",
     "get_group_info": "has not been published",
     "list_milestones": "has not been published",
-    "group_timeline": "has not been published",
 }
 
 
@@ -335,6 +338,14 @@ def _tool(key: str) -> str:
     return key.split(" ", 1)[0]
 
 
+def _missing_text(key: str, text: str) -> bool:
+    """Whether `text` lacks what `MUST_SHOW` requires of this call."""
+    name, args = key.split(" ", 1)
+    modes = [m for tool, m in MUST_SHOW if tool == name and m and m in json.loads(args)]
+    wanted = MUST_SHOW.get((name, modes[0] if modes else ""))
+    return wanted is not None and wanted not in text
+
+
 def _diff(local: dict[str, str], cloud: dict[str, str]) -> str:
     return "\n".join(
         k + "\n" + "\n".join(
@@ -402,7 +413,7 @@ def published(
         for key, text in local.items()
         if text.startswith("EXC ")
         or ABSENT_SAYS.get(_tool(key), "Unknown corpus") in text
-        or MUST_SHOW.get(_tool(key), text) not in text
+        or _missing_text(key, text)
     }
     assert not empty, empty
 

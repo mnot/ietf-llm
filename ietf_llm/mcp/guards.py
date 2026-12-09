@@ -141,9 +141,8 @@ def missing_digest_message(wg: str, kind: str) -> str:
     universal kind list — so a valid-but-ungathered kind (e.g. `issues`
     for a corpus with no GitHub repos) reads as absent, not invalid."""
     if kind not in DIGEST_KINDS:
-        return (
-            f"Unknown digest kind '{kind}'. " f"Valid kinds: {', '.join(DIGEST_KINDS)}."
-        )
+        valid = ", ".join((*DIGEST_KINDS, "labels"))
+        return f"Unknown digest kind '{kind}'. Valid kinds: {valid}."
     available = _available_digest_kinds(wg)
     if not available:
         return (

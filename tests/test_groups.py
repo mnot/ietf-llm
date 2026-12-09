@@ -245,6 +245,21 @@ def test_timeline_year_filter(mirror: _Datatracker) -> None:  # noqa: ARG001
     assert "No timeline events" in reader.render_timeline("httpbis", 1999)
 
 
+def test_group_info_timeline_argument(mirror: _Datatracker) -> None:  # noqa: ARG001
+    import asyncio
+
+    from mcp.server.mcpserver import MCPServer
+
+    assert tools.tool_get_group_info("httpbis", timeline="all") == reader.render_timeline("httpbis")
+    assert 'takes "all" or a year' in tools.tool_get_group_info("httpbis", timeline="recent")
+    server = MCPServer("t")
+    tools.register(server)
+    result = asyncio.run(
+        server.call_tool("get_group_info", {"acronym": "httpbis", "timeline": 2022})
+    )
+    assert result.content[0].text == reader.render_timeline("httpbis", 2022)
+
+
 def test_dropped_milestones_never_listed(mirror: _Datatracker) -> None:  # noqa: ARG001
     assert "Dropped thing" not in reader.render_milestones(status="all", include_closed_groups=True)
 
@@ -793,7 +808,7 @@ def test_the_tools_are_registered() -> None:
     server = MCPServer("t")
     tools.register(server)
     names = {t.name for t in asyncio.run(server.list_tools())}
-    assert {"get_group_info", "search_groups", "list_milestones", "group_timeline"} <= names
+    assert {"get_group_info", "search_groups", "list_milestones"} <= names
 
 
 def test_embedded_milestone_text_does_not_depend_on_todays_date(mirror: _Datatracker) -> None:

@@ -29,6 +29,14 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 > consensus** — any sentence asserting a collective outcome (settled, agreed,
 > rejected, "the WG wants") — call `read_ietf_interpretation_norms` first.
 
+**Not obvious from the tool names:** a meeting's minutes are
+`meetings(corpus, meeting)`; a group's issue labels and subject prefixes are
+`read_digest(corpus, kind="labels")`; the replies to a message, or several
+chunks at once, are `get_chunk_text`; who links to a message is
+`find_citations(corpus, "<thread file>")`; a group's chartering history is
+`get_group_info(acronym, timeline="all")`, while what happened in its drafts,
+issues and meetings is `read_digest(corpus, kind="timeline")`.
+
 ## This session
 
 {{SESSION}}
@@ -44,10 +52,10 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   it, `posted_drafts(query=…)` lists the revisions posted across all groups
   in the last week, before any corpus is gathered.
 - **About a group's charter, milestones or history** (any chartered group, active
-  or concluded, gathered or not): `get_group_info(acronym)`; `search_groups(query)`
-  searches the charters themselves; `list_milestones` and `group_timeline` are
-  the cross-group and per-group dated views. These read a mirror of the
-  Datatracker, not a corpus: they say what a group is *chartered* to do and what
+  or concluded, gathered or not): `get_group_info(acronym)`, with
+  `timeline="all"` (or a year) for its dated history; `search_groups(query)`
+  searches the charters themselves; `list_milestones` is the cross-group view
+  of what is due. These read a mirror of the Datatracker, not a corpus: they say what a group is *chartered* to do and what
   it *recorded*, not what it discussed or decided. The charter is the current one
   only, and a concluded group's is its last. Milestone dates are targets, often
   stale.
@@ -91,8 +99,8 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 ## The tools (each tool's own description carries the detail)
 
 - **Orient:** `overview`, `list_corpora`, `find_efforts`, `which_corpus`.
-- **Chartered groups:** `get_group_info`, `search_groups`, `list_milestones`,
-  `group_timeline` — charters, milestones and lifecycle for every WG and RG.
+- **Chartered groups:** `get_group_info` (charter, milestones, and with
+  `timeline=` the history), `search_groups`, `list_milestones`.
 - **Search:** `search_corpus` (one corpus), `search_corpora` (several),
   `read_topic` (chronological narrative), `find_related` (by example),
   `grep_corpus` (exact string / regex; a regex has a time budget, and an
@@ -100,16 +108,19 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 - **Catalogue:** `read_digest` (filtered issue / pull-request / thread / people /
   timeline tables; a filter the kind does not support is rejected, not
   ignored; `kind="people"` takes `org=` for the Affiliation column and
-  `email_domain=` for address domains, which are separate signals),
-  `list_labels` (label names WITH the repo's own description of each),
-  `list_files`. These and `find_citations` cap a reply at about 40,000
+  `email_domain=` for address domains, which are separate signals;
+  `kind="labels"` is the label vocabulary, each label WITH the repo's own
+  description of it, plus the list's subject prefixes), `list_files`. The
+  digest tables, `list_files` and `find_citations` on a draft, issue or PR cap
+  a reply at about 40,000
   characters and say `PARTIAL RESULT` at both ends, naming the call that
   narrows it: `read_digest` filters (or `full=True` to read it all),
   `list_files(pattern=…)` (an unfiltered listing that long is a per-directory
   summary), `find_citations(file_pattern=…)` (the budget is shared between
   issues, pulls and threads). The globs a banner names fit the budget.
-- **Meetings:** `list_meetings` (gathered), `read_minutes` (minutes + poll
-  tallies + attendance count for one), `meeting_schedule` (live schedule).
+- **Meetings:** `meetings(corpus)` lists the gathered ones;
+  `meetings(corpus, meeting)` reads one's minutes, poll tallies and attendance
+  count; `meeting_schedule` is the live schedule.
   A meeting's full attendance roster is in `meetings/<code>/attendance.md`
   (`read_file_section`); attendance is presence, NOT a position.
 - **Person attendance:** `person_attendance(person)` — which IETF plenaries a
@@ -144,8 +155,10 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
   among reviewed text.
 - **Issues / PRs / threads:** `get_issue` (verbatim — takes an issue OR a pull
   request number; GitHub numbers them in one sequence; its first page ends
-  with the files that cite the item), `find_replies`, `find_citations`,
-  `find_message_citations`, `tally_positions`.
+  with the files that cite the item), `find_citations` (who cites a draft, an
+  issue or PR, or the messages in a thread file), `tally_positions`.
+- **Messages:** `get_chunk_text` — one chunk, a range, several files at once
+  (`requests=`), or the replies to a message (`replies=True`).
 - **Mail about an issue or PR:** `find_citations(corpus, "owner/repo#N")`
   lists the threads, issues and PRs citing it, with context. A bare `#N` in
   mail is credited only when it can mean one gathered item, so an old issue
@@ -211,8 +224,8 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 
 Quote the **actual text**, not a search snippet: `get_draft(name)` for a draft,
 `get_issue(corpus, number)` for an issue or PR, `get_by_url(corpus, url)` when the
-user already has a mailarchive / datatracker / github / ietfminutes link, `read_minutes(
-corpus, meeting)` for what a meeting recorded. A poll tally is a sense of the
+user already has a mailarchive / datatracker / github / ietfminutes link,
+`meetings(corpus, meeting)` for what a meeting recorded. A poll tally is a sense of the
 room, not a decision — consensus is the chair's to declare — and
 `tally_positions` rows, poll choices included, are keyword matches with a
 confidence tag, not a read of the messages: check them against the text, and
@@ -320,7 +333,8 @@ thread in full, on the same sender-only terms.
 A header's **Opens by citing** names the one other thread that the thread's
 first message cites, and **Opened by citing this** the threads whose first
 message cites only this one. It is a heuristic -- often a split or follow-on,
-sometimes just a reference; `find_message_citations` shows the cited messages.
+sometimes just a reference; `find_citations(corpus, "<thread file>")` shows
+the cited messages.
 **Renamed from** names the thread whose subject this one says it `(was: …)`,
 and **Renamed as** the later threads that say so of this one -- a continuation
 or a split, which the subject can't tell apart. A chair often posts a call's

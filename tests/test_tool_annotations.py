@@ -29,10 +29,8 @@ _GATED_READ = "gated"
 
 #: name -> (title, hints). Grouped by the gate that registers the tool.
 ALWAYS_ON: dict[str, tuple[str, Any]] = {
-    "find_citations": ("Find draft citations", _OFFLINE_READ),
-    "find_message_citations": ("Find message citations", _OFFLINE_READ),
-    "list_meetings": ("List meetings", _OFFLINE_READ),
-    "read_minutes": ("Read meeting minutes", _OFFLINE_READ),
+    "find_citations": ("Find citations", _OFFLINE_READ),
+    "meetings": ("Meetings", _OFFLINE_READ),
     "read_digest": ("Read digest", _OFFLINE_READ),
     "grep_corpus": ("Grep corpus", _OFFLINE_READ),
     "search_corpus": ("Search corpus", _OFFLINE_READ),
@@ -49,13 +47,10 @@ ALWAYS_ON: dict[str, tuple[str, Any]] = {
     "which_corpus": ("Which corpus", _OFFLINE_READ),
     # `live=True` reads Datatracker.
     "overview": ("Corpus overview", _GATED_READ),
-    "list_labels": ("List labels and subject prefixes", _OFFLINE_READ),
     "list_files": ("List corpus files", _OFFLINE_READ),
     "get_group_info": ("Group info", _OFFLINE_READ),
     "search_groups": ("Search groups", _OFFLINE_READ),
     "list_milestones": ("List milestones", _OFFLINE_READ),
-    "group_timeline": ("Group timeline", _OFFLINE_READ),
-    "find_replies": ("Find replies", _OFFLINE_READ),
     "tally_positions": ("Tally positions", _OFFLINE_READ),
     "read_topic": ("Read topic", _OFFLINE_READ),
     "search_rfc_text": ("Search RFC text", _OFFLINE_READ),
@@ -65,7 +60,6 @@ ALWAYS_ON: dict[str, tuple[str, Any]] = {
     "get_draft": ("Read draft", _OFFLINE_READ),
     "get_issue": ("Read issue or pull request", _OFFLINE_READ),
     "get_chunk_text": ("Read chunk", _OFFLINE_READ),
-    "get_chunks_batch": ("Read chunks", _OFFLINE_READ),
     "get_by_url": ("Resolve URL to corpus content", _OFFLINE_READ),
     "read_file_section": ("Read file section", _OFFLINE_READ),
     "read_ietf_interpretation_norms": ("IETF interpretation norms", _OFFLINE_READ),
