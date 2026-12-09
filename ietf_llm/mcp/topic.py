@@ -661,6 +661,9 @@ def tool_tally_positions(wg: str, file: str) -> str:
     call`, `WGLC`, `adopting`, `closing this thread`, …) rendered
     prominently with an excerpt — that is where a group's *decision*
     actually lives, because IETF consensus is **chair-declared**.
+    Each statement is typed by its phrasing -- `call`, `outcome`,
+    `reminder` (format or conduct moderation) or `other` -- with calls and
+    outcomes listed first.
 
     Below that is a per-author count of canonical position *phrasings*
     (`+1`, `-1`, `I support`, `I object`, `LGTM`, conditional support,

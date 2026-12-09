@@ -206,6 +206,81 @@ _CHAIR_DECISION_RE = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 
+_CALLS = (
+    r"(?:(?:working\s+group\s+)?last\s+call|WGLC"
+    r"|call\s+for\s+adoption|adoption\s+call|consensus\s+call)"
+)
+
+# What a chair statement is for, recognised by its earliest match in the
+# message: a call usually opens by saying so, and the boilerplate it carries
+# (an IPR reminder, "if there is rough consensus …") comes after.
+_CHAIR_KIND_RES: Dict[str, re.Pattern[str]] = {
+    "outcome": re.compile(
+        r"""\b(?:
+            (?:there\s+(?:is|was|appears\s+to\s+be)|we\s+have|(?:has|have)\s+(?:reached|found)
+              |shows?|showed|reached)
+            \s+(?:a\s+|no\s+|clear\s+|strong\s+)?(?:\(?rough\)?\s+)?consensus\b(?!\s+call)
+          | determined\s+that\b[^.]{0,80}?\bconsensus\b
+          | no\s+(?:\(?rough\)?\s+)?consensus\b(?!\s+call)
+          | consensus\s+(?:is|was)\s+(?:to|that|for|against|in\s+favou?r)\b
+          | (?:call|WGLC|period)\b[^.\n]{0,80}?\b(?:has|is)\s+(?:now\s+)?
+              (?:concluded|closed|ended|over|complete)\b
+          | (?:WG|working\s+group)\s+(?:has\s+)?(?:agreed|decided|adopted)\b
+          | (?:is|has\s+been)\s+adopted\b
+          | (?:I|we|the\s+chairs?)\s+(?:hereby\s+)?(?:declare|conclude)\b
+        )""",
+        re.IGNORECASE | re.VERBOSE,
+    ),
+    "call": re.compile(
+        rf"""\b(?:
+            (?:this|the\s+following)\s+(?:e-?mail|message|note|mail)\s+
+              (?:starts|begins|initiates|kicks\s+off|announces|opens|launches|issues)\b
+          | (?:start|begin|initiat|issu|launch|kick(?:ing)?\s+off|open)\w*\s+
+              (?:a|an|the)\s+(?:[\w-]+\s+){{0,4}}?{_CALLS}
+          | this\s+is\s+(?:a|an|the)\s+(?:[\w-]+\s+){{0,4}}?{_CALLS}
+          | please\s+(?:respond|reply|indicate|send|state)\b[\s\S]{{0,120}}?
+              \b(?:support|object|whether)
+        )""",
+        re.IGNORECASE | re.VERBOSE,
+    ),
+    "reminder": re.compile(
+        r"""\b(?:
+            remind(?:er|ed|ing)?
+          | code\s+of\s+conduct
+          | (?:let'?s|let\s+us|please)\s+(?:\w+\s+){0,2}?
+              (?:stick|keep|stay|limit|restrict|refrain|focus)\b
+          | off[-\s]topic
+          | personal\s+attacks?
+          | civil(?:ity)?\b
+          | moderat(?:or|ion|ing)
+        )""",
+        re.IGNORECASE | re.VERBOSE,
+    ),
+}
+
+# An outcome phrase under a condition ("if there is rough consensus, …") is
+# the call describing what happens next, not an outcome.
+_CONDITIONAL_LEAD_RE = re.compile(r"\b(?:if|whether|unless)\b[^.,;:]{0,20}$", re.I)
+
+#: Sort rank: calls and outcomes first, routine moderation last.
+CHAIR_KIND_RANK = {"call": 0, "outcome": 0, "other": 1, "reminder": 2}
+
+
+def _chair_kind(text: str) -> Tuple[str, Optional[re.Match[str]]]:
+    """The kind of chair statement `text` is, with the match that decided it
+    (None for "other"): the kind whose phrasing appears first."""
+    best: Optional[Tuple[str, re.Match[str]]] = None
+    for kind, pattern in _CHAIR_KIND_RES.items():
+        for match in pattern.finditer(text):
+            if kind == "outcome" and _CONDITIONAL_LEAD_RE.search(
+                text[max(0, match.start() - 30) : match.start()]
+            ):
+                continue
+            if best is None or match.start() < best[1].start():
+                best = (kind, match)
+            break
+    return best if best is not None else ("other", None)
+
 
 @dataclass
 class ChairStatement:
@@ -216,6 +291,9 @@ class ChairStatement:
     excerpt: str  # ~400-char window around the matched phrase
     matched_phrase: str  # the exact substring that triggered the match
     role: str  # the role tag from the registry ("Chair", "Chair/Author")
+    # "call" (starts a call), "outcome" (declares a result or closes a call),
+    # "reminder" (format or conduct moderation) or "other".
+    kind: str = "other"
 
 
 # Sender display includes a role tag in parens — e.g. "Alice (Chair)".
@@ -378,14 +456,13 @@ def extract_chair_statements(
 ) -> List[ChairStatement]:
     """Walk a thread / issue file and return chair messages that look
     like procedural declarations (consensus calls, WGLC announcements,
-    "rough consensus" outcomes, thread closures).
+    "rough consensus" outcomes, thread closures), each typed by `kind`.
 
     Surfaces the highest-signal posts in a long contentious thread:
     a chair's verdict can live at message 40 of 42 and the consumer
-    must not miss it because they got tired of scrolling. The
-    returned list is in document order, which for thread files is
-    chronological — early procedural moves (adoption call, WGLC
-    announcement) precede later ones (resolution, closure).
+    must not miss it because they got tired of scrolling. Calls and
+    outcomes come first, then other statements, then reminders, each
+    group in document order, which for thread files is chronological.
 
     `role_lookup` maps canonical sender names to their role tag (from
     the people digest). Only messages from senders whose role
@@ -399,7 +476,11 @@ def extract_chair_statements(
         if "Chair" not in role:
             continue
         cleaned = _strip_quoted(_strip_metadata_lines(body))
-        match = _CHAIR_DECISION_RE.search(cleaned)
+        kind, kind_match = _chair_kind(cleaned)
+        # An outcome counts even in words the decision pattern lacks ("there
+        # is consensus", "the call has ended"), and its excerpt is centred on
+        # the outcome rather than on an earlier mention of the call.
+        match = kind_match if kind == "outcome" else _CHAIR_DECISION_RE.search(cleaned)
         if match is None:
             continue
         # ~400-char window centred on the match. Generous because the
@@ -415,10 +496,12 @@ def extract_chair_statements(
                 sender=sender,
                 chunk_idx=msg_idx,
                 excerpt=excerpt,
-                matched_phrase=match.group(0),
+                matched_phrase=" ".join(match.group(0).split()),
                 role=role,
+                kind=kind,
             )
         )
+    out.sort(key=lambda cs: CHAIR_KIND_RANK[cs.kind])
     return out
 
 
@@ -580,6 +663,30 @@ def _confidence_split(positions: List[Position], label: str) -> Tuple[int, int]:
     return len(rows) - low, low
 
 
+def _chair_statement_rows(
+    statements: List[ChairStatement], affiliation_lookup: Optional[Dict[str, str]]
+) -> List[str]:
+    out: List[str] = []
+    for cs in statements:
+        aff = affiliation_lookup.get(cs.sender) if affiliation_lookup else None
+        tag_bits = [cs.role]
+        if aff:
+            tag_bits.append(aff)
+        out.append(
+            f"- **[{cs.kind}]** **{cs.sender} ({' · '.join(tag_bits)})**  "
+            f"[chunk {cs.chunk_idx}]  _matched:_ `{cs.matched_phrase}`"
+        )
+        out.append(f"  > {cs.excerpt}")
+    return out
+
+
+def _kind_counts(statements: List[ChairStatement]) -> str:
+    counts: Dict[str, int] = {}
+    for cs in statements:
+        counts[cs.kind] = counts.get(cs.kind, 0) + 1
+    return ", ".join(f"{n} {kind}" for kind, n in counts.items())
+
+
 def render_tally(
     file: str,
     positions: List[Position],
@@ -658,25 +765,23 @@ def render_tally(
     # top-down sees the chair's procedural declarations before
     # scrolling through hundreds of position rows.
     if chair_statements:
-        out.append(f"## Chair statements ({len(chair_statements)})\n")
+        out.append(
+            f"## Chair statements ({len(chair_statements)}: "
+            f"{_kind_counts(chair_statements)})\n"
+        )
         out.append(
             "_Messages from someone tagged as Chair that contain "
             "procedural language (`rough consensus`, `consensus call`, "
             "`WGLC`, `adopting`, `closing this thread`, etc.). These "
             "are the chairs' load-bearing posts — verify the chair's "
             "declaration against the per-author tally below before "
-            "relaying their characterisation._\n"
+            "relaying their characterisation. Each is typed by its "
+            "phrasing, a keyword guess: **call** starts one, **outcome** "
+            "declares a result or closes a call, **reminder** asks for the "
+            "requested format or conduct. Calls and outcomes are listed "
+            "first, reminders last._\n"
         )
-        for cs in chair_statements:
-            aff = affiliation_lookup.get(cs.sender) if affiliation_lookup else None
-            tag_bits = [cs.role]
-            if aff:
-                tag_bits.append(aff)
-            out.append(
-                f"- **{cs.sender} ({' · '.join(tag_bits)})**  "
-                f"[chunk {cs.chunk_idx}]  _matched:_ `{cs.matched_phrase}`"
-            )
-            out.append(f"  > {cs.excerpt}")
+        out.extend(_chair_statement_rows(chair_statements, affiliation_lookup))
         out.append("")
 
     def _render_section(label: str, title: str) -> None:

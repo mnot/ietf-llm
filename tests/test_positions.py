@@ -16,6 +16,7 @@ from pathlib import Path
 from ietf_llm.people.positions import (
     _SENDER_ROLE_SUFFIX,
     ChairStatement,
+    extract_chair_statements,
     extract_position,
     file_supports_tally,
     render_tally,
@@ -809,3 +810,43 @@ def test_summary_reports_high_and_low_confidence_separately() -> None:
     assert "- Oppose: **1** high confidence, **0** low confidence" in out
     assert "## Support (2 high, 2 low)" in out
     assert "## Oppose (1)" in out
+
+
+# --- chair statement kinds (issue #662) ------------------------------------
+
+
+def _chair_thread(*bodies: str, title: str = "WGLC", head: str = "") -> str:
+    msgs = "".join(
+        f"### [{i}] 2026-04-{9 + i:02d} 09:00 — Cara Chair\n\n{body}\n\n"
+        for i, body in enumerate(bodies, 1)
+    )
+    return f"# {title}\n\n**Messages:** {len(bodies)}  \n{head}\n## Messages\n\n{msgs}"
+
+
+_CALL_MSG = (
+    "This message starts a two-week working group last call for draft-x. "
+    "If there is rough consensus, we will send it to the IESG. As a reminder, "
+    "please disclose any IPR."
+)
+_REMINDER_MSG = (
+    "Please keep to the consensus call format: say whether you support it. "
+    "A reminder that the Code of Conduct applies."
+)
+_OUTCOME_MSG = "Thanks all. The chairs have determined that there is consensus to publish."
+
+
+def test_chair_statements_are_typed_and_reminders_sort_last() -> None:
+    text = _chair_thread(_CALL_MSG, _REMINDER_MSG, _OUTCOME_MSG, "The last call ends Friday.")
+    statements = extract_chair_statements(text, {"Cara Chair": "Chair"})
+    assert [(cs.chunk_idx, cs.kind) for cs in statements] == [
+        (1, "call"), (3, "outcome"), (4, "other"), (2, "reminder"),
+    ]
+    # An outcome is caught without the decision vocabulary, and its excerpt is
+    # the outcome sentence.
+    assert statements[1].matched_phrase.startswith("determined that")
+
+
+def test_conditional_consensus_is_not_an_outcome() -> None:
+    text = _chair_thread("We will judge whether there is rough consensus after the WGLC.")
+    [statement] = extract_chair_statements(text, {"Cara Chair": "Chair"})
+    assert statement.kind == "other"
