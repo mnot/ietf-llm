@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import paths
 from .config import load as load_config
-from .freshness import last_gathered, stamp_with_age
+from .freshness import format_stamp, last_gathered
 from .months import DEFAULT_MONTHS
 
 #: The gather config persists under this scope (matches `corpus._GATHER_SCOPE`).
@@ -316,8 +316,10 @@ def _fullset_clause(sources: Sources) -> str:
 
 def record_edge_line(records: List[RepoRecord]) -> str:
     """Where each tracked repo's record stops: `owner/repo through #N (archive
-    built 2026-08-06T01:49Z, 3 days ago)`, joined by `;`. Empty when nothing is
-    known.
+    built 2026-08-06T01:49Z)`, joined by `;`. Empty when nothing is known.
+
+    No relative age: the ietf-reviewing skill has a review quote this line
+    verbatim, and an age would be wrong by the time anyone reads it.
 
     This is what makes a `grep_corpus` zero over `issues/` / `pulls/` a bounded
     claim instead of an open one — the reader can see that #3504 was never
@@ -327,7 +329,7 @@ def record_edge_line(records: List[RepoRecord]) -> str:
         if record.ceiling is None:
             continue
         if isinstance(record.built, datetime):
-            built = f" (archive built {stamp_with_age(record.built)})"
+            built = f" (archive built {format_stamp(record.built)})"
         elif record.built is not None:
             built = f" (archive built {record.built.isoformat()})"
         else:

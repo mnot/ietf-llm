@@ -167,6 +167,15 @@ def parse_iso(raw: str) -> Optional[datetime]:
     return when.astimezone(timezone.utc)
 
 
+def format_stamp(when: datetime) -> str:
+    """`2026-12-08T21:14Z` — the one spelling reader-facing notes use for a UTC
+    instant, so a gather time and a live-fetch time read alike. A naive `when`
+    is read as UTC, as `parse_iso` does."""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
 def stamp_with_age(when: datetime, now: Optional[datetime] = None) -> str:
     """`2026-12-08T21:14Z, 11 h ago` — the instant in UTC plus how long ago it
     was, for a reader-facing note. Elapsed time rather than a calendar label
@@ -188,8 +197,7 @@ def stamp_with_age(when: datetime, now: Optional[datetime] = None) -> str:
         age = f"{secs // 3600} h ago"
     else:
         age = f"{secs // 86400} days ago"
-    stamp = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-    return f"{stamp}, {age}"
+    return f"{format_stamp(when)}, {age}"
 
 
 def _write_sentinel(wg: str, name: str) -> None:

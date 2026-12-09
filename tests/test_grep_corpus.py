@@ -155,9 +155,7 @@ def test_no_match_over_github_states_where_the_record_ends(
     _seed_github(isolated_home)
     out = tool_grep_corpus("wg", "quantum annealing")
     assert "no matches" in out
-    assert re.search(
-        r"org/repo through #14 \(archive built 2026-08-06T01:49Z, \d+ days ago\)", out
-    )
+    assert "org/repo through #14 (archive built 2026-08-06T01:49Z)" in out
 
 
 def test_no_match_omits_the_record_edge_when_github_was_not_scanned(

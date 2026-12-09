@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, Optional
 
 from .. import config
 from ..config.registry import env_get
-from ..freshness import _GATHER_SCOPE, local_last_gathered
+from ..freshness import _GATHER_SCOPE, format_stamp, local_last_gathered
 from .options import GatherOptions
 
 #: Default freshness-debounce window for re-gathers, in hours. A re-gather
@@ -183,7 +183,7 @@ def debounce_reason(
     )
     return (
         f"{wg} was gathered {_humanize_delta(age)} ago "
-        f"({when.strftime('%Y-%m-%d %H:%M UTC')}), within the "
+        f"({format_stamp(when)}), within the "
         f"{_format_hours(window)} freshness window{shortened} — skipped. Query "
         "the existing snapshot, or force a re-gather to override."
     )
