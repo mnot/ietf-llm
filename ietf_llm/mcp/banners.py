@@ -5,11 +5,12 @@ grounding and participation nudges."""
 from __future__ import annotations
 
 import re
+import threading
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import coverage
-from ..config.service import gather_suggestion
+from ..config.service import deployment_mode, gather_suggestion
 from ..digest.query import parse_md_tables
 from ..embeddings import probe_index
 from ..freshness import last_gathered
@@ -324,6 +325,25 @@ def grounding_frame(wg: str, files: List[str]) -> str:
     )
 
 
+_nudge_lock = threading.Lock()
+_full_nudge_shown = False
+
+
+def _claim_full_nudge() -> bool:
+    """Whether this call should carry the full reminder: the first one in this
+    process on stdio, where a process is one client run. The HTTP transport is
+    stateless, so no later call can be told from a first, and it gets the short
+    form every time. The process can span several conversations, which is why
+    later calls still get a one-line pointer rather than nothing."""
+    global _full_nudge_shown  # noqa: PLW0603
+    if deployment_mode() != "stdio":
+        return False
+    with _nudge_lock:
+        first = not _full_nudge_shown
+        _full_nudge_shown = True
+        return first
+
+
 def participation_nudge(files: "str | List[str]") -> str:
     """The write-side mirror of `grounding_frame`.
 
@@ -337,10 +357,19 @@ def participation_nudge(files: "str | List[str]") -> str:
 
     Fires only when the material is `threads/`, `issues/` or `pulls/`
     content (what gets quoted into a reply), never for drafts / RFCs /
-    digests. A nudge, not enforcement. Empty when no such file is in view."""
+    digests. A nudge, not enforcement. Empty when no such file is in view.
+    The full wording appears once per stdio process (see `_claim_full_nudge`);
+    every other call gets one line. The norms tool and the server
+    instructions keep the full text."""
     paths = [files] if isinstance(files, str) else files
     if not any(p.lower().startswith(("threads/", "issues/", "pulls/")) for p in paths):
         return ""
+    if not _claim_full_nudge():
+        return (
+            "> ✍ **About to draft a contribution from this?** Call "
+            "`read_ietf_participation_norms` first; the human is accountable and "
+            "sends."
+        )
     return (
         "> ✍ **About to draft a contribution from this?** Before you write "
         "a mailing-list message, a GitHub issue or comment, or any reply that goes into "
