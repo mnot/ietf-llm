@@ -286,7 +286,7 @@ class Position:
     # Only set when label == "poll": the option the author picked,
     # uppercased (so "Option 2", "#2", "2" all normalise to "2";
     # "option B" → "B"). Used by the renderer to group poll responses
-    # by choice ("Option 1: 5, Option 2: 8, …").
+    # by choice.
     poll_choice: Optional[str] = None
 
 
@@ -542,8 +542,8 @@ def tally_thread(
 # heuristic missed most of the thread, so quoting "N oppose" would
 # misrepresent a discussion whose positions live in prose. Applied only to
 # non-trivial threads — a 3-message thread at 33% isn't a signal worth a
-# warning. Chair statements are never withheld; poll rows carry a caveat
-# instead (see `render_tally`).
+# warning. Chair statements are never withheld; poll rows keep their voters
+# but lose their counts (see `_render_poll_section`).
 _LOW_COVERAGE_PCT = 25
 _LOW_COVERAGE_MIN_MESSAGES = 5
 
@@ -568,14 +568,14 @@ def _coverage_banner(
     if coverage_pct == 0:
         lead = (
             f"**The keyword heuristic classified none of the {total} messages.** "
-            "The support / oppose counts are withheld below and tell you nothing "
-            "about where the thread stands"
+            "The support / oppose and poll counts are withheld below and tell you "
+            "nothing about where the thread stands"
         )
     else:
         lead = (
             f"**Low coverage ({coverage_pct}%):** the keyword heuristic classified "
-            f"only {classified}/{total} messages, so the support / oppose counts "
-            "are withheld below"
+            f"only {classified}/{total} messages, so the support / oppose and poll "
+            "counts are withheld below"
         )
     if has_chair_statements:
         pointer = (
@@ -611,7 +611,8 @@ def _render_poll_section(
         f"## Poll choices{count}\n",
         "_Keyword matches per option (`low` = a qualifier such as "
         '"second choice" or "but" followed the marker). The same author '
-        "may show up under multiple choices if they voted more than once._\n",
+        "may show up under several options if they voted more than once, or "
+        "twice under one option when those votes differ in confidence._\n",
     ]
     if low_coverage:
         out.append(
@@ -851,9 +852,8 @@ def render_tally(
                 out.append(f"  > {pos.excerpt}")
         out.append("")
 
-    # Poll choices rendered before per-side breakdowns. For an
-    # option-poll thread this IS the answer — "Option 1: 5, Option 2:
-    # 8" tells the consumer what the room chose at a glance.
+    # Poll choices rendered before per-side breakdowns: for an option-poll
+    # thread with adequate coverage, the per-option counts are the answer.
     out.extend(
         _render_poll_section(
             positions, _is_low_coverage(total, coverage_pct), coverage_pct
