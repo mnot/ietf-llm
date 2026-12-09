@@ -7,9 +7,16 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..embeddings import get_messages, search
 from ..formats.mail_threads import THREAD_MSG_HEADER_RE
-from ..formats.thread_provenance import OPENED_FIELD, OPENS_FIELD, read_provenance
+from ..formats.thread_provenance import (
+    RENAMED_AS_FIELD,
+    RENAMED_FROM_FIELD,
+    OPENED_FIELD,
+    OPENS_FIELD,
+    read_provenance,
+)
 from ..log import Verbosity
 from ..people.positions import (
+    ChairStatement,
     extract_chair_statements,
     file_supports_tally,
     load_people_context,
@@ -173,19 +180,26 @@ def _thread_links(wg: str, files: List[str]) -> List[str]:
             continue
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                opens, opened = read_provenance(fh)
+                found = read_provenance(fh)
         except OSError:
             continue
-        if opens:
-            links.append(f"- `{file}` -- {OPENS_FIELD} `{opens}`")
-        if opened:
-            cited = ", ".join(f"`{f}`" for f in opened)
-            links.append(f"- `{file}` -- {OPENED_FIELD} {cited}")
+        for name, targets in (
+            (RENAMED_FROM_FIELD, [found.renamed_from] if found.renamed_from else []),
+            (RENAMED_AS_FIELD, found.renamed_as),
+            (OPENS_FIELD, [found.opens] if found.opens else []),
+            (OPENED_FIELD, found.opened),
+        ):
+            if targets:
+                cited = ", ".join(f"`{f}`" for f in targets)
+                links.append(f"- `{file}` -- {name} {cited}")
     if not links:
         return []
     return [
         "## Thread links",
-        "_From each thread's header: the one other thread its first message "
+        "_From each thread's header. **Renamed from** / **Renamed as**: a "
+        "thread whose subject says it `(was: …)` the other -- a continuation "
+        "or a split under a new subject; a call's outcome is often posted "
+        "under one. **Opens by citing**: the one other thread its first message "
         "cites -- often a split or follow-on, sometimes just a reference "
         "(`find_message_citations` for the messages)._",
         *links,
@@ -661,6 +675,13 @@ def tool_tally_positions(wg: str, file: str) -> str:
     call`, `WGLC`, `adopting`, `closing this thread`, …) rendered
     prominently with an excerpt — that is where a group's *decision*
     actually lives, because IETF consensus is **chair-declared**.
+    Each statement is typed by its phrasing -- `call`, `outcome`,
+    `reminder` (a deadline nudge, or format or conduct moderation) or
+    `other` -- with calls and outcomes listed first. When a later thread
+    renames this one's subject (`New (was: Old)`), the output says so at
+    the top and lists that thread's chair statements too: a call's outcome
+    is often posted under a new subject, though a rename can also be a
+    tangent.
 
     Below that is a per-author count of canonical position *phrasings*
     (`+1`, `-1`, `I support`, `I object`, `LGTM`, conditional support,
@@ -743,6 +764,12 @@ def tool_tally_positions(wg: str, file: str) -> str:
     # traffic?" — by surfacing the chair's procedural messages at
     # the top of the tally output, before the per-author counts.
     chair_statements = extract_chair_statements(text, role_lookup)
+    links = read_provenance(text.splitlines())
+    later: List[Tuple[str, List[ChairStatement]]] = []
+    for succ in links.renamed_as:
+        succ_text = read_file_text(cache_dir, succ)
+        if succ_text is not None:
+            later.append((succ, extract_chair_statements(succ_text, role_lookup)))
     body = render_tally(
         file,
         positions,
@@ -750,6 +777,8 @@ def tool_tally_positions(wg: str, file: str) -> str:
         role_lookup,
         aff_lookup,
         chair_statements,
+        renamed_from=links.renamed_from,
+        renamed_as=later,
     )
     return with_freshness(wg, body)
 

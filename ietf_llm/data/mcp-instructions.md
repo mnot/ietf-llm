@@ -318,3 +318,9 @@ A header's **Opens by citing** names the one other thread that the thread's
 first message cites, and **Opened by citing this** the threads whose first
 message cites only this one. It is a heuristic -- often a split or follow-on,
 sometimes just a reference; `find_message_citations` shows the cited messages.
+**Renamed from** names the thread whose subject this one says it `(was: …)`,
+and **Renamed as** the later threads that say so of this one -- a continuation
+or a split, which the subject can't tell apart. A chair often posts a call's
+outcome under a new subject, so a call thread's **Renamed as** may hold its
+result; `tally_positions` lists that thread's chair statements after the call
+thread's own.

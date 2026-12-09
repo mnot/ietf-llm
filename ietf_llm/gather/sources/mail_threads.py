@@ -28,6 +28,9 @@ Threading uses the same approach every mail client does:
      without preserving References. Prefix-less roots (a weekly digest,
      an `I-D Action:` notice) are new conversations and are never merged,
      so a recurring subject doesn't chain into one multi-year thread.
+  5. A root whose subject renames an earlier one, `New (was: Old)`, stays a
+     thread of its own but is linked to the `Old` thread in both headers
+     (`subject_renames`).
 
 One file per thread:
 
@@ -95,6 +98,9 @@ class Message:
     # rendered thread file and ultimately to search hits as a citeable
     # URL for the individual message.
     archived_at: Optional[str] = None
+    # The cached lists this message arrived on: more than one for a cross-post,
+    # which build_threads keeps once.
+    lists: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -105,6 +111,10 @@ class Thread:
     @property
     def subject(self) -> str:
         return _normalize_subject(self.root.subject)
+
+    @property
+    def lists(self) -> set[str]:
+        return {name for msg in self.members for name in msg.lists}
 
     @property
     def participants(self) -> List[str]:
@@ -219,6 +229,7 @@ class ParsedMail:
             in_reply_to=self.in_reply_to,
             references=list(self.references),
             archived_at=self.archived_at,
+            lists=[os.path.basename(os.path.dirname(self.path))],
         )
 
 
@@ -1095,7 +1106,11 @@ def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
         parsed = mail.to_message(registry)
         prev = by_id.get(parsed.message_id)
         if prev is None or _threads_better(parsed, prev):
+            if prev is not None:
+                parsed.lists = sorted(set(prev.lists) | set(parsed.lists))
             by_id[parsed.message_id] = parsed
+        else:
+            prev.lists = sorted(set(prev.lists) | set(parsed.lists))
     if not by_id:
         return []
     msgs: List[Message] = list(by_id.values())
@@ -1156,6 +1171,83 @@ def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
     if registry is not None:
         _THREAD_MEMO[wg] = (registry, threads)
     return threads
+
+
+#: The start of a renamed subject's `(was: Old subject)`, also `(was Old)`,
+#: `[was; Old]` and a quoted old subject.
+_WAS_RE = re.compile(r"[(\[]\s*was\b\s*[:;]?\s*", re.IGNORECASE)
+_SPACE_RUN_RE = re.compile(r"\s+")
+_CLOSERS = {"(": ")", "[": "]"}
+
+
+def _subject_key(subject: str) -> str:
+    """`subject` as subjects are compared across threads: prefixes stripped,
+    case and whitespace runs folded (header folding doubles spaces)."""
+    return _SPACE_RUN_RE.sub(" ", _normalize_subject(subject)).lower()
+
+
+def _bracketed(text: str, start: int, opener: str) -> str:
+    """`text` from `start` up to the bracket closing `opener`, balancing any
+    brackets between; the rest of `text` when it is never closed."""
+    stack = [_CLOSERS[opener]]
+    for pos in range(start, len(text)):
+        char = text[pos]
+        if char in _CLOSERS:
+            stack.append(_CLOSERS[char])
+        elif char == stack[-1]:
+            stack.pop()
+            if not stack:
+                return text[start:pos]
+    return text[start:]
+
+
+def renamed_from(subject: str) -> Optional[str]:
+    """The `_subject_key` of the subject that `subject` says it was, or None
+    when it names none."""
+    text = _normalize_subject(subject)
+    match = _WAS_RE.search(text)
+    if match is None:
+        return None
+    old = _bracketed(text, match.end(), text[match.start()])
+    return _subject_key(old.strip().strip("\"'").strip()) or None
+
+
+def subject_renames(threads: List[Thread]) -> Dict[int, int]:
+    """Map the index of each thread whose root renames an earlier subject,
+    `New (was: Old)`, to the index of the `Old` thread: a continuation or a
+    split, which the subject alone can't tell apart.
+
+    Such a root is a new thread when its reply headers don't resolve here (it
+    was sent as a new message, or its parent is outside the window), and is
+    often where a chair posts the outcome of a call. The predecessor is the
+    latest thread on a shared list with the old subject that started no later
+    than the root and whose last message is within `SUBJECT_MERGE_WINDOW` of
+    it. Undated threads are not linked."""
+    by_key: Dict[str, List[int]] = defaultdict(list)
+    for idx, thread in enumerate(threads):
+        by_key[_subject_key(thread.root.subject)].append(idx)
+    out: Dict[int, int] = {}
+    for idx, thread in enumerate(threads):
+        old = renamed_from(thread.root.subject)
+        when = thread.root.date
+        if old is None or when is None:
+            continue
+        lists = thread.lists
+        best: Optional[Tuple[datetime, int]] = None
+        for cand in by_key.get(old, []):
+            first, last = threads[cand].span
+            if cand == idx or first is None or last is None:
+                continue
+            if first > when or when - last > SUBJECT_MERGE_WINDOW:
+                continue
+            cand_lists = threads[cand].lists
+            if lists and cand_lists and not lists & cand_lists:
+                continue
+            if best is None or first > best[0]:
+                best = (first, cand)
+        if best is not None:
+            out[idx] = best[1]
+    return out
 
 
 def _collect_subtree(
@@ -1402,6 +1494,7 @@ def write_thread_files(
     # of its header fields so the lines can be spliced in after them.
     renders: Dict[str, str] = {}
     head_len: Dict[str, int] = {}
+    rels: List[str] = []
     for thread in threads:
         slug = _thread_slug_for(thread)
         # Disambiguate collisions deterministically.
@@ -1412,6 +1505,7 @@ def write_thread_files(
         expected.add(os.path.basename(path))
         all_paths.append(path)
         rel = os.path.relpath(path, cache_dir)
+        rels.append(rel)
         head, rest = _thread_parts(thread, registry)
         head = normalise_newlines(head)
         head_len[rel] = len(head)
@@ -1419,10 +1513,19 @@ def write_thread_files(
 
     opening = thread_openings(renders)
     followers = opened_by(opening)
+    renamed_from_of = {
+        rels[succ]: rels[pred] for succ, pred in subject_renames(threads).items()
+    }
+    renamed_as = opened_by(renamed_from_of)
     for path in all_paths:
         rel = os.path.relpath(path, cache_dir)
         text, cut = renders.pop(rel), head_len[rel]
-        lines = provenance_lines(opening.get(rel), followers.get(rel, []))
+        lines = provenance_lines(
+            opening.get(rel),
+            followers.get(rel, []),
+            renamed_from_of.get(rel),
+            renamed_as.get(rel, []),
+        )
         added = "".join(f"\n{line}" for line in lines)
         if write_if_changed(path, text[:cut] + added + text[cut:]):
             changed.append(path)
