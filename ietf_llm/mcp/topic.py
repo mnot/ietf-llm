@@ -676,11 +676,12 @@ def tool_tally_positions(wg: str, file: str) -> str:
     prominently with an excerpt — that is where a group's *decision*
     actually lives, because IETF consensus is **chair-declared**.
     Each statement is typed by its phrasing -- `call`, `outcome`,
-    `reminder` (format or conduct moderation) or `other` -- with calls and
-    outcomes listed first. When a later thread renames this one's
-    subject (`New (was: Old)`), the output says so at the top and lists
-    that thread's chair statements too: a call's outcome is often posted
-    under a new subject, though a rename can also be a tangent.
+    `reminder` (a deadline nudge, or format or conduct moderation) or
+    `other` -- with calls and outcomes listed first. When a later thread
+    renames this one's subject (`New (was: Old)`), the output says so at
+    the top and lists that thread's chair statements too: a call's outcome
+    is often posted under a new subject, though a rename can also be a
+    tangent.
 
     Below that is a per-author count of canonical position *phrasings*
     (`+1`, `-1`, `I support`, `I object`, `LGTM`, conditional support,

@@ -211,9 +211,10 @@ _CALLS = (
     r"|call\s+for\s+adoption|adoption\s+call|consensus\s+call)"
 )
 
-# What a chair statement is for, recognised by its earliest match in the
-# message: a call usually opens by saying so, and the boilerplate it carries
-# (an IPR reminder, "if there is rough consensus …") comes after.
+# What a chair statement is for, recognised by whichever phrasing comes first:
+# a call or a closing message opens by saying what it is, and what follows
+# (an IPR reminder, a recap of earlier decisions) does not decide it. Call
+# phrasing is present tense, so a recap ("we started a WGLC") is not a call.
 _CHAIR_KIND_RES: Dict[str, re.Pattern[str]] = {
     "outcome": re.compile(
         r"""\b(?:
@@ -221,12 +222,16 @@ _CHAIR_KIND_RES: Dict[str, re.Pattern[str]] = {
               |shows?|showed|reached)
             \s+(?:a\s+|no\s+|clear\s+|strong\s+)?(?:\(?rough\)?\s+)?consensus\b(?!\s+call)
           | determined\s+that\b[^.]{0,80}?\bconsensus\b
+          | (?:chairs?|we|I)\s+(?:find|believe|judge|see|(?:have\s+)?determined?)\s+
+              (?:that\s+)?(?:there\s+is\s+)?(?:a\s+|no\s+|clear\s+|strong\s+)?
+              (?:\(?rough\)?\s+)?consensus\b(?!\s+call)
           | no\s+(?:\(?rough\)?\s+)?consensus\b(?!\s+call)
           | consensus\s+(?:is|was)\s+(?:to|that|for|against|in\s+favou?r)\b
-          | (?:call|WGLC|period)\b[^.\n]{0,80}?\b(?:has|is)\s+(?:now\s+)?
+          | (?:call|WGLC|period)\b(?:(?!\n\s*\n)[^.]){0,120}?\b(?:has|is)\s+(?:now\s+)?
               (?:concluded|closed|ended|over|complete)\b
           | (?:WG|working\s+group)\s+(?:has\s+)?(?:agreed|decided|adopted)\b
-          | (?:is|has\s+been)\s+adopted\b
+          | (?:is|has\s+been)\s+(?:now\s+)?adopted
+              (?:\s+(?:as|by)\s+[\w-]+(?:\s+[\w-]+){0,4})?\s*(?:[.!]|\n\s*\n|\Z)
           | (?:I|we|the\s+chairs?)\s+(?:hereby\s+)?(?:declare|conclude)\b
         )""",
         re.IGNORECASE | re.VERBOSE,
@@ -235,7 +240,8 @@ _CHAIR_KIND_RES: Dict[str, re.Pattern[str]] = {
         rf"""\b(?:
             (?:this|the\s+following)\s+(?:e-?mail|message|note|mail)\s+
               (?:starts|begins|initiates|kicks\s+off|announces|opens|launches|issues)\b
-          | (?:start|begin|initiat|issu|launch|kick(?:ing)?\s+off|open)\w*\s+
+          | (?:starts?|starting|begins?|beginning|initiates?|initiating|issues?|issuing
+              |launch(?:es|ing)?|opens?|opening|kick(?:s|ing)?\s+off)\s+
               (?:a|an|the)\s+(?:[\w-]+\s+){{0,4}}?{_CALLS}
           | this\s+is\s+(?:a|an|the)\s+(?:[\w-]+\s+){{0,4}}?{_CALLS}
           | please\s+(?:respond|reply|indicate|send|state)\b[\s\S]{{0,120}}?
@@ -251,16 +257,33 @@ _CHAIR_KIND_RES: Dict[str, re.Pattern[str]] = {
               (?:stick|keep|stay|limit|restrict|refrain|focus)\b
           | off[-\s]topic
           | personal\s+attacks?
-          | civil(?:ity)?\b
+          | (?:un)?civil(?:ity|ly)\b
+          | be\s+civil\b
           | moderat(?:or|ion|ing)
         )""",
         re.IGNORECASE | re.VERBOSE,
     ),
 }
 
-# An outcome phrase under a condition ("if there is rough consensus, …") is
-# the call describing what happens next, not an outcome.
-_CONDITIONAL_LEAD_RE = re.compile(r"\b(?:if|whether|unless)\b[^.,;:]{0,20}$", re.I)
+# An outcome phrase under a condition ("if there is rough consensus, …"), a
+# denial ("not a declaration that there is consensus"), a report of what
+# someone said, or in a subordinate clause ("after it is adopted") is not one;
+# nor is one in a question.
+_OUTCOME_LEAD_RE = re.compile(
+    r"""\b(?:if|whether|unless|provided|assuming|once|until|after|before
+          |although|though|because|said|says|claims?|claimed|asks?|asked
+          |not\s+(?:an?\s+)?\w+\s+that)\b[^.,;:?!]{0,30}$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_SENTENCE_END_RE = re.compile(r"[.!?]|\n\s*\n")
+
+
+def _declares_outcome(text: str, match: re.Match[str]) -> bool:
+    if _OUTCOME_LEAD_RE.search(text[max(0, match.start() - 40) : match.start()]):
+        return False
+    end = _SENTENCE_END_RE.search(text, match.end() - 1)
+    return end is None or end.group(0) != "?"
+
 
 #: Sort rank: calls and outcomes first, routine moderation last.
 CHAIR_KIND_RANK = {"call": 0, "outcome": 0, "other": 1, "reminder": 2}
@@ -268,17 +291,19 @@ CHAIR_KIND_RANK = {"call": 0, "outcome": 0, "other": 1, "reminder": 2}
 
 def _chair_kind(text: str) -> Tuple[str, Optional[re.Match[str]]]:
     """The kind of chair statement `text` is, with the match that decided it
-    (None for "other"): the kind whose phrasing appears first."""
+    (None for "other")."""
     best: Optional[Tuple[str, re.Match[str]]] = None
     for kind, pattern in _CHAIR_KIND_RES.items():
-        for match in pattern.finditer(text):
-            if kind == "outcome" and _CONDITIONAL_LEAD_RE.search(
-                text[max(0, match.start() - 30) : match.start()]
-            ):
-                continue
-            if best is None or match.start() < best[1].start():
-                best = (kind, match)
-            break
+        match = next(
+            (
+                m
+                for m in pattern.finditer(text)
+                if kind != "outcome" or _declares_outcome(text, m)
+            ),
+            None,
+        )
+        if match and (best is None or match.start() < best[1].start()):
+            best = (kind, match)
     return best if best is not None else ("other", None)
 
 
@@ -292,7 +317,7 @@ class ChairStatement:
     matched_phrase: str  # the exact substring that triggered the match
     role: str  # the role tag from the registry ("Chair", "Chair/Author")
     # "call" (starts a call), "outcome" (declares a result or closes a call),
-    # "reminder" (format or conduct moderation) or "other".
+    # "reminder" (a deadline nudge, or format or conduct moderation) or "other".
     kind: str = "other"
 
 
@@ -740,7 +765,12 @@ def render_tally(  # noqa: PLR0913
     # Banner first when coverage is low — it must be read before the (withheld)
     # numbers so a 0 is never lifted out of context.
     out.extend(
-        _coverage_banner(total, total - n_count, coverage_pct, bool(chair_statements))
+        _coverage_banner(
+            total,
+            total - n_count,
+            coverage_pct,
+            bool(chair_statements) or any(st for _, st in renamed_as),
+        )
     )
     out.append(
         "_Best for **surfacing the chair's procedural call** (see Chair "
@@ -807,8 +837,9 @@ def render_tally(  # noqa: PLR0913
             "declaration against the per-author tally below before "
             "relaying their characterisation. Each is typed by its "
             "phrasing, a keyword guess: **call** starts one, **outcome** "
-            "declares a result or closes a call, **reminder** asks for the "
-            "requested format or conduct. Calls and outcomes are listed "
+            "declares a result or closes a call, **reminder** is a deadline "
+            "nudge or a request to keep to the format or the code of conduct. "
+            "Calls and outcomes are listed "
             "first, reminders last._\n"
         )
         out.extend(_chair_statement_rows(chair_statements, affiliation_lookup))

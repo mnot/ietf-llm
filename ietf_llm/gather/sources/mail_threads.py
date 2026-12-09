@@ -1173,11 +1173,11 @@ def build_threads(wg: str, registry: Optional[Registry] = None) -> List[Thread]:
     return threads
 
 
-#: A renamed subject's trailing `(was: Old subject)`, also `(was Old)`,
-#: `[was: Old]` and a quoted old subject. The capture runs to the last closing
-#: bracket, so an old subject that itself ends in a bracket survives whole.
-_WAS_RE = re.compile(r"[(\[]\s*was\b\s*:?\s*(.+)[)\]]\s*$", re.IGNORECASE)
+#: The start of a renamed subject's `(was: Old subject)`, also `(was Old)`,
+#: `[was; Old]` and a quoted old subject.
+_WAS_RE = re.compile(r"[(\[]\s*was\b\s*[:;]?\s*", re.IGNORECASE)
 _SPACE_RUN_RE = re.compile(r"\s+")
+_CLOSERS = {"(": ")", "[": "]"}
 
 
 def _subject_key(subject: str) -> str:
@@ -1186,14 +1186,30 @@ def _subject_key(subject: str) -> str:
     return _SPACE_RUN_RE.sub(" ", _normalize_subject(subject)).lower()
 
 
+def _bracketed(text: str, start: int, opener: str) -> str:
+    """`text` from `start` up to the bracket closing `opener`, balancing any
+    brackets between; the rest of `text` when it is never closed."""
+    stack = [_CLOSERS[opener]]
+    for pos in range(start, len(text)):
+        char = text[pos]
+        if char in _CLOSERS:
+            stack.append(_CLOSERS[char])
+        elif char == stack[-1]:
+            stack.pop()
+            if not stack:
+                return text[start:pos]
+    return text[start:]
+
+
 def renamed_from(subject: str) -> Optional[str]:
     """The `_subject_key` of the subject that `subject` says it was, or None
-    when it carries no `(was: …)` suffix."""
-    match = _WAS_RE.search(_normalize_subject(subject))
+    when it names none."""
+    text = _normalize_subject(subject)
+    match = _WAS_RE.search(text)
     if match is None:
         return None
-    old = match.group(1).strip().strip("\"'").strip()
-    return _subject_key(old) or None
+    old = _bracketed(text, match.end(), text[match.start()])
+    return _subject_key(old.strip().strip("\"'").strip()) or None
 
 
 def subject_renames(threads: List[Thread]) -> Dict[int, int]:

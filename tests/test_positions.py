@@ -13,6 +13,8 @@ from ietf_llm import mcp
 
 from pathlib import Path
 
+import pytest
+
 from ietf_llm.formats.thread_provenance import provenance_lines
 from ietf_llm.people.positions import (
     _SENDER_ROLE_SUFFIX,
@@ -844,7 +846,7 @@ def test_chair_statements_are_typed_and_reminders_sort_last() -> None:
     ]
     # An outcome is caught without the decision vocabulary, and its excerpt is
     # the outcome sentence.
-    assert statements[1].matched_phrase.startswith("determined that")
+    assert "determined that there is consensus" in statements[1].matched_phrase
 
 
 def test_conditional_consensus_is_not_an_outcome() -> None:
@@ -877,3 +879,41 @@ def test_tool_tally_positions_shows_the_renamed_successor(isolated_home: Path) -
     back = mcp.topic.tool_tally_positions("wg", outcome)
     assert f"**Renamed from `{call}`**" in back.split("**Summary:**")[0]
     assert "## Chair statements in" not in back
+
+
+@pytest.mark.parametrize("body", [
+    "This is not a declaration that there is consensus on the text.",
+    "Have we reached consensus on the last call text?",
+    "We can move ahead with the WGLC provided that there is strong consensus.",
+    "Who said there was consensus for that in the last call?",
+    "What happens to the WGLC after this is adopted by the other WG?",
+    "Although it has been adopted, the last call raised work.",
+])
+def test_outcome_words_that_declare_nothing_are_not_outcomes(body: str) -> None:
+    statements = extract_chair_statements(_chair_thread(body), {"Cara Chair": "Chair"})
+    assert [cs.kind for cs in statements] in ([], ["other"])
+
+
+def test_closing_message_that_recaps_the_call_is_an_outcome() -> None:
+    text = _chair_thread(
+        "On 1 June we started a WGLC on draft-x. That WGLC has ended and the "
+        "chairs find rough consensus to advance it."
+    )
+    [statement] = extract_chair_statements(text, {"Cara Chair": "Chair"})
+    assert statement.kind == "outcome"
+
+
+def test_call_that_recaps_earlier_decisions_is_a_call() -> None:
+    text = _chair_thread(
+        "This message starts a WGLC for draft-x.\n\nSince the last one, the WG "
+        "agreed to mark the hybrid Recommended, and reached consensus on reuse."
+    )
+    [statement] = extract_chair_statements(text, {"Cara Chair": "Chair"})
+    assert statement.kind == "call"
+
+
+def test_low_coverage_banner_points_at_a_renamed_threads_statements() -> None:
+    positions, summary = tally_thread(_prose_thread(6))
+    later = [ChairStatement("Chair P", 1, "there is consensus", "there is consensus", "Chair", "outcome")]
+    out = render_tally("threads/a.md", positions, summary, renamed_as=[("threads/b.md", later)])
+    assert "Chair statements** section" in out
