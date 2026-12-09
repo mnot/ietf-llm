@@ -149,8 +149,10 @@ def _archive_built(stamp: object) -> "datetime | date | None":
     """An archive's `timestamp` as an aware instant when it carries a zone.
     A naive or date-only stamp yields just its date: an older writer stamped
     naive *local* time, so reading one as UTC would print a precise but wrong
-    instant, possibly hours after the gather that fetched it. Anything
-    unparseable is None."""
+    instant, possibly hours after the gather that fetched it. Its date is
+    local too, so near midnight it can be a day off the UTC date; that copy
+    is rewritten with a zoned stamp on the next gather. Anything unparseable
+    is None."""
     if not isinstance(stamp, str):
         return None
     try:

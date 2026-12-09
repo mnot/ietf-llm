@@ -188,6 +188,12 @@ def test_stamp_with_age(delta: timedelta, age: str) -> None:
     )
 
 
+def test_format_stamp_is_utc_to_the_minute() -> None:
+    when = datetime(2026, 12, 9, 7, 14, 59, tzinfo=timezone(timedelta(hours=10)))
+    assert freshness.format_stamp(when) == "2026-12-08T21:14Z"
+    assert freshness.format_stamp(datetime(2026, 12, 8, 21, 14)) == "2026-12-08T21:14Z"
+
+
 def test_stamp_with_age_reads_naive_as_utc() -> None:
     now = datetime(2026, 12, 9, 8, 14, tzinfo=timezone.utc)
     when = datetime(2026, 12, 8, 21, 14)
@@ -255,6 +261,7 @@ def test_debounce_fires_within_window(isolated_home: Path) -> None:
     assert "wg" in reason
     assert "skipped" in reason
     assert "freshness window" in reason
+    assert re.search(r"\(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\)", reason)
 
 
 def test_debounce_none_once_past_window(isolated_home: Path) -> None:
