@@ -695,9 +695,10 @@ def tool_tally_positions(wg: str, file: str) -> str:
         else's reply doesn't double-count; a phrase reported as
         someone else's words (`the words "I support"`, `Bob said
         I support …`) is ignored too.
-      - `I do not support` / `don't support` / `cannot support`
-        anywhere in a message's opening counts as low-confidence
-        oppose, even after an `I agree`.
+      - `I do not support` / `don't support` / `cannot support` /
+        `would not support` / `no longer support` anywhere in a
+        message's opening lines counts as low-confidence oppose, even
+        after an `I agree`.
       - The **By author** rollup gives each stance its confidence
         and chunk indices, and is withheld when coverage is low.
       - Bare `LGTM` / `+1` count as full support; conditional

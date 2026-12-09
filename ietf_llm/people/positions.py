@@ -167,14 +167,14 @@ _WEAK_OPPOSE = re.compile(
     r"\b(?:I\s+(?:do\s+)?(?:oppose|object)|strongly\s+against|cannot\s+support)\b",
     re.IGNORECASE,
 )
-# A stated refusal to support anywhere in the leading text outweighs a support
-# opener: "I agree with Alice, and therefore I do not support adoption" is
-# opposition. "I" is required so a capability statement ("browsers don't
-# support it", "clients that … and do not support this mechanism") is not read
-# as a stance.
+# A stated refusal to support in the leading text outweighs a support opener:
+# "I agree with Alice, and therefore I do not support adoption" is opposition.
+# "I" is required so a capability statement ("browsers don't support it",
+# "clients that … and do not support this mechanism") is not read as a stance.
 _NEGATED_SUPPORT = re.compile(
     r"""\bI\s+(?:(?:really|still|also|therefore|thus)\s+)?
-        (?:do\s+not|don['’]?t|can\s*not|can['’]?t|could\s+not|couldn['’]?t)
+        (?:do\s+not|don['’ʼ]?t|can\s*not|can['’ʼ]?t|could\s+not|couldn['’ʼ]?t
+          |would\s+not|wouldn['’ʼ]?t|will\s+not|won['’ʼ]?t|(?:can\s+)?no\s+longer)
         \s+support\b""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -182,11 +182,19 @@ _NEGATED_SUPPORT = re.compile(
 # phrase counts.
 _SINGLE_QUOTE_OPEN_RE = re.compile(r"(?:^|\s)['‘]\s*$")
 # A phrase someone else is reported as saying ("the words I support", "Bob
-# said: I support") is not the author's own position.
+# said: I support") is not the author's own position. A reporting verb counts
+# only before a colon or an opening quote, since "as I said, I support" and
+# "for the reasons she stated, I support" are the author's own. Each optional
+# piece starts with a non-space character so a run of spaces can't backtrack.
 _QUOTE_INTRO_RE = re.compile(
-    r"""\b(?:the\s+(?:words?|phrases?)|say(?:s|ing)?|(?<!that\s)(?<!being\s)said
-        |wr(?:ote|ites?|iting)|stat(?:ed|es|ing)|(?:statements?|messages?|replies)\s+(?:like|such\s+as))
-        \s*[:,]?\s*["“'‘]?\s*$""",
+    r"""(?:
+        \b(?:the\s+(?:words?|phrases?)
+            |(?<!I['’]m\s)(?<!\bam\s)saying
+            |(?:statements?|messages?|replies)\s+(?:like|such\s+as))
+          \s*(?:[:,]\s*)?(?:["“'‘]\s*)?
+      | \b(?:says?|said|wr(?:ote|ites?)|stat(?:ed|es))
+          \s*(?::\s*(?:["“'‘]\s*)?|(?:,\s*)?["“'‘]\s*)
+    )$""",
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -338,21 +346,21 @@ def extract_position(  # noqa: PLR0911
          catching them before support/oppose avoids "I'm for 2" being
          miscounted as plain support.
       3. Strong support / oppose at line start in the first N lines; a
-         stated refusal to support ("I do not support") anywhere in the
-         leading text or weak window turns any support into low-confidence
-         oppose
-      4. Weak support / oppose anywhere in the first window
+         stated refusal to support ("I do not support") anywhere in those
+         lines turns any support into low-confidence oppose
+      4. Weak support / oppose anywhere in the first window, where a
+         refusal counts as weak oppose
       5. no-position
     """
     cleaned = _strip_quoted(_strip_metadata_lines(body))
     leading_text = "\n".join(cleaned.splitlines()[:_LEADING_LINES])
     window = cleaned[:_WEAK_SCAN_CHARS]
-    refusal: Optional[Tuple[str, str, str, Optional[str]]] = None
-    for scanned in (leading_text, window):
-        refusal_match = _first_stated(_NEGATED_SUPPORT, scanned)
-        if refusal_match:
-            refusal = ("oppose", "low", _excerpt_for(refusal_match, scanned), None)
-            break
+    refusal_match = _first_stated(_NEGATED_SUPPORT, leading_text)
+    refusal = (
+        ("oppose", "low", _excerpt_for(refusal_match, leading_text), None)
+        if refusal_match
+        else None
+    )
 
     cond_match = _STRONG_CONDITIONAL.search(leading_text)
     if cond_match:
@@ -396,7 +404,9 @@ def extract_position(  # noqa: PLR0911
     # ("not ready to progress") or one reported as someone else's words does
     # not count.
     weak_support = _first_stated(_WEAK_SUPPORT, window)
-    weak_oppose = _first_stated(_WEAK_OPPOSE, window)
+    weak_oppose = _first_stated(_WEAK_OPPOSE, window) or _first_stated(
+        _NEGATED_SUPPORT, window
+    )
     if weak_support and not weak_oppose:
         return ("support", "low", _excerpt_for(weak_support, window), None)
     if weak_oppose and not weak_support:
@@ -643,7 +653,7 @@ def _render_by_author(
     """One row per author with a classified message, each stance carrying its
     confidence and chunk indices so a name is never shown beside a bare
     "support" / "oppose". Withheld at low coverage: a name next to a label is
-    what gets copied into a summary, and the per-side sections below still
+    what gets copied into a summary, and the per-side sections still
     show every hit with its excerpt."""
     by_author: Dict[str, List[Position]] = {}
     for pos in positions:
@@ -656,7 +666,7 @@ def _render_by_author(
         return [
             "## By author\n",
             "_Withheld — coverage too low for per-author labels to be "
-            "reliable. Check each message listed in the sections below._\n",
+            "reliable. Check each message listed in the other sections._\n",
         ]
     out = [f"## By author ({len(by_author)})\n"]
     for sender in sorted(by_author):

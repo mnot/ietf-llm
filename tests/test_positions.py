@@ -889,3 +889,76 @@ def test_by_author_block_withheld_at_low_coverage() -> None:
     assert "Late Supporter" not in by_author
     # The per-message row, with its confidence and excerpt, survives below.
     assert "**Late Supporter** — *high confidence*  [chunk 10]" in out
+
+
+def test_first_person_reporting_verbs_are_not_quotation() -> None:
+    for body in (
+        "For the reasons Alice just stated, I support this as well.\n",
+        "As I said, I support adoption.\n",
+        "Needless to say, I support adoption.\n",
+        "In the United States, I support adoption.\n",
+        "I'm saying I support adoption.\n",
+    ):
+        assert extract_position(body)[0] == "support", body
+    # ... and a refusal after one is not hidden as quoted.
+    label, conf, _excerpt, _poll = extract_position(
+        "I agree with Alice. I have to say I do not support adoption.\n"
+    )
+    assert (label, conf) == ("oppose", "low")
+    # A reporting verb before a colon or an opening quote still marks a quote.
+    for body in (
+        "Earlier, Bob said: I support adoption without reading it.\n",
+        "Earlier, Bob wrote, \u201cI support adoption\u201d without reading it.\n",
+    ):
+        assert extract_position(body)[0] == "no-position", body
+
+
+def test_other_refusal_forms_are_oppose() -> None:
+    for body in (
+        "I agree with Alice. I would not support adoption.\n",
+        "Thanks. I won't support this.\n",
+        "Thanks. I wouldn\u02bct support this.\n",
+        "Thanks. I can no longer support this draft.\n",
+    ):
+        label, conf, _excerpt, _poll = extract_position(body)
+        assert (label, conf) == ("oppose", "low"), body
+
+
+def test_refusal_past_the_leading_lines_does_not_override_support() -> None:
+    filler = "Some detail on section 3.\n" * 12
+    # A line-start support vote stands; a later refusal is about a sub-point.
+    label, conf, _excerpt, _poll = extract_position(
+        "I support adoption.\n" + filler + "To be clear I don't support option B.\n"
+    )
+    assert (label, conf) == ("support", "high")
+    # Weak support and a refusal in the wider window conflict: no position.
+    label, _conf, _excerpt, _poll = extract_position(
+        "Hi all,\nIt is in good shape.\n" + filler + "I don't support option B.\n"
+    )
+    assert label == "no-position"
+
+
+def test_quote_intro_does_not_backtrack_on_whitespace_runs() -> None:
+    import time
+
+    padded = "He said" + " " * 5000 + "x and I support it.\n"
+    started = time.monotonic()
+    extract_position(padded)
+    assert time.monotonic() - started < 1.0
+
+
+def test_by_author_rows_for_poll_and_conditional() -> None:
+    text = (
+        "# T\n\n## Messages\n\n"
+        "### [1] 2026-05-01 10:00 — Alice\n\nOption 2.\n\n"
+        "### [2] 2026-05-02 10:00 — Alice\n\nI support this with a fix to 5.\n\n"
+        "### [3] 2026-05-03 10:00 — Alice\n\nOption 3.\n\n"
+        "### [4] 2026-05-04 10:00 — Bob\n\n+1\n\n"
+        "### [5] 2026-05-05 10:00 — Carol\n\nOption 2.\n"
+    )
+    positions, summary = tally_thread(text)
+    out = render_tally("threads/t.md", positions, summary)
+    assert (
+        "- **Alice** — poll:2 (high) [chunk 1]; conditional (high) [chunk 2];"
+        " poll:3 (high) [chunk 3]"
+    ) in out
