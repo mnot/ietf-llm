@@ -176,28 +176,33 @@ def format_stamp(when: datetime) -> str:
     return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
 
 
+def age_phrase(seconds: float) -> str:
+    """`just now` / `N min ago` / `N h ago` / `N days ago` — the one spelling
+    reader-facing notes use for elapsed time. Hours run to 48 so a day and a
+    half reads `36 h ago`, not `1 days ago`. More than a minute negative
+    (clock skew) reads `in the future`."""
+    secs = int(seconds)
+    if secs < -60:
+        return "in the future"
+    if secs < 60:
+        return "just now"
+    if secs < 3600:
+        return f"{secs // 60} min ago"
+    if secs < 48 * 3600:
+        return f"{secs // 3600} h ago"
+    return f"{secs // 86400} days ago"
+
+
 def stamp_with_age(when: datetime, now: Optional[datetime] = None) -> str:
     """`2026-12-08T21:14Z, 11 h ago` — the instant in UTC plus how long ago it
     was, for a reader-facing note. Elapsed time rather than a calendar label
     ("today"), so it can't disagree with the UTC stamps live lookups carry or
     hide most of a day's staleness. A naive `when` is read as UTC, as
-    `parse_iso` does. More than a minute ahead of `now` reads as `in the
-    future` (clock skew), not `just now`."""
+    `parse_iso` does."""
     now = now or datetime.now(timezone.utc)
     if when.tzinfo is None:
         when = when.replace(tzinfo=timezone.utc)
-    secs = int((now - when).total_seconds())
-    if secs < -60:
-        age = "in the future"
-    elif secs < 60:
-        age = "just now"
-    elif secs < 3600:
-        age = f"{secs // 60} min ago"
-    elif secs < 48 * 3600:
-        age = f"{secs // 3600} h ago"
-    else:
-        age = f"{secs // 86400} days ago"
-    return f"{format_stamp(when)}, {age}"
+    return f"{format_stamp(when)}, {age_phrase((now - when).total_seconds())}"
 
 
 def _write_sentinel(wg: str, name: str) -> None:

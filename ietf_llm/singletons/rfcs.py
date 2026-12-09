@@ -33,6 +33,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from ..freshness import age_phrase
 from ..paths import get_cache_dir
 from ..store import singleton
 from ..store.corpus import store_capabilities
@@ -314,14 +315,6 @@ def _index_age() -> Optional[float]:
         return None
 
 
-def _format_age(seconds: float) -> str:
-    days = int(seconds // 86400)
-    if days >= 1:
-        return f"{days} day{'s' if days != 1 else ''}"
-    hours = max(1, int(seconds // 3600))
-    return f"{hours} hour{'s' if hours != 1 else ''}"
-
-
 def _canonical_name(number: str) -> Optional[str]:
     """`RFC<n>` for any accepted spelling of `number` ("9110", "RFC9110",
     zero-padded), or None when it holds no digits. The one place the
@@ -382,13 +375,13 @@ def no_such_rfc(number: str) -> str:
     if _cloud():
         return (
             f"{message} — but this deployment's RFC index was last refreshed "
-            f"{_format_age(age)} ago, so an RFC published since then would be "
+            f"{age_phrase(age)}, so an RFC published since then would be "
             "missing from it. The gather host refreshes and publishes it; "
             "retry once that has run before concluding it doesn't exist."
         )
     return (
         f"{message} — but the local RFC index was last refreshed "
-        f"{_format_age(age)} ago, so an RFC published since then would be "
+        f"{age_phrase(age)}, so an RFC published since then would be "
         "missing from it. Re-gather (`ietf-llm gather <corpus>`, any corpus) to "
         "refresh the index and retry before concluding it doesn't exist."
     )

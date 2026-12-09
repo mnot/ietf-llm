@@ -194,6 +194,23 @@ def test_format_stamp_is_utc_to_the_minute() -> None:
     assert freshness.format_stamp(datetime(2026, 12, 8, 21, 14)) == "2026-12-08T21:14Z"
 
 
+@pytest.mark.parametrize(
+    "seconds, phrase",
+    [
+        (-61, "in the future"),
+        (-60, "just now"),
+        (59, "just now"),
+        (60, "1 min ago"),
+        (3599, "59 min ago"),
+        (3600, "1 h ago"),
+        (48 * 3600 - 1, "47 h ago"),
+        (48 * 3600, "2 days ago"),
+    ],
+)
+def test_age_phrase_boundaries(seconds: int, phrase: str) -> None:
+    assert freshness.age_phrase(seconds) == phrase
+
+
 def test_stamp_with_age_reads_naive_as_utc() -> None:
     now = datetime(2026, 12, 9, 8, 14, tzinfo=timezone.utc)
     when = datetime(2026, 12, 8, 21, 14)

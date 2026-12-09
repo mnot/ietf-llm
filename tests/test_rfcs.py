@@ -318,26 +318,6 @@ def test_stale_miss_reports_the_age_in_days(isolated_home: Path) -> None:
     assert "8 days ago" in rfcs.render_rfc("99999")
 
 
-@pytest.mark.parametrize(
-    "seconds,expected",
-    [
-        (8 * 86400, "8 days"),
-        (86400, "1 day"),  # singular, not "1 days"
-        (86400 + 3600, "1 day"),  # whole days only; no "1 day 1 hour"
-        (3600, "1 hour"),  # sub-day: must not render "0 days"
-        (2 * 3600, "2 hours"),
-        (60, "1 hour"),  # never "0 hours"
-    ],
-)
-def test_format_age(seconds: int, expected: str) -> None:
-    # Unit-tested directly, not through render_rfc: `no_such_rfc` only calls
-    # this past the TTL, so with today's 24h TTL the sub-day cases are
-    # unreachable from there and a render-level test would pass on the days
-    # branch without ever exercising them. The sub-day branch guards a TTL
-    # lowered below a day, which would otherwise render "0 days ago".
-    assert rfcs._format_age(seconds) == expected
-
-
 def test_hit_on_stale_index_is_unaffected(isolated_home: Path) -> None:
     # Staleness only clouds a *miss*. A hit is a hit — no caveat, and the
     # reader must not go looking for one.
