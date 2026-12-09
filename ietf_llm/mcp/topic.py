@@ -722,6 +722,9 @@ def tool_tally_positions(wg: str, file: str) -> str:
         after an `I agree`.
       - The **By author** rollup gives each stance its confidence
         and chunk indices, and is withheld when coverage is low.
+      - **Poll choices** list each voter with confidence and chunk
+        indices; at low coverage they keep the voters but drop the
+        counts.
       - Bare `LGTM` / `+1` count as full support; conditional
         phrasings (`support with…`, `agree but…`) get their own
         bucket so a tally doesn't conflate yes with yes-if.

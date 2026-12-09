@@ -968,6 +968,59 @@ def test_by_author_rows_for_poll_and_conditional() -> None:
     ) in out
 
 
+def test_poll_voters_carry_confidence_and_chunks() -> None:
+    positions, summary = tally_thread(_poll_thread())  # 30%: counts shown
+    out = render_tally("threads/poll.md", positions, summary)
+    assert "## Poll choices (3)" in out
+    assert "- **Option 1** — 1 response(s): Person1 (high) [chunk 1]" in out
+    assert (
+        "- **Option 2** — 2 response(s), 1 low confidence: "
+        "Person2 (high) [chunk 2]; Person3 (low) [chunk 3]"
+    ) in out
+
+
+def test_poll_counts_withheld_at_low_coverage() -> None:
+    positions, summary = tally_thread(_poll_thread().replace("Option 1.", "Hmm."))
+    out = render_tally("threads/poll.md", positions, summary)
+    assert "Coverage is low (20%)" in out
+    assert "## Poll choices\n" in out
+    assert "## Poll choices (" not in out
+    assert "response(s)" not in out
+    assert "Poll choices: **" not in out
+    assert "Poll choices: _counts withheld" in out
+    # The voters survive, each with confidence and chunk.
+    assert "- **Option 2**: Person2 (high) [chunk 2]; Person3 (low) [chunk 3]" in out
+
+
+def test_poll_voter_repeats_group_by_confidence() -> None:
+    lines = ["# Poll\n", "## Messages\n"]
+    votes = [
+        ("Alice", "Option 2."),
+        ("Bob", "Option 2."),
+        ("Alice", "Option 2 would be my second choice, honestly."),
+        ("Alice", "Option 2, again."),
+        ("Carol", "I support adoption."),
+    ]
+    for i, (who, vote) in enumerate(votes, 1):
+        lines.append(f"### [{i}] 2026-06-0{i} 09:00 — {who}\n")
+        lines.append(f"{vote}\n")
+    for i in range(6, 26):
+        lines.append(f"### [{i}] 2026-06-0{i % 9 + 1} 09:00 — Talker{i}\n")
+        lines.append("The scope here seems too broad for our charter.\n")
+    positions, summary = tally_thread("\n".join(lines))
+    out = render_tally("threads/poll.md", positions, summary)
+    # 5 of 25 classified = 20%: low coverage, with support and poll rows.
+    assert "Low coverage (20%)" in out
+    assert (
+        "- **Option 2**: Alice (high) [chunks 1, 4]; Alice (low) [chunk 3];"
+        " Bob (high) [chunk 2]"
+    ) in out
+    assert "response(s)" not in out
+    # The support row is still listed per message, without a count.
+    assert "## Support\n" in out
+    assert "**Carol** — *high confidence*  [chunk 5]" in out
+
+
 # --- chair statement kinds and renamed-subject successors (issue #662) -----
 
 
