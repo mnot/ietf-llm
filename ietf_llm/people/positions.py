@@ -48,7 +48,7 @@ from .poll_choice import (
     HEDGE_RE,
     contrast_follows,
     extract_poll_choice,
-    first_unnegated,
+    negated,
     rest_of_sentence,
 )
 
@@ -121,7 +121,7 @@ _NEGATIVE_AGREE_RE = re.compile(
 _STRONG_OPPOSE = re.compile(
     r"""^\s*(
         -1\s*[.!]?\s*$                                     # bare -1
-      | I\s+(?:object|oppose|disagree|don'?t\s+support)
+      | I\s+(?:object|oppose|disagree|(?:don['’]?t|do\s+not|can\s*not|can['’]?t)\s+support)
       | I\s+am\s+(?:opposed|against)
       | (?:Oppose|Object)d?\.?\s*$                         # standalone Oppose.
       | (?-i:DISCUSS)\b                                    # IESG ballot; upper-case only
@@ -167,6 +167,55 @@ _WEAK_OPPOSE = re.compile(
     r"\b(?:I\s+(?:do\s+)?(?:oppose|object)|strongly\s+against|cannot\s+support)\b",
     re.IGNORECASE,
 )
+# A stated refusal to support in the leading text outweighs a support opener:
+# "I agree with Alice, and therefore I do not support adoption" is opposition.
+# "I" is required so a capability statement ("browsers don't support it",
+# "clients that … and do not support this mechanism") is not read as a stance.
+_NEGATED_SUPPORT = re.compile(
+    r"""\bI\s+(?:(?:really|still|also|therefore|thus)\s+)?
+        (?:do\s+not|don['’ʼ]?t|can\s*not|can['’ʼ]?t|could\s+not|couldn['’ʼ]?t
+          |would\s+not|wouldn['’ʼ]?t|will\s+not|won['’ʼ]?t|(?:can\s+)?no\s+longer)
+        \s+support\b""",
+    re.IGNORECASE | re.VERBOSE,
+)
+# Single quotes double as apostrophes, so only one opening right before the
+# phrase counts.
+_SINGLE_QUOTE_OPEN_RE = re.compile(r"(?:^|\s)['‘]\s*$")
+# A phrase someone else is reported as saying ("the words I support", "Bob
+# said: I support") is not the author's own position. A reporting verb counts
+# only before a colon or an opening quote, since "as I said, I support" and
+# "for the reasons she stated, I support" are the author's own. Each optional
+# piece starts with a non-space character so a run of spaces can't backtrack.
+_QUOTE_INTRO_RE = re.compile(
+    r"""(?:
+        \b(?:the\s+(?:words?|phrases?)
+            |(?<!I['’]m\s)(?<!\bam\s)saying
+            |(?:statements?|messages?|replies)\s+(?:like|such\s+as))
+          \s*(?:[:,]\s*)?(?:["“'‘]\s*)?
+      | \b(?:says?|said|wr(?:ote|ites?)|stat(?:ed|es))
+          \s*(?::\s*(?:["“'‘]\s*)?|(?:,\s*)?["“'‘]\s*)
+    )$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _quoted(text: str, start: int) -> bool:
+    """Whether the phrase at `start` sits inside quotation marks on its line,
+    or is introduced as someone else's words."""
+    prefix = text[text.rfind("\n", 0, start) + 1 : start]
+    if prefix.count('"') % 2 or prefix.count("“") > prefix.count("”"):
+        return True
+    if _SINGLE_QUOTE_OPEN_RE.search(prefix):
+        return True
+    return _QUOTE_INTRO_RE.search(prefix) is not None
+
+
+def _first_stated(pattern: re.Pattern[str], text: str) -> Optional[re.Match[str]]:
+    """First match of `pattern` that is neither negated nor quoted."""
+    for match in pattern.finditer(text):
+        if not negated(text, match.start()) and not _quoted(text, match.start()):
+            return match
+    return None
 
 
 def _support_confidence(match: re.Match[str], text: str) -> str:
@@ -340,7 +389,7 @@ class Position:
     # Only set when label == "poll": the option the author picked,
     # uppercased (so "Option 2", "#2", "2" all normalise to "2";
     # "option B" → "B"). Used by the renderer to group poll responses
-    # by choice ("Option 1: 5, Option 2: 8, …").
+    # by choice.
     poll_choice: Optional[str] = None
 
 
@@ -399,12 +448,22 @@ def extract_position(  # noqa: PLR0911
          common WG decision mechanisms and the choices are explicit;
          catching them before support/oppose avoids "I'm for 2" being
          miscounted as plain support.
-      3. Strong support / oppose at line start in the first N lines
-      4. Weak support / oppose anywhere in the first window
+      3. Strong support / oppose at line start in the first N lines; a
+         stated refusal to support ("I do not support") anywhere in those
+         lines turns any support into low-confidence oppose
+      4. Weak support / oppose anywhere in the first window, where a
+         refusal counts as weak oppose
       5. no-position
     """
     cleaned = _strip_quoted(_strip_metadata_lines(body))
     leading_text = "\n".join(cleaned.splitlines()[:_LEADING_LINES])
+    window = cleaned[:_WEAK_SCAN_CHARS]
+    refusal_match = _first_stated(_NEGATED_SUPPORT, leading_text)
+    refusal = (
+        ("oppose", "low", _excerpt_for(refusal_match, leading_text), None)
+        if refusal_match
+        else None
+    )
 
     cond_match = _STRONG_CONDITIONAL.search(leading_text)
     if cond_match:
@@ -427,6 +486,8 @@ def extract_position(  # noqa: PLR0911
     if support_match and (
         not oppose_match or support_match.start() < oppose_match.start()
     ):
+        if refusal:
+            return refusal
         return (
             "support",
             _support_confidence(support_match, leading_text),
@@ -435,16 +496,20 @@ def extract_position(  # noqa: PLR0911
         )
     if oppose_match:
         return ("oppose", "high", _excerpt_for(oppose_match, leading_text), None)
+    if refusal:
+        return refusal
     idiom = _SUPPORT_IDIOM.search(leading_text)
     if idiom:
         return ("support", "low", _excerpt_for(idiom, leading_text), None)
 
     # Weak patterns — scan a bigger window in the body proper, marked
     # low confidence so the consumer can weight accordingly. A negated hit
-    # ("not ready to progress") does not count.
-    window = cleaned[:_WEAK_SCAN_CHARS]
-    weak_support = first_unnegated(_WEAK_SUPPORT, window)
-    weak_oppose = first_unnegated(_WEAK_OPPOSE, window)
+    # ("not ready to progress") or one reported as someone else's words does
+    # not count.
+    weak_support = _first_stated(_WEAK_SUPPORT, window)
+    weak_oppose = _first_stated(_WEAK_OPPOSE, window) or _first_stated(
+        _NEGATED_SUPPORT, window
+    )
     if weak_support and not weak_oppose:
         return ("support", "low", _excerpt_for(weak_support, window), None)
     if weak_oppose and not weak_support:
@@ -585,8 +650,8 @@ def tally_thread(
 # heuristic missed most of the thread, so quoting "N oppose" would
 # misrepresent a discussion whose positions live in prose. Applied only to
 # non-trivial threads — a 3-message thread at 33% isn't a signal worth a
-# warning. Chair statements are never withheld; poll rows carry a caveat
-# instead (see `render_tally`).
+# warning. Chair statements are never withheld; poll rows keep their voters
+# but lose their counts (see `_render_poll_section`).
 _LOW_COVERAGE_PCT = 25
 _LOW_COVERAGE_MIN_MESSAGES = 5
 
@@ -611,14 +676,14 @@ def _coverage_banner(
     if coverage_pct == 0:
         lead = (
             f"**The keyword heuristic classified none of the {total} messages.** "
-            "The support / oppose counts are withheld below and tell you nothing "
-            "about where the thread stands"
+            "The support / oppose and poll counts are withheld below and tell you "
+            "nothing about where the thread stands"
         )
     else:
         lead = (
             f"**Low coverage ({coverage_pct}%):** the keyword heuristic classified "
-            f"only {classified}/{total} messages, so the support / oppose counts "
-            "are withheld below"
+            f"only {classified}/{total} messages, so the support / oppose and poll "
+            "counts are withheld below"
         )
     if has_chair_statements:
         pointer = (
@@ -639,28 +704,30 @@ def _coverage_banner(
 def _render_poll_section(
     positions: List[Position], low_coverage: bool, coverage_pct: int
 ) -> List[str]:
-    """The per-option poll section: keyword matches with a confidence note,
-    plus a caveat when the thread's overall coverage is low. Empty when the
-    thread has no poll rows."""
+    """The per-option poll section: each voter with their confidence and
+    chunk indices, so a low-confidence vote is visible beside the name. At low
+    coverage the counts are dropped and only the voters remain, since poll
+    rows are listed nowhere else. Empty when the thread has no poll rows."""
     poll_positions = [p for p in positions if p.label == "poll"]
     if not poll_positions:
         return []
     by_choice: Dict[str, List[Position]] = {}
     for pos in poll_positions:
         by_choice.setdefault(pos.poll_choice or "?", []).append(pos)
+    count = "" if low_coverage else f" ({len(poll_positions)})"
     out = [
-        f"## Poll choices ({len(poll_positions)})\n",
-        "_Per-option tally of keyword matches (`low` = a qualifier such as "
+        f"## Poll choices{count}\n",
+        "_Keyword matches per option (`low` = a qualifier such as "
         '"second choice" or "but" followed the marker). The same author '
-        "may show up under multiple choices if they voted more than once — "
-        "the most recent message wins for the by-author rollup below._\n",
+        "may show up under several options if they voted more than once, or "
+        "twice under one option when those votes differ in confidence._\n",
     ]
     if low_coverage:
         out.append(
             f"> ⚠️ Coverage is low ({coverage_pct}%): most messages in this "
             "thread were not classified, so votes cast in prose are missing "
-            "from these counts. Treat them as a lower bound on explicit "
-            "statements, not the split of the room.\n"
+            "here and the counts are withheld. These are explicit statements "
+            "to check against the messages, not the split of the room.\n"
         )
 
     def _choice_sort(k: str) -> Tuple[int, str]:
@@ -668,15 +735,33 @@ def _render_poll_section(
         return (0, k.zfill(8)) if k.isdigit() else (1, k)
 
     for choice in sorted(by_choice, key=_choice_sort):
-        voters = by_choice[choice]
-        names = ", ".join(sorted({p.sender for p in voters}))
-        n_low = sum(1 for p in voters if p.confidence == "low")
-        low_note = f" ({n_low} low confidence)" if n_low else ""
+        votes = by_choice[choice]
+        # (sender, confidence) → chunks, so one voter's high and low matches
+        # for the same option stay apart.
+        by_voter: Dict[Tuple[str, str], List[int]] = {}
+        for pos in votes:
+            by_voter.setdefault((pos.sender, pos.confidence), []).append(pos.chunk_idx)
+        voters = "; ".join(
+            f"{sender} ({conf}) [{_chunk_ref(chunks)}]"
+            for (sender, conf), chunks in sorted(
+                by_voter.items(), key=lambda kv: (kv[0][0], kv[0][1] != "high")
+            )
+        )
+        if low_coverage:
+            out.append(f"- **Option {choice}**: {voters}")
+            continue
+        n_low = sum(1 for p in votes if p.confidence == "low")
+        low_note = f", {n_low} low confidence" if n_low else ""
         out.append(
-            f"- **Option {choice}** — {len(voters)} response(s){low_note}: {names}"
+            f"- **Option {choice}** — {len(votes)} response(s){low_note}: {voters}"
         )
     out.append("")
     return out
+
+
+def _chunk_ref(chunks: List[int]) -> str:
+    noun = "chunk" if len(chunks) == 1 else "chunks"
+    return f"{noun} {', '.join(str(c) for c in chunks)}"
 
 
 def _confidence_split(positions: List[Position], label: str) -> Tuple[int, int]:
@@ -686,6 +771,60 @@ def _confidence_split(positions: List[Position], label: str) -> Tuple[int, int]:
     rows = [p for p in positions if p.label == label]
     low = sum(1 for p in rows if p.confidence == "low")
     return len(rows) - low, low
+
+
+def _render_by_author(
+    positions: List[Position],
+    low_coverage: bool,
+    role_lookup: Optional[Dict[str, str]],
+    affiliation_lookup: Optional[Dict[str, str]],
+) -> List[str]:
+    """One row per author with a classified message, each stance carrying its
+    confidence and chunk indices so a name is never shown beside a bare
+    "support" / "oppose". Withheld at low coverage: a name next to a label is
+    what gets copied into a summary, and the per-side sections still
+    show every hit with its excerpt."""
+    by_author: Dict[str, List[Position]] = {}
+    for pos in positions:
+        if pos.label == "no-position":
+            continue
+        by_author.setdefault(pos.sender, []).append(pos)
+    if not by_author:
+        return []
+    if low_coverage:
+        return [
+            "## By author\n",
+            "_Withheld — coverage too low for per-author labels to be "
+            "reliable. Check each message listed in the other sections._\n",
+        ]
+    out = [f"## By author ({len(by_author)})\n"]
+    for sender in sorted(by_author):
+        entries = by_author[sender]
+        # Group by (stance, confidence) in first-seen order, so high and low
+        # matches for the same stance stay apart.
+        stances: Dict[Tuple[str, str], List[int]] = {}
+        for pos in entries:
+            if pos.label == "poll" and pos.poll_choice:
+                stance = f"poll:{pos.poll_choice}"
+            else:
+                stance = pos.label
+            stances.setdefault((stance, pos.confidence), []).append(pos.chunk_idx)
+        parts = [
+            f"{stance} ({conf}) [{_chunk_ref(chunks)}]"
+            for (stance, conf), chunks in stances.items()
+        ]
+        attr_bits: List[str] = []
+        if role_lookup and sender in role_lookup:
+            attr_bits.append(role_lookup[sender])
+        if affiliation_lookup and sender in affiliation_lookup:
+            attr_bits.append(affiliation_lookup[sender])
+        tag = f" ({' · '.join(attr_bits)})" if attr_bits else ""
+        n_msgs = entries[0].message_count_in_file
+        out.append(
+            f"- **{sender}{tag}** — {'; '.join(parts)}  _(in {n_msgs} message(s))_"
+        )
+    out.append("")
+    return out
 
 
 def _chair_statement_rows(
@@ -802,7 +941,12 @@ def render_tally(  # noqa: PLR0913
         out.append(
             f"- Oppose: **{o_high}** high confidence, **{o_low}** low confidence"
         )
-    if p_count:
+    if p_count and _is_low_coverage(total, coverage_pct):
+        out.append(
+            "- Poll choices: _counts withheld — the voters are listed, without "
+            "counts, in the Poll choices section below._"
+        )
+    elif p_count:
         p_low = sum(1 for p in positions if p.label == "poll" and p.confidence == "low")
         low_note = f", {p_low} low confidence" if p_low else ""
         out.append(
@@ -892,56 +1036,22 @@ def render_tally(  # noqa: PLR0913
                 out.append(f"  > {pos.excerpt}")
         out.append("")
 
-    # Poll choices rendered before per-side breakdowns. For an
-    # option-poll thread this IS the answer — "Option 1: 5, Option 2:
-    # 8" tells the consumer what the room chose at a glance.
+    # Poll choices rendered before per-side breakdowns: for an option-poll
+    # thread with adequate coverage, the per-option counts are the answer.
     out.extend(
         _render_poll_section(
             positions, _is_low_coverage(total, coverage_pct), coverage_pct
         )
     )
 
-    # By-author rollup answers "who's in which camp" in one block —
-    # one row per author, listing the distinct stances they expressed
-    # across all their messages. Skips authors who never registered
-    # a classifiable position.
-    by_author: Dict[str, List[Position]] = {}
-    for pos in positions:
-        if pos.label == "no-position":
-            continue
-        by_author.setdefault(pos.sender, []).append(pos)
-    if by_author:
-        # Same as the per-side sections: withhold the aggregate count at low
-        # coverage; the grounded per-author rows still render.
-        out.append(
-            "## By author"
-            + ("" if _is_low_coverage(total, coverage_pct) else f" ({len(by_author)})")
-            + "\n"
+    out.extend(
+        _render_by_author(
+            positions,
+            _is_low_coverage(total, coverage_pct),
+            role_lookup,
+            affiliation_lookup,
         )
-        for sender in sorted(by_author):
-            entries = by_author[sender]
-            # Collapse to distinct labels (with poll choices spelled
-            # out) in the order they first appeared.
-            seen: List[str] = []
-            for pos in entries:
-                if pos.label == "poll" and pos.poll_choice:
-                    tag = f"poll:{pos.poll_choice}"
-                else:
-                    tag = pos.label
-                if tag not in seen:
-                    seen.append(tag)
-            attr_bits: List[str] = []
-            if role_lookup and sender in role_lookup:
-                attr_bits.append(role_lookup[sender])
-            if affiliation_lookup and sender in affiliation_lookup:
-                attr_bits.append(affiliation_lookup[sender])
-            tag = f" ({' · '.join(attr_bits)})" if attr_bits else ""
-            n_msgs = entries[0].message_count_in_file
-            out.append(
-                f"- **{sender}{tag}** — {', '.join(seen)}  "
-                f"_(in {n_msgs} message(s))_"
-            )
-        out.append("")
+    )
 
     _render_section("support", "Support")
     _render_section("conditional", "Conditional support")
