@@ -962,3 +962,27 @@ def test_by_author_rows_for_poll_and_conditional() -> None:
         "- **Alice** — poll:2 (high) [chunk 1]; conditional (high) [chunk 2];"
         " poll:3 (high) [chunk 3]"
     ) in out
+
+
+def test_poll_voters_carry_confidence_and_chunks() -> None:
+    positions, summary = tally_thread(_poll_thread())  # 30%: counts shown
+    out = render_tally("threads/poll.md", positions, summary)
+    assert "## Poll choices (3)" in out
+    assert "- **Option 1** — 1 response(s): Person1 (high) [chunk 1]" in out
+    assert (
+        "- **Option 2** — 2 response(s), 1 low confidence: "
+        "Person2 (high) [chunk 2]; Person3 (low) [chunk 3]"
+    ) in out
+
+
+def test_poll_counts_withheld_at_low_coverage() -> None:
+    positions, summary = tally_thread(_poll_thread().replace("Option 1.", "Hmm."))
+    out = render_tally("threads/poll.md", positions, summary)
+    assert "Coverage is low (20%)" in out
+    assert "## Poll choices\n" in out
+    assert "## Poll choices (" not in out
+    assert "response(s)" not in out
+    assert "Poll choices: **" not in out
+    assert "Poll choices: _counts withheld" in out
+    # The voters survive, each with confidence and chunk.
+    assert "- **Option 2**: Person2 (high) [chunk 2]; Person3 (low) [chunk 3]" in out

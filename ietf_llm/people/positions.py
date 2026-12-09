@@ -596,18 +596,20 @@ def _coverage_banner(
 def _render_poll_section(
     positions: List[Position], low_coverage: bool, coverage_pct: int
 ) -> List[str]:
-    """The per-option poll section: keyword matches with a confidence note,
-    plus a caveat when the thread's overall coverage is low. Empty when the
-    thread has no poll rows."""
+    """The per-option poll section: each voter with their confidence and
+    chunk indices, so a low-confidence vote is visible beside the name. At low
+    coverage the counts are dropped and only the voters remain, since poll
+    rows are listed nowhere else. Empty when the thread has no poll rows."""
     poll_positions = [p for p in positions if p.label == "poll"]
     if not poll_positions:
         return []
     by_choice: Dict[str, List[Position]] = {}
     for pos in poll_positions:
         by_choice.setdefault(pos.poll_choice or "?", []).append(pos)
+    count = "" if low_coverage else f" ({len(poll_positions)})"
     out = [
-        f"## Poll choices ({len(poll_positions)})\n",
-        "_Per-option tally of keyword matches (`low` = a qualifier such as "
+        f"## Poll choices{count}\n",
+        "_Keyword matches per option (`low` = a qualifier such as "
         '"second choice" or "but" followed the marker). The same author '
         "may show up under multiple choices if they voted more than once._\n",
     ]
@@ -615,8 +617,8 @@ def _render_poll_section(
         out.append(
             f"> ⚠️ Coverage is low ({coverage_pct}%): most messages in this "
             "thread were not classified, so votes cast in prose are missing "
-            "from these counts. Treat them as a lower bound on explicit "
-            "statements, not the split of the room.\n"
+            "here and the counts are withheld. These are explicit statements "
+            "to check against the messages, not the split of the room.\n"
         )
 
     def _choice_sort(k: str) -> Tuple[int, str]:
@@ -624,15 +626,33 @@ def _render_poll_section(
         return (0, k.zfill(8)) if k.isdigit() else (1, k)
 
     for choice in sorted(by_choice, key=_choice_sort):
-        voters = by_choice[choice]
-        names = ", ".join(sorted({p.sender for p in voters}))
-        n_low = sum(1 for p in voters if p.confidence == "low")
-        low_note = f" ({n_low} low confidence)" if n_low else ""
+        votes = by_choice[choice]
+        # (sender, confidence) → chunks, so one voter's high and low matches
+        # for the same option stay apart.
+        by_voter: Dict[Tuple[str, str], List[int]] = {}
+        for pos in votes:
+            by_voter.setdefault((pos.sender, pos.confidence), []).append(pos.chunk_idx)
+        voters = "; ".join(
+            f"{sender} ({conf}) [{_chunk_ref(chunks)}]"
+            for (sender, conf), chunks in sorted(
+                by_voter.items(), key=lambda kv: (kv[0][0], kv[0][1] != "high")
+            )
+        )
+        if low_coverage:
+            out.append(f"- **Option {choice}**: {voters}")
+            continue
+        n_low = sum(1 for p in votes if p.confidence == "low")
+        low_note = f", {n_low} low confidence" if n_low else ""
         out.append(
-            f"- **Option {choice}** — {len(voters)} response(s){low_note}: {names}"
+            f"- **Option {choice}** — {len(votes)} response(s){low_note}: {voters}"
         )
     out.append("")
     return out
+
+
+def _chunk_ref(chunks: List[int]) -> str:
+    noun = "chunk" if len(chunks) == 1 else "chunks"
+    return f"{noun} {', '.join(str(c) for c in chunks)}"
 
 
 def _confidence_split(positions: List[Position], label: str) -> Tuple[int, int]:
@@ -680,12 +700,10 @@ def _render_by_author(
             else:
                 stance = pos.label
             stances.setdefault((stance, pos.confidence), []).append(pos.chunk_idx)
-        parts: List[str] = []
-        for (stance, conf), chunks in stances.items():
-            noun = "chunk" if len(chunks) == 1 else "chunks"
-            parts.append(
-                f"{stance} ({conf}) [{noun} {', '.join(str(c) for c in chunks)}]"
-            )
+        parts = [
+            f"{stance} ({conf}) [{_chunk_ref(chunks)}]"
+            for (stance, conf), chunks in stances.items()
+        ]
         attr_bits: List[str] = []
         if role_lookup and sender in role_lookup:
             attr_bits.append(role_lookup[sender])
@@ -755,7 +773,12 @@ def render_tally(
         out.append(
             f"- Oppose: **{o_high}** high confidence, **{o_low}** low confidence"
         )
-    if p_count:
+    if p_count and _is_low_coverage(total, coverage_pct):
+        out.append(
+            "- Poll choices: _counts withheld — the voters are listed, without "
+            "counts, in the Poll choices section below._"
+        )
+    elif p_count:
         p_low = sum(1 for p in positions if p.label == "poll" and p.confidence == "low")
         low_note = f", {p_low} low confidence" if p_low else ""
         out.append(
