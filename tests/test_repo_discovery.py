@@ -318,7 +318,7 @@ def test_format_lists_candidates_and_recommendation(
         )
     )
     assert "✓ track" in text and "fakewg/spec-active" in text
-    assert 'github=["fakewg/spec-active"]' in text
+    assert "`ietf-llm gather fakewg --github fakewg/spec-active`" in text
 
 
 def test_format_appends_throttle_caveat() -> None:

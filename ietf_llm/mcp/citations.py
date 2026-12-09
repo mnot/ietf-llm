@@ -47,47 +47,38 @@ def tool_find_citations(  # noqa: PLR0911
     file_pattern: Optional[str] = None,
     chunk_idx: Optional[int] = None,
 ) -> str:
-    """Who cites what, in an IETF/IRTF effort. `target` is one of three things:
+    """Who cites what, in an IETF/IRTF effort. `target` is one of:
 
-    **An Internet-Draft** (`draft-foo-bar`, with or without `-07` / `.txt`):
-    every mailing-list thread, GitHub issue or pull request that cites it, with
-    chunk_idx and a context excerpt. For "what threads engage with this
-    draft?" and "is it actually being discussed?".
+    **An Internet-Draft** (`draft-foo-bar`, `-07` / `.txt` optional): the
+    threads, issues and PRs that cite it, with chunk_idx and an excerpt. For
+    "is this draft being discussed, and where?".
 
     **A GitHub issue or PR** (`owner/repo#N` or its URL): the messages citing
-    it. A URL names its repo; a bare `#N` in a thread is credited only when one
-    gathered repo has that number and the message falls between the item's
-    opening and 60 days after its last update (120 days for #20 and up), so a
-    citation of an old item by number alone can be missing. A `[subject]` entry
-    is a thread whose first subject names the item — what the thread is about.
-    Items cited by URL but not gathered are listed too, marked so. Messages
-    from bots, such as the weekly repository activity digest, aren't counted.
+    it. A bare `#N` in a thread counts only when one gathered repo has that
+    number and the message falls between the item's opening and 60 days after
+    its last update (120 for #20 and up), so an old item cited by number alone
+    can be missed. `[subject]` marks a thread whose first subject names the
+    item. Items cited by URL but not gathered are listed, marked so. Bot
+    messages aren't counted.
 
     **A message file** (`threads/<file>.md`, `issues/<repo>/<n>.md`,
-    `pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): the message
-    reference graph, built from archive permalinks. **Inbound** is the messages
-    that cite this file (the reverse index `get_by_url` can't give you;
-    thread files only, so for who cites an issue or PR pass `owner/repo#N`) and
-    **Outbound** the archive links it cites, each resolved to a local `file` /
-    `chunk_idx`, or flagged external — not gathered here, often another list.
-    A link in either archive form (`mailarchive.ietf.org/arch/msg/…` or
-    `w3.org/mid/…`) resolves to a message stored under the other.
-    For a thread, **Opens by citing** names the one other thread its first
-    gathered message cites, when it cites no other message, and **Threads that
-    open by citing this** gives the reverse: often a split or follow-on (a
-    reply opener or a stock footnote shows neither). For
-    tracing a dispute, appeal or split back to its origin, and "who else
-    referenced this message?".
+    `pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): links by archive
+    permalink, in either form (mailarchive or w3.org/mid). **Inbound** is who
+    cites it (threads only; for an issue or PR pass `owner/repo#N`),
+    **Outbound** what it cites, as a local `file` / `chunk_idx` or flagged
+    external. For a thread, **Opens by citing** names the one other thread its
+    first gathered message cites, when it cites no other message, and **Threads
+    that open by citing this** gives the reverse: often a split or follow-on (a
+    reply opener or a stock footnote shows neither). For tracing a dispute,
+    appeal or split to its origin.
 
     `file_pattern` (draft and issue / PR targets) is a glob over the citing
-    file's path (`issues/*`, `pulls/*`, `threads/2025-*`). A heavily cited
-    draft can have hundreds of citations: a reply over 40,000 characters gives
-    issues, pulls and threads an equal share, newest kept, says `PARTIAL
-    RESULT` at both ends with how many of each were shown, and names
-    `file_pattern` globs that reach the rest and fit the budget.
+    path (`issues/*`, `threads/2025-*`). A reply over 40,000 characters shares
+    it between issues, pulls and threads, newest kept, says `PARTIAL RESULT`
+    and names globs that reach the rest.
     """
     path = target.strip().strip("`").lstrip("./")
-    if path.startswith("drafts/"):
+    if path.startswith("drafts/") and parse_item_ref(path) is None:
         target = path = os.path.basename(path)
     if path.startswith(_MESSAGE_DIRS) and parse_item_ref(path) is None:
         if not path.endswith(".md"):

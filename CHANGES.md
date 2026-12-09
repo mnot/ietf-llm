@@ -6,8 +6,8 @@ to do. It isn't a list of every change; each release's
 
 ## Unreleased
 
-- **Seven MCP tools are gone.** If you name tools in a permission allowlist, a script or a prompt,
-  update it:
+- **Eight MCP tool names are gone, and `meetings` is new.** If you name tools in a permission
+  allowlist, a script or a prompt, update it:
 
   | Was | Now |
   |---|---|

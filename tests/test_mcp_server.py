@@ -1668,8 +1668,14 @@ def test_find_citations_refuses_arguments_that_do_not_apply(isolated_home: Path)
     assert "doesn't end `.md`" in out
     out = mcp.citations.tool_find_citations("wg", "2026-04-01-a.md")
     assert "isn't a draft name" in out
+    write_cache_file(
+        isolated_home,
+        "wg",
+        "digests/citations.md",
+        "## `draft-ietf-foo` (1 citation)\n\n- `threads/a.md` [chunk 1]\n",
+    )
     out = mcp.citations.tool_find_citations("wg", "drafts/draft-ietf-foo-05.txt")
-    assert "drafts/draft" not in out
+    assert "# Citations for `draft-ietf-foo`" in out
     out = mcp.chunks.tool_get_chunk(
         "wg", requests=[{"file": "threads/a.md", "chunk_idx": 1, "replies": True}]
     )

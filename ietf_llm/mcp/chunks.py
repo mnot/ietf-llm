@@ -255,7 +255,7 @@ def _get_chunk_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
     for req in requests:
         if not isinstance(req, dict):
             return f"Each request must be an object; got {req!r}."
-        if req.get("replies") or "max_messages" in req:
+        if req.get("replies") or req.get("max_messages"):
             return (
                 "A request can't ask for replies: call once per message with "
                 "`file`, `chunk_idx` and `replies=True`."

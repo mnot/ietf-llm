@@ -476,14 +476,12 @@ def format_discovery(result: DiscoveryResult) -> str:
         lines.append(f"- [{mark}] `{cand.full_name}` — {'; '.join(bits)}")
     lines.append("")
     if result.high_confidence:
-        joined = ", ".join(f'"{r}"' for r in result.high_confidence)
-        lines.append(
-            f'Recommended: `start_gather(corpus="{result.wg}", ' f"github=[{joined}])`."
-        )
+        flags = " ".join(f"--github {r}" for r in result.high_confidence)
+        lines.append(f"Recommended: `ietf-llm gather {result.wg} {flags}`")
     else:
         lines.append(
             "Nothing met the auto-track bar (active WG draft + live issues); "
-            "the 'maybe' repos above can be added with `github=[...]` if wanted."
+            "the 'maybe' repos above can be added with `--github owner/repo` if wanted."
         )
     if result.note:  # a throttle caveat alongside whatever was found
         lines += ["", f"_{result.note}_"]
@@ -569,8 +567,9 @@ def autotrack_github(
             _emit(
                 "GitHub repo discovery was throttled; more draft repos may "
                 "exist than were auto-tracked. Set GITHUB_TOKEN to avoid the "
-                "unauthenticated rate limit, then run `--discover-github` (CLI) "
-                "to see the rest and add them with the `github` argument."
+                "unauthenticated rate limit. `ietf-llm --discover-github "
+                f"{args.wg}` in a terminal lists the rest; add them with the "
+                "`github` argument (CLI: `--github`)."
             )
         else:
             # Nothing tracked: withhold the marker so the next gather retries
