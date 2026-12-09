@@ -49,10 +49,9 @@ _ALLOWED = {
     ("ietf_llm.cli.admin", "ietf_llm.gather.lifecycle"),
     # hydrate / persist / clear of the gather caches, called only around a gather.
     ("ietf_llm.store.cloud", "ietf_llm.store.cache_sync"),
-    # start_gather / gather_status / stop_gather and suggest_github_repos: the
-    # tools are registered only when `gather_enabled()`.
+    # start_gather / gather_status / stop_gather: the tools are registered only
+    # when `gather_enabled()`.
     ("ietf_llm.mcp.gather", "ietf_llm.gather.runner"),
-    ("ietf_llm.mcp.gather", "ietf_llm.gather.sources.repo_discovery"),
     # get_rfc on a stale miss, after a `gather_enabled()` check.
     ("ietf_llm.mcp.rfcs", "ietf_llm.gather.sources.rfcs"),
     # Stopping in-session gathers; reached only when `gather_enabled()`.

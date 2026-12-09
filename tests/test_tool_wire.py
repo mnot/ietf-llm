@@ -161,7 +161,6 @@ NX_EXEMPT: Dict[str, str] = {
     "start_gather": "creates the corpus",
     "stop_gather": "acts on a gather token, not on cached files",
     "gather_status": "reports on gathers, including ones not yet cached",
-    "suggest_github_repos": "reads the Datatracker, not the cache",
     "meeting_schedule": "reads the Datatracker, not the cache",
 }
 
@@ -572,7 +571,6 @@ UNGUARDED: Dict[str, str] = {
     "posted_drafts": "reads the Datatracker",
     "diff_draft": "names a draft, not a corpus; reads the IETF archive",
     "meeting_schedule": "reads the Datatracker",
-    "suggest_github_repos": "reads the Datatracker",
     "start_gather": "creates the corpus",
     "gather_status": "reports on gathers, including ones not yet cached",
     "stop_gather": "acts on a gather token, not on cached files",

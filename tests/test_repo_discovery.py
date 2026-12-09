@@ -457,6 +457,6 @@ def test_autotrack_commits_when_incomplete_but_some_found(
     assert args.github == ["fakewg/spec-active"]
     assert config.load("fakewg", "gather").get("github_discovered") is True
     blob = " ".join(notes).lower()
-    assert "discover-github" in blob or "suggest_github_repos" in blob
+    assert "discover-github" in blob
     # The misleading "re-gather with force" recovery hint is gone.
     assert "force" not in blob

@@ -13,8 +13,7 @@ The result feeds two paths:
 - gather auto-includes the **high-confidence** matches (repo files
   intersect the group's *currently-active* drafts AND issues are live) the
   first time a group-backed corpus is gathered with no `--github` set;
-- the `suggest_github_repos` MCP tool / `--discover-github` CLI flag print
-  the full ranked list for a human to choose from.
+- the `--discover-github` CLI flag prints the full ranked list for a human to choose from.
 
 Request budget matters — unauthenticated GitHub is 60 requests/hour — so
 the cheap org-listing fields (`has_issues` / `open_issues_count` /
@@ -516,16 +515,15 @@ def autotrack_github(
     Runs **once per corpus**: a `github_discovered` marker is written to the
     config afterwards, so a later gather never re-adds a repo the user has
     since removed — they own the `github` set from then on. Re-run discovery
-    explicitly with `--discover-github` or the `suggest_github_repos` MCP
-    tool. Called before `config.merge`, which re-reads and re-saves the
-    config (preserving the marker alongside any `github` list it persists
-    from `args.github`).
+    explicitly with `--discover-github`. Called before `config.merge`, which
+    re-reads and re-saves the config (preserving the marker alongside any
+    `github` list it persists from `args.github`).
 
     A scan left **incomplete** by a GitHub throttle / outage that tracked
     *nothing* does *not* burn the one-shot: the marker is withheld so the next
     gather retries. If it did track some repos, those become the persisted set
     and the marker is written as usual — so the throttled remainder is then
-    recovered with `--discover-github` / `suggest_github_repos` (a forced
+    recovered with `--discover-github` (a forced
     re-gather won't re-run discovery, since the now-persisted `github` set
     short-circuits it).
 
@@ -572,8 +570,7 @@ def autotrack_github(
                 "GitHub repo discovery was throttled; more draft repos may "
                 "exist than were auto-tracked. Set GITHUB_TOKEN to avoid the "
                 "unauthenticated rate limit, then run `--discover-github` (CLI) "
-                "or the `suggest_github_repos` tool to see the rest and add "
-                "them with the `github` argument."
+                "to see the rest and add them with the `github` argument."
             )
         else:
             # Nothing tracked: withhold the marker so the next gather retries

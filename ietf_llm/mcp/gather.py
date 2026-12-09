@@ -1,5 +1,5 @@
 """Gather tools (write + network): start_gather, gather_status,
-stop_gather, suggest_github_repos, get_session_log."""
+stop_gather, get_session_log."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from ..months import months_request_caution, months_request_error
 from ..paths import valid_corpus_name
 from ..redact import redact_record
 from . import debug_log
-from .annotations import cache_write, live_read, offline_read
+from .annotations import cache_write, offline_read
 from .env import gather_max_wait, tool_timeout_seconds
 from .guards import corpus_exists
 from .session import (
@@ -200,9 +200,9 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
       in the global series — `search_rfc_index` / `get_rfc_info`)
       — including *which* repos to track: the first gather finds the
       group's active draft repos and follows them automatically
-      (`gather_status` reports which were added). To preview or
-      override that choice, call `suggest_github_repos` and pass the
-      result as `github`. Repo discovery calls the GitHub API, so the
+      (`gather_status` reports which were added, and which other
+      draft repos it found). To choose differently, pass `github`.
+      Repo discovery calls the GitHub API, so the
       server should have `GITHUB_TOKEN` set; without it a busy host
       can be rate-limited and track no repos (the status notes say so,
       and it retries next gather).
@@ -637,42 +637,6 @@ def _format_gather_status(status: Dict[str, Any]) -> str:
     return line
 
 
-def tool_suggest_github_repos(corpus: str) -> str:
-    """Discover which GitHub repos a Working Group's gather should
-    track, before calling `start_gather`.
-
-    A WG's Datatracker record points at a GitHub org that usually holds
-    many repos — only some are where drafts are actually discussed.
-    This reads that org, finds the repos that both carry Internet-Draft
-    sources and have an active issue tracker, and returns a ranked list
-    plus the exact `github=[...]` to pass to `start_gather`.
-
-    You don't *need* to call this first: a group-backed `start_gather`
-    with no `github` already auto-tracks the high-confidence repos on
-    the corpus's first gather. Use this to preview or override that
-    choice, to pick up 'maybe' repos it didn't auto-track, or for a
-    corpus that has already been gathered once.
-
-    Hits the GitHub API, so the server should have `GITHUB_TOKEN` set
-    (strongly encouraged); without it the call can be rate-limited and
-    the result will say so and may be incomplete.
-
-    Args:
-        corpus: The Working Group shortname (e.g. `tls`, `httpbis`).
-    """
-    from ..gather.sources.repo_discovery import (  # noqa: PLC0415
-        discover_group_repos,
-        format_discovery,
-    )
-
-    corpus = (corpus or "").strip()
-    if not corpus:
-        return "Provide a Working Group shortname (e.g. `tls`) to discover repos for."
-    if not valid_corpus_name(corpus):
-        return f"'{corpus}' is not a valid corpus name."
-    return format_discovery(discover_group_repos(corpus))
-
-
 def register(server: "MCPServer") -> None:
     register_tool(
         server,
@@ -692,12 +656,6 @@ def register(server: "MCPServer") -> None:
         cache_write(
             "Stop gather", destructive=False, idempotent=True, open_world=False
         ),
-    )
-    register_tool(
-        server,
-        "suggest_github_repos",
-        tool_suggest_github_repos,
-        live_read("Suggest GitHub repos"),
     )
 
 

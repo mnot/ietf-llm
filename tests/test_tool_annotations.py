@@ -73,7 +73,6 @@ WHEN_GATHER: dict[str, tuple[str, Any]] = {
     "review_record": ("Review record", _LIVE_READ),
     "posted_drafts": ("Posted drafts", _LIVE_READ),
     "diff_draft": ("Diff draft", _LIVE_READ),
-    "suggest_github_repos": ("Suggest GitHub repos", _LIVE_READ),
     "gather_status": ("Gather status", _OFFLINE_READ),
     # Writers: not read-only. Neither is destructive (see mcp/annotations.py).
     "start_gather": ("Start gather", (False, False, True, True)),

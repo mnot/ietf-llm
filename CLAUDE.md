@@ -152,8 +152,8 @@ the spec. Skip an item only when you can say *why* it doesn't apply.
     deployment off upstream. With the gate on: the **gather tools**
     (`start_gather` / `gather_status` / `stop_gather`), which write *and*
     reach upstream; the **live tools** `meeting_schedule`, `draft_status`,
-    `review_record`, `posted_drafts` (Datatracker), `diff_draft` (the IETF
-    draft archive) and `suggest_github_repos` (GitHub); and
+    `review_record`, `posted_drafts` (Datatracker) and `diff_draft` (the IETF
+    draft archive); and
     the sometimes-live `overview(live=True)`, `person_attendance` (when the
     `_attendance` record isn't gathered) and `get_rfc_info`, which
     revalidates the `_rfc/` mirror on a stale miss. The seed catalogue lookup

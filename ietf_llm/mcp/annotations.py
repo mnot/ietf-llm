@@ -36,7 +36,7 @@ Decisions, recorded once here so a reader of a tool doesn't have to wonder:
   closed-world on a read-only replica, where those paths can't run. The
   tools registered only when the gate is on (`meeting_schedule`,
   `draft_status`, `review_record`, `posted_drafts`, `diff_draft`,
-  `suggest_github_repos`, `start_gather`)
+  `start_gather`)
   are statically open-world, because they never exist on a replica.
 - **Embedding backends don't make search tools open-world.** With a remote
   `openai-embed/` model the query text goes to the one endpoint the operator
