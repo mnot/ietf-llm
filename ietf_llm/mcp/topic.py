@@ -16,6 +16,7 @@ from ..formats.thread_provenance import (
 )
 from ..log import Verbosity
 from ..people.positions import (
+    SECTIONS,
     ChairStatement,
     extract_chair_statements,
     file_supports_tally,
@@ -667,7 +668,12 @@ def tool_find_replies(
 
 
 @requires_corpus
-def tool_tally_positions(wg: str, file: str) -> str:
+def tool_tally_positions(
+    wg: str,
+    file: str,
+    sections: Optional[List[str]] = None,
+    max_authors: Optional[int] = None,
+) -> str:
     """Surface the procedural backbone of ONE mailing-list thread,
     GitHub issue or pull request of an IETF/IRTF effort. Its high-value output is the
     **Chair statements** section at the top: any message from a chair
@@ -697,6 +703,16 @@ def tool_tally_positions(wg: str, file: str) -> str:
     declared words (this tool's Chair statements, plus
     `search_corpus(role="Chair", state="closed")`), and call
     `read_ietf_interpretation_norms` first.
+
+    A long thread's full output can run to tens of kilobytes. To take
+    less, pass `sections`, any of `chair` (Chair statements, including a
+    renamed successor's), `polls`, `authors` (the By author rollup),
+    `positions` (the Support / Conditional / Oppose rows) and
+    `unclassified` (the No-detectable-position list); the header, coverage
+    warning and Summary always show, so `sections=["chair"]` is the
+    coverage figure plus the chair's procedural posts. `max_authors=N`
+    stops each per-person list after N authors ("… and M more"); counts
+    still cover the whole thread. Omit both for the full output.
 
     Pass `file` as a relative path under the corpus cache, e.g.
     `threads/2026-04-12-wglc-mlkem.md`, `issues/org-repo/155.md` or
@@ -739,6 +755,15 @@ def tool_tally_positions(wg: str, file: str) -> str:
     # words stays high-confidence support; a negation after a poll marker
     # (`option 2, not 3`) is not seen; nor is a negation more than a couple of
     # words before an intent phrase.
+    if sections is not None:
+        unknown = [name for name in sections if name not in SECTIONS]
+        if unknown:
+            return (
+                f"Unknown section(s) {', '.join(f'`{n}`' for n in unknown)}. "
+                f"`sections` takes any of: {', '.join(f'`{n}`' for n in SECTIONS)}."
+            )
+    if max_authors is not None and max_authors < 1:
+        return "`max_authors` must be at least 1 (omit it to list everyone)."
     cache_dir = corpus_files_dir(wg)
     if not file_supports_tally(file):
         return (
@@ -779,6 +804,8 @@ def tool_tally_positions(wg: str, file: str) -> str:
         chair_statements,
         renamed_from=links.renamed_from,
         renamed_as=later,
+        sections=sections,
+        max_authors=max_authors,
     )
     return with_freshness(wg, body)
 
