@@ -4,6 +4,23 @@ What might catch you out when you upgrade: removed features, changed behaviour, 
 to do. It isn't a list of every change; each release's
 [GitHub release notes](https://github.com/mnot/ietf-llm/releases) have that.
 
+## Unreleased
+
+- **Seven MCP tools are gone.** If you name tools in a permission allowlist, a script or a prompt,
+  update it:
+
+  | Was | Now |
+  |---|---|
+  | `list_meetings`, `read_minutes` | `meetings`, with a `meeting` code to read its minutes |
+  | `get_chunks_batch` | `get_chunk_text(requests=[...])` |
+  | `find_replies` | `get_chunk_text(..., replies=True)` |
+  | `list_labels` | `read_digest(kind="labels")` |
+  | `group_timeline(year=...)` | `get_group_info(timeline=...)`, a year or `"all"` |
+  | `find_message_citations(file=...)` | `find_citations(target=...)` |
+  | `suggest_github_repos` | `ietf-llm --discover-github NAME` on the command line |
+
+- **`find_citations`'s `draft_name` argument is now `target`.**
+
 ## v0.22.0
 
 - **Caches from before v0.20 need a re-gather.** Upgrades are now supported from v0.20 onwards. A

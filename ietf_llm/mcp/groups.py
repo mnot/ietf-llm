@@ -276,7 +276,7 @@ def tool_find_efforts(query: str, limit: int = 15) -> str:
 
 @pins_singletons(GROUPS)
 def tool_get_group_info(
-    acronym: str, include_charter: bool = True, timeline: LooseParam = ""
+    acronym: str, include_charter: bool = True, timeline: Optional[LooseParam] = ""
 ) -> str:
     """Everything the IETF/IRTF record holds about **one chartered group**,
     active or concluded: type, state, area, current charter text,
@@ -303,7 +303,7 @@ def tool_get_group_info(
     **not** cover document adoption or meetings; for a group you have gathered,
     `read_digest(kind="timeline")` is fuller.
     """
-    when = timeline.strip().lower()
+    when = (timeline or "").strip().lower()
     if not when:
         return mirror.render_group(acronym, include_charter)
     if when == "all":

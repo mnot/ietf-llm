@@ -1666,6 +1666,14 @@ def test_find_citations_refuses_arguments_that_do_not_apply(isolated_home: Path)
     assert "`file_pattern` doesn't apply" in out
     out = mcp.citations.tool_find_citations("wg", "threads/a")
     assert "doesn't end `.md`" in out
+    out = mcp.citations.tool_find_citations("wg", "2026-04-01-a.md")
+    assert "isn't a draft name" in out
+    out = mcp.citations.tool_find_citations("wg", "drafts/draft-ietf-foo-05.txt")
+    assert "drafts/draft" not in out
+    out = mcp.chunks.tool_get_chunk(
+        "wg", requests=[{"file": "threads/a.md", "chunk_idx": 1, "replies": True}]
+    )
+    assert "can't ask for replies" in out
 
 
 def test_labels_digest_rejects_filters(isolated_home: Path) -> None:
@@ -1717,6 +1725,22 @@ def test_read_file_window_past_eof(tmp_path) -> None:
 
 
 # --- _load_server_instructions --------------------------------------------
+
+
+@pytest.mark.parametrize("gather", ["0", "1"])
+def test_routing_survives_a_truncated_instructions_field(
+    monkeypatch: pytest.MonkeyPatch, gather: str
+) -> None:
+    # Some clients keep only the first 4,096 characters.
+    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", gather)
+    head = mcp.server._load_server_instructions()[:4096]
+    for needle in (
+        "read_ietf_participation_norms",
+        'read_digest(kind="timeline")',
+        "which_corpus(query)",
+        "posted_drafts(query=",
+    ):
+        assert needle in head, needle
 
 
 def test_load_server_instructions_is_markdown_heading() -> None:

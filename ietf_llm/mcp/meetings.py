@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import TYPE_CHECKING, List
+from typing import TYPE_CHECKING, List, Optional
 
 from ..paths import (
     agenda_path,
@@ -162,7 +162,7 @@ def _read_polls(cache: str, code: str) -> str:
 
 
 @requires_corpus
-def tool_meetings(wg: str, meeting: LooseParam = "") -> str:
+def tool_meetings(wg: str, meeting: Optional[LooseParam] = "") -> str:
     """A corpus's gathered meetings. Offline, from the cache.
 
     **Omit `meeting`** to list them: each meeting code with its date and which

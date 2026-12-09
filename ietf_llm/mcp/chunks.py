@@ -255,6 +255,11 @@ def _get_chunk_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
     for req in requests:
         if not isinstance(req, dict):
             return f"Each request must be an object; got {req!r}."
+        if req.get("replies") or "max_messages" in req:
+            return (
+                "A request can't ask for replies: call once per message with "
+                "`file`, `chunk_idx` and `replies=True`."
+            )
         try:
             start = int(req.get("chunk_idx", 0))
             end = req.get("end_chunk_idx")
@@ -482,7 +487,7 @@ def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
 @requires_corpus
 def tool_get_chunk(  # noqa: PLR0911, PLR0913, PLR0917
     wg: str,
-    file: str = "",
+    file: Optional[str] = "",
     chunk_idx: Optional[int] = None,
     end_chunk_idx: Optional[int] = None,
     requests: Optional[List[Dict[str, Any]]] = None,

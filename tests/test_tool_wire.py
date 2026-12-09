@@ -464,6 +464,21 @@ async def test_the_wire_call_returns_what_the_direct_call_does(
     assert not wrong
 
 
+@pytest.mark.anyio
+async def test_null_means_omitted_for_a_mode_argument(
+    monkeypatch: pytest.MonkeyPatch, seeded: Path
+) -> None:
+    server = _server(monkeypatch, gather_on=False)
+    requests = [{"file": THREAD, "chunk_idx": 1}]
+    for name, args, null in (
+        ("meetings", {"corpus": "wg"}, "meeting"),
+        ("get_chunk_text", {"corpus": "wg", "requests": requests}, "file"),
+        ("get_group_info", {"acronym": "wg"}, "timeline"),
+    ):
+        omitted = _text(await server.call_tool(name, args))
+        assert _text(await server.call_tool(name, {**args, null: None})) == omitted
+
+
 # --- a typo'd corpus ------------------------------------------------------
 
 NX = "typo-corpus-xyz"

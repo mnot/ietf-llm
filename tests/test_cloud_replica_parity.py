@@ -114,7 +114,7 @@ PARITY: dict[str, list[dict[str, Any]]] = {
     "tally_positions": [{"corpus": CORPUS, "file": THREAD}],
     "get_chunk_text": [
         {"corpus": CORPUS, "file": THREAD, "chunk_idx": 0},
-        {"corpus": CORPUS, "requests": [{"file": THREAD, "chunk_idx": 0}]},
+        {"corpus": CORPUS, "requests": [{"file": THREAD, "chunk_idx": 1}]},
         {"corpus": CORPUS, "file": THREAD, "chunk_idx": 1, "replies": True},
     ],
     "read_file_section": [{"corpus": CORPUS, "file": THREAD}],
@@ -141,6 +141,9 @@ MUST_SHOW = {
     ("find_citations", ""): THREAD,
     ("find_citations", "chunk_idx"): FORK,
     ("get_chunk_text", "replies"): "Bob",
+    ("get_chunk_text", "requests"): "Body about MLKEM",
+    ("meetings", ""): "ietf125",
+    ("meetings", "meeting"): "Alice said things",
     ("list_milestones", ""): "Submit the foo draft",
     ("get_group_info", ""): "Submit the foo draft",
     ("get_group_info", "timeline"): "Charter approved",
@@ -342,6 +345,8 @@ def _missing_text(key: str, text: str) -> bool:
     name, args = key.split(" ", 1)
     modes = [m for tool, m in MUST_SHOW if tool == name and m and m in json.loads(args)]
     wanted = MUST_SHOW.get((name, modes[0] if modes else ""))
+    if "No curation vocabulary" in text:
+        return True
     return wanted is not None and wanted not in text
 
 

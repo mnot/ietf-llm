@@ -4,6 +4,7 @@ messages in one file."""
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -11,8 +12,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ..config.service import gather_suggestion
 from ..formats.citations import normalize_draft_name
 from ..formats.item_refs import (
+    HEADER_LINES,
     ITEM_CITATIONS_DIGEST,
     item_ref,
+    parse_item_header,
     parse_item_ref,
     read_item_section,
 )
@@ -26,7 +29,7 @@ from ..paths import digest_path
 from .annotations import offline_read
 from .banners import with_freshness
 from .drafts import MAX_WINDOW_CHARS, fitting_globs, partial_notice
-from .guards import corpus_files_dir, requires_corpus
+from .guards import corpus_files_dir, requires_corpus, safe_path
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -63,7 +66,8 @@ def tool_find_citations(  # noqa: PLR0911
     **A message file** (`threads/<file>.md`, `issues/<repo>/<n>.md`,
     `pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): the message
     reference graph, built from archive permalinks. **Inbound** is the messages
-    that cite this file (the reverse index `get_by_url` can't give you) and
+    that cite this file (the reverse index `get_by_url` can't give you;
+    thread files only, so for who cites an issue or PR pass `owner/repo#N`) and
     **Outbound** the archive links it cites, each resolved to a local `file` /
     `chunk_idx`, or flagged external — not gathered here, often another list.
     A link in either archive form (`mailarchive.ietf.org/arch/msg/…` or
@@ -83,6 +87,8 @@ def tool_find_citations(  # noqa: PLR0911
     `file_pattern` globs that reach the rest and fit the budget.
     """
     path = target.strip().strip("`").lstrip("./")
+    if path.startswith("drafts/"):
+        target = path = os.path.basename(path)
     if path.startswith(_MESSAGE_DIRS) and parse_item_ref(path) is None:
         if not path.endswith(".md"):
             return (
@@ -91,7 +97,15 @@ def tool_find_citations(  # noqa: PLR0911
             )
         if file_pattern is not None:
             return "`file_pattern` doesn't apply to a message file; use `chunk_idx`."
-        return _message_citations(wg, path, chunk_idx)
+        reply = _message_citations(wg, path, chunk_idx)
+        if path.startswith("threads/"):
+            return reply
+        return f"{_item_form_note(wg, path)}\n\n{reply}"
+    if path.endswith(".md") and not path.lower().startswith("draft-"):
+        return (
+            f"`{target}` isn't a draft name or a message file's whole path "
+            "(`threads/…`, `issues/…` or `pulls/…`, as `search_corpus` gives it)."
+        )
     if chunk_idx is not None:
         return (
             "`chunk_idx` scopes a message file (`threads/…`, `issues/…`, "
@@ -146,6 +160,23 @@ def tool_find_citations(  # noqa: PLR0911
             )
     return with_freshness(
         wg, _render_bullets(f"# Citations for `{normalised}` in {wg}\n", bullets)
+    )
+
+
+def _item_form_note(wg: str, path: str) -> str:
+    """For an issue or PR file. The message graph only holds links to mail, so
+    it can't show who cites the item."""
+    ref = "owner/repo#N"
+    full = safe_path(wg, path)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if full and stem.isdigit():
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            header = parse_item_header(itertools.islice(fh, HEADER_LINES))
+        if header:
+            ref = item_ref(header.repo, int(stem))
+    return (
+        "_This covers links to mail messages only. For who cites the issue or PR "
+        f'itself, call `find_citations("{wg}", "{ref}")`._'
     )
 
 

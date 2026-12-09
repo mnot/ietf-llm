@@ -369,3 +369,14 @@ def test_new_follower_rewrites_only_the_cited_thread(isolated_home: Path) -> Non
     after = {p: os.stat(p).st_mtime_ns for p in write_thread_files("wg", cache, verbose=Verbosity.QUIET)}
     changed = {os.path.basename(p) for p in before if after[p] != before[p]}
     assert changed == {"2026-03-02-origin.md"}
+
+
+def test_item_file_target_names_the_item_form(isolated_home: Path) -> None:
+    write_cache_file(
+        isolated_home,
+        "wg",
+        "issues/org-repo/7.md",
+        "# Issue #7: T\n\n**Repository:** org/repo  \n",
+    )
+    out = mcp.citations.tool_find_citations("wg", "issues/org-repo/7.md")
+    assert 'find_citations("wg", "org/repo#7")' in out

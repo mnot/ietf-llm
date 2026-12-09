@@ -145,7 +145,7 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     A reply over 40,000 characters is cut on a line boundary and says
     `PARTIAL RESULT` at both ends, naming the filters that narrow it;
     pass `full=True` to read it all regardless. A digest under that size
-    needs no filters. Filters compose (AND); `limit` truncates after
+    needs no filters (`kind="labels"` is never cut). Filters compose (AND); `limit` truncates after
     filtering. A filter the chosen kind does not support is REJECTED
     with a message naming the kinds it applies to, not ignored.
     For catalogue-style queries (e.g. "open issues with label X"),
