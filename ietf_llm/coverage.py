@@ -28,7 +28,9 @@ The bound is reported as the highest issue/PR number present, with the
 archive's own build time rather than the gather time: the archive is fetched
 from the repo's published `archive.json` when there is one, so it can be days
 older than the gather that pulled it, and stamping it with the gather date
-would overstate how current the ceiling is.
+would overstate how current the ceiling is. A copy fetched through the API
+instead is as current as that fetch, so its line says "fetched" with the
+fetch time rather than claim an archive build.
 """
 
 from __future__ import annotations
@@ -61,13 +63,16 @@ class RepoRecord:
     numbers both in one sequence, so a per-kind ceiling would name the edge of
     the wrong record (on httpwg/http-extensions the issues stop at #3501 while
     the PRs reach #3502). `built` is the archive's own timestamp — see the
-    module docstring on why not the gather date."""
+    module docstring on why not the gather date. `via_api` marks a copy the
+    API path wrote (it alone sets `apiFullFetchAt`), whose timestamp is the
+    fetch rather than an archive build."""
 
     repo: str  # verbatim owner/repo
     ceiling: Optional[int]  # highest issue/PR number held; None if unreadable
     # When the archive was built, where stated: an instant when the stamp
     # carries a zone, else only its date (see `_archive_built`).
     built: "datetime | date | None"
+    via_api: bool = False
 
 
 @dataclass
@@ -195,6 +200,7 @@ def github_records(files_dir: str) -> List[RepoRecord]:
             repo=repo,
             ceiling=_archive_ceiling(data),
             built=_archive_built(stamp),
+            via_api="apiFullFetchAt" in data,
         )
     return [by_repo[repo] for repo in sorted(by_repo)]
 
@@ -318,7 +324,8 @@ def _fullset_clause(sources: Sources) -> str:
 
 def record_edge_line(records: List[RepoRecord]) -> str:
     """Where each tracked repo's record stops: `owner/repo through #N (archive
-    built 2026-08-06T01:49Z)`, joined by `;`. Empty when nothing is known.
+    built 2026-08-06T01:49Z)`, or `(fetched …)` for an API copy, joined by
+    `;`. Empty when nothing is known.
 
     No relative age: the ietf-reviewing skill has a review quote this line
     verbatim, and an age would be wrong by the time anyone reads it.
@@ -330,10 +337,11 @@ def record_edge_line(records: List[RepoRecord]) -> str:
     for record in records:
         if record.ceiling is None:
             continue
+        label = "fetched" if record.via_api else "archive built"
         if isinstance(record.built, datetime):
-            built = f" (archive built {format_stamp(record.built)})"
+            built = f" ({label} {format_stamp(record.built)})"
         elif record.built is not None:
-            built = f" (archive built {record.built.isoformat()})"
+            built = f" ({label} {record.built.isoformat()})"
         else:
             built = ""
         parts.append(f"{record.repo} through #{record.ceiling}{built}")

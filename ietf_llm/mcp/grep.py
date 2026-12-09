@@ -539,7 +539,8 @@ def tool_grep_corpus(
 
     A zero over `issues/` / `pulls/` also reports **where the GitHub
     record stops** — the highest issue/PR number held, and when that
-    archive was built. An issue filed above that number was never scanned,
+    archive was built (or, for a copy fetched through the API, when it was
+    fetched). An issue filed above that number was never scanned,
     so check the ceiling before reading a zero as "never raised".
 
     Options:
