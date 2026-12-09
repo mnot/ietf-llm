@@ -192,3 +192,18 @@ def test_http_always_gets_the_one_line(
     # Nothing was consumed: back on stdio the next call is a first.
     monkeypatch.setattr(service, "_DEPLOYMENT_MODE", "stdio")
     assert "MUST call" in mcp.banners.participation_nudge("threads/2026-04-09-x.md")
+
+
+def test_only_one_of_many_concurrent_first_calls_gets_the_full_reminder(
+    once_per_process_nudge: None,
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        outs = list(
+            pool.map(
+                lambda _i: mcp.banners.participation_nudge("threads/2026-04-09-x.md"),
+                range(64),
+            )
+        )
+    assert sum("MUST call" in o for o in outs) == 1
