@@ -1252,4 +1252,10 @@ def test_an_outage_serves_the_stale_entry_with_its_age(monkeypatch):
     )
     out = tool_draft_status("draft-ietf-httpbis-foo")
     assert "Agenda eligibility" in out and _UNREACHABLE not in out
-    assert "fetched 7200s ago" in out
+    assert "fetched 2 h ago" in out
+
+
+def test_live_notes_spell_the_utc_stamp_like_the_gather_header() -> None:
+    when = datetime.datetime(2026, 12, 9, 2, 58, 11, tzinfo=datetime.timezone.utc)
+    assert "(2026-12-09T02:58Z" in live_lookup.age_stamp(when)
+    assert ", 2026-12-09T02:58Z)" in live_lookup.unreachable_note("x", when)

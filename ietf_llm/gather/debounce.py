@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, Optional
 
 from .. import config
 from ..config.registry import env_get
-from ..freshness import _GATHER_SCOPE, local_last_gathered
+from ..freshness import _GATHER_SCOPE, age_phrase, format_stamp, local_last_gathered
 from .options import GatherOptions
 
 #: Default freshness-debounce window for re-gathers, in hours. A re-gather
@@ -113,19 +113,6 @@ def gather_min_interval_hours() -> float:
     return hours if hours >= 0 else GATHER_MIN_INTERVAL_DEFAULT_HOURS
 
 
-def _humanize_delta(delta: timedelta) -> str:
-    """Compact `Nh Nm` / `Nh` / `Nm` / `<1m` for a positive duration."""
-    minutes = int(delta.total_seconds() // 60)
-    if minutes < 1:
-        return "<1m"
-    hours, mins = divmod(minutes, 60)
-    if hours and mins:
-        return f"{hours}h {mins}m"
-    if hours:
-        return f"{hours}h"
-    return f"{mins}m"
-
-
 def _format_hours(hours: float) -> str:
     """`6h` / `0.5h` — trim a trailing `.0` from a whole-number window."""
     return f"{hours:g}h"
@@ -182,8 +169,8 @@ def debounce_reason(
         " (shortened: that gather hit upstream errors)" if window < hours else ""
     )
     return (
-        f"{wg} was gathered {_humanize_delta(age)} ago "
-        f"({when.strftime('%Y-%m-%d %H:%M UTC')}), within the "
+        f"{wg} was gathered {age_phrase(age.total_seconds())} "
+        f"({format_stamp(when)}), within the "
         f"{_format_hours(window)} freshness window{shortened} — skipped. Query "
         "the existing snapshot, or force a re-gather to override."
     )

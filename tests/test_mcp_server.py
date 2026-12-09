@@ -671,7 +671,7 @@ def test_top_level_response_flags_an_in_flight_refresh(
     isolated_home: Path,
 ) -> None:
     # A re-gather running in this process must not let the read path pass off
-    # the prior snapshot as current: the freshness header keeps its (today)
+    # the prior snapshot as current: the freshness header keeps its gather
     # stamp but gains a caveat that a refresh is running and the body predates
     # it. Regression guard for the "gathered today (mid-gather)" false-confidence
     # trap.

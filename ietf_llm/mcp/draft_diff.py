@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Set, Tuple
 
 from ..formats.citations import normalize_draft_name
+from ..freshness import format_stamp
 from .annotations import live_read
 from .common import LooseParam, float_section_note
 from .drafts import (
@@ -739,7 +740,7 @@ def _revision_text(base: str, rev: str) -> Optional[str]:
     except live_lookup.LiveUnavailable as err:
         raise _Unavailable(
             f"Could not fetch `{base}-{rev}` from www.ietf.org (tried at "
-            f"{err.tried_at:%Y-%m-%d %H:%M:%SZ}). That is an outage, not an "
+            f"{format_stamp(err.tried_at)}). That is an outage, not an "
             "answer: the revision may well exist. Try again shortly."
         ) from err
 

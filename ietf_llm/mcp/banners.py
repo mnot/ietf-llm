@@ -13,7 +13,7 @@ from .. import coverage
 from ..config.service import deployment_mode, gather_suggestion
 from ..digest.query import parse_md_tables
 from ..embeddings import probe_index
-from ..freshness import last_gathered
+from ..freshness import last_gathered, stamp_with_age
 from ..paths import valid_corpus_name
 from ..people.positions import file_supports_tally
 from .guards import corpus_digest_path, corpus_files_dir
@@ -25,20 +25,11 @@ from .session import stage_phrase, store_is_local
 STALE_AFTER_DAYS = 7
 
 
-def _humanize_age(age_days: int) -> str:
-    """`today` / `1 day ago` / `N days ago`."""
-    if age_days <= 0:
-        return "today"
-    if age_days == 1:
-        return "1 day ago"
-    return f"{age_days} days ago"
-
-
-def _stale_warning(wg: str, age_days: int, date: str) -> str:
+def _stale_warning(wg: str, when: datetime) -> str:
     """The escalated, stale-cache warning line (with refresh prompt)."""
     return (
-        f"⚠ {wg} cache last gathered {age_days} days ago "
-        f"({date}); {gather_suggestion(wg, purpose='to refresh')}."
+        f"⚠ {wg} cache last gathered {stamp_with_age(when)}; "
+        f"{gather_suggestion(wg, purpose='to refresh')}."
     )
 
 
@@ -47,10 +38,9 @@ def _staleness_warning_for(
 ) -> Optional[str]:
     if when is None:
         return None
-    age_days = (datetime.now(timezone.utc) - when).days
-    if age_days < threshold_days:
+    if (datetime.now(timezone.utc) - when).days < threshold_days:
         return None
-    return _stale_warning(wg, age_days, when.strftime("%Y-%m-%d"))
+    return _stale_warning(wg, when)
 
 
 def staleness_warning(wg: str, threshold_days: int = STALE_AFTER_DAYS) -> Optional[str]:
@@ -76,11 +66,9 @@ def freshness_line(wg: str, threshold_days: int = STALE_AFTER_DAYS) -> Optional[
     when = last_gathered(wg)
     if when is None:
         return None
-    age_days = (datetime.now(timezone.utc) - when).days
-    date = when.strftime("%Y-%m-%d")
-    if age_days >= threshold_days:
-        return _stale_warning(wg, age_days, date)
-    return f"_{wg} corpus gathered {date} ({_humanize_age(age_days)})._"
+    if (datetime.now(timezone.utc) - when).days >= threshold_days:
+        return _stale_warning(wg, when)
+    return f"_{wg} corpus gathered {stamp_with_age(when)}._"
 
 
 def index_rebuilding_note(wg: str) -> Optional[str]:

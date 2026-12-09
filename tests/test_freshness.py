@@ -9,6 +9,7 @@ Three responsibilities, exercised here:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -139,9 +140,8 @@ def test_freshness_line_reports_date_when_fresh(isolated_home: Path) -> None:
     record_gather("wg")
     line = freshness_line("wg")
     assert line is not None
-    # Neutral, informational — the date with no refresh nag.
-    assert "gathered" in line.lower()
-    assert "today" in line
+    # Neutral, informational — the stamp with no refresh nag.
+    assert re.search(r"gathered \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z, just now", line)
     assert "⚠" not in line
     assert "refresh" not in line
 
@@ -153,6 +153,75 @@ def test_freshness_line_humanizes_age(isolated_home: Path) -> None:
     assert line is not None
     assert "3 days ago" in line
     assert "⚠" not in line
+
+
+def test_freshness_line_does_not_call_a_previous_day_gather_today(
+    isolated_home: Path,
+) -> None:
+    # Under a day old is not "today" (issue #670): 23 h ago is usually the
+    # previous calendar day, and a whole-days label hid that.
+    record_gather("wg")
+    _backdate_hours("wg", 23)
+    line = freshness_line("wg")
+    assert line is not None
+    assert "23 h ago" in line
+    assert "today" not in line
+
+
+@pytest.mark.parametrize(
+    "delta, age",
+    [
+        (timedelta(days=-1), "in the future"),
+        (timedelta(seconds=-30), "just now"),
+        (timedelta(seconds=59), "just now"),
+        (timedelta(minutes=5), "5 min ago"),
+        (timedelta(hours=11, minutes=59), "11 h ago"),
+        (timedelta(hours=47), "47 h ago"),
+        (timedelta(days=2), "2 days ago"),
+    ],
+)
+def test_stamp_with_age(delta: timedelta, age: str) -> None:
+    now = datetime(2026, 12, 9, 2, 58, 11, tzinfo=timezone.utc)
+    when = now - delta
+    assert freshness.stamp_with_age(when, now) == (
+        f"{when.astimezone(timezone.utc):%Y-%m-%dT%H:%MZ}, {age}"
+    )
+
+
+def test_format_stamp_is_utc_to_the_minute() -> None:
+    when = datetime(2026, 12, 9, 7, 14, 59, tzinfo=timezone(timedelta(hours=10)))
+    assert freshness.format_stamp(when) == "2026-12-08T21:14Z"
+    assert freshness.format_stamp(datetime(2026, 12, 8, 21, 14)) == "2026-12-08T21:14Z"
+
+
+@pytest.mark.parametrize(
+    "seconds, phrase",
+    [
+        (-61, "in the future"),
+        (-60, "just now"),
+        (59, "just now"),
+        (60, "1 min ago"),
+        (3599, "59 min ago"),
+        (3600, "1 h ago"),
+        (48 * 3600 - 1, "47 h ago"),
+        (48 * 3600, "2 days ago"),
+    ],
+)
+def test_age_phrase_boundaries(seconds: int, phrase: str) -> None:
+    assert freshness.age_phrase(seconds) == phrase
+
+
+def test_stamp_with_age_reads_naive_as_utc() -> None:
+    now = datetime(2026, 12, 9, 8, 14, tzinfo=timezone.utc)
+    when = datetime(2026, 12, 8, 21, 14)
+    assert freshness.stamp_with_age(when, now) == "2026-12-08T21:14Z, 11 h ago"
+
+
+def test_stamp_with_age_renders_in_utc() -> None:
+    offset = timezone(timedelta(hours=10))
+    when = datetime(2026, 12, 9, 7, 14, tzinfo=offset)
+    now = datetime(2026, 12, 9, 8, 14, tzinfo=timezone.utc)
+    assert freshness.stamp_with_age(when, now) == "2026-12-08T21:14Z, 11 h ago"
 
 
 def test_freshness_line_escalates_to_warning_when_stale(isolated_home: Path) -> None:
@@ -209,6 +278,7 @@ def test_debounce_fires_within_window(isolated_home: Path) -> None:
     assert "wg" in reason
     assert "skipped" in reason
     assert "freshness window" in reason
+    assert re.search(r"\(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z\)", reason)
 
 
 def test_debounce_none_once_past_window(isolated_home: Path) -> None:

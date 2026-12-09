@@ -9,6 +9,7 @@ scoped scan says it was scoped — not just that matching lines come back.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Iterable, List
 
@@ -154,7 +155,7 @@ def test_no_match_over_github_states_where_the_record_ends(
     _seed_github(isolated_home)
     out = tool_grep_corpus("wg", "quantum annealing")
     assert "no matches" in out
-    assert "org/repo through #14 (archive built 2026-08-06)" in out
+    assert "org/repo through #14 (archive built 2026-08-06T01:49Z)" in out
 
 
 def test_no_match_omits_the_record_edge_when_github_was_not_scanned(
@@ -557,7 +558,6 @@ def test_chunk_attribution_is_right_for_blank_led_draft(isolated_home: Path) -> 
     # Datatracker drafts start with blank lines. Chunk line spans once ignored
     # them, so a hit within a few lines of a window boundary was tagged with
     # the neighbouring chunk (and the file's last lines with none).
-    import re
 
     rel = "drafts/draft-ietf-foo-bar-00.txt"
     rows = [
