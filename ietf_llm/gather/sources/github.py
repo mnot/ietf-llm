@@ -605,22 +605,19 @@ def download_github_issues(
         if state == "ok":
             log("Archive found; downloading...", verbose, level=LogLevel.STATUS)
             try:
-                # Ensure it's in our expected format (dict with 'issues' key)
+                # Ensure it's in our expected format (dict with 'issues' key).
+                # A wrapped archive gets no `timestamp`: that field is the
+                # archive's build time (coverage quotes it as "archive built",
+                # the staleness check measures from it), and the payload does
+                # not say when it was built. Pages' Last-Modified is the site's
+                # last deploy, not the archive's build, so it can't stand in.
                 if isinstance(archive_data, list):
-                    archive_data = {
-                        "repo": f"{owner}/{repo}",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "issues": archive_data,
-                    }
+                    archive_data = {"repo": f"{owner}/{repo}", "issues": archive_data}
                 elif isinstance(archive_data, dict) and "issues" not in archive_data:
                     # If it's a dict but missing 'issues', we might still want to wrap it
                     # or handle it differently. For now, assume it might be a single issue
                     # or some other format and wrap if it's not our expected schema.
-                    archive_data = {
-                        "repo": f"{owner}/{repo}",
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                        "issues": [archive_data],
-                    }
+                    archive_data = {"repo": f"{owner}/{repo}", "issues": [archive_data]}
                 archive_data = normalise_archive(
                     archive_data, repo_short, archive_url, verbose
                 )
