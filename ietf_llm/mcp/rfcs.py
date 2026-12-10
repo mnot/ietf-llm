@@ -164,8 +164,7 @@ def _index_published(name: str) -> bool:
 @pins_singletons(RFC_META, RFC_TEXT)
 def _render_rfc_live(rfc: LooseParam) -> str:
     """Catalogue metadata and the reference graph for one RFC — **not
-    the document text**, which is what the name says and what
-    `get_rfc_section` is for.
+    the document text**, which `get_rfc_section` reads.
 
     Full metadata for one RFC from the published series: title,
     status, stream, level, working group, keywords, what it
@@ -175,14 +174,11 @@ def _render_rfc_live(rfc: LooseParam) -> str:
 
     `rfc` is an RFC number or name ("9110" or "RFC9110").
 
-    **This is catalogue metadata, never the document body.** The last
-    line of the output says which of two cases you are in: the body is
-    cached in some corpus (it gives you the exact `read_file_section`
-    call), or this server cannot reach it. In the second case do not
-    characterise what the RFC says — you have its title and its
-    reference graph, not its text. Note the claim is about reach, not
-    existence: no gathered corpus on this server holds the body, but the
-    RFC text itself is published.
+    The last line (`Body:`) says where the text can be read: the RFC text
+    corpus (`get_rfc_section`), a corpus gathered with `--rfcs`
+    (`read_file_section`), or nowhere this server can reach. In that last
+    case don't characterise what the RFC says; it is published, but you
+    haven't read it.
 
     Reads a local mirror of the RFC series (on a cloud deployment, the
     copy the gather host published). If the number is missing and that
