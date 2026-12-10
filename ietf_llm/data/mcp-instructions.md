@@ -134,7 +134,9 @@ prefixes → `read_digest(kind="labels")`; replies, or several chunks at once �
   attending.
 - **Drafts:** `list_drafts` (offline lifecycle), `draft_status` (live state —
   the WG state is where WGLC shows up; a draft in WGLC is still `I-D Exists`
-  on the IESG side), `review_record` (live — who reviewed or balloted, and on
+  on the IESG side; also the RFC Editor queue state with any hold and its reason, and the date
+  each WG, IESG and queue state was entered, so use it for "how long has this
+  waited" rather than inferring from list mail), `review_record` (live — who reviewed or balloted, and on
   **which revision**), `posted_drafts` (live — every revision posted in a
   date range of up to a week, across all groups and individual drafts; no
   corpus needed, so use it to find drafts on a topic before choosing what to

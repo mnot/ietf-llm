@@ -39,11 +39,12 @@ class DraftStatus:
     expires: Optional[str]
     intended_status: Optional[str]
     rfc_number: Optional[str]
-    eligibility: str  # in-wg / in-iesg / published / dead / unknown
+    eligibility: str  # in-wg / in-iesg / in-rfc-queue / published / dead / unknown
     stream: Optional[str] = None  # ietf / irtf / iab / ise / editorial
     stream_state: Optional[str] = None  # WG Document / In WG Last Call / …
     stream_state_slug: Optional[str] = None  # wg-doc / wg-lc / sub-pub / …
     note: Optional[str] = None
+    rfc_editor_state: Optional[str] = None  # EDIT / Blocked / AUTH48 / …
 
 
 def _resolve_name_uri(uri: Any) -> Optional[str]:
@@ -123,6 +124,7 @@ def _derive_eligibility(
     expires: Optional[str],
     rfc_number: Optional[str],
     stream_state_slug: Optional[str] = None,
+    rfc_editor_state: Optional[str] = None,
 ) -> str:
     """Collapse the raw states into the agenda-eligibility signal.
 
@@ -130,8 +132,9 @@ def _derive_eligibility(
     dead → expired, replaced, or a Dead WG Document; or a lapsed `expires`
     on a draft not in IESG processing. in-iesg → any IESG processing state
     beyond `I-D Exists`, or a stream state of `sub-pub` (handed to the IESG,
-    which has not picked it up yet). in-wg → `I-D Exists` or an active draft
-    with no IESG state.
+    which has not picked it up yet). in-rfc-queue → with the RFC Editor
+    without IESG processing, as other streams' drafts are. in-wg → `I-D
+    Exists` or an active draft with no IESG state.
     """
     ds = (draft_state or "").strip().lower()
     iesg = (iesg_state or "").strip().lower()
@@ -142,14 +145,14 @@ def _derive_eligibility(
         return "dead"
     if (iesg and iesg != "i-d exists") or stream_slug == "sub-pub":
         return "in-iesg"
+    if rfc_editor_state or stream_slug == "rfc-edit":
+        return "in-rfc-queue"
     # After the IESG test: Datatracker suspends expiry once a draft is past
     # `I-D Exists` but leaves `expires` in the past, so a lapsed date only means
     # dead for a draft still in (or never past) the WG.
     if _is_past(expires):
         return "dead"
-    if iesg == "i-d exists" or ds == "active":
-        return "in-wg"
-    return "unknown"
+    return "in-wg" if iesg == "i-d exists" or ds == "active" else "unknown"
 
 
 @dataclass
@@ -161,6 +164,7 @@ class DocStates:
     stream: Optional[str] = None  # ietf / irtf / iab / ise / editorial
     stream_state: Optional[str] = None  # WG Document / In WG Last Call / …
     stream_state_slug: Optional[str] = None  # wg-doc / wg-lc / sub-pub / …
+    rfc_editor: Optional[str] = None  # EDIT / Blocked / AUTH48 / …
     raw: List[str] = field(default_factory=list)
 
 
@@ -171,7 +175,10 @@ def _classify_states(doc: Dict[str, Any]) -> DocStates:
     *objects* (e.g. the one "Active" draft-state) are shared across every
     draft, so the TTL cache makes this nearly free after the first resolve.
 
-    Three state types matter, not two: alongside `draft` and `draft-iesg`
+    The `draft-rfceditor` type is the RFC Editor's queue state, which
+    Datatracker drops once the RFC is published.
+
+    Three other state types matter, not two: alongside `draft` and `draft-iesg`
     there is a per-stream type (`draft-stream-ietf`, `draft-stream-irtf`, …)
     carrying the state the WG itself drives — `WG Document`, `In WG Last
     Call`, `WG Consensus: Waiting for Write-Up`. A draft in WGLC still sits at
@@ -192,6 +199,8 @@ def _classify_states(doc: Dict[str, Any]) -> DocStates:
             out.draft = state_name
         elif type_slug == "draft-iesg":
             out.iesg = state_name
+        elif type_slug == "draft-rfceditor":
+            out.rfc_editor = state_name
         elif type_slug and type_slug.startswith("draft-stream-"):
             by_stream[type_slug[len("draft-stream-") :]] = (state_slug, state_name)
     if by_stream:
@@ -253,11 +262,13 @@ def fetch_draft_status(name: str) -> Tuple[Optional[DraftStatus], datetime.datet
                 expires,
                 rfc_str,
                 states.stream_state_slug,
+                states.rfc_editor,
             ),
             stream=states.stream,
             stream_state=states.stream_state,
             stream_state_slug=states.stream_state_slug,
             note=note,
+            rfc_editor_state=states.rfc_editor,
         ),
         fetched,
     )
@@ -329,7 +340,8 @@ def reconcile_active_drafts(
     Two divergences, in both directions:
 
     - **advanced** — a draft the cache still lists active that Datatracker has
-      moved past the WG (IESG processing), published, or expired/replaced.
+      moved past the WG (IESG processing or the RFC Editor), published, or
+      expired/replaced.
     - **revived** — an adopted WG draft genuinely still **in the WG** on
       Datatracker (`in-wg`) that the cache's active list omits (typically a
       draft whose cached snapshot expired and was then revived).
@@ -361,9 +373,10 @@ def reconcile_active_drafts(
             obj.get("expires"),
             rfc_str,
             states.stream_state_slug,
+            states.rfc_editor,
         )
         if name in active_set:
-            if eligibility in ("in-iesg", "published", "dead"):
+            if eligibility in ("in-iesg", "in-rfc-queue", "published", "dead"):
                 advanced.append((name, f"{_advanced_label(states, eligibility)}"))
         elif eligibility == "in-wg":
             expires = obj.get("expires")
