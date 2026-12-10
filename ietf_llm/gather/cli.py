@@ -275,9 +275,9 @@ def add_gather_arguments(
         "--rfcs",
         action="store_true",
         help="Also download the WG's published RFC bodies into drafts/ and "
-        "index them. Off by default: RFC metadata and full text are always "
-        "available globally via search_rfc_index / get_rfc_info, so mirroring them into "
-        "every corpus is wasted gather and embed time. The WG's RFC list "
+        "index them. Off by default: the series is available globally (metadata "
+        "via search_rfc_index / get_rfc_info, text via get_rfc_section), so "
+        "mirroring it into every corpus is wasted time. The WG's RFC list "
         "still appears in the overview regardless.",
     )
     parser.add_argument(
