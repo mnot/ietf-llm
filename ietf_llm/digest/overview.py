@@ -908,8 +908,8 @@ def build_overview(wg: str, cache_dir: str) -> str:
     )
     out.append(
         '- _"what did the WG decide about X?"_ / _"WG\'s position on X?"_ → '
-        f'`search_corpus("{wg}", "X", state="closed")` '
-        "(the chairs' resolution lives in closed issues)."
+        f'`search_corpus("{wg}", "X", role="Chair")` '
+        "(chairs declare consensus, usually on the list)."
     )
     out.append(
         '- _"what was said about X?"_ → '
@@ -933,8 +933,8 @@ def build_overview(wg: str, cache_dir: str) -> str:
     out.append(
         '- _"did the chair call consensus / was X decided?"_ → '
         "`read_ietf_interpretation_norms` (consensus is chair-declared, not "
-        f'counted), then `search_corpus("{wg}", "X", role="Chair", '
-        'state="closed")` and the **Chair statements** section of '
+        f'counted), then `search_corpus("{wg}", "X", role="Chair")` '
+        "and the **Chair statements** section of "
         f'`tally_positions("{wg}", "<thread or issue file>")`. Treat that '
         "tool's +1/-1 count as a keyword heuristic, never as a support level."
     )
