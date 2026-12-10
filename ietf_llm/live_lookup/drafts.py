@@ -45,7 +45,6 @@ class DraftStatus:
     stream_state_slug: Optional[str] = None  # wg-doc / wg-lc / sub-pub / …
     note: Optional[str] = None
     rfc_editor_state: Optional[str] = None  # EDIT / Blocked / AUTH48 / …
-    rfc_editor_state_slug: Optional[str] = None  # edit / blocked / auth48 / …
 
 
 def _resolve_name_uri(uri: Any) -> Optional[str]:
@@ -166,7 +165,6 @@ class DocStates:
     stream_state: Optional[str] = None  # WG Document / In WG Last Call / …
     stream_state_slug: Optional[str] = None  # wg-doc / wg-lc / sub-pub / …
     rfc_editor: Optional[str] = None  # EDIT / Blocked / AUTH48 / …
-    rfc_editor_slug: Optional[str] = None
     raw: List[str] = field(default_factory=list)
 
 
@@ -202,7 +200,7 @@ def _classify_states(doc: Dict[str, Any]) -> DocStates:
         elif type_slug == "draft-iesg":
             out.iesg = state_name
         elif type_slug == "draft-rfceditor":
-            out.rfc_editor_slug, out.rfc_editor = state_slug, state_name
+            out.rfc_editor = state_name
         elif type_slug and type_slug.startswith("draft-stream-"):
             by_stream[type_slug[len("draft-stream-") :]] = (state_slug, state_name)
     if by_stream:
@@ -271,7 +269,6 @@ def fetch_draft_status(name: str) -> Tuple[Optional[DraftStatus], datetime.datet
             stream_state_slug=states.stream_state_slug,
             note=note,
             rfc_editor_state=states.rfc_editor,
-            rfc_editor_state_slug=states.rfc_editor_slug,
         ),
         fetched,
     )
@@ -343,7 +340,8 @@ def reconcile_active_drafts(
     Two divergences, in both directions:
 
     - **advanced** — a draft the cache still lists active that Datatracker has
-      moved past the WG (IESG processing), published, or expired/replaced.
+      moved past the WG (IESG processing or the RFC Editor), published, or
+      expired/replaced.
     - **revived** — an adopted WG draft genuinely still **in the WG** on
       Datatracker (`in-wg`) that the cache's active list omits (typically a
       draft whose cached snapshot expired and was then revived).

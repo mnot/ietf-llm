@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
     from ..live_lookup.drafts import DraftStatus  # pragma: no cover
-    from ..live_lookup.history import StateHistory  # pragma: no cover
+    from ..live_lookup.history import StateChange, StateHistory  # pragma: no cover
     from ..live_lookup.reviews import ReviewRecord  # pragma: no cover
     from ..live_lookup.submissions import Submission  # pragma: no cover
 
@@ -859,14 +859,18 @@ def _cited_in(wg: str, cache: str, path: str) -> str:
 #: What to call the per-stream state line, keyed by the doc's stream.
 _STREAM_STATE_LABELS = {"ietf": "WG state", "irtf": "RG state"}
 
-#: RFC Editor queue states (by slug) that mean publication is held up, with
-#: what Datatracker says about each.
+#: RFC Editor states that mean publication is held up, with what each says
+#: about why. `Blocked` takes its reason from the history instead.
 _QUEUE_HOLDS = {
-    "ref": "holding for a normative reference",
-    "missref": "awaiting a missing normative reference",
-    "tooling-issue": "waiting on a publication tooling issue",
-    "blocked": "Datatracker gives no reason",
+    "Blocked": None,
+    "REF": "holding for a normative reference",
+    "MISSREF": "awaiting a missing normative reference",
+    "TI": "publication tooling issue",
 }
+
+#: The day Datatracker rewrote queue states in bulk (`MISSREF` to `Blocked`,
+#: `EDIT` to `In Progress`, …), so a change dated then may be only a new label.
+_QUEUE_CONVERSION = "2026-05-20"
 
 #: Human label per agenda-eligibility signal (`live_lookup.DraftStatus`).
 _ELIGIBILITY_LABELS = {
@@ -879,6 +883,19 @@ _ELIGIBILITY_LABELS = {
 }
 
 
+def _hold_start(changes: List["StateChange"]) -> str:
+    """When the unbroken run of hold states ending `changes` began. A row that
+    names no earlier state is a fresh entry into the queue, ending the run."""
+    start = changes[-1].date
+    for change in reversed(changes):
+        if change.state not in _QUEUE_HOLDS:
+            break
+        start = change.date
+        if change.previous is None:
+            break
+    return start
+
+
 def _rfc_editor_line(status: "DraftStatus", history: "StateHistory") -> Optional[str]:
     """The queue line, for a draft that is (or should be) with the RFC Editor."""
     state = status.rfc_editor_state
@@ -888,13 +905,19 @@ def _rfc_editor_line(status: "DraftStatus", history: "StateHistory") -> Optional
             return "- **RFC Editor state:** not reported by Datatracker"
         return None
     line = f"- **RFC Editor state:** {state}"
-    hold = _QUEUE_HOLDS.get(status.rfc_editor_state_slug or "")
-    if hold:
-        line += f" (on hold: {hold})"
     dated = [c for c in history.changes if c.track == "RFC Editor"]
-    if dated and dated[-1].state == state:
+    latest = dated[-1] if dated and dated[-1].state == state else None
+    # A date is only a start if no older row went unread.
+    since = latest is not None and history.complete
+    if state in _QUEUE_HOLDS:
+        line += " (on hold"
+        if since:
+            line += f" since {_hold_start(dated)}"
+        reason = latest.reason if latest else None
+        reason = reason or _QUEUE_HOLDS[state]
+        line += f"; reason: {reason})" if reason else ")"
+    elif since and dated[-1].date != _QUEUE_CONVERSION:
         line += f", since {dated[-1].date}"
-    # The oldest row is only the entry date if no older row went unread.
     if dated and history.complete:
         line += f"; first entered the queue {dated[0].date}"
     return line
@@ -906,7 +929,8 @@ def _history_lines(history: "StateHistory") -> List[str]:
     for date, day in itertools.groupby(history.changes, key=lambda c: c.date):
         tracks: Dict[str, List[str]] = {}
         for change in day:
-            tracks.setdefault(change.track or "", []).append(change.state)
+            reason = f" ({change.reason})" if change.reason else ""
+            tracks.setdefault(change.track or "", []).append(change.state + reason)
         parts = [
             (f"{track}: " if track else "") + " → ".join(states)
             for track, states in tracks.items()
@@ -918,7 +942,14 @@ def _history_lines(history: "StateHistory") -> List[str]:
             "missing and a missing date says nothing. Try again shortly._"
         )
     elif not history.changes:
-        lines.append("_Datatracker records no state changes._")
+        lines.append("_No WG/stream, IESG or RFC Editor state changes recorded._")
+    if any(
+        c.track == "RFC Editor" and c.date == _QUEUE_CONVERSION for c in history.changes
+    ):
+        lines.append(
+            f"_Datatracker converted its RFC Editor states on {_QUEUE_CONVERSION}, "
+            "so a change on that date may be only a new label for an older state._"
+        )
     return lines
 
 
@@ -945,9 +976,9 @@ def tool_draft_status(name: str) -> str:
 
     **Also answers "how long has it been waiting" and "why is it stuck
     in the RFC Editor queue".** A queued draft gets its RFC Editor state,
-    with any hold and when it began, and every draft gets a dated history
-    of its WG/stream, IESG and RFC Editor states, including holds applied
-    and released.
+    with whether it is on hold, since when and why (a stream hold, a
+    reference not yet received, …), and every draft gets a dated history of
+    its WG/stream, IESG and RFC Editor states.
 
     Live (short TTL + freshness stamp; it reaches the network).
 
