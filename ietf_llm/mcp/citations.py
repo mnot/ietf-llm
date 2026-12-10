@@ -1,8 +1,10 @@
-"""Citation tools: find_citations, find_message_citations."""
+"""The find_citations tool: citations of a draft, an issue or PR, or the
+messages in one file."""
 
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -10,8 +12,10 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ..config.service import gather_suggestion
 from ..formats.citations import normalize_draft_name
 from ..formats.item_refs import (
+    HEADER_LINES,
     ITEM_CITATIONS_DIGEST,
     item_ref,
+    parse_item_header,
     parse_item_ref,
     read_item_section,
 )
@@ -25,7 +29,7 @@ from ..paths import digest_path
 from .annotations import offline_read
 from .banners import with_freshness
 from .drafts import MAX_WINDOW_CHARS, fitting_globs, partial_notice
-from .guards import corpus_files_dir, requires_corpus
+from .guards import corpus_files_dir, requires_corpus, safe_path
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -33,58 +37,76 @@ if TYPE_CHECKING:
 
 
 _SOURCE_ORDER = ("issues", "pulls", "threads")
+_MESSAGE_DIRS = ("threads/", "issues/", "pulls/")
 
 
 @requires_corpus
-def tool_find_citations(
-    wg: str, draft_name: str, file_pattern: Optional[str] = None
+def tool_find_citations(  # noqa: PLR0911
+    wg: str,
+    target: str,
+    file_pattern: Optional[str] = None,
+    chunk_idx: Optional[int] = None,
 ) -> str:
-    """Find every mailing-list thread, GitHub issue or pull request in
-    an IETF/IRTF effort that cites a given Internet-Draft, or a given
-    GitHub issue or pull request.
+    """Who cites what, in an IETF/IRTF effort. `target` is one of:
 
-    The gather step scans per-thread, per-issue and per-PR markdown
-    files for `draft-...` references and records them in
-    `digests/citations.md`. This tool reads that digest for the
-    given draft name and returns each citing file plus the
-    chunk_idx and a short context excerpt.
+    **An Internet-Draft** (`draft-foo-bar`, `-07` / `.txt` optional): the
+    threads, issues and PRs that cite it, with chunk_idx and an excerpt. For
+    "is this draft being discussed, and where?".
 
-    Use when:
-      - Reading a draft and wanting the surrounding list discussion
-        ("what threads engage with this draft?").
-      - Reading a thread that mentions a draft and wanting to find
-        the *other* threads that engage the same draft.
-      - Triaging "is this draft actually being discussed in the WG"
-        from a count alone (overview's Documents section shows the
-        count inline; this tool drills into the locations).
+    **A GitHub issue or PR** (`owner/repo#N` or its URL): the messages citing
+    it. A bare `#N` in a thread counts only when one gathered repo has that
+    number and the message falls between the item's opening and 60 days after
+    its last update (120 for #20 and up), so an old item cited by number alone
+    can be missed. `[subject]` marks a thread whose first subject names the
+    item. Items cited by URL but not gathered are listed, marked so. Bot
+    messages aren't counted.
 
-    `draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,
-    `draft-foo-bar.txt` — version suffix stripped before lookup.
+    **A message file** (`threads/<file>.md`, `issues/<repo>/<n>.md`,
+    `pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): links by archive
+    permalink, in either form (mailarchive or w3.org/mid). **Inbound** is who
+    cites it (a thread file only; for an issue or PR pass `owner/repo#N`),
+    **Outbound** what it cites, as a local `file` / `chunk_idx` or flagged
+    external. For a thread, **Opens by citing** names the one other thread its
+    first gathered message cites, when it cites no other message, and **Threads
+    that open by citing this** gives the reverse: often a split or follow-on (a
+    reply opener or a stock footnote shows neither). For tracing a dispute,
+    appeal or split to its origin.
 
-    Pass `owner/repo#N` (or the item's GitHub URL) instead for the
-    messages citing that issue or PR, read from
-    `digests/item_citations.md`. A URL names its repo; a bare `#N` in a
-    thread is credited only when one gathered repo has that number and
-    the message falls between the item's opening and 60 days after its
-    last update (120 days for #20 and up), so a citation of an old item
-    by number alone can be missing. A
-    `[subject]` entry is a thread whose first subject names the item —
-    what the thread is about. Items cited by URL but not gathered are
-    listed too, marked so. Messages from bots, such as the weekly
-    repository activity digest, aren't counted.
-
-    `file_pattern` is a glob over the citing file's path (`issues/*`,
-    `pulls/*`, `threads/2025-*`). A heavily cited draft can have
-    hundreds of citations: a reply over 40,000 characters gives issues,
-    pulls and threads an equal share, newest kept, says `PARTIAL RESULT`
-    at both ends with how many of each were shown, and names
-    `file_pattern` globs that reach the rest and fit the budget.
+    `file_pattern` (draft and issue / PR targets) is a glob over the citing
+    path (`issues/*`, `threads/2025-*`). A reply is capped at 40,000
+    characters, shared between issues, pulls and threads, newest kept; a capped
+    one says `PARTIAL RESULT` and names globs that reach the rest.
     """
+    path = target.strip().strip("`").lstrip("./")
+    if path.startswith("drafts/") and parse_item_ref(path) is None:
+        target = path = os.path.basename(path)
+    if path.startswith(_MESSAGE_DIRS) and parse_item_ref(path) is None:
+        if not path.endswith(".md"):
+            return (
+                f"`{target}` looks like a message file but doesn't end `.md`; pass "
+                "the whole path, as `search_corpus` or `list_files` gives it."
+            )
+        if file_pattern is not None:
+            return "`file_pattern` doesn't apply to a message file; use `chunk_idx`."
+        reply = _message_citations(wg, path, chunk_idx)
+        if path.startswith("threads/"):
+            return reply
+        return f"{_item_form_note(wg, path)}\n\n{reply}"
+    if path.endswith(".md") and not path.lower().startswith("draft-"):
+        return (
+            f"`{target}` isn't a draft name or a message file's whole path "
+            "(`threads/…`, `issues/…` or `pulls/…`, as `search_corpus` gives it)."
+        )
+    if chunk_idx is not None:
+        return (
+            "`chunk_idx` scopes a message file (`threads/…`, `issues/…`, "
+            f"`pulls/…`); `{target}` isn't one."
+        )
     # Reads `digests/citations.md`, built at gather time by
     # `gather.sources.citations.scan_citations`. A citation is one distinct
     # source (thread, issue or PR), however often it names the draft, and the
     # name is normalised as the scanner does (lowercase, version stripped).
-    item_reply = _item_reply(wg, draft_name, file_pattern)
+    item_reply = _item_reply(wg, target, file_pattern)
     if item_reply is not None:
         return item_reply
     cache = corpus_files_dir(wg)
@@ -96,7 +118,7 @@ def tool_find_citations(
             "files reference any drafts, or this corpus was gathered with "
             f"an older version — {gather_suggestion(wg, purpose='to rebuild', force=True)}.",
         )
-    normalised = normalize_draft_name(draft_name)
+    normalised = normalize_draft_name(target)
     try:
         with open(citations_md, "r", encoding="utf-8") as fh:
             text = fh.read()
@@ -129,6 +151,23 @@ def tool_find_citations(
             )
     return with_freshness(
         wg, _render_bullets(f"# Citations for `{normalised}` in {wg}\n", bullets)
+    )
+
+
+def _item_form_note(wg: str, path: str) -> str:
+    """For an issue or PR file. The message graph only holds links to mail, so
+    it can't show who cites the item."""
+    ref = "owner/repo#N"
+    full = safe_path(wg, path)
+    stem = os.path.splitext(os.path.basename(path))[0]
+    if full and stem.isdigit():
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            header = parse_item_header(itertools.islice(fh, HEADER_LINES))
+        if header:
+            ref = item_ref(header.repo, int(stem))
+    return (
+        "_This covers links to mail messages only. For who cites the issue or PR "
+        f'itself, call `find_citations("{wg}", "{ref}")`._'
     )
 
 
@@ -352,40 +391,9 @@ def _opens_with_reply(cache: str, path: str) -> bool:
         return False
 
 
-@requires_corpus
-def tool_find_message_citations(
-    wg: str, file: str, chunk_idx: Optional[int] = None
-) -> str:
-    """Walk the message reference graph for a thread / issue / PR file —
-    which messages cite it, and which archive links it cites.
-
-    Messages cite *other messages* by archive permalink constantly:
-    an appeal links the message being appealed, a split thread links the
-    message it forked from, a reply footnotes the one it answers. The
-    gather step resolves those links into `digests/message_citations.md`;
-    this reads the graph for one file.
-
-    Returns **Inbound** (other messages that cite this file — the
-    reverse index `get_by_url` can't give you) and **Outbound** (the
-    archive links this file cites, each resolved to a local
-    `file` / `chunk_idx` to pivot on, or flagged external — a message
-    not gathered here, often another list to gather and retry).
-    For a thread, **Opens by citing** names the one other thread its
-    first gathered message cites, when it cites no other message, and
-    **Threads that open by citing this** gives the reverse. Often a split
-    or follow-on; a reply opener or a stock footnote shows neither.
-
-    Use when:
-      - Reading a message whose body footnotes an archive URL and you
-        want the message behind it (or `get_by_url` for one URL).
-      - Tracing a dispute / appeal / split thread back to its origin.
-      - Asking "who else referenced this message or decision?".
-
-    `file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,
-    `pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. A
-    link in either archive form (`mailarchive.ietf.org/arch/msg/…` or
-    `w3.org/mid/…`) resolves to a message stored under the other.
-    """
+def _message_citations(wg: str, target: str, chunk_idx: Optional[int]) -> str:
+    """The message reference graph for one file, from
+    `digests/message_citations.md`."""
     cache = corpus_files_dir(wg)
     md = digest_path(cache, "message_citations")
     if not os.path.isfile(md):
@@ -401,7 +409,6 @@ def tool_find_message_citations(
             text = fh.read()
     except OSError:
         return f"Couldn't read message-citations digest for {wg}."
-    target = file.strip().strip("`").lstrip("./")
     resolved, external = _parse_message_citations(text)
 
     def _match(path: str, chunk: int) -> bool:
@@ -501,14 +508,5 @@ def tool_find_message_citations(
 
 def register(server: "MCPServer") -> None:
     register_tool(
-        server,
-        "find_citations",
-        tool_find_citations,
-        offline_read("Find draft citations"),
-    )
-    register_tool(
-        server,
-        "find_message_citations",
-        tool_find_message_citations,
-        offline_read("Find message citations"),
+        server, "find_citations", tool_find_citations, offline_read("Find citations")
     )

@@ -318,7 +318,7 @@ def test_format_lists_candidates_and_recommendation(
         )
     )
     assert "✓ track" in text and "fakewg/spec-active" in text
-    assert 'github=["fakewg/spec-active"]' in text
+    assert "`ietf-llm gather fakewg --github fakewg/spec-active`" in text
 
 
 def test_format_appends_throttle_caveat() -> None:
@@ -457,6 +457,6 @@ def test_autotrack_commits_when_incomplete_but_some_found(
     assert args.github == ["fakewg/spec-active"]
     assert config.load("fakewg", "gather").get("github_discovered") is True
     blob = " ".join(notes).lower()
-    assert "discover-github" in blob or "suggest_github_repos" in blob
+    assert "discover-github" in blob
     # The misleading "re-gather with force" recovery hint is gone.
     assert "force" not in blob

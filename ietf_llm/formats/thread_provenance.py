@@ -2,7 +2,7 @@
 that link threads.
 
 The citation rule is shared by the gather that writes it into the thread
-file's header (`gather.sources.mail_threads`) and `find_message_citations`,
+file's header (`gather.sources.mail_threads`) and `find_citations`,
 which renders it from the message-citation digest, so the two agree once a
 gather completes. The header also carries the renamed-subject link
 (`New (was: Old)`) that gather finds by subject. `read_topic` and

@@ -185,7 +185,7 @@ def test_chunks_batch_reads_one_version_across_a_publish(
 
     monkeypatch.setattr(mcp.chunks, "get_chunk", chunk_from_staged_version)
     requests = [{"file": f"threads/{n}.md", "chunk_idx": 0} for n in "ab"]
-    out = mcp.chunks.tool_get_chunks_batch("tls", requests)
+    out = mcp.chunks.tool_get_chunk("tls", requests=requests)
     assert store.resolve_current("tls") == "v2"
     assert out.count("\n\nv1") == 2, out
     assert "v2" not in out
@@ -223,7 +223,7 @@ def test_chunks_batch_retries_whole_batch_when_its_version_vanishes(
         return (file, str(version), None, None)
 
     monkeypatch.setattr(mcp.chunks, "get_chunk", vanish_on_second)
-    out = mcp.chunks.tool_get_chunks_batch("tls", _BATCH)
+    out = mcp.chunks.tool_get_chunk("tls", requests=_BATCH)
     assert out.count("## threads/a.md @ chunk 0") == 1, out
     assert out.count("## threads/b.md @ chunk 0") == 1, out
     assert out.count("\n\nv2") == 2, out
@@ -243,7 +243,7 @@ def test_chunks_batch_gives_up_after_a_second_vanish(
         raise VersionVanished(wg, str(pinned_version(wg)), "v2")
 
     monkeypatch.setattr(mcp.chunks, "get_chunk", always_vanish)
-    out = mcp.chunks.tool_get_chunks_batch("tls", _BATCH)
+    out = mcp.chunks.tool_get_chunk("tls", requests=_BATCH)
     assert "Re-run the request" in out
     assert "## threads/" not in out
 

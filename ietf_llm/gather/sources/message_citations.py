@@ -16,7 +16,7 @@ same for `draft-…` references). It scans the per-thread and per-issue
 markdown files for `mailarchive.ietf.org/arch/msg/…` and
 `www.w3.org/mid/…` URLs, resolves each against the `_Archived-At:_`
 permalinks stamped on the gathered messages, and renders
-`digests/message_citations.md`, consumed by the `find_message_citations`
+`digests/message_citations.md`, consumed by the `find_citations`
 MCP tool.
 
 Detection rules:
@@ -306,7 +306,7 @@ def write_message_citations_digest(
     None if there were no citations.
 
     On empty, drop any digest left by an earlier gather (see
-    `remove_stale_digest`) so `find_message_citations` reports "no
+    `remove_stale_digest`) so `find_citations` reports "no
     digest" rather than stale citation edges.
     """
     if not citations:

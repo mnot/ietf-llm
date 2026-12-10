@@ -1,4 +1,5 @@
-"""Thread / topic tools: read_topic, find_replies, tally_positions."""
+"""Thread / topic tools: read_topic, tally_positions, and the reply walk
+behind `get_chunk_text(replies=True)`."""
 
 from __future__ import annotations
 
@@ -202,7 +203,7 @@ def _thread_links(wg: str, files: List[str]) -> List[str]:
         "or a split under a new subject; a call's outcome is often posted "
         "under one. **Opens by citing**: the one other thread its first message "
         "cites -- often a split or follow-on, sometimes just a reference "
-        "(`find_message_citations` for the messages)._",
+        '(`find_citations(corpus, "<thread file>")` for the messages)._',
         *links,
         "",
     ]
@@ -490,7 +491,8 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     out.append(
         "_Messages are numbered `[1..N]` in this chronological order; a "
         "`reply to [k]` points to that number here, not a per-file index. "
-        "`chunk` is the per-file index for `get_chunk_text` / `find_replies`._"
+        "`chunk` is the per-file index for `get_chunk_text` (`replies=True` "
+        "for the replies to it)._"
     )
     if truncated_note:
         out.append(truncated_note)
@@ -561,43 +563,15 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     return with_freshness(wg, "\n".join(out))
 
 
-@requires_corpus
-def tool_find_replies(
-    wg: str,
-    file: str,
-    chunk_idx: int,
-    max_messages: int = 20,
-) -> str:
-    """Return every transitive reply to a specific mailing-list
-    thread message in an ietf-llm corpus, in chronological order,
-    with full bodies.
-
-    Use when an assertion or claim lands in a message and you want
-    to know whether it was challenged, refuted, or extended in the
-    same thread. The reply graph (built from `(reply to [N])`
-    markers in the thread file) is walked transitively — children,
-    grandchildren, and beyond — and each descendant is returned
-    as a full message body, not a snippet.
-
-    Companion to `read_topic(include_replies=True)`:
-      - `read_topic` starts from a *query*, anchors on matched
-        messages, optionally pulls their replies.
-      - `find_replies` starts from a specific *message*. Use this
-        when you know which message you want responses to.
-
-    Thread files only — issue comments are linear, so for an
-    issue file `get_chunk_text(end_chunk_idx=...)` is the right
-    call to read comments after a given index.
-
-    Bounded at 20 messages by default; raise `max_messages` for
-    deep sub-threads. Bodies over 4 KB are truncated with a
-    pointer to `get_chunk_text` for the full text.
-    """
+def render_replies(wg: str, file: str, chunk_idx: int, max_messages: int) -> str:
+    """Every transitive reply to one thread message, oldest first, for
+    `get_chunk_text(replies=True)`. Unguarded: the caller holds the corpus's
+    version pin."""
     # Walks the reply graph within the one file: a reply lives in the same
     # thread by construction, so there are no cross-file replies.
     if not file.lower().startswith("threads/"):
         return (
-            f"`{file}` is not a thread file. find_replies walks "
+            f"`{file}` is not a thread file. `replies=True` walks "
             "(reply to [N]) markers, which only thread files carry. "
             "For an issue file (`issues/…/N.md`), comments are linear: "
             "use `get_chunk_text(end_chunk_idx=...)` to read comments "
@@ -839,9 +813,6 @@ def tool_tally_positions(
 
 
 def register(server: "MCPServer") -> None:
-    register_tool(
-        server, "find_replies", tool_find_replies, offline_read("Find replies")
-    )
     register_tool(
         server, "tally_positions", tool_tally_positions, offline_read("Tally positions")
     )

@@ -132,8 +132,24 @@ CASES: Dict[str, Case] = {
     ),
     "get_chunk_text": Case(
         chunks.tool_get_chunk,
-        {"corpus": "wg", "file": THREAD, "chunk_idx": 0, "end_chunk_idx": 1},
-        {"wg": "wg", "file": THREAD, "chunk_idx": 0, "end_chunk_idx": 1},
+        {
+            "corpus": "wg",
+            "file": THREAD,
+            "chunk_idx": 0,
+            "end_chunk_idx": 1,
+            "requests": [{"file": THREAD, "chunk_idx": 2}],
+            "replies": True,
+            "max_messages": 7,
+        },
+        {
+            "wg": "wg",
+            "file": THREAD,
+            "chunk_idx": 0,
+            "end_chunk_idx": 1,
+            "requests": [{"file": THREAD, "chunk_idx": 2}],
+            "replies": True,
+            "max_messages": 7,
+        },
     ),
 }
 
@@ -145,7 +161,6 @@ NX_EXEMPT: Dict[str, str] = {
     "start_gather": "creates the corpus",
     "stop_gather": "acts on a gather token, not on cached files",
     "gather_status": "reports on gathers, including ones not yet cached",
-    "suggest_github_repos": "reads the Datatracker, not the cache",
     "meeting_schedule": "reads the Datatracker, not the cache",
 }
 
@@ -156,13 +171,13 @@ SAMPLE: Dict[str, Any] = {
     "chunk_idx": 0,
     "corpora": ["wg"],
     "corpus": "wg",
-    "draft_name": DRAFT,
     "file": THREAD,
     "name": DRAFT,
     "number": "1",
     "pattern": "MLKEM",
     "query": "mlkem",
     "requests": [{"file": THREAD, "chunk_idx": 0}],
+    "target": DRAFT,
     "rfc": "9111",
     "token": "tok",
     "url": "https://mailarchive.ietf.org/arch/msg/wg/aaa/",
@@ -412,6 +427,14 @@ def _seeded(isolated_home: Path) -> Path:
     return isolated_home
 
 
+#: One call per way `get_chunk_text` reads, which no single argument set covers.
+_CHUNK_MODES: List[Dict[str, Any]] = [
+    {"file": THREAD, "chunk_idx": 0, "end_chunk_idx": 1},
+    {"requests": [{"file": THREAD, "chunk_idx": 1}]},
+    {"file": THREAD, "chunk_idx": 1, "replies": True, "max_messages": 7},
+]
+
+
 @pytest.mark.anyio
 async def test_the_wire_call_returns_what_the_direct_call_does(
     monkeypatch: pytest.MonkeyPatch, seeded: Path
@@ -431,7 +454,29 @@ async def test_the_wire_call_returns_what_the_direct_call_does(
             direct = case.target(**params)
             if over_the_wire != direct or over_the_wire.startswith("Error"):
                 wrong.append(f"{name} ({label}): {over_the_wire[:80]!r}")
+    for mode in _CHUNK_MODES:
+        over_the_wire = _text(
+            await server.call_tool("get_chunk_text", {"corpus": "wg", **mode})
+        )
+        direct = chunks.tool_get_chunk("wg", **mode)
+        if over_the_wire != direct or over_the_wire.startswith(("Error", "Pass ")):
+            wrong.append(f"get_chunk_text {mode}: {over_the_wire[:80]!r}")
     assert not wrong
+
+
+@pytest.mark.anyio
+async def test_null_means_omitted_for_a_mode_argument(
+    monkeypatch: pytest.MonkeyPatch, seeded: Path
+) -> None:
+    server = _server(monkeypatch, gather_on=False)
+    requests = [{"file": THREAD, "chunk_idx": 1}]
+    for name, args, null in (
+        ("meetings", {"corpus": "wg"}, "meeting"),
+        ("get_chunk_text", {"corpus": "wg", "requests": requests}, "file"),
+        ("get_group_info", {"acronym": "wg"}, "timeline"),
+    ):
+        omitted = _text(await server.call_tool(name, args))
+        assert _text(await server.call_tool(name, {**args, null: None})) == omitted
 
 
 # --- a typo'd corpus ------------------------------------------------------
@@ -468,8 +513,7 @@ async def test_every_corpus_tool_rejects_an_unknown_corpus_without_a_cache_dir(
         "find_related",
         "get_issue",
         "list_drafts",
-        "list_meetings",
-        "read_minutes",
+        "meetings",
         "grep_corpus",
     } <= checked
 
@@ -534,7 +578,6 @@ UNGUARDED: Dict[str, str] = {
     "get_group_info": "reads the chartered-group mirror",
     "search_groups": "reads the chartered-group mirror",
     "list_milestones": "reads the chartered-group mirror",
-    "group_timeline": "reads the chartered-group mirror",
     "read_ietf_interpretation_norms": "a packaged document",
     "read_ietf_participation_norms": "a packaged document",
     "person_attendance": "reads the Datatracker",
@@ -543,7 +586,6 @@ UNGUARDED: Dict[str, str] = {
     "posted_drafts": "reads the Datatracker",
     "diff_draft": "names a draft, not a corpus; reads the IETF archive",
     "meeting_schedule": "reads the Datatracker",
-    "suggest_github_repos": "reads the Datatracker",
     "start_gather": "creates the corpus",
     "gather_status": "reports on gathers, including ones not yet cached",
     "stop_gather": "acts on a gather token, not on cached files",

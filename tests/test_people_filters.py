@@ -380,6 +380,7 @@ def test_zero_is_a_value_not_an_unset_filter(isolated_home: Path) -> None:
 # Written out by hand so a slip in SUPPORTED_FILTERS is caught, not echoed.
 _EXPECTED = {
     "index": set(),
+    "labels": set(),
     "issues": {"state", "label", "author", "limit", "sort"},
     "pulls": {"state", "label", "author", "limit", "sort"},
     "threads": {"since", "until", "min_messages", "limit", "subject", "sort"},

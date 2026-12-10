@@ -57,6 +57,7 @@ _BODY_KINDS = frozenset({"issues", "pulls"})
 #: kind is a table of rows with a recency order; `index` is not filterable.
 SUPPORTED_FILTERS: Dict[str, "frozenset[str]"] = {
     "index": frozenset(),
+    "labels": frozenset(),
     "issues": frozenset({"state", "label", "author", "limit", "sort"}),
     "pulls": frozenset({"state", "label", "author", "limit", "sort"}),
     "threads": frozenset(

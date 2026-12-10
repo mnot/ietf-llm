@@ -183,7 +183,6 @@ of two modes:
     count, and never written. The replica doesn't get this tool: it would need gather to keep
     previous revisions, which costs a second file per draft and an exclusion from the index, grep
     and export (issue #353).
-  - `suggest_github_repos` always reads GitHub.
   - `overview(live=True)` cross-checks the Datatracker.
   - `person_attendance` reads the Datatracker when the attendance record hasn't been gathered.
   - `get_rfc_info` revalidates the RFC mirror on a stale miss, except on the cloud backend, where a

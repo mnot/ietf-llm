@@ -1,5 +1,4 @@
-"""Chunk + raw-file readers: get_chunk_text, get_chunks_batch,
-get_by_url, read_file_section."""
+"""Chunk + raw-file readers: get_chunk_text, get_by_url, read_file_section."""
 
 from __future__ import annotations
 
@@ -33,6 +32,7 @@ from .guards import (
     stale_indexed_files,
 )
 from .session import regather_call
+from .topic import render_replies
 from .wire import register_tool
 
 if TYPE_CHECKING:
@@ -199,7 +199,7 @@ def _transcript_from_url(wg: str, url: str) -> Optional[str]:
     if not sessions:
         return (
             f"No cached transcript for {url}: `{wg}` holds none for {ref.key}. "
-            "The meeting may be outside the gathered window (`list_meetings` "
+            "The meeting may be outside the gathered window (`meetings` "
             "shows what is gathered)."
         )
     note = ""
@@ -243,30 +243,23 @@ def _transcript_from_url(wg: str, url: str) -> Optional[str]:
     )
 
 
-@requires_corpus
-def tool_get_chunks_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
-    """Fetch multiple chunks from a corpus in one call.
-    `requests` is a list of dicts, each with:
-      - `file` (str): chunk's source file
-      - `chunk_idx` (int): first chunk index
-      - `end_chunk_idx` (int, optional): last chunk index (inclusive)
-        for a range from this file
-
-    Use when search_corpus returned hits across multiple files and
-    you want all of them in one round-trip rather than N calls.
-    Total chunks across all requests are capped at 20.
-    """
+def _get_chunk_batch(wg: str, requests: List[Dict[str, Any]]) -> str:
+    """The `requests=` form of `get_chunk_text`. Unguarded: the caller holds the
+    corpus's version pin."""
     # Defensive against the consumer passing a single dict instead of a
     # list — MCP serialisation can flatten unintentionally.
     if isinstance(requests, dict):
         requests = [requests]
-    if not requests:
-        return "(no requests)"
 
     total = 0
     for req in requests:
         if not isinstance(req, dict):
             return f"Each request must be an object; got {req!r}."
+        if req.get("replies") or req.get("max_messages"):
+            return (
+                "A request can't ask for replies: call once per message with "
+                "`file`, `chunk_idx` and `replies=True`."
+            )
         try:
             start = int(req.get("chunk_idx", 0))
             end = req.get("end_chunk_idx")
@@ -371,7 +364,7 @@ def tool_get_by_url(wg: str, url: str) -> str:  # noqa: PLR0911
             return (
                 f"No cached chunk for {url}: no minutes or agenda gathered in "
                 f"`{wg}` lists it. It may be another group's material or a "
-                "meeting outside the gathered window (`list_meetings` shows "
+                "meeting outside the gathered window (`meetings` shows "
                 "what is gathered)."
             )
         matches = find_chunks_by_url(wg, stamped)
@@ -492,21 +485,54 @@ def _chunks_truncation_notice(wg: str, rows: List[_UrlChunk], cut: int) -> str:
 
 
 @requires_corpus
-def tool_get_chunk(
-    wg: str, file: str, chunk_idx: int, end_chunk_idx: Optional[int] = None
+def tool_get_chunk(  # noqa: PLR0911, PLR0913, PLR0917
+    wg: str,
+    file: Optional[str] = "",
+    chunk_idx: Optional[int] = None,
+    end_chunk_idx: Optional[int] = None,
+    requests: Optional[List[Dict[str, Any]]] = None,
+    replies: bool = False,
+    max_messages: int = 20,
 ) -> str:
-    """Get full text of a chunk (or a consecutive range) from a
-    corpus — typically a single
-    mailing list message, an issue comment, or a draft section,
-    as returned by `search_corpus`.
+    """Get the full text of one or more chunks from a corpus — typically a
+    mailing list message, an issue comment, or a draft section, as returned by
+    `search_corpus`. Also fetches several at once, and the replies to a message.
 
-    Pass `end_chunk_idx` to fetch a consecutive range in one call
-    (e.g. an entire short thread). Range size is capped at
-    20 chunks per call.
+    In a thread or issue file `chunk_idx` is the message's `[N]` number (0 is
+    the file header); in other files chunks count from 0.
+
+    Name them in one of two ways:
+      - `file` + `chunk_idx`, adding `end_chunk_idx` for a consecutive range
+        (e.g. an entire short thread).
+      - `requests`, for hits across several files in one round-trip: a list of
+        objects, each with `file`, `chunk_idx` and optionally `end_chunk_idx`.
+    `end_chunk_idx` is inclusive, and either way a call takes at most 20 chunks,
+    counted across all `requests`.
+
+    `replies=True` (with `file` + `chunk_idx`) returns instead every transitive
+    reply to that message, oldest first, with full bodies — for whether a claim
+    was challenged, refuted or extended in the same thread. Thread files only;
+    issue comments are linear, so read them with `end_chunk_idx`. At most
+    `max_messages` replies (default 20); bodies over 4 KB are truncated.
+    `read_topic(include_replies=True)` is the form that starts from a query
+    rather than a message.
 
     Note: per-corpus digests (`digests/*.md`) are not chunked — use
     `read_digest` for those.
     """
+    if requests:
+        if file or chunk_idx is not None or end_chunk_idx is not None or replies:
+            return (
+                "Pass either `requests` or `file` + `chunk_idx`, not both; "
+                "`replies=True` takes `file` + `chunk_idx`."
+            )
+        return _get_chunk_batch(wg, requests)
+    if not file or chunk_idx is None:
+        return "Pass `file` and `chunk_idx`, or a `requests` list of them."
+    if replies:
+        if end_chunk_idx is not None:
+            return "`replies=True` starts from one message; leave out `end_chunk_idx`."
+        return render_replies(wg, file, chunk_idx, max_messages)
     return _get_chunk(wg, file, chunk_idx, end_chunk_idx)
 
 
@@ -875,9 +901,6 @@ def _filter_summary(msgs: List[_Message], author: str, start: int) -> str:
 
 def register(server: "MCPServer") -> None:
     register_tool(server, "get_chunk_text", tool_get_chunk, offline_read("Read chunk"))
-    register_tool(
-        server, "get_chunks_batch", tool_get_chunks_batch, offline_read("Read chunks")
-    )
     register_tool(
         server,
         "get_by_url",

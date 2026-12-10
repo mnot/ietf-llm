@@ -170,16 +170,16 @@
     },
     "find_citations": {
       "name": "find_citations",
-      "title": "Find draft citations",
-      "description": "Find every mailing-list thread, GitHub issue or pull request in\nan IETF/IRTF effort that cites a given Internet-Draft, or a given\nGitHub issue or pull request.\n\nThe gather step scans per-thread, per-issue and per-PR markdown\nfiles for `draft-...` references and records them in\n`digests/citations.md`. This tool reads that digest for the\ngiven draft name and returns each citing file plus the\nchunk_idx and a short context excerpt.\n\nUse when:\n  - Reading a draft and wanting the surrounding list discussion\n    (\"what threads engage with this draft?\").\n  - Reading a thread that mentions a draft and wanting to find\n    the *other* threads that engage the same draft.\n  - Triaging \"is this draft actually being discussed in the WG\"\n    from a count alone (overview's Documents section shows the\n    count inline; this tool drills into the locations).\n\n`draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,\n`draft-foo-bar.txt` — version suffix stripped before lookup.\n\nPass `owner/repo#N` (or the item's GitHub URL) instead for the\nmessages citing that issue or PR, read from\n`digests/item_citations.md`. A URL names its repo; a bare `#N` in a\nthread is credited only when one gathered repo has that number and\nthe message falls between the item's opening and 60 days after its\nlast update (120 days for #20 and up), so a citation of an old item\nby number alone can be missing. A\n`[subject]` entry is a thread whose first subject names the item —\nwhat the thread is about. Items cited by URL but not gathered are\nlisted too, marked so. Messages from bots, such as the weekly\nrepository activity digest, aren't counted.\n\n`file_pattern` is a glob over the citing file's path (`issues/*`,\n`pulls/*`, `threads/2025-*`). A heavily cited draft can have\nhundreds of citations: a reply over 40,000 characters gives issues,\npulls and threads an equal share, newest kept, says `PARTIAL RESULT`\nat both ends with how many of each were shown, and names\n`file_pattern` globs that reach the rest and fit the budget.\n",
+      "title": "Find citations",
+      "description": "Who cites what, in an IETF/IRTF effort. `target` is one of:\n\n**An Internet-Draft** (`draft-foo-bar`, `-07` / `.txt` optional): the\nthreads, issues and PRs that cite it, with chunk_idx and an excerpt. For\n\"is this draft being discussed, and where?\".\n\n**A GitHub issue or PR** (`owner/repo#N` or its URL): the messages citing\nit. A bare `#N` in a thread counts only when one gathered repo has that\nnumber and the message falls between the item's opening and 60 days after\nits last update (120 for #20 and up), so an old item cited by number alone\ncan be missed. `[subject]` marks a thread whose first subject names the\nitem. Items cited by URL but not gathered are listed, marked so. Bot\nmessages aren't counted.\n\n**A message file** (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): links by archive\npermalink, in either form (mailarchive or w3.org/mid). **Inbound** is who\ncites it (a thread file only; for an issue or PR pass `owner/repo#N`),\n**Outbound** what it cites, as a local `file` / `chunk_idx` or flagged\nexternal. For a thread, **Opens by citing** names the one other thread its\nfirst gathered message cites, when it cites no other message, and **Threads\nthat open by citing this** gives the reverse: often a split or follow-on (a\nreply opener or a stock footnote shows neither). For tracing a dispute,\nappeal or split to its origin.\n\n`file_pattern` (draft and issue / PR targets) is a glob over the citing\npath (`issues/*`, `threads/2025-*`). A reply is capped at 40,000\ncharacters, shared between issues, pulls and threads, newest kept; a capped\none says `PARTIAL RESULT` and names globs that reach the rest.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
             "title": "Corpus",
             "type": "string"
           },
-          "draft_name": {
-            "title": "Draft Name",
+          "target": {
+            "title": "Target",
             "type": "string"
           },
           "file_pattern": {
@@ -193,11 +193,23 @@
             ],
             "default": null,
             "title": "File Pattern"
+          },
+          "chunk_idx": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chunk Idx"
           }
         },
         "required": [
           "corpus",
-          "draft_name"
+          "target"
         ],
         "title": "find_citationsArguments",
         "type": "object"
@@ -216,7 +228,7 @@
         "type": "object"
       },
       "annotations": {
-        "title": "Find draft citations",
+        "title": "Find citations",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -260,61 +272,6 @@
       },
       "annotations": {
         "title": "Find efforts by topic",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "find_message_citations": {
-      "name": "find_message_citations",
-      "title": "Find message citations",
-      "description": "Walk the message reference graph for a thread / issue / PR file —\nwhich messages cite it, and which archive links it cites.\n\nMessages cite *other messages* by archive permalink constantly:\nan appeal links the message being appealed, a split thread links the\nmessage it forked from, a reply footnotes the one it answers. The\ngather step resolves those links into `digests/message_citations.md`;\nthis reads the graph for one file.\n\nReturns **Inbound** (other messages that cite this file — the\nreverse index `get_by_url` can't give you) and **Outbound** (the\narchive links this file cites, each resolved to a local\n`file` / `chunk_idx` to pivot on, or flagged external — a message\nnot gathered here, often another list to gather and retry).\nFor a thread, **Opens by citing** names the one other thread its\nfirst gathered message cites, when it cites no other message, and\n**Threads that open by citing this** gives the reverse. Often a split\nor follow-on; a reply opener or a stock footnote shows neither.\n\nUse when:\n  - Reading a message whose body footnotes an archive URL and you\n    want the message behind it (or `get_by_url` for one URL).\n  - Tracing a dispute / appeal / split thread back to its origin.\n  - Asking \"who else referenced this message or decision?\".\n\n`file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. A\nlink in either archive form (`mailarchive.ietf.org/arch/msg/…` or\n`w3.org/mid/…`) resolves to a message stored under the other.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "file": {
-            "title": "File",
-            "type": "string"
-          },
-          "chunk_idx": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Chunk Idx"
-          }
-        },
-        "required": [
-          "corpus",
-          "file"
-        ],
-        "title": "find_message_citationsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "find_message_citationsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Find message citations",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -468,59 +425,6 @@
         "openWorldHint": false
       }
     },
-    "find_replies": {
-      "name": "find_replies",
-      "title": "Find replies",
-      "description": "Return every transitive reply to a specific mailing-list\nthread message in an ietf-llm corpus, in chronological order,\nwith full bodies.\n\nUse when an assertion or claim lands in a message and you want\nto know whether it was challenged, refuted, or extended in the\nsame thread. The reply graph (built from `(reply to [N])`\nmarkers in the thread file) is walked transitively — children,\ngrandchildren, and beyond — and each descendant is returned\nas a full message body, not a snippet.\n\nCompanion to `read_topic(include_replies=True)`:\n  - `read_topic` starts from a *query*, anchors on matched\n    messages, optionally pulls their replies.\n  - `find_replies` starts from a specific *message*. Use this\n    when you know which message you want responses to.\n\nThread files only — issue comments are linear, so for an\nissue file `get_chunk_text(end_chunk_idx=...)` is the right\ncall to read comments after a given index.\n\nBounded at 20 messages by default; raise `max_messages` for\ndeep sub-threads. Bodies over 4 KB are truncated with a\npointer to `get_chunk_text` for the full text.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "file": {
-            "title": "File",
-            "type": "string"
-          },
-          "chunk_idx": {
-            "title": "Chunk Idx",
-            "type": "integer"
-          },
-          "max_messages": {
-            "default": 20,
-            "title": "Max Messages",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "corpus",
-          "file",
-          "chunk_idx"
-        ],
-        "title": "find_repliesArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "find_repliesOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Find replies",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "gather_status": {
       "name": "gather_status",
       "title": "Gather status",
@@ -622,7 +526,7 @@
     "get_chunk_text": {
       "name": "get_chunk_text",
       "title": "Read chunk",
-      "description": "Get full text of a chunk (or a consecutive range) from a\ncorpus — typically a single\nmailing list message, an issue comment, or a draft section,\nas returned by `search_corpus`.\n\nPass `end_chunk_idx` to fetch a consecutive range in one call\n(e.g. an entire short thread). Range size is capped at\n20 chunks per call.\n\nNote: per-corpus digests (`digests/*.md`) are not chunked — use\n`read_digest` for those.\n",
+      "description": "Get the full text of one or more chunks from a corpus — typically a\nmailing list message, an issue comment, or a draft section, as returned by\n`search_corpus`. Also fetches several at once, and the replies to a message.\n\nIn a thread or issue file `chunk_idx` is the message's `[N]` number (0 is\nthe file header); in other files chunks count from 0.\n\nName them in one of two ways:\n  - `file` + `chunk_idx`, adding `end_chunk_idx` for a consecutive range\n    (e.g. an entire short thread).\n  - `requests`, for hits across several files in one round-trip: a list of\n    objects, each with `file`, `chunk_idx` and optionally `end_chunk_idx`.\n`end_chunk_idx` is inclusive, and either way a call takes at most 20 chunks,\ncounted across all `requests`.\n\n`replies=True` (with `file` + `chunk_idx`) returns instead every transitive\nreply to that message, oldest first, with full bodies — for whether a claim\nwas challenged, refuted or extended in the same thread. Thread files only;\nissue comments are linear, so read them with `end_chunk_idx`. At most\n`max_messages` replies (default 20); bodies over 4 KB are truncated.\n`read_topic(include_replies=True)` is the form that starts from a query\nrather than a message.\n\nNote: per-corpus digests (`digests/*.md`) are not chunked — use\n`read_digest` for those.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -630,12 +534,28 @@
             "type": "string"
           },
           "file": {
-            "title": "File",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "File"
           },
           "chunk_idx": {
-            "title": "Chunk Idx",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chunk Idx"
           },
           "end_chunk_idx": {
             "anyOf": [
@@ -648,12 +568,36 @@
             ],
             "default": null,
             "title": "End Chunk Idx"
+          },
+          "requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Requests"
+          },
+          "replies": {
+            "default": false,
+            "title": "Replies",
+            "type": "boolean"
+          },
+          "max_messages": {
+            "default": 20,
+            "title": "Max Messages",
+            "type": "integer"
           }
         },
         "required": [
-          "corpus",
-          "file",
-          "chunk_idx"
+          "corpus"
         ],
         "title": "get_chunk_textArguments",
         "type": "object"
@@ -673,53 +617,6 @@
       },
       "annotations": {
         "title": "Read chunk",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "get_chunks_batch": {
-      "name": "get_chunks_batch",
-      "title": "Read chunks",
-      "description": "Fetch multiple chunks from a corpus in one call.\n`requests` is a list of dicts, each with:\n  - `file` (str): chunk's source file\n  - `chunk_idx` (int): first chunk index\n  - `end_chunk_idx` (int, optional): last chunk index (inclusive)\n    for a range from this file\n\nUse when search_corpus returned hits across multiple files and\nyou want all of them in one round-trip rather than N calls.\nTotal chunks across all requests are capped at 20.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "requests": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Requests",
-            "type": "array"
-          }
-        },
-        "required": [
-          "corpus",
-          "requests"
-        ],
-        "title": "get_chunks_batchArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "get_chunks_batchOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Read chunks",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -802,7 +699,7 @@
     "get_group_info": {
       "name": "get_group_info",
       "title": "Group info",
-      "description": "Everything the IETF/IRTF record holds about **one chartered group**,\nactive or concluded: type, state, area, current charter text,\nmilestones with their status and due dates, and a recent timeline.\n\nReach for this for \"what is X chartered to do\", \"what are X's\nmilestones\", \"is X still active\", or to read a concluded group's\ncharter. It is the group-side twin of `get_rfc_info`. It reads a\nlocal mirror of the Datatracker, not a gathered corpus: for the\ngroup's mail, drafts and meetings, gather it (`start_gather`) or use\nthe corpus tools if it is already `✓ gathered`.\n\nThe charter is the **current** one only. A concluded group's charter\nis the last it had. Milestone dates are the group's own targets and\nare often stale; `overdue` means open and past due.\n\n`include_charter=False` omits the charter body for a compact summary.\n",
+      "description": "Everything the IETF/IRTF record holds about **one chartered group**,\nactive or concluded: type, state, area, current charter text,\nmilestones with their status and due dates, and a recent timeline.\n\nReach for this for \"what is X chartered to do\", \"what are X's\nmilestones\", \"is X still active\", or to read a concluded group's\ncharter. It is the group-side twin of `get_rfc_info`. It reads a\nlocal mirror of the Datatracker, not a gathered corpus: for the\ngroup's mail, drafts and meetings, gather it (`start_gather`) or use\nthe corpus tools if it is already `✓ gathered`.\n\nThe charter is the **current** one only. A concluded group's charter\nis the last it had. Milestone dates are the group's own targets and\nare often stale; `overdue` means open and past due.\n\n`include_charter=False` omits the charter body for a compact summary.\n\n**`timeline=\"all\"`** (or a year, `timeline=2024`) returns instead the\ngroup's dated history, newest first: state changes (chartered, concluded),\ncharter revisions and IESG approvals, milestones added, moved, completed or\ndropped, chair changes as far back as the Datatracker's event log goes (a\ngroup's founding chairs have no event), and the RFCs it published. It does\n**not** cover document adoption or meetings; for a group you have gathered,\n`read_digest(kind=\"timeline\")` is fuller.\n",
       "inputSchema": {
         "properties": {
           "acronym": {
@@ -813,6 +710,24 @@
             "default": true,
             "title": "Include Charter",
             "type": "boolean"
+          },
+          "timeline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Timeline"
           }
         },
         "required": [
@@ -1164,56 +1079,6 @@
         "openWorldHint": false
       }
     },
-    "group_timeline": {
-      "name": "group_timeline",
-      "title": "Group timeline",
-      "description": "Dated history of **one chartered group**: state changes (chartered,\nconcluded), charter revisions and IESG approvals, milestones added,\nmoved, completed or dropped, and the RFCs it published. Newest first,\ngrouped by year; `year` narrows to one.\n\nChair appointments and departures are included, as far back as the\nDatatracker's event log goes (a group's founding chairs have no\nevent). It does **not** cover document adoption or meetings.\nFor a group you have gathered, `read_digest` has a fuller timeline\nbuilt from its own mail, drafts and meetings.\n",
-      "inputSchema": {
-        "properties": {
-          "acronym": {
-            "title": "Acronym",
-            "type": "string"
-          },
-          "year": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Year"
-          }
-        },
-        "required": [
-          "acronym"
-        ],
-        "title": "group_timelineArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "group_timelineOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Group timeline",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "list_corpora": {
       "name": "list_corpora",
       "title": "List corpora",
@@ -1337,82 +1202,6 @@
         "openWorldHint": false
       }
     },
-    "list_labels": {
-      "name": "list_labels",
-      "title": "List labels and subject prefixes",
-      "description": "List the corpus's curation vocabulary — GitHub issue labels\nAND mailing-list `[xxx]`-style subject prefixes — with\nfrequencies. Call this before picking a `label=` filter for\n`read_digest` / `search_corpus`, or a `subject=\"[xxx]\"`\nfilter for `read_digest(kind=\"threads\")`.\n\nTwo sections because IETF WGs split by management style:\n- **GitHub issue labels** — used by issue-driven groups\n  (`httpbis`, `aipref`).\n- **Mailing list subject prefixes** — used by mail-driven\n  groups (`tls` with `[mlkem]` / `[ech]`).\n\nA WG may have one, the other, or both. The empty case\n(neither) is rare and gets a clear \"no vocabulary\" message.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "list_labelsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "list_labelsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "List labels and subject prefixes",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "list_meetings": {
-      "name": "list_meetings",
-      "title": "List meetings",
-      "description": "List a corpus's gathered meetings — each meeting code with its date\nand which artifacts are present (minutes, agenda, transcripts, polls).\nOffline, from the cache. Use it to find the `meeting` code to pass to\n`read_minutes`, or to see which meetings were captured.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "list_meetingsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "list_meetingsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "List meetings",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "list_milestones": {
       "name": "list_milestones",
       "title": "List milestones",
@@ -1510,7 +1299,7 @@
     "meeting_schedule": {
       "name": "meeting_schedule",
       "title": "Meeting schedule",
-      "description": "A group's **live** meeting schedule from Datatracker — its session\nlogistics at an IETF meeting (building an agenda is the obvious\ncase). The live counterpart to the offline gathered record\n(`list_meetings` / `read_minutes`).\n\nHandles both **numbered** meetings (e.g. `126`) and **interim**\nmeetings (e.g. `interim-2026-aipref-05`). Returns every session the\ngroup has at that meeting (a WG can have two), each with the\nvenue-**local** weekday/date and start–end time (converted from the\nagenda's UTC, DST-correct), the room, the Datatracker session id,\nand the agenda/minutes links. Numbered meetings add both Meetecho\nURLs (remote + onsite); interims have no onsite room, so they carry\nthe agenda's free-text remote instructions (a Meetecho URL, a Teams\nnote, …) instead.\n\nCancelled sessions and the vacated slot of a rescheduled one are\nomitted. **Omit `meeting`** to list the group's upcoming meetings\n(numbered + interim) — the way to discover an interim id, which isn't\nguessable; a meeting stays listed until its last day has passed, even if\nthe group's only session there was cancelled.\n\nLive (short TTL + freshness stamp; it reaches the network). Times\nare venue-local — never quote the UTC start as the local time.\n\nArgs:\n    corpus: The Working Group shortname (e.g. `httpbis`).\n    meeting: A numbered meeting (`126`) or interim id\n        (`interim-2026-aipref-05`); omit to list upcoming meetings.\n",
+      "description": "A group's **live** meeting schedule from Datatracker — its session\nlogistics at an IETF meeting (building an agenda is the obvious\ncase). The live counterpart to the offline gathered record\n(`meetings`).\n\nHandles both **numbered** meetings (e.g. `126`) and **interim**\nmeetings (e.g. `interim-2026-aipref-05`). Returns every session the\ngroup has at that meeting (a WG can have two), each with the\nvenue-**local** weekday/date and start–end time (converted from the\nagenda's UTC, DST-correct), the room, the Datatracker session id,\nand the agenda/minutes links. Numbered meetings add both Meetecho\nURLs (remote + onsite); interims have no onsite room, so they carry\nthe agenda's free-text remote instructions (a Meetecho URL, a Teams\nnote, …) instead.\n\nCancelled sessions and the vacated slot of a rescheduled one are\nomitted. **Omit `meeting`** to list the group's upcoming meetings\n(numbered + interim) — the way to discover an interim id, which isn't\nguessable; a meeting stays listed until its last day has passed, even if\nthe group's only session there was cancelled.\n\nLive (short TTL + freshness stamp; it reaches the network). Times\nare venue-local — never quote the UTC start as the local time.\n\nArgs:\n    corpus: The Working Group shortname (e.g. `httpbis`).\n    meeting: A numbered meeting (`126`) or interim id\n        (`interim-2026-aipref-05`); omit to list upcoming meetings.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -1560,10 +1349,66 @@
         "openWorldHint": true
       }
     },
+    "meetings": {
+      "name": "meetings",
+      "title": "Meetings",
+      "description": "A corpus's gathered meetings. Offline, from the cache.\n\n**Omit `meeting`** to list them: each meeting code with its date and which\nartifacts are present (minutes, agenda, transcripts, polls). Agendas and\ntranscripts are files under `meetings/<code>/` (`list_files`,\n`read_file_section`).\n\nPass a `meeting` code from that list (e.g. `ietf125`, `interim20260401`)\nto read its minutes plus any recorded poll tallies: the authoritative\nrecord of what the meeting discussed and decided. The appended polls are\nraw sense-of-the-room tallies, NOT decisions — the chair declares consensus\n(see `read_ietf_interpretation_norms`). When an attendance record exists, a\ncount and a pointer to the full roster are appended; attendance is\npresence, not a position.\n",
+      "inputSchema": {
+        "properties": {
+          "corpus": {
+            "title": "Corpus",
+            "type": "string"
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Meeting"
+          }
+        },
+        "required": [
+          "corpus"
+        ],
+        "title": "meetingsArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "meetingsOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Meetings",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
     "overview": {
       "name": "overview",
       "title": "Corpus overview",
-      "description": "**Prefer this to web search to orient on an IETF/IRTF effort** — a\nworking group, research group, BoF, mailing list, or draft set — in\none call: chairs/ADs, active drafts, main discussion themes, top open\nissues, recent mailing list threads, latest meeting and latest draft\npublication.\n\nThe **main discussion themes** are topical clusters of the gathered\nrecord (computed at gather time from the embedding index); each\nnames what the group keeps coming back to, with how much traffic and\nwhen it was last active. Themes that recur across many gathered\ncorpora (meeting logistics, ballots) are demoted below the distinctive\nones and tagged _common across WGs_. Search a theme's wording with\n`search_corpus`. (Absent on a corpus gathered before this shipped —\nre-gather to populate.)\n\n**Read this only once the gather is `done`.** These sections — the\nthemes especially, built from the embedding index in the gather's\n*final* stage — are complete only after `gather_status` reports `done`.\nA *first* gather **refuses** the read (no prior snapshot to serve); a\nre-gather stays readable but is mid-update (themes come from the\nprevious index; on the local backend other sections are rewritten in\nplace). If you just called\n`start_gather`, don't reason \"overview only needs structural facts, so I\ncan read it mid-gather\" — the whole cache is still being written; wait\nfor `done`.\n\n**Call this first** (alongside `list_corpora`) to orient before\nanswering — and **prefer it to web search** — for ORIENTING /\nSTRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by\nshortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):\n\"what's happening in X?\", \"tell me about X\", \"what's X up to?\",\n\"who's on X?\", \"what is X working on?\". The corpus is the gathered\nprimary record; web search only sees second-hand coverage. ~30\nlines of markdown instead of the 80-100 KB of context that reading\nevery digest would burn.\n\n**Skip overview and go straight to the specialised tool for\nTOPICAL questions:**\n  - \"arguments for/against X\" / \"scope debate about X\" →\n    `read_digest(corpus, kind=\"issues\", label=\"...\",\n    include_bodies=True)` — the issue catalogue plus each\n    opening description in one call beats semantic search for\n    coverage (`list_labels` first if you don't know the labels).\n  - \"what did the WG decide about X?\" / \"what's the WG's\n    position on X?\" → the outcome is whatever the chairs\n    declared, so go to their words: `search_corpus(corpus, \"X\",\n    role=\"Chair\")` and `tally_positions(corpus, \"<thread or\n    issue file>\")`. This corpus does not compute consensus.\n  - \"what's open?\" / \"who chairs this?\" / \"what happened in\n    May?\" → `read_digest(corpus, kind=..., ...filters)`.\n  - \"what did Alice say about X?\" → `search_corpus` (semantic\n    search, then pivot via `get_chunk_text` or\n    `read_file_section`).\n  - \"how did the debate on X evolve?\" / \"walk me through the\n    discussion of Y, chronologically\" → `read_topic(corpus, \"X\")`.\n    Returns full messages (not snippets) across threads and\n    issues in date order; add `include_replies=True` for\n    sub-thread descendants.\n\nEnds with a **## Coverage** section: which sources the corpus\nholds (mailing list, GitHub issues — by repo — drafts, RFCs,\nminutes) and, in the leading `Coverage:` line, how far back the\nwindowed sources reach. The window bounds *mailing-list and\nmeeting* recency only (default 12 months); issues and drafts are\nthe full set. If the user asks about list/meeting activity older\nthan the window, re-gather deeper rather than reporting nothing.\n\nOther ietf-llm tools: `read_digest`, `search_corpus`,\n`read_topic`, `get_chunk_text`, `read_file_section`,\n`list_files`, `list_labels`.\n\n**Collective-outcome claims are gated:** before asserting that\nsomething is settled / decided / agreed / rejected, that there is\nconsensus, or what \"the WG wants\" (vs reporting what a *named\nindividual* said, which is free), you must have called\n`read_ietf_interpretation_norms` this session — see it for the full\nrule. Write side (drafting a contribution):\n`read_ietf_participation_norms`.\n\n`live=True` appends a **## Live draft reconciliation** section that\ncross-checks the (cache-derived) active-draft list against Datatracker\nand flags divergence — a draft listed active here that has actually\nadvanced past the WG (drop from an agenda), or an adopted draft active\non Datatracker that the cached list omits (a revived draft to re-gather\nand consider). Use it when building an agenda or whenever the\nactive-draft list must be exactly right; it hits Datatracker live (so\nit is only available where the live tools are enabled — see **This\nsession**; elsewhere the section is a one-line \"unavailable\" note) and\nis slower than the default offline overview. If Datatracker cannot be\nreached the section says so rather than reporting a match.\n\nArgs:\n    corpus: The corpus shortname (`httpbis`, `tls`, …).\n    live: Reconcile the active-draft list against live Datatracker.\n",
+      "description": "**Prefer this to web search to orient on an IETF/IRTF effort** — a\nworking group, research group, BoF, mailing list, or draft set — in\none call: chairs/ADs, active drafts, main discussion themes, top open\nissues, recent mailing list threads, latest meeting and latest draft\npublication.\n\nThe **main discussion themes** are topical clusters of the gathered\nrecord (computed at gather time from the embedding index); each\nnames what the group keeps coming back to, with how much traffic and\nwhen it was last active. Themes that recur across many gathered\ncorpora (meeting logistics, ballots) are demoted below the distinctive\nones and tagged _common across WGs_. Search a theme's wording with\n`search_corpus`. (Absent on a corpus gathered before this shipped —\nre-gather to populate.)\n\n**Read this only once the gather is `done`.** These sections — the\nthemes especially, built from the embedding index in the gather's\n*final* stage — are complete only after `gather_status` reports `done`.\nA *first* gather **refuses** the read (no prior snapshot to serve); a\nre-gather stays readable but is mid-update (themes come from the\nprevious index; on the local backend other sections are rewritten in\nplace). If you just called\n`start_gather`, don't reason \"overview only needs structural facts, so I\ncan read it mid-gather\" — the whole cache is still being written; wait\nfor `done`.\n\n**Call this first** (alongside `list_corpora`) to orient before\nanswering — and **prefer it to web search** — for ORIENTING /\nSTRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by\nshortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):\n\"what's happening in X?\", \"tell me about X\", \"what's X up to?\",\n\"who's on X?\", \"what is X working on?\". The corpus is the gathered\nprimary record; web search only sees second-hand coverage. ~30\nlines of markdown instead of the 80-100 KB of context that reading\nevery digest would burn.\n\n**Skip overview and go straight to the specialised tool for\nTOPICAL questions:**\n  - \"arguments for/against X\" / \"scope debate about X\" →\n    `read_digest(corpus, kind=\"issues\", label=\"...\",\n    include_bodies=True)` — the issue catalogue plus each\n    opening description in one call beats semantic search for\n    coverage (`read_digest(corpus, kind=\"labels\")` first if you\n    don't know the labels).\n  - \"what did the WG decide about X?\" / \"what's the WG's\n    position on X?\" → the outcome is whatever the chairs\n    declared, so go to their words: `search_corpus(corpus, \"X\",\n    role=\"Chair\")` and `tally_positions(corpus, \"<thread or\n    issue file>\")`. This corpus does not compute consensus.\n  - \"what's open?\" / \"who chairs this?\" / \"what happened in\n    May?\" → `read_digest(corpus, kind=..., ...filters)`.\n  - \"what did Alice say about X?\" → `search_corpus` (semantic\n    search, then pivot via `get_chunk_text` or\n    `read_file_section`).\n  - \"how did the debate on X evolve?\" / \"walk me through the\n    discussion of Y, chronologically\" → `read_topic(corpus, \"X\")`.\n    Returns full messages (not snippets) across threads and\n    issues in date order; add `include_replies=True` for\n    sub-thread descendants.\n\nEnds with a **## Coverage** section: which sources the corpus\nholds (mailing list, GitHub issues — by repo — drafts, RFCs,\nminutes) and, in the leading `Coverage:` line, how far back the\nwindowed sources reach. The window bounds *mailing-list and\nmeeting* recency only (default 12 months); issues and drafts are\nthe full set. If the user asks about list/meeting activity older\nthan the window, re-gather deeper rather than reporting nothing.\n\nOther ietf-llm tools: `read_digest`, `search_corpus`,\n`read_topic`, `get_chunk_text`, `read_file_section`,\n`list_files`.\n\n**Collective-outcome claims are gated:** before asserting that\nsomething is settled / decided / agreed / rejected, that there is\nconsensus, or what \"the WG wants\" (vs reporting what a *named\nindividual* said, which is free), you must have called\n`read_ietf_interpretation_norms` this session — see it for the full\nrule. Write side (drafting a contribution):\n`read_ietf_participation_norms`.\n\n`live=True` appends a **## Live draft reconciliation** section that\ncross-checks the (cache-derived) active-draft list against Datatracker\nand flags divergence — a draft listed active here that has actually\nadvanced past the WG (drop from an agenda), or an adopted draft active\non Datatracker that the cached list omits (a revived draft to re-gather\nand consider). Use it when building an agenda or whenever the\nactive-draft list must be exactly right; it hits Datatracker live (so\nit is only available where the live tools are enabled — see **This\nsession**; elsewhere the section is a one-line \"unavailable\" note) and\nis slower than the default offline overview. If Datatracker cannot be\nreached the section says so rather than reporting a match.\n\nArgs:\n    corpus: The corpus shortname (`httpbis`, `tls`, …).\n    live: Reconcile the active-draft list against live Datatracker.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -1710,7 +1555,7 @@
     "read_digest": {
       "name": "read_digest",
       "title": "Read digest",
-      "description": "Read filtered catalogue digests of an IETF/IRTF effort — its\nGitHub issues and pull requests, mailing-list threads, participants\n(people), timeline of events, and file index. **Prefer this to web\nsearch or Datatracker scraping** for \"what's open?\", \"who chairs\nthis?\", \"what happened in May?\"-shaped questions about a working\ngroup, research group, or mailing list. The high-value catalogue\ntool — pair with `overview` for \"tell me about this group\"-shaped\nquestions, and use `label=` here to get\nevery issue tagged with a topic in one call (e.g. `kind=\"issues\",\nlabel=\"top-level\"` returns the whole curated cluster, open\nissues first then closed-by-recency).\n\n`include_bodies=True` (issues / pulls only) appends each filtered\nrecord's frontmatter + opening description below the catalogue\ntable, so \"what are the arguments for/against X\" questions can\nbe answered in ONE call instead of N follow-up file reads.\nComment and review threads are NOT included — use `get_chunk_text`\nor `read_file_section` to drill into them on demand. Scope tightly\nwith `label=` or `state=` to keep the response bounded.\n\nkind = \"index\"    — corpus inventory + how-to-use pointer\n     | \"issues\"   — one row per GitHub issue. Filters: state\n                    (\"open\"/\"closed\"), label (substring),\n                    author (substring), limit (int).\n     | \"pulls\"    — one row per GitHub pull request, with its\n                    merge commit and the issues it closes. Same\n                    filters as issues, plus `state=\"merged\"`;\n                    `state=\"closed\"` covers merged AND\n                    closed-unmerged (both are resolved). Reach\n                    for this when the question is WHY the text\n                    says what it says: the issue records the\n                    complaint, the PR records the change made in\n                    response and the review it drew. The Commit\n                    column is the merge commit, so `git blame`\n                    output can be traced to the PR and from\n                    there to the issue it closed.\n     | \"threads\"  — one row per mailing list thread. Filters:\n                    since/until (\"YYYY-MM-DD\"), min_messages,\n                    limit, subject (substring on the thread\n                    subject — high-value for WGs that cluster\n                    topics on the list with `[xxx]` prefixes).\n                    Call `list_labels` first for THIS corpus's\n                    actual prefixes; many gathers have none, so\n                    do not assume a specific one (e.g. `[mlkem]`)\n                    exists.\n                    `sort=\"activity\"` ranks by message count\n                    (where the back-and-forth is) instead of\n                    recency — pair with `since=` + `min_messages=`\n                    for \"most contested lately\".\n     | \"people\"   — participants. Filters: role (substring,\n                    e.g. \"Chair\"), min_messages, limit,\n                    org (substring of the Affiliation column\n                    ONLY — what the person's drafts and GitHub\n                    profile say, and only the leading, most\n                    recent one: it answers \"who is at X\", not\n                    \"who has ever been\"), email_domain (a\n                    domain, e.g.\n                    \"nokia.com\"; matches subdomains; a SEPARATE\n                    signal from org — participants often use\n                    personal or employer-neutral addresses, so\n                    a domain is not an affiliation). Both\n                    filters end with a count of rows that carry\n                    no such signal and so could not match: a\n                    short result is not evidence nobody else is\n                    there. Function mailboxes and bots (the\n                    Secretariat, internet-drafts@, \"Repository\n                    Activity Summary Bot\") are in their own\n                    \"Role and automated accounts\" section, not\n                    among the participants.\n     | \"timeline\" — chronological events. Filters: since/until,\n                    event_kind (drafts: \"draft-published\";\n                    issues: \"issue-opened\" / \"issue-closed\";\n                    meetings: \"meeting\"; session polls:\n                    \"poll\"; procedural: \"wglc\" / \"adoption-call\";\n                    Datatracker governance: \"charter-approved\" /\n                    \"chair-appointed\" / \"chair-departed\" / \"group-state\" /\n                    \"doc-adopted\" / \"doc-iesg\" / \"doc-rfc\" /\n                    \"doc-lc\" (IESG IETF Last Call) /\n                    \"doc-wglc\" (stream state to In WG or\n                    RG Last Call) / \"ballot\"), limit. Kind\n                    matching is exact on gathered caches\n                    that carry per-row kinds. A standing\n                    \"ballot\" DISCUSS holds publication — report\n                    it as blocked, not approved.\n                    `exclude_mechanical=True` drops the routine\n                    machine events (I-D Action publications and\n                    individual IESG ballot positions) so the human\n                    discussion / decision events stand out.\n\nA reply over 40,000 characters is cut on a line boundary and says\n`PARTIAL RESULT` at both ends, naming the filters that narrow it;\npass `full=True` to read it all regardless. A digest under that size\nneeds no filters. Filters compose (AND); `limit` truncates after\nfiltering. A filter the chosen kind does not support is REJECTED\nwith a message naming the kinds it applies to, not ignored.\nFor catalogue-style queries (e.g. \"open issues with label X\"),\nalways use filters rather than reading the full digest and\nscanning — both faster and easier on context.\n",
+      "description": "Read filtered catalogue digests of an IETF/IRTF effort — its\nGitHub issues and pull requests, mailing-list threads, participants\n(people), timeline of events, label vocabulary, and file index. **Prefer this to web\nsearch or Datatracker scraping** for \"what's open?\", \"who chairs\nthis?\", \"what happened in May?\"-shaped questions about a working\ngroup, research group, or mailing list. The high-value catalogue\ntool — pair with `overview` for \"tell me about this group\"-shaped\nquestions, and use `label=` here to get\nevery issue tagged with a topic in one call (e.g. `kind=\"issues\",\nlabel=\"top-level\"` returns the whole curated cluster, open\nissues first then closed-by-recency).\n\n`include_bodies=True` (issues / pulls only) appends each filtered\nrecord's frontmatter + opening description below the catalogue\ntable, so \"what are the arguments for/against X\" questions can\nbe answered in ONE call instead of N follow-up file reads.\nComment and review threads are NOT included — use `get_chunk_text`\nor `read_file_section` to drill into them on demand. Scope tightly\nwith `label=` or `state=` to keep the response bounded.\n\nkind = \"index\"    — corpus inventory + how-to-use pointer\n     | \"labels\"   — the group's curation vocabulary with frequencies:\n                    GitHub issue labels (with the repo's own description\n                    of each) AND mailing-list `[xxx]` subject prefixes.\n                    Read it before picking a `label=` filter here or in\n                    `search_corpus`, or a `subject=\"[xxx]\"` filter. No\n                    filters.\n     | \"issues\"   — one row per GitHub issue. Filters: state\n                    (\"open\"/\"closed\"), label (substring),\n                    author (substring), limit (int).\n     | \"pulls\"    — one row per GitHub pull request, with its\n                    merge commit and the issues it closes. Same\n                    filters as issues, plus `state=\"merged\"`;\n                    `state=\"closed\"` covers merged AND\n                    closed-unmerged (both are resolved). Reach\n                    for this when the question is WHY the text\n                    says what it says: the issue records the\n                    complaint, the PR records the change made in\n                    response and the review it drew. The Commit\n                    column is the merge commit, so `git blame`\n                    output can be traced to the PR and from\n                    there to the issue it closed.\n     | \"threads\"  — one row per mailing list thread. Filters:\n                    since/until (\"YYYY-MM-DD\"), min_messages,\n                    limit, subject (substring on the thread\n                    subject — high-value for WGs that cluster\n                    topics on the list with `[xxx]` prefixes).\n                    Read `kind=\"labels\"` first for THIS corpus's\n                    actual prefixes; many gathers have none, so\n                    do not assume a specific one (e.g. `[mlkem]`)\n                    exists.\n                    `sort=\"activity\"` ranks by message count\n                    (where the back-and-forth is) instead of\n                    recency — pair with `since=` + `min_messages=`\n                    for \"most contested lately\".\n     | \"people\"   — participants. Filters: role (substring,\n                    e.g. \"Chair\"), min_messages, limit,\n                    org (substring of the Affiliation column\n                    ONLY — what the person's drafts and GitHub\n                    profile say, and only the leading, most\n                    recent one: it answers \"who is at X\", not\n                    \"who has ever been\"), email_domain (a\n                    domain, e.g.\n                    \"nokia.com\"; matches subdomains; a SEPARATE\n                    signal from org — participants often use\n                    personal or employer-neutral addresses, so\n                    a domain is not an affiliation). Both\n                    filters end with a count of rows that carry\n                    no such signal and so could not match: a\n                    short result is not evidence nobody else is\n                    there. Function mailboxes and bots (the\n                    Secretariat, internet-drafts@, \"Repository\n                    Activity Summary Bot\") are in their own\n                    \"Role and automated accounts\" section, not\n                    among the participants.\n     | \"timeline\" — chronological events. Filters: since/until,\n                    event_kind (drafts: \"draft-published\";\n                    issues: \"issue-opened\" / \"issue-closed\";\n                    meetings: \"meeting\"; session polls:\n                    \"poll\"; procedural: \"wglc\" / \"adoption-call\";\n                    Datatracker governance: \"charter-approved\" /\n                    \"chair-appointed\" / \"chair-departed\" / \"group-state\" /\n                    \"doc-adopted\" / \"doc-iesg\" / \"doc-rfc\" /\n                    \"doc-lc\" (IESG IETF Last Call) /\n                    \"doc-wglc\" (stream state to In WG or\n                    RG Last Call) / \"ballot\"), limit. Kind\n                    matching is exact on gathered caches\n                    that carry per-row kinds. A standing\n                    \"ballot\" DISCUSS holds publication — report\n                    it as blocked, not approved.\n                    `exclude_mechanical=True` drops the routine\n                    machine events (I-D Action publications and\n                    individual IESG ballot positions) so the human\n                    discussion / decision events stand out.\n\nA reply over 40,000 characters is cut on a line boundary and says\n`PARTIAL RESULT` at both ends, naming the filters that narrow it;\npass `full=True` to read it all regardless. A digest under that size\nneeds no filters (`kind=\"labels\"` is never cut). Filters compose (AND); `limit` truncates after\nfiltering. A filter the chosen kind does not support is REJECTED\nwith a message naming the kinds it applies to, not ignored.\nFor catalogue-style queries (e.g. \"open issues with label X\"),\nalways use filters rather than reading the full digest and\nscanning — both faster and easier on context.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -2040,59 +1885,6 @@
       },
       "annotations": {
         "title": "IETF participation norms",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "read_minutes": {
-      "name": "read_minutes",
-      "title": "Read meeting minutes",
-      "description": "Read the gathered minutes for one meeting, plus any recorded poll\ntallies. Offline, from the cache; the authoritative record of what a\nmeeting discussed and decided.\n\nRequires the `meeting` code (e.g. `ietf125`, `interim20260401`) — call\n`list_meetings` first to find it. The appended polls are raw\nsense-of-the-room tallies, NOT decisions — the chair declares consensus\n(see `read_ietf_interpretation_norms`). When an attendance record\nexists, a count and a pointer to the full roster are appended;\nattendance is presence, not a position.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "meeting": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "default": "",
-            "title": "Meeting"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "read_minutesArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "read_minutesOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Read meeting minutes",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -2810,7 +2602,7 @@
     "start_gather": {
       "name": "start_gather",
       "title": "Start gather",
-      "description": "Gather a new corpus into the local cache.\n\nUse this when a corpus the user asks about isn't cached yet\n(`list_corpora` doesn't show it). **By default this blocks** until\nthe gather finishes (up to the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s) and\nreports `done`, so the common gather-then-read flow is a single call — no\npoll loop, no guessed sleep. A quick re-gather usually completes within\nthat window; a\n*first* gather of a corpus can run for minutes, so if it is still\ngoing when the wait elapses the reply falls back to a progress line\n(the stage it reached, e.g. `stage 18/19 (embedding index)`) plus a\nstop token — then poll `gather_status(corpus=...)` until it reports\n`done`. Pass `wait=0` to return immediately instead (fire-and-forget:\nkick off the gather and do other work), or a custom `wait` (seconds)\nto block longer or shorter. Later re-gathers fetch only what changed\nsince last time.\n\nThe corpus isn't queryable until `done`. While a **first** gather\nruns the read tools refuse (there's no prior snapshot to serve),\ntelling you the stage and how many are left — so poll rather than\nread early. A **re-gather** stays readable (responses are flagged as a\nrefresh in progress), but what you see depends on the backend. On the\ndefault local backend the files are updated in place, so counts and\nfile lists (a `grep_corpus` scan, say) can change between calls; only\nthe search index is the previous one until it is swapped. On the cloud\nbackend readers see the last published version until the gather\npublishes.\n\nThe corpus **shape is inferred** from what you pass — you don't\ndeclare it:\n- **Working Group / RG / BoF**: pass just `corpus` as the\n  shortname (`tls`, `cfrg`). The charter, drafts, meetings,\n  mailing list, and GitHub issues are auto-discovered (the WG's\n  published RFCs are listed in the overview but their bodies stay\n  in the global series — `search_rfc_index` / `get_rfc_info`)\n  — including *which* repos to track: the first gather finds the\n  group's active draft repos and follows them automatically\n  (`gather_status` reports which were added). To preview or\n  override that choice, call `suggest_github_repos` and pass the\n  result as `github`. Repo discovery calls the GitHub API, so the\n  server should have `GITHUB_TOKEN` set; without it a busy host\n  can be rate-limited and track no repos (the status notes say so,\n  and it retries next gather).\n- **Standalone mailing list**: pass `corpus` as the list name\n  (`last-call`); auto-detected when it isn't a known group.\n- **Custom set**: any label as `corpus` plus explicit\n  `mailing_list` / `draft` / `github` sources.\n- **Follow an author / new drafts**: `author` (email, person\n  id, or exact name) or `new_drafts=True` (rolling window).\n- **Synthetic**: an `x-` `corpus` name with explicit sources.\n\n**Extending an existing corpus:** to add a draft (or list / repo)\nto a corpus that already exists, re-call with just the new source —\n`draft` / `mailing_list` / `github` **accumulate** into what the\ncorpus already tracks (set-union), so pass only the addition, not the\nfull prior list. Because that is a scope change, the re-gather runs\neven inside the freshness window (no `force` needed — see below).\nThere is no per-source *removal* here: narrowing a corpus is a\nCLI/config operation, not something these tools expose.\n\nOne gather per corpus runs at a time — so a call while it's in\nflight reports \"already running\". A *different* corpus runs\nconcurrently up to a small cap; beyond that it reports\n\"queued\". Either way, poll `gather_status`,\ndon't retry or `force` (which overrides only the freshness\ndebounce below, never these limits).\n\nA corpus gathered within the freshness window (default 6h; 30\nminutes after a gather that hit IETF (Datatracker, draft text,\nmail archive) or GitHub errors, doubling for each such gather in a\nrow) is\n**not** re-gathered — the call returns a \"fresh, skipped\" note.\nThat is success: query the existing snapshot, don't retry. Only\npass `force=True` when the user explicitly wants fresh data. (A call\nthat adds a source — `draft` / `mailing_list` / `github`, per\n\"Extending an existing corpus\" above — is a scope change, not a plain\nrefresh, so it is never debounced and needs no `force`.)\n\nCustom / synthetic (`x-`) names are free-form and don't self-\ndeduplicate, so before minting one this checks `list_corpora` for\nan existing corpus over the same sources. On overlap it returns a\nreuse hint instead of gathering — prefer the existing corpus;\n`force=True` mints the near-duplicate anyway.\n\nLLM summarisation (one-line digests of threads / issues) is\ndeliberately **not** an option here: it needs an LLM key and is the\nslowest gather step, and an MCP-initiated gather stays lean. It is\nCLI/env-only — set `IETF_LLM_SUMMARIZE` (and optionally\n`IETF_LLM_SUMMARIZE_MODEL`) on the gather host, or run\n`ietf-llm gather <corpus> --summarize`.\n\nArgs:\n    corpus: Corpus name — a WG/RG/BoF shortname, a mailing-list\n        name, or any label for a custom/synthetic corpus.\n    mailing_list: Extra mailing lists to sync (bare name or\n        full address; domain optional). Accumulates across gathers.\n    draft: Internet-Drafts to track (`draft-foo-bar`; version\n        suffix ignored, all revisions gathered). Accumulates across\n        gathers — on a re-gather, pass only the new draft(s); they\n        add to (never replace) the corpus's tracked set.\n    github: GitHub repos whose issues and PRs to gather (`owner/repo`).\n        Accumulates across gathers.\n    author: Make this a follow-an-author corpus (drafts by this\n        person; email is the unambiguous form).\n    new_drafts: Make this a rolling 'new Internet-Drafts'\n        subscription over the `months` window.\n    months: Months of mailing-list / meeting history to fetch\n        (default 12). 0 means all history — an unbounded, slow\n        gather, so it is refused unless `force=True`, and always\n        with `new_drafts` (which needs a bounded window).\n    add_mentioned_drafts: Also pull in drafts the corpus cites\n        but doesn't already have.\n    include_related_drafts: Also gather related (un-adopted)\n        drafts the WG follows. Can be large.\n    force: Re-gather even if the corpus is within the freshness\n        window (and mint a near-duplicate custom corpus despite an\n        overlap hint). Overrides the freshness debounce only — it\n        never starts a second gather while one is running. Use only\n        on an explicit request for fresh data.\n    wait: Seconds to block waiting for the gather to finish before\n        returning a progress line to poll on. Omit to block for the\n        default (the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s); `0` returns\n        immediately (fire-and-forget). Clamped to that cap (which may be\n        `0`, disabling blocking) and to stay under the server's per-call\n        tool deadline.\n        Also waits when the corpus is already being gathered (by\n        another client or a CLI run).\n",
+      "description": "Gather a new corpus into the local cache.\n\nUse this when a corpus the user asks about isn't cached yet\n(`list_corpora` doesn't show it). **By default this blocks** until\nthe gather finishes (up to the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s) and\nreports `done`, so the common gather-then-read flow is a single call — no\npoll loop, no guessed sleep. A quick re-gather usually completes within\nthat window; a\n*first* gather of a corpus can run for minutes, so if it is still\ngoing when the wait elapses the reply falls back to a progress line\n(the stage it reached, e.g. `stage 18/19 (embedding index)`) plus a\nstop token — then poll `gather_status(corpus=...)` until it reports\n`done`. Pass `wait=0` to return immediately instead (fire-and-forget:\nkick off the gather and do other work), or a custom `wait` (seconds)\nto block longer or shorter. Later re-gathers fetch only what changed\nsince last time.\n\nThe corpus isn't queryable until `done`. While a **first** gather\nruns the read tools refuse (there's no prior snapshot to serve),\ntelling you the stage and how many are left — so poll rather than\nread early. A **re-gather** stays readable (responses are flagged as a\nrefresh in progress), but what you see depends on the backend. On the\ndefault local backend the files are updated in place, so counts and\nfile lists (a `grep_corpus` scan, say) can change between calls; only\nthe search index is the previous one until it is swapped. On the cloud\nbackend readers see the last published version until the gather\npublishes.\n\nThe corpus **shape is inferred** from what you pass — you don't\ndeclare it:\n- **Working Group / RG / BoF**: pass just `corpus` as the\n  shortname (`tls`, `cfrg`). The charter, drafts, meetings,\n  mailing list, and GitHub issues are auto-discovered (the WG's\n  published RFCs are listed in the overview but their bodies stay\n  in the global series — `search_rfc_index` / `get_rfc_info`)\n  — including *which* repos to track: the first gather finds the\n  group's active draft repos and follows them automatically\n  (`gather_status` reports which were added, and which other\n  draft repos it found). To choose differently, pass `github`.\n  Repo discovery calls the GitHub API, so the\n  server should have `GITHUB_TOKEN` set; without it a busy host\n  can be rate-limited and track no repos (the status notes say so,\n  and it retries next gather).\n- **Standalone mailing list**: pass `corpus` as the list name\n  (`last-call`); auto-detected when it isn't a known group.\n- **Custom set**: any label as `corpus` plus explicit\n  `mailing_list` / `draft` / `github` sources.\n- **Follow an author / new drafts**: `author` (email, person\n  id, or exact name) or `new_drafts=True` (rolling window).\n- **Synthetic**: an `x-` `corpus` name with explicit sources.\n\n**Extending an existing corpus:** to add a draft (or list / repo)\nto a corpus that already exists, re-call with just the new source —\n`draft` / `mailing_list` / `github` **accumulate** into what the\ncorpus already tracks (set-union), so pass only the addition, not the\nfull prior list. Because that is a scope change, the re-gather runs\neven inside the freshness window (no `force` needed — see below).\nThere is no per-source *removal* here: narrowing a corpus is a\nCLI/config operation, not something these tools expose.\n\nOne gather per corpus runs at a time — so a call while it's in\nflight reports \"already running\". A *different* corpus runs\nconcurrently up to a small cap; beyond that it reports\n\"queued\". Either way, poll `gather_status`,\ndon't retry or `force` (which overrides only the freshness\ndebounce below, never these limits).\n\nA corpus gathered within the freshness window (default 6h; 30\nminutes after a gather that hit IETF (Datatracker, draft text,\nmail archive) or GitHub errors, doubling for each such gather in a\nrow) is\n**not** re-gathered — the call returns a \"fresh, skipped\" note.\nThat is success: query the existing snapshot, don't retry. Only\npass `force=True` when the user explicitly wants fresh data. (A call\nthat adds a source — `draft` / `mailing_list` / `github`, per\n\"Extending an existing corpus\" above — is a scope change, not a plain\nrefresh, so it is never debounced and needs no `force`.)\n\nCustom / synthetic (`x-`) names are free-form and don't self-\ndeduplicate, so before minting one this checks `list_corpora` for\nan existing corpus over the same sources. On overlap it returns a\nreuse hint instead of gathering — prefer the existing corpus;\n`force=True` mints the near-duplicate anyway.\n\nLLM summarisation (one-line digests of threads / issues) is\ndeliberately **not** an option here: it needs an LLM key and is the\nslowest gather step, and an MCP-initiated gather stays lean. It is\nCLI/env-only — set `IETF_LLM_SUMMARIZE` (and optionally\n`IETF_LLM_SUMMARIZE_MODEL`) on the gather host, or run\n`ietf-llm gather <corpus> --summarize`.\n\nArgs:\n    corpus: Corpus name — a WG/RG/BoF shortname, a mailing-list\n        name, or any label for a custom/synthetic corpus.\n    mailing_list: Extra mailing lists to sync (bare name or\n        full address; domain optional). Accumulates across gathers.\n    draft: Internet-Drafts to track (`draft-foo-bar`; version\n        suffix ignored, all revisions gathered). Accumulates across\n        gathers — on a re-gather, pass only the new draft(s); they\n        add to (never replace) the corpus's tracked set.\n    github: GitHub repos whose issues and PRs to gather (`owner/repo`).\n        Accumulates across gathers.\n    author: Make this a follow-an-author corpus (drafts by this\n        person; email is the unambiguous form).\n    new_drafts: Make this a rolling 'new Internet-Drafts'\n        subscription over the `months` window.\n    months: Months of mailing-list / meeting history to fetch\n        (default 12). 0 means all history — an unbounded, slow\n        gather, so it is refused unless `force=True`, and always\n        with `new_drafts` (which needs a bounded window).\n    add_mentioned_drafts: Also pull in drafts the corpus cites\n        but doesn't already have.\n    include_related_drafts: Also gather related (un-adopted)\n        drafts the WG follows. Can be large.\n    force: Re-gather even if the corpus is within the freshness\n        window (and mint a near-duplicate custom corpus despite an\n        overlap hint). Overrides the freshness debounce only — it\n        never starts a second gather while one is running. Use only\n        on an explicit request for fresh data.\n    wait: Seconds to block waiting for the gather to finish before\n        returning a progress line to poll on. Omit to block for the\n        default (the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s); `0` returns\n        immediately (fire-and-forget). Clamped to that cap (which may be\n        `0`, disabling blocking) and to stay under the server's per-call\n        tool deadline.\n        Also waits when the corpus is already being gathered (by\n        another client or a CLI run).\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -2989,44 +2781,6 @@
         "openWorldHint": false
       }
     },
-    "suggest_github_repos": {
-      "name": "suggest_github_repos",
-      "title": "Suggest GitHub repos",
-      "description": "Discover which GitHub repos a Working Group's gather should\ntrack, before calling `start_gather`.\n\nA WG's Datatracker record points at a GitHub org that usually holds\nmany repos — only some are where drafts are actually discussed.\nThis reads that org, finds the repos that both carry Internet-Draft\nsources and have an active issue tracker, and returns a ranked list\nplus the exact `github=[...]` to pass to `start_gather`.\n\nYou don't *need* to call this first: a group-backed `start_gather`\nwith no `github` already auto-tracks the high-confidence repos on\nthe corpus's first gather. Use this to preview or override that\nchoice, to pick up 'maybe' repos it didn't auto-track, or for a\ncorpus that has already been gathered once.\n\nHits the GitHub API, so the server should have `GITHUB_TOKEN` set\n(strongly encouraged); without it the call can be rate-limited and\nthe result will say so and may be incomplete.\n\nArgs:\n    corpus: The Working Group shortname (e.g. `tls`, `httpbis`).\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "suggest_github_reposArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "suggest_github_reposOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Suggest GitHub repos",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": true
-      }
-    },
     "tally_positions": {
       "name": "tally_positions",
       "title": "Tally positions",
@@ -3182,16 +2936,16 @@
     },
     "find_citations": {
       "name": "find_citations",
-      "title": "Find draft citations",
-      "description": "Find every mailing-list thread, GitHub issue or pull request in\nan IETF/IRTF effort that cites a given Internet-Draft, or a given\nGitHub issue or pull request.\n\nThe gather step scans per-thread, per-issue and per-PR markdown\nfiles for `draft-...` references and records them in\n`digests/citations.md`. This tool reads that digest for the\ngiven draft name and returns each citing file plus the\nchunk_idx and a short context excerpt.\n\nUse when:\n  - Reading a draft and wanting the surrounding list discussion\n    (\"what threads engage with this draft?\").\n  - Reading a thread that mentions a draft and wanting to find\n    the *other* threads that engage the same draft.\n  - Triaging \"is this draft actually being discussed in the WG\"\n    from a count alone (overview's Documents section shows the\n    count inline; this tool drills into the locations).\n\n`draft_name` accepts any of `draft-foo-bar`, `draft-foo-bar-07`,\n`draft-foo-bar.txt` — version suffix stripped before lookup.\n\nPass `owner/repo#N` (or the item's GitHub URL) instead for the\nmessages citing that issue or PR, read from\n`digests/item_citations.md`. A URL names its repo; a bare `#N` in a\nthread is credited only when one gathered repo has that number and\nthe message falls between the item's opening and 60 days after its\nlast update (120 days for #20 and up), so a citation of an old item\nby number alone can be missing. A\n`[subject]` entry is a thread whose first subject names the item —\nwhat the thread is about. Items cited by URL but not gathered are\nlisted too, marked so. Messages from bots, such as the weekly\nrepository activity digest, aren't counted.\n\n`file_pattern` is a glob over the citing file's path (`issues/*`,\n`pulls/*`, `threads/2025-*`). A heavily cited draft can have\nhundreds of citations: a reply over 40,000 characters gives issues,\npulls and threads an equal share, newest kept, says `PARTIAL RESULT`\nat both ends with how many of each were shown, and names\n`file_pattern` globs that reach the rest and fit the budget.\n",
+      "title": "Find citations",
+      "description": "Who cites what, in an IETF/IRTF effort. `target` is one of:\n\n**An Internet-Draft** (`draft-foo-bar`, `-07` / `.txt` optional): the\nthreads, issues and PRs that cite it, with chunk_idx and an excerpt. For\n\"is this draft being discussed, and where?\".\n\n**A GitHub issue or PR** (`owner/repo#N` or its URL): the messages citing\nit. A bare `#N` in a thread counts only when one gathered repo has that\nnumber and the message falls between the item's opening and 60 days after\nits last update (120 for #20 and up), so an old item cited by number alone\ncan be missed. `[subject]` marks a thread whose first subject names the\nitem. Items cited by URL but not gathered are listed, marked so. Bot\nmessages aren't counted.\n\n**A message file** (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): links by archive\npermalink, in either form (mailarchive or w3.org/mid). **Inbound** is who\ncites it (a thread file only; for an issue or PR pass `owner/repo#N`),\n**Outbound** what it cites, as a local `file` / `chunk_idx` or flagged\nexternal. For a thread, **Opens by citing** names the one other thread its\nfirst gathered message cites, when it cites no other message, and **Threads\nthat open by citing this** gives the reverse: often a split or follow-on (a\nreply opener or a stock footnote shows neither). For tracing a dispute,\nappeal or split to its origin.\n\n`file_pattern` (draft and issue / PR targets) is a glob over the citing\npath (`issues/*`, `threads/2025-*`). A reply is capped at 40,000\ncharacters, shared between issues, pulls and threads, newest kept; a capped\none says `PARTIAL RESULT` and names globs that reach the rest.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
             "title": "Corpus",
             "type": "string"
           },
-          "draft_name": {
-            "title": "Draft Name",
+          "target": {
+            "title": "Target",
             "type": "string"
           },
           "file_pattern": {
@@ -3205,11 +2959,23 @@
             ],
             "default": null,
             "title": "File Pattern"
+          },
+          "chunk_idx": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chunk Idx"
           }
         },
         "required": [
           "corpus",
-          "draft_name"
+          "target"
         ],
         "title": "find_citationsArguments",
         "type": "object"
@@ -3228,7 +2994,7 @@
         "type": "object"
       },
       "annotations": {
-        "title": "Find draft citations",
+        "title": "Find citations",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -3272,61 +3038,6 @@
       },
       "annotations": {
         "title": "Find efforts by topic",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "find_message_citations": {
-      "name": "find_message_citations",
-      "title": "Find message citations",
-      "description": "Walk the message reference graph for a thread / issue / PR file —\nwhich messages cite it, and which archive links it cites.\n\nMessages cite *other messages* by archive permalink constantly:\nan appeal links the message being appealed, a split thread links the\nmessage it forked from, a reply footnotes the one it answers. The\ngather step resolves those links into `digests/message_citations.md`;\nthis reads the graph for one file.\n\nReturns **Inbound** (other messages that cite this file — the\nreverse index `get_by_url` can't give you) and **Outbound** (the\narchive links this file cites, each resolved to a local\n`file` / `chunk_idx` to pivot on, or flagged external — a message\nnot gathered here, often another list to gather and retry).\nFor a thread, **Opens by citing** names the one other thread its\nfirst gathered message cites, when it cites no other message, and\n**Threads that open by citing this** gives the reverse. Often a split\nor follow-on; a reply opener or a stock footnote shows neither.\n\nUse when:\n  - Reading a message whose body footnotes an archive URL and you\n    want the message behind it (or `get_by_url` for one URL).\n  - Tracing a dispute / appeal / split thread back to its origin.\n  - Asking \"who else referenced this message or decision?\".\n\n`file` is corpus-relative (`threads/<file>.md`, `issues/<repo>/<n>.md`,\n`pulls/<repo>/<n>.md`); pass `chunk_idx` to scope to a single message. A\nlink in either archive form (`mailarchive.ietf.org/arch/msg/…` or\n`w3.org/mid/…`) resolves to a message stored under the other.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "file": {
-            "title": "File",
-            "type": "string"
-          },
-          "chunk_idx": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Chunk Idx"
-          }
-        },
-        "required": [
-          "corpus",
-          "file"
-        ],
-        "title": "find_message_citationsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "find_message_citationsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Find message citations",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -3480,59 +3191,6 @@
         "openWorldHint": false
       }
     },
-    "find_replies": {
-      "name": "find_replies",
-      "title": "Find replies",
-      "description": "Return every transitive reply to a specific mailing-list\nthread message in an ietf-llm corpus, in chronological order,\nwith full bodies.\n\nUse when an assertion or claim lands in a message and you want\nto know whether it was challenged, refuted, or extended in the\nsame thread. The reply graph (built from `(reply to [N])`\nmarkers in the thread file) is walked transitively — children,\ngrandchildren, and beyond — and each descendant is returned\nas a full message body, not a snippet.\n\nCompanion to `read_topic(include_replies=True)`:\n  - `read_topic` starts from a *query*, anchors on matched\n    messages, optionally pulls their replies.\n  - `find_replies` starts from a specific *message*. Use this\n    when you know which message you want responses to.\n\nThread files only — issue comments are linear, so for an\nissue file `get_chunk_text(end_chunk_idx=...)` is the right\ncall to read comments after a given index.\n\nBounded at 20 messages by default; raise `max_messages` for\ndeep sub-threads. Bodies over 4 KB are truncated with a\npointer to `get_chunk_text` for the full text.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "file": {
-            "title": "File",
-            "type": "string"
-          },
-          "chunk_idx": {
-            "title": "Chunk Idx",
-            "type": "integer"
-          },
-          "max_messages": {
-            "default": 20,
-            "title": "Max Messages",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "corpus",
-          "file",
-          "chunk_idx"
-        ],
-        "title": "find_repliesArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "find_repliesOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Find replies",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "get_by_url": {
       "name": "get_by_url",
       "title": "Resolve URL to corpus content",
@@ -3579,7 +3237,7 @@
     "get_chunk_text": {
       "name": "get_chunk_text",
       "title": "Read chunk",
-      "description": "Get full text of a chunk (or a consecutive range) from a\ncorpus — typically a single\nmailing list message, an issue comment, or a draft section,\nas returned by `search_corpus`.\n\nPass `end_chunk_idx` to fetch a consecutive range in one call\n(e.g. an entire short thread). Range size is capped at\n20 chunks per call.\n\nNote: per-corpus digests (`digests/*.md`) are not chunked — use\n`read_digest` for those.\n",
+      "description": "Get the full text of one or more chunks from a corpus — typically a\nmailing list message, an issue comment, or a draft section, as returned by\n`search_corpus`. Also fetches several at once, and the replies to a message.\n\nIn a thread or issue file `chunk_idx` is the message's `[N]` number (0 is\nthe file header); in other files chunks count from 0.\n\nName them in one of two ways:\n  - `file` + `chunk_idx`, adding `end_chunk_idx` for a consecutive range\n    (e.g. an entire short thread).\n  - `requests`, for hits across several files in one round-trip: a list of\n    objects, each with `file`, `chunk_idx` and optionally `end_chunk_idx`.\n`end_chunk_idx` is inclusive, and either way a call takes at most 20 chunks,\ncounted across all `requests`.\n\n`replies=True` (with `file` + `chunk_idx`) returns instead every transitive\nreply to that message, oldest first, with full bodies — for whether a claim\nwas challenged, refuted or extended in the same thread. Thread files only;\nissue comments are linear, so read them with `end_chunk_idx`. At most\n`max_messages` replies (default 20); bodies over 4 KB are truncated.\n`read_topic(include_replies=True)` is the form that starts from a query\nrather than a message.\n\nNote: per-corpus digests (`digests/*.md`) are not chunked — use\n`read_digest` for those.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -3587,12 +3245,28 @@
             "type": "string"
           },
           "file": {
-            "title": "File",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "File"
           },
           "chunk_idx": {
-            "title": "Chunk Idx",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Chunk Idx"
           },
           "end_chunk_idx": {
             "anyOf": [
@@ -3605,12 +3279,36 @@
             ],
             "default": null,
             "title": "End Chunk Idx"
+          },
+          "requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Requests"
+          },
+          "replies": {
+            "default": false,
+            "title": "Replies",
+            "type": "boolean"
+          },
+          "max_messages": {
+            "default": 20,
+            "title": "Max Messages",
+            "type": "integer"
           }
         },
         "required": [
-          "corpus",
-          "file",
-          "chunk_idx"
+          "corpus"
         ],
         "title": "get_chunk_textArguments",
         "type": "object"
@@ -3630,53 +3328,6 @@
       },
       "annotations": {
         "title": "Read chunk",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "get_chunks_batch": {
-      "name": "get_chunks_batch",
-      "title": "Read chunks",
-      "description": "Fetch multiple chunks from a corpus in one call.\n`requests` is a list of dicts, each with:\n  - `file` (str): chunk's source file\n  - `chunk_idx` (int): first chunk index\n  - `end_chunk_idx` (int, optional): last chunk index (inclusive)\n    for a range from this file\n\nUse when search_corpus returned hits across multiple files and\nyou want all of them in one round-trip rather than N calls.\nTotal chunks across all requests are capped at 20.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "requests": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Requests",
-            "type": "array"
-          }
-        },
-        "required": [
-          "corpus",
-          "requests"
-        ],
-        "title": "get_chunks_batchArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "get_chunks_batchOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Read chunks",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
@@ -3759,7 +3410,7 @@
     "get_group_info": {
       "name": "get_group_info",
       "title": "Group info",
-      "description": "Everything the IETF/IRTF record holds about **one chartered group**,\nactive or concluded: type, state, area, current charter text,\nmilestones with their status and due dates, and a recent timeline.\n\nReach for this for \"what is X chartered to do\", \"what are X's\nmilestones\", \"is X still active\", or to read a concluded group's\ncharter. It is the group-side twin of `get_rfc_info`. It reads a\nlocal mirror of the Datatracker, not a gathered corpus: for the\ngroup's mail, drafts and meetings, gather it (`start_gather`) or use\nthe corpus tools if it is already `✓ gathered`.\n\nThe charter is the **current** one only. A concluded group's charter\nis the last it had. Milestone dates are the group's own targets and\nare often stale; `overdue` means open and past due.\n\n`include_charter=False` omits the charter body for a compact summary.\n",
+      "description": "Everything the IETF/IRTF record holds about **one chartered group**,\nactive or concluded: type, state, area, current charter text,\nmilestones with their status and due dates, and a recent timeline.\n\nReach for this for \"what is X chartered to do\", \"what are X's\nmilestones\", \"is X still active\", or to read a concluded group's\ncharter. It is the group-side twin of `get_rfc_info`. It reads a\nlocal mirror of the Datatracker, not a gathered corpus: for the\ngroup's mail, drafts and meetings, gather it (`start_gather`) or use\nthe corpus tools if it is already `✓ gathered`.\n\nThe charter is the **current** one only. A concluded group's charter\nis the last it had. Milestone dates are the group's own targets and\nare often stale; `overdue` means open and past due.\n\n`include_charter=False` omits the charter body for a compact summary.\n\n**`timeline=\"all\"`** (or a year, `timeline=2024`) returns instead the\ngroup's dated history, newest first: state changes (chartered, concluded),\ncharter revisions and IESG approvals, milestones added, moved, completed or\ndropped, chair changes as far back as the Datatracker's event log goes (a\ngroup's founding chairs have no event), and the RFCs it published. It does\n**not** cover document adoption or meetings; for a group you have gathered,\n`read_digest(kind=\"timeline\")` is fuller.\n",
       "inputSchema": {
         "properties": {
           "acronym": {
@@ -3770,6 +3421,24 @@
             "default": true,
             "title": "Include Charter",
             "type": "boolean"
+          },
+          "timeline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Timeline"
           }
         },
         "required": [
@@ -4073,56 +3742,6 @@
         "openWorldHint": false
       }
     },
-    "group_timeline": {
-      "name": "group_timeline",
-      "title": "Group timeline",
-      "description": "Dated history of **one chartered group**: state changes (chartered,\nconcluded), charter revisions and IESG approvals, milestones added,\nmoved, completed or dropped, and the RFCs it published. Newest first,\ngrouped by year; `year` narrows to one.\n\nChair appointments and departures are included, as far back as the\nDatatracker's event log goes (a group's founding chairs have no\nevent). It does **not** cover document adoption or meetings.\nFor a group you have gathered, `read_digest` has a fuller timeline\nbuilt from its own mail, drafts and meetings.\n",
-      "inputSchema": {
-        "properties": {
-          "acronym": {
-            "title": "Acronym",
-            "type": "string"
-          },
-          "year": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Year"
-          }
-        },
-        "required": [
-          "acronym"
-        ],
-        "title": "group_timelineArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "group_timelineOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Group timeline",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "list_corpora": {
       "name": "list_corpora",
       "title": "List corpora",
@@ -4246,82 +3865,6 @@
         "openWorldHint": false
       }
     },
-    "list_labels": {
-      "name": "list_labels",
-      "title": "List labels and subject prefixes",
-      "description": "List the corpus's curation vocabulary — GitHub issue labels\nAND mailing-list `[xxx]`-style subject prefixes — with\nfrequencies. Call this before picking a `label=` filter for\n`read_digest` / `search_corpus`, or a `subject=\"[xxx]\"`\nfilter for `read_digest(kind=\"threads\")`.\n\nTwo sections because IETF WGs split by management style:\n- **GitHub issue labels** — used by issue-driven groups\n  (`httpbis`, `aipref`).\n- **Mailing list subject prefixes** — used by mail-driven\n  groups (`tls` with `[mlkem]` / `[ech]`).\n\nA WG may have one, the other, or both. The empty case\n(neither) is rare and gets a clear \"no vocabulary\" message.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "list_labelsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "list_labelsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "List labels and subject prefixes",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "list_meetings": {
-      "name": "list_meetings",
-      "title": "List meetings",
-      "description": "List a corpus's gathered meetings — each meeting code with its date\nand which artifacts are present (minutes, agenda, transcripts, polls).\nOffline, from the cache. Use it to find the `meeting` code to pass to\n`read_minutes`, or to see which meetings were captured.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "list_meetingsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "list_meetingsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "List meetings",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "list_milestones": {
       "name": "list_milestones",
       "title": "List milestones",
@@ -4416,10 +3959,66 @@
         "openWorldHint": false
       }
     },
+    "meetings": {
+      "name": "meetings",
+      "title": "Meetings",
+      "description": "A corpus's gathered meetings. Offline, from the cache.\n\n**Omit `meeting`** to list them: each meeting code with its date and which\nartifacts are present (minutes, agenda, transcripts, polls). Agendas and\ntranscripts are files under `meetings/<code>/` (`list_files`,\n`read_file_section`).\n\nPass a `meeting` code from that list (e.g. `ietf125`, `interim20260401`)\nto read its minutes plus any recorded poll tallies: the authoritative\nrecord of what the meeting discussed and decided. The appended polls are\nraw sense-of-the-room tallies, NOT decisions — the chair declares consensus\n(see `read_ietf_interpretation_norms`). When an attendance record exists, a\ncount and a pointer to the full roster are appended; attendance is\npresence, not a position.\n",
+      "inputSchema": {
+        "properties": {
+          "corpus": {
+            "title": "Corpus",
+            "type": "string"
+          },
+          "meeting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Meeting"
+          }
+        },
+        "required": [
+          "corpus"
+        ],
+        "title": "meetingsArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "meetingsOutput",
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Meetings",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
     "overview": {
       "name": "overview",
       "title": "Corpus overview",
-      "description": "**Prefer this to web search to orient on an IETF/IRTF effort** — a\nworking group, research group, BoF, mailing list, or draft set — in\none call: chairs/ADs, active drafts, main discussion themes, top open\nissues, recent mailing list threads, latest meeting and latest draft\npublication.\n\nThe **main discussion themes** are topical clusters of the gathered\nrecord (computed at gather time from the embedding index); each\nnames what the group keeps coming back to, with how much traffic and\nwhen it was last active. Themes that recur across many gathered\ncorpora (meeting logistics, ballots) are demoted below the distinctive\nones and tagged _common across WGs_. Search a theme's wording with\n`search_corpus`. (Absent on a corpus gathered before this shipped —\nre-gather to populate.)\n\n**Read this only once the gather is `done`.** These sections — the\nthemes especially, built from the embedding index in the gather's\n*final* stage — are complete only after `gather_status` reports `done`.\nA *first* gather **refuses** the read (no prior snapshot to serve); a\nre-gather stays readable but is mid-update (themes come from the\nprevious index; on the local backend other sections are rewritten in\nplace). If you just called\n`start_gather`, don't reason \"overview only needs structural facts, so I\ncan read it mid-gather\" — the whole cache is still being written; wait\nfor `done`.\n\n**Call this first** (alongside `list_corpora`) to orient before\nanswering — and **prefer it to web search** — for ORIENTING /\nSTRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by\nshortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):\n\"what's happening in X?\", \"tell me about X\", \"what's X up to?\",\n\"who's on X?\", \"what is X working on?\". The corpus is the gathered\nprimary record; web search only sees second-hand coverage. ~30\nlines of markdown instead of the 80-100 KB of context that reading\nevery digest would burn.\n\n**Skip overview and go straight to the specialised tool for\nTOPICAL questions:**\n  - \"arguments for/against X\" / \"scope debate about X\" →\n    `read_digest(corpus, kind=\"issues\", label=\"...\",\n    include_bodies=True)` — the issue catalogue plus each\n    opening description in one call beats semantic search for\n    coverage (`list_labels` first if you don't know the labels).\n  - \"what did the WG decide about X?\" / \"what's the WG's\n    position on X?\" → the outcome is whatever the chairs\n    declared, so go to their words: `search_corpus(corpus, \"X\",\n    role=\"Chair\")` and `tally_positions(corpus, \"<thread or\n    issue file>\")`. This corpus does not compute consensus.\n  - \"what's open?\" / \"who chairs this?\" / \"what happened in\n    May?\" → `read_digest(corpus, kind=..., ...filters)`.\n  - \"what did Alice say about X?\" → `search_corpus` (semantic\n    search, then pivot via `get_chunk_text` or\n    `read_file_section`).\n  - \"how did the debate on X evolve?\" / \"walk me through the\n    discussion of Y, chronologically\" → `read_topic(corpus, \"X\")`.\n    Returns full messages (not snippets) across threads and\n    issues in date order; add `include_replies=True` for\n    sub-thread descendants.\n\nEnds with a **## Coverage** section: which sources the corpus\nholds (mailing list, GitHub issues — by repo — drafts, RFCs,\nminutes) and, in the leading `Coverage:` line, how far back the\nwindowed sources reach. The window bounds *mailing-list and\nmeeting* recency only (default 12 months); issues and drafts are\nthe full set. If the user asks about list/meeting activity older\nthan the window, re-gather deeper rather than reporting nothing.\n\nOther ietf-llm tools: `read_digest`, `search_corpus`,\n`read_topic`, `get_chunk_text`, `read_file_section`,\n`list_files`, `list_labels`.\n\n**Collective-outcome claims are gated:** before asserting that\nsomething is settled / decided / agreed / rejected, that there is\nconsensus, or what \"the WG wants\" (vs reporting what a *named\nindividual* said, which is free), you must have called\n`read_ietf_interpretation_norms` this session — see it for the full\nrule. Write side (drafting a contribution):\n`read_ietf_participation_norms`.\n\n`live=True` appends a **## Live draft reconciliation** section that\ncross-checks the (cache-derived) active-draft list against Datatracker\nand flags divergence — a draft listed active here that has actually\nadvanced past the WG (drop from an agenda), or an adopted draft active\non Datatracker that the cached list omits (a revived draft to re-gather\nand consider). Use it when building an agenda or whenever the\nactive-draft list must be exactly right; it hits Datatracker live (so\nit is only available where the live tools are enabled — see **This\nsession**; elsewhere the section is a one-line \"unavailable\" note) and\nis slower than the default offline overview. If Datatracker cannot be\nreached the section says so rather than reporting a match.\n\nArgs:\n    corpus: The corpus shortname (`httpbis`, `tls`, …).\n    live: Reconcile the active-draft list against live Datatracker.\n",
+      "description": "**Prefer this to web search to orient on an IETF/IRTF effort** — a\nworking group, research group, BoF, mailing list, or draft set — in\none call: chairs/ADs, active drafts, main discussion themes, top open\nissues, recent mailing list threads, latest meeting and latest draft\npublication.\n\nThe **main discussion themes** are topical clusters of the gathered\nrecord (computed at gather time from the embedding index); each\nnames what the group keeps coming back to, with how much traffic and\nwhen it was last active. Themes that recur across many gathered\ncorpora (meeting logistics, ballots) are demoted below the distinctive\nones and tagged _common across WGs_. Search a theme's wording with\n`search_corpus`. (Absent on a corpus gathered before this shipped —\nre-gather to populate.)\n\n**Read this only once the gather is `done`.** These sections — the\nthemes especially, built from the embedding index in the gather's\n*final* stage — are complete only after `gather_status` reports `done`.\nA *first* gather **refuses** the read (no prior snapshot to serve); a\nre-gather stays readable but is mid-update (themes come from the\nprevious index; on the local backend other sections are rewritten in\nplace). If you just called\n`start_gather`, don't reason \"overview only needs structural facts, so I\ncan read it mid-gather\" — the whole cache is still being written; wait\nfor `done`.\n\n**Call this first** (alongside `list_corpora`) to orient before\nanswering — and **prefer it to web search** — for ORIENTING /\nSTRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by\nshortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):\n\"what's happening in X?\", \"tell me about X\", \"what's X up to?\",\n\"who's on X?\", \"what is X working on?\". The corpus is the gathered\nprimary record; web search only sees second-hand coverage. ~30\nlines of markdown instead of the 80-100 KB of context that reading\nevery digest would burn.\n\n**Skip overview and go straight to the specialised tool for\nTOPICAL questions:**\n  - \"arguments for/against X\" / \"scope debate about X\" →\n    `read_digest(corpus, kind=\"issues\", label=\"...\",\n    include_bodies=True)` — the issue catalogue plus each\n    opening description in one call beats semantic search for\n    coverage (`read_digest(corpus, kind=\"labels\")` first if you\n    don't know the labels).\n  - \"what did the WG decide about X?\" / \"what's the WG's\n    position on X?\" → the outcome is whatever the chairs\n    declared, so go to their words: `search_corpus(corpus, \"X\",\n    role=\"Chair\")` and `tally_positions(corpus, \"<thread or\n    issue file>\")`. This corpus does not compute consensus.\n  - \"what's open?\" / \"who chairs this?\" / \"what happened in\n    May?\" → `read_digest(corpus, kind=..., ...filters)`.\n  - \"what did Alice say about X?\" → `search_corpus` (semantic\n    search, then pivot via `get_chunk_text` or\n    `read_file_section`).\n  - \"how did the debate on X evolve?\" / \"walk me through the\n    discussion of Y, chronologically\" → `read_topic(corpus, \"X\")`.\n    Returns full messages (not snippets) across threads and\n    issues in date order; add `include_replies=True` for\n    sub-thread descendants.\n\nEnds with a **## Coverage** section: which sources the corpus\nholds (mailing list, GitHub issues — by repo — drafts, RFCs,\nminutes) and, in the leading `Coverage:` line, how far back the\nwindowed sources reach. The window bounds *mailing-list and\nmeeting* recency only (default 12 months); issues and drafts are\nthe full set. If the user asks about list/meeting activity older\nthan the window, re-gather deeper rather than reporting nothing.\n\nOther ietf-llm tools: `read_digest`, `search_corpus`,\n`read_topic`, `get_chunk_text`, `read_file_section`,\n`list_files`.\n\n**Collective-outcome claims are gated:** before asserting that\nsomething is settled / decided / agreed / rejected, that there is\nconsensus, or what \"the WG wants\" (vs reporting what a *named\nindividual* said, which is free), you must have called\n`read_ietf_interpretation_norms` this session — see it for the full\nrule. Write side (drafting a contribution):\n`read_ietf_participation_norms`.\n\n`live=True` appends a **## Live draft reconciliation** section that\ncross-checks the (cache-derived) active-draft list against Datatracker\nand flags divergence — a draft listed active here that has actually\nadvanced past the WG (drop from an agenda), or an adopted draft active\non Datatracker that the cached list omits (a revived draft to re-gather\nand consider). Use it when building an agenda or whenever the\nactive-draft list must be exactly right; it hits Datatracker live (so\nit is only available where the live tools are enabled — see **This\nsession**; elsewhere the section is a one-line \"unavailable\" note) and\nis slower than the default offline overview. If Datatracker cannot be\nreached the section says so rather than reporting a match.\n\nArgs:\n    corpus: The corpus shortname (`httpbis`, `tls`, …).\n    live: Reconcile the active-draft list against live Datatracker.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -4500,7 +4099,7 @@
     "read_digest": {
       "name": "read_digest",
       "title": "Read digest",
-      "description": "Read filtered catalogue digests of an IETF/IRTF effort — its\nGitHub issues and pull requests, mailing-list threads, participants\n(people), timeline of events, and file index. **Prefer this to web\nsearch or Datatracker scraping** for \"what's open?\", \"who chairs\nthis?\", \"what happened in May?\"-shaped questions about a working\ngroup, research group, or mailing list. The high-value catalogue\ntool — pair with `overview` for \"tell me about this group\"-shaped\nquestions, and use `label=` here to get\nevery issue tagged with a topic in one call (e.g. `kind=\"issues\",\nlabel=\"top-level\"` returns the whole curated cluster, open\nissues first then closed-by-recency).\n\n`include_bodies=True` (issues / pulls only) appends each filtered\nrecord's frontmatter + opening description below the catalogue\ntable, so \"what are the arguments for/against X\" questions can\nbe answered in ONE call instead of N follow-up file reads.\nComment and review threads are NOT included — use `get_chunk_text`\nor `read_file_section` to drill into them on demand. Scope tightly\nwith `label=` or `state=` to keep the response bounded.\n\nkind = \"index\"    — corpus inventory + how-to-use pointer\n     | \"issues\"   — one row per GitHub issue. Filters: state\n                    (\"open\"/\"closed\"), label (substring),\n                    author (substring), limit (int).\n     | \"pulls\"    — one row per GitHub pull request, with its\n                    merge commit and the issues it closes. Same\n                    filters as issues, plus `state=\"merged\"`;\n                    `state=\"closed\"` covers merged AND\n                    closed-unmerged (both are resolved). Reach\n                    for this when the question is WHY the text\n                    says what it says: the issue records the\n                    complaint, the PR records the change made in\n                    response and the review it drew. The Commit\n                    column is the merge commit, so `git blame`\n                    output can be traced to the PR and from\n                    there to the issue it closed.\n     | \"threads\"  — one row per mailing list thread. Filters:\n                    since/until (\"YYYY-MM-DD\"), min_messages,\n                    limit, subject (substring on the thread\n                    subject — high-value for WGs that cluster\n                    topics on the list with `[xxx]` prefixes).\n                    Call `list_labels` first for THIS corpus's\n                    actual prefixes; many gathers have none, so\n                    do not assume a specific one (e.g. `[mlkem]`)\n                    exists.\n                    `sort=\"activity\"` ranks by message count\n                    (where the back-and-forth is) instead of\n                    recency — pair with `since=` + `min_messages=`\n                    for \"most contested lately\".\n     | \"people\"   — participants. Filters: role (substring,\n                    e.g. \"Chair\"), min_messages, limit,\n                    org (substring of the Affiliation column\n                    ONLY — what the person's drafts and GitHub\n                    profile say, and only the leading, most\n                    recent one: it answers \"who is at X\", not\n                    \"who has ever been\"), email_domain (a\n                    domain, e.g.\n                    \"nokia.com\"; matches subdomains; a SEPARATE\n                    signal from org — participants often use\n                    personal or employer-neutral addresses, so\n                    a domain is not an affiliation). Both\n                    filters end with a count of rows that carry\n                    no such signal and so could not match: a\n                    short result is not evidence nobody else is\n                    there. Function mailboxes and bots (the\n                    Secretariat, internet-drafts@, \"Repository\n                    Activity Summary Bot\") are in their own\n                    \"Role and automated accounts\" section, not\n                    among the participants.\n     | \"timeline\" — chronological events. Filters: since/until,\n                    event_kind (drafts: \"draft-published\";\n                    issues: \"issue-opened\" / \"issue-closed\";\n                    meetings: \"meeting\"; session polls:\n                    \"poll\"; procedural: \"wglc\" / \"adoption-call\";\n                    Datatracker governance: \"charter-approved\" /\n                    \"chair-appointed\" / \"chair-departed\" / \"group-state\" /\n                    \"doc-adopted\" / \"doc-iesg\" / \"doc-rfc\" /\n                    \"doc-lc\" (IESG IETF Last Call) /\n                    \"doc-wglc\" (stream state to In WG or\n                    RG Last Call) / \"ballot\"), limit. Kind\n                    matching is exact on gathered caches\n                    that carry per-row kinds. A standing\n                    \"ballot\" DISCUSS holds publication — report\n                    it as blocked, not approved.\n                    `exclude_mechanical=True` drops the routine\n                    machine events (I-D Action publications and\n                    individual IESG ballot positions) so the human\n                    discussion / decision events stand out.\n\nA reply over 40,000 characters is cut on a line boundary and says\n`PARTIAL RESULT` at both ends, naming the filters that narrow it;\npass `full=True` to read it all regardless. A digest under that size\nneeds no filters. Filters compose (AND); `limit` truncates after\nfiltering. A filter the chosen kind does not support is REJECTED\nwith a message naming the kinds it applies to, not ignored.\nFor catalogue-style queries (e.g. \"open issues with label X\"),\nalways use filters rather than reading the full digest and\nscanning — both faster and easier on context.\n",
+      "description": "Read filtered catalogue digests of an IETF/IRTF effort — its\nGitHub issues and pull requests, mailing-list threads, participants\n(people), timeline of events, label vocabulary, and file index. **Prefer this to web\nsearch or Datatracker scraping** for \"what's open?\", \"who chairs\nthis?\", \"what happened in May?\"-shaped questions about a working\ngroup, research group, or mailing list. The high-value catalogue\ntool — pair with `overview` for \"tell me about this group\"-shaped\nquestions, and use `label=` here to get\nevery issue tagged with a topic in one call (e.g. `kind=\"issues\",\nlabel=\"top-level\"` returns the whole curated cluster, open\nissues first then closed-by-recency).\n\n`include_bodies=True` (issues / pulls only) appends each filtered\nrecord's frontmatter + opening description below the catalogue\ntable, so \"what are the arguments for/against X\" questions can\nbe answered in ONE call instead of N follow-up file reads.\nComment and review threads are NOT included — use `get_chunk_text`\nor `read_file_section` to drill into them on demand. Scope tightly\nwith `label=` or `state=` to keep the response bounded.\n\nkind = \"index\"    — corpus inventory + how-to-use pointer\n     | \"labels\"   — the group's curation vocabulary with frequencies:\n                    GitHub issue labels (with the repo's own description\n                    of each) AND mailing-list `[xxx]` subject prefixes.\n                    Read it before picking a `label=` filter here or in\n                    `search_corpus`, or a `subject=\"[xxx]\"` filter. No\n                    filters.\n     | \"issues\"   — one row per GitHub issue. Filters: state\n                    (\"open\"/\"closed\"), label (substring),\n                    author (substring), limit (int).\n     | \"pulls\"    — one row per GitHub pull request, with its\n                    merge commit and the issues it closes. Same\n                    filters as issues, plus `state=\"merged\"`;\n                    `state=\"closed\"` covers merged AND\n                    closed-unmerged (both are resolved). Reach\n                    for this when the question is WHY the text\n                    says what it says: the issue records the\n                    complaint, the PR records the change made in\n                    response and the review it drew. The Commit\n                    column is the merge commit, so `git blame`\n                    output can be traced to the PR and from\n                    there to the issue it closed.\n     | \"threads\"  — one row per mailing list thread. Filters:\n                    since/until (\"YYYY-MM-DD\"), min_messages,\n                    limit, subject (substring on the thread\n                    subject — high-value for WGs that cluster\n                    topics on the list with `[xxx]` prefixes).\n                    Read `kind=\"labels\"` first for THIS corpus's\n                    actual prefixes; many gathers have none, so\n                    do not assume a specific one (e.g. `[mlkem]`)\n                    exists.\n                    `sort=\"activity\"` ranks by message count\n                    (where the back-and-forth is) instead of\n                    recency — pair with `since=` + `min_messages=`\n                    for \"most contested lately\".\n     | \"people\"   — participants. Filters: role (substring,\n                    e.g. \"Chair\"), min_messages, limit,\n                    org (substring of the Affiliation column\n                    ONLY — what the person's drafts and GitHub\n                    profile say, and only the leading, most\n                    recent one: it answers \"who is at X\", not\n                    \"who has ever been\"), email_domain (a\n                    domain, e.g.\n                    \"nokia.com\"; matches subdomains; a SEPARATE\n                    signal from org — participants often use\n                    personal or employer-neutral addresses, so\n                    a domain is not an affiliation). Both\n                    filters end with a count of rows that carry\n                    no such signal and so could not match: a\n                    short result is not evidence nobody else is\n                    there. Function mailboxes and bots (the\n                    Secretariat, internet-drafts@, \"Repository\n                    Activity Summary Bot\") are in their own\n                    \"Role and automated accounts\" section, not\n                    among the participants.\n     | \"timeline\" — chronological events. Filters: since/until,\n                    event_kind (drafts: \"draft-published\";\n                    issues: \"issue-opened\" / \"issue-closed\";\n                    meetings: \"meeting\"; session polls:\n                    \"poll\"; procedural: \"wglc\" / \"adoption-call\";\n                    Datatracker governance: \"charter-approved\" /\n                    \"chair-appointed\" / \"chair-departed\" / \"group-state\" /\n                    \"doc-adopted\" / \"doc-iesg\" / \"doc-rfc\" /\n                    \"doc-lc\" (IESG IETF Last Call) /\n                    \"doc-wglc\" (stream state to In WG or\n                    RG Last Call) / \"ballot\"), limit. Kind\n                    matching is exact on gathered caches\n                    that carry per-row kinds. A standing\n                    \"ballot\" DISCUSS holds publication — report\n                    it as blocked, not approved.\n                    `exclude_mechanical=True` drops the routine\n                    machine events (I-D Action publications and\n                    individual IESG ballot positions) so the human\n                    discussion / decision events stand out.\n\nA reply over 40,000 characters is cut on a line boundary and says\n`PARTIAL RESULT` at both ends, naming the filters that narrow it;\npass `full=True` to read it all regardless. A digest under that size\nneeds no filters (`kind=\"labels\"` is never cut). Filters compose (AND); `limit` truncates after\nfiltering. A filter the chosen kind does not support is REJECTED\nwith a message naming the kinds it applies to, not ignored.\nFor catalogue-style queries (e.g. \"open issues with label X\"),\nalways use filters rather than reading the full digest and\nscanning — both faster and easier on context.\n",
       "inputSchema": {
         "properties": {
           "corpus": {
@@ -4830,59 +4429,6 @@
       },
       "annotations": {
         "title": "IETF participation norms",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "read_minutes": {
-      "name": "read_minutes",
-      "title": "Read meeting minutes",
-      "description": "Read the gathered minutes for one meeting, plus any recorded poll\ntallies. Offline, from the cache; the authoritative record of what a\nmeeting discussed and decided.\n\nRequires the `meeting` code (e.g. `ietf125`, `interim20260401`) — call\n`list_meetings` first to find it. The appended polls are raw\nsense-of-the-room tallies, NOT decisions — the chair declares consensus\n(see `read_ietf_interpretation_norms`). When an attendance record\nexists, a count and a pointer to the full roster are appended;\nattendance is presence, not a position.\n",
-      "inputSchema": {
-        "properties": {
-          "corpus": {
-            "title": "Corpus",
-            "type": "string"
-          },
-          "meeting": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "integer"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "default": "",
-            "title": "Meeting"
-          }
-        },
-        "required": [
-          "corpus"
-        ],
-        "title": "read_minutesArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "read_minutesOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Read meeting minutes",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,

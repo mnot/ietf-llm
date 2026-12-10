@@ -5,13 +5,17 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, List, Optional
 
+from ..digest.overview import _label_frequencies, _subject_prefix_frequencies
 from ..digest.query import SUPPORTED_FILTERS, query_digest, unsupported_filter_message
+from ..formats.github import label_descriptions
+from ..paths import github_dir
 from .annotations import offline_read
 from .banners import with_freshness
 from .common import date_refusal
 from .drafts import cap_text
 from .guards import (
     corpus_digest_path,
+    corpus_files_dir,
     missing_digest_message,
     requires_corpus,
     safe_path,
@@ -45,7 +49,7 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
 ) -> str:
     """Read filtered catalogue digests of an IETF/IRTF effort — its
     GitHub issues and pull requests, mailing-list threads, participants
-    (people), timeline of events, and file index. **Prefer this to web
+    (people), timeline of events, label vocabulary, and file index. **Prefer this to web
     search or Datatracker scraping** for "what's open?", "who chairs
     this?", "what happened in May?"-shaped questions about a working
     group, research group, or mailing list. The high-value catalogue
@@ -64,6 +68,12 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     with `label=` or `state=` to keep the response bounded.
 
     kind = "index"    — corpus inventory + how-to-use pointer
+         | "labels"   — the group's curation vocabulary with frequencies:
+                        GitHub issue labels (with the repo's own description
+                        of each) AND mailing-list `[xxx]` subject prefixes.
+                        Read it before picking a `label=` filter here or in
+                        `search_corpus`, or a `subject="[xxx]"` filter. No
+                        filters.
          | "issues"   — one row per GitHub issue. Filters: state
                         ("open"/"closed"), label (substring),
                         author (substring), limit (int).
@@ -84,7 +94,7 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
                         limit, subject (substring on the thread
                         subject — high-value for WGs that cluster
                         topics on the list with `[xxx]` prefixes).
-                        Call `list_labels` first for THIS corpus's
+                        Read `kind="labels"` first for THIS corpus's
                         actual prefixes; many gathers have none, so
                         do not assume a specific one (e.g. `[mlkem]`)
                         exists.
@@ -135,16 +145,19 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     A reply over 40,000 characters is cut on a line boundary and says
     `PARTIAL RESULT` at both ends, naming the filters that narrow it;
     pass `full=True` to read it all regardless. A digest under that size
-    needs no filters. Filters compose (AND); `limit` truncates after
+    needs no filters (`kind="labels"` is never cut). Filters compose (AND); `limit` truncates after
     filtering. A filter the chosen kind does not support is REJECTED
     with a message naming the kinds it applies to, not ignored.
     For catalogue-style queries (e.g. "open issues with label X"),
     always use filters rather than reading the full digest and
     scanning — both faster and easier on context.
     """
-    path = corpus_digest_path(wg, kind)
-    if not path:
-        return missing_digest_message(wg, kind)
+    # "labels" is computed from the cache, so it has no digest file.
+    path = None
+    if kind != "labels":
+        path = corpus_digest_path(wg, kind)
+        if not path:
+            return missing_digest_message(wg, kind)
     # Whitespace around a value is never meant.
     org = org.strip() if org else None
     email_domain = email_domain.strip() if email_domain else None
@@ -173,6 +186,8 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     )
     if unsupported:
         return unsupported
+    if path is None:
+        return _render_labels(wg)
     filtered = query_digest(
         path,
         kind,
@@ -196,6 +211,68 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     if not full:
         filtered = cap_text(filtered, _narrowing_hint(kind, include_bodies))
     return with_freshness(wg, filtered)
+
+
+def _render_labels(wg: str) -> str:
+    """`kind="labels"`: GitHub issue labels and mailing-list `[xxx]` subject
+    prefixes with their frequencies, computed from the cache rather than read
+    from a digest file."""
+    # Two sources because issue-driven groups tag with GitHub labels and
+    # mail-driven ones cluster on subject prefixes; both render, so the caller
+    # need not know which style the group uses.
+    cache = corpus_files_dir(wg)
+    labels = _label_frequencies(cache, wg)
+    prefixes = _subject_prefix_frequencies(cache)
+    if not labels and not prefixes:
+        return with_freshness(
+            wg,
+            f"No curation vocabulary recorded for {wg}. "
+            "(No GitHub issue labels AND no `[xxx]`-style subject "
+            "prefixes seen in mailing list traffic.)",
+        )
+    lines: List[str] = [f"# {wg}: curation vocabulary\n"]
+    if labels:
+        # The repo's own descriptions for its labels, straight from the
+        # archive. Without them a label like `ready to close` has to be
+        # inferred from the issues carrying it — which is exactly the kind
+        # of guess that turns into a wrong claim about what a WG decided.
+        descriptions = label_descriptions(github_dir(cache))
+        lines.append(f"## GitHub issue labels ({len(labels)} distinct)\n")
+        lines.append("| Label | Issues | Meaning |")
+        lines.append("|-------|--------|---------|")
+        for label, count in labels:
+            gloss = descriptions.get(label, "").replace("|", "\\|")
+            lines.append(f"| `{label}` | {count} | {gloss} |")
+        lines.append("")
+        lines.append(
+            "_Meanings are the repo's own label descriptions; blank means "
+            "the repo defined the label without one._"
+        )
+        lines.append("")
+        lines.append(
+            f'_Use with `read_digest("{wg}", kind="issues", '
+            'label="X", include_bodies=True)` or '
+            f'`search_corpus("{wg}", "...", label="X")`._'
+        )
+        lines.append("")
+    if prefixes:
+        lines.append(
+            f"## Mailing list subject prefixes ({len(prefixes)} " "distinct)\n"
+        )
+        lines.append("| Prefix | Messages |")
+        lines.append("|--------|----------|")
+        for prefix, count in prefixes:
+            lines.append(f"| `{prefix}` | {count} |")
+        lines.append("")
+        example_prefix = prefixes[0][0]
+        lines.append(
+            f'_Use with `read_digest("{wg}", kind="threads", '
+            f'subject="{example_prefix}")` to read every thread carrying '
+            "the prefix, or with subject in `search_corpus` `file_pattern`."
+            "_"
+        )
+        lines.append("")
+    return with_freshness(wg, "\n".join(lines))
 
 
 def _narrowing_hint(kind: str, include_bodies: bool = False) -> str:

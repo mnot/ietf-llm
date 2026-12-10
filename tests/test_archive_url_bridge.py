@@ -86,7 +86,7 @@ def _check(cache: str, cited: str) -> None:
     origin = targets[canonical_archive_url(cited)]
     assert origin is not None
     assert (origin.file, origin.chunk_idx) == ("threads/2026-03-02-origin.md", 1)
-    cites = mcp.citations.tool_find_message_citations("wg", "threads/2026-03-02-origin.md")
+    cites = mcp.citations.tool_find_citations("wg", "threads/2026-03-02-origin.md")
     assert "threads/2026-03-09-follow-up.md" in cites.split("Outbound", 1)[0]
 
     # No Archived-At, so no URL stored for it: both forms stay unresolved

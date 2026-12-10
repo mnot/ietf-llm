@@ -5,7 +5,7 @@ attach one document to several of them. `_process_cluster` used to append
 the body once per session; it now folds sessions with identical bodies
 into one block. The guard is a writer->reader round trip: drive
 `_process_cluster` with a stubbed fetch, then read the file back through
-`tool_read_minutes` and the embedding chunker.
+`tool_meetings` and the embedding chunker.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from ietf_llm.embeddings.chunking import _chunk_file
 from ietf_llm.gather.sources.meetings import MeetingCluster, _process_cluster
 from ietf_llm.log import Verbosity
 from ietf_llm.mcp.chunks import tool_get_by_url
-from ietf_llm.mcp.meetings import tool_read_minutes
+from ietf_llm.mcp.meetings import tool_meetings
 from ietf_llm.paths import agenda_path, get_wg_file_cache_dir, minutes_path
 
 WG = "aipref"
@@ -105,7 +105,7 @@ def test_identical_bodies_written_once_with_every_url(
 
     # Reader side: the tool serves the file as written, and the body is
     # chunked once rather than once per session.
-    assert tool_read_minutes(WG, CODE).count(BODY) == 1
+    assert tool_meetings(WG, CODE).count(BODY) == 1
     chunks = _chunk_file(minutes_path(cache, CODE), f"meetings/{CODE}/minutes.md")
     assert "".join(c.text for c in chunks).count("Chairs opened the meeting.") == 1
 
