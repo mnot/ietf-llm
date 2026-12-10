@@ -73,7 +73,7 @@ def run(args: argparse.Namespace) -> int:
     config_check.enforce(config_check.check())
     refusal = like_refusal(args.file, "--file")
     if refusal:
-        print(refusal, file=sys.stderr)
+        print(refusal.replace("**", ""), file=sys.stderr)
         return 2
 
     verbosity = Verbosity.QUIET if args.quiet else Verbosity.STATUS

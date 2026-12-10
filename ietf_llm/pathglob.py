@@ -20,8 +20,10 @@ def like_refusal(pattern: Optional[str], name: str = "file_pattern") -> Optional
     would find nothing, which reads as an absence."""
     if not pattern or "%" not in pattern:
         return None
+    # The `LIKE` pattern's other wildcard, `_`, is `?` in a glob.
+    glob = pattern.replace("%", "*").replace("_", "?")
     return (
         f"`{name}` is a glob, where `*` is the wildcard and `%` isn't one: pass "
-        f"`{pattern.replace('%', '*')}`. Nothing was searched, so this is **not** "
+        f"`{glob}`. Nothing was searched, so this is **not** "
         "evidence of absence."
     )

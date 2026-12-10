@@ -12,7 +12,10 @@ import pytest
 
 from ietf_llm import mcp
 from ietf_llm.cli import search as cli_search
-from ietf_llm.pathglob import path_matcher
+from ietf_llm.embeddings.search import search
+from ietf_llm.log import Verbosity
+from ietf_llm.mcp.drafts import fitting_globs
+from ietf_llm.pathglob import like_refusal, path_matcher
 
 from conftest import write_cache_file
 from test_search_filters import _build_with_stub
@@ -114,6 +117,7 @@ def test_cli_refuses_a_like_pattern(
     assert cli_search.run(args) == 2
     captured = capsys.readouterr()
     assert "`--file` is a glob" in captured.err
+    assert "**" not in captured.err
     assert "pass `*threads/*`" in captured.err
     assert captured.out == ""
 
@@ -124,3 +128,24 @@ def test_matcher_covers_the_whole_path_and_crosses_directories() -> None:
     assert not path_matcher("155.md")("issues/org-repo/155.md")
     # `_` is itself, not a one-character wildcard.
     assert not path_matcher("a_c")("abc")
+
+
+def test_index_search_with_a_pattern_no_file_matches(isolated_home: Path) -> None:
+    _seed(isolated_home)
+    assert not search(
+        "wg", "widget", file_pattern="nothing/*", verbose=Verbosity.QUIET
+    )
+
+
+def test_refusal_translates_the_other_like_wildcard() -> None:
+    refusal = like_refusal("threads/2026-0_-%")
+    assert refusal is not None
+    assert "pass `threads/2026-0?-*`" in refusal
+
+
+def test_suggested_globs_are_never_refused() -> None:
+    paths = ["meetings/a%20b.md", "meetings/a%20c.md"]
+    globs = [glob for glob, _n, _size in fitting_globs([(p, 10) for p in paths], 10)]
+    assert not any(like_refusal(glob) for glob in globs)
+    assert all(any(map(path_matcher(glob), paths)) for glob in globs)
+    assert all(any(path_matcher(glob)(p) for glob in globs) for p in paths)

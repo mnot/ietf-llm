@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -1140,6 +1141,16 @@ def _until_clause(until: str) -> Tuple[str, str]:
     return "chunk_date IS NOT NULL AND chunk_date <= ?", bound
 
 
+def _matching_files(conn: sqlite3.Connection, file_pattern: str) -> str:
+    """The indexed files matching the glob, as a JSON array. The names are read
+    as one row and matched in one pass: a Python function called per chunk, or
+    a row per name, stalls on the GIL while other threads are busy."""
+    (names,) = conn.execute(
+        "SELECT json_group_array(file) FROM (SELECT DISTINCT file FROM chunks)"
+    ).fetchone()
+    return json.dumps(list(filter(path_matcher(file_pattern), json.loads(names))))
+
+
 def _build_where(
     conn: sqlite3.Connection,
     file_pattern: Optional[str],
@@ -1157,9 +1168,8 @@ def _build_where(
     where_clauses: List[str] = []
     where_args: List[str] = []
     if file_pattern:
-        matches = path_matcher(file_pattern)
-        conn.create_function("path_matches", 1, matches, deterministic=True)
-        where_clauses.append("path_matches(file)")
+        where_clauses.append("file IN (SELECT value FROM json_each(?))")
+        where_args.append(_matching_files(conn, file_pattern))
     if since:
         where_clauses.append("chunk_date IS NOT NULL AND chunk_date >= ?")
         where_args.append(since)
