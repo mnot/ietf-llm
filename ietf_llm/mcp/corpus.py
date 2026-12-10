@@ -288,10 +288,10 @@ def _gather_notes_available(wg: str) -> bool:
 @requires_corpus
 def tool_overview(wg: str, live: bool = False) -> str:
     """Orient on a working group, research group, BoF, mailing list or draft
-    set in one call: chairs and ADs, active drafts, main discussion themes, top
-    open issues, recent threads, latest meeting and draft publication, and
-    coverage. **Prefer it to web search**, and call it first for "what's X
-    doing?" or "who's on X?".
+    set in one call: chairs and ADs, active drafts, main discussion themes,
+    top open issues, recent threads, recent activity and coverage. **Prefer
+    it to web search**, and call it first for "what's X doing?" or "who's on
+    X?".
 
     For topical questions, skip it:
       - arguments for or against something → `read_digest(corpus,
@@ -305,15 +305,17 @@ def tool_overview(wg: str, live: bool = False) -> str:
     Themes are clusters of the record, built at gather time (absent in older
     caches until re-gathered); those common across groups are marked and ranked
     lower. Don't read this during a first gather (it refuses); during a
-    re-gather it is mid-update.
+    re-gather it may be mid-update (local backend) or the previous version
+    (cloud).
 
-    The **## Coverage** section says which sources are held and how far back
-    mail and meetings go (default 12 months; issues and drafts are complete).
-    For older activity, re-gather deeper rather than reporting nothing.
+    The leading `Coverage:` line says how far back mail and meetings go
+    (default 12 months), and the **## Coverage** section which sources are
+    held. Issues and drafts aren't limited by that window, but stop at the last
+    gather. For older activity, re-gather deeper rather than reporting nothing.
 
-    **Before saying something is decided or has consensus**, call
-    `read_ietf_interpretation_norms`; before drafting a contribution, call
-    `read_ietf_participation_norms`.
+    **Before saying something is decided or rejected, has consensus, or is what
+    the group wants**, call `read_ietf_interpretation_norms`; before drafting a
+    contribution, call `read_ietf_participation_norms`.
 
     `live=True` checks the active-draft list against Datatracker and flags
     drafts that have moved on or are missing: use it for agendas, or when the

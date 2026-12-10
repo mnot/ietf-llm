@@ -495,9 +495,12 @@ def tool_grep_corpus(
 
     **Use it when the exact token is the question, and for any negative claim**
     ("has X ever been said or cited here?"): a `search_corpus` miss is weak
-    evidence, while a zero here is a finding. Concluded-draft revisions aren't
-    embedded, so wording only in a superseded revision is findable only here.
-    For meaning rather than spelling, use `search_corpus`.
+    evidence, while a zero here is a finding. For meaning rather than spelling,
+    use `search_corpus`.
+
+    Revisions of published or replaced drafts aren't embedded, so search them
+    here. Only revisions on disk are scanned: a group gather fetches just the
+    current one (`draft=` fetches all), so a zero says nothing about the rest.
 
     **A match is within one line** (lines end only at `\\n`, so numbers match
     `read_file_section`; a form feed doesn't end one). A phrase broken by mail

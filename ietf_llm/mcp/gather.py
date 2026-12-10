@@ -166,9 +166,10 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     """Gather a corpus into the local cache: a new one, or a re-gather.
 
     Use it when the corpus the user asks about isn't in `list_corpora`. It may
-    wait briefly (`wait`) and report `done`; a first gather can take several
-    minutes, so otherwise it returns the stage reached and a stop token, and you
-    poll `gather_status(corpus=...)` until `done`. Re-gathers fetch only what
+    wait briefly (`wait`) and report the outcome; a first gather can take
+    several minutes, so otherwise it returns a progress reply (with a stop
+    token if this call started the gather) and you poll
+    `gather_status(corpus=...)` until `done`. Re-gathers fetch only what
     changed.
 
     While a **first** gather runs, the read tools refuse. A **re-gather** stays
@@ -198,13 +199,14 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
 
     A corpus gathered recently (default 6h; 30 minutes after a gather that hit
     IETF or GitHub errors, doubling while they recur) is skipped as fresh. That
-    is success: query it.
+    is success: query it. A wider `months` alone is skipped too: add
+    `force=True`.
 
     Before creating a custom or `x-` corpus, existing ones are checked for the
     same sources; on overlap you get a reuse hint instead.
 
-    LLM summaries aren't available from here (CLI: `ietf-llm gather <corpus>
-    --summarize`).
+    There's no option for LLM summaries here; the host's setting applies (CLI:
+    `ietf-llm gather <corpus> --summarize`).
 
     Args:
         corpus: A WG/RG/BoF shortname, a mailing-list name, or any label.
@@ -212,7 +214,8 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
         draft: Internet-Drafts to track (`draft-foo-bar`; version ignored, all
             revisions gathered).
         github: Repos (`owner/repo`) whose issues and PRs to gather.
-        author: Follow this person's drafts (an email is unambiguous).
+        author: Follow this person's drafts: an email (unambiguous),
+            Datatracker person id or exact name.
         new_drafts: A rolling 'new Internet-Drafts' corpus over `months`.
         months: Months of mail and meeting history (default 12). 0 means all:
             slow, so refused unless `force=True`, and always with `new_drafts`.

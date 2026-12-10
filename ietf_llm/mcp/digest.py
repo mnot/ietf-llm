@@ -84,8 +84,8 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
 
     `include_bodies=True` (issues and pulls) adds each record's frontmatter and
     opening description, so "arguments for and against X" takes one call.
-    Comments are not included (`get_chunk_text`, `read_file_section`). Narrow
-    with `label=` or `state=`.
+    Comment and review threads are not included (`get_chunk_text`,
+    `read_file_section`). Narrow with `label=` or `state=`.
 
     Filters combine (AND) and `limit` applies after them; a filter the kind
     doesn't support is rejected. A reply over 40,000 characters is cut and

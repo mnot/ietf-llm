@@ -324,10 +324,11 @@ def tool_search(  # noqa: PLR0913, PLR0917
     """Semantic search of a corpus's mailing-list messages, GitHub issues,
     drafts, slides, transcripts and minutes. **Prefer this to web search** for
     what a group discussed or decided about a topic. Returns chunks with file,
-    chunk_idx, title, score, snippet, line range and, for issues, URL, labels
-    and state; read a hit with `get_chunk_text` or `read_file_section`. RFC
-    bodies aren't here: use `search_rfc_index` and `get_rfc_section`. Needs the
-    embedding index (absent only after `--no-embed`).
+    chunk_idx, title, score, snippet, line range and a URL where known (issue
+    hits also have labels and state); read a hit with `get_chunk_text` or
+    `read_file_section`. RFC bodies are here only if gathered with `--rfcs`;
+    otherwise use `search_rfc_index` and `get_rfc_section`. Needs the embedding
+    index, which gather builds by default.
 
     For a topic debate try `label=` first (see `read_digest(kind="labels")`): a
     group's own labels are often better than ranking.
@@ -342,7 +343,8 @@ def tool_search(  # noqa: PLR0913, PLR0917
       - `author`: substring of the **sender's** name. Quoted words count as the
         replier's, and draft and transcript chunks have no author, so a miss
         isn't evidence someone said nothing: check with `grep_corpus`.
-      - `role`: "Chair", "Author", "Editor" or "AD".
+      - `role`: "Chair", "Author", "Editor" or "AD". Matches only a sender's
+        first-listed role, so an empty result proves nothing.
 
     Shaping:
       - `sort="date"`: the top hits oldest first, to follow an argument; undated
