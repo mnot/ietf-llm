@@ -64,7 +64,7 @@ def tool_find_citations(  # noqa: PLR0911
     **A message file** (`threads/<file>.md`, `issues/<repo>/<n>.md`,
     `pulls/<repo>/<n>.md`; `chunk_idx` scopes to one message): links by archive
     permalink, in either form (mailarchive or w3.org/mid). **Inbound** is who
-    cites it (threads only; for an issue or PR pass `owner/repo#N`),
+    cites it (a thread file only; for an issue or PR pass `owner/repo#N`),
     **Outbound** what it cites, as a local `file` / `chunk_idx` or flagged
     external. For a thread, **Opens by citing** names the one other thread its
     first gathered message cites, when it cites no other message, and **Threads
@@ -73,9 +73,9 @@ def tool_find_citations(  # noqa: PLR0911
     appeal or split to its origin.
 
     `file_pattern` (draft and issue / PR targets) is a glob over the citing
-    path (`issues/*`, `threads/2025-*`). A reply over 40,000 characters shares
-    it between issues, pulls and threads, newest kept, says `PARTIAL RESULT`
-    and names globs that reach the rest.
+    path (`issues/*`, `threads/2025-*`). A reply is capped at 40,000
+    characters, shared between issues, pulls and threads, newest kept; a capped
+    one says `PARTIAL RESULT` and names globs that reach the rest.
     """
     path = target.strip().strip("`").lstrip("./")
     if path.startswith("drafts/") and parse_item_ref(path) is None:
