@@ -110,7 +110,12 @@ class _Run:
         _wait_for(self.home / "releasing", self.proc)
 
     def wait(self, timeout: float = _WAIT) -> int:
-        return self.proc.wait(timeout=timeout)
+        try:
+            return self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise AssertionError(
+                f"child still running after {timeout}s; stderr:\n{self.stderr}"
+            ) from None
 
     @property
     def stderr(self) -> str:
