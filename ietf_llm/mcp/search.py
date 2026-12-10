@@ -22,6 +22,7 @@ from ..embeddings.query_model import (
     stand_in_note,
 )
 from ..log import Verbosity
+from ..pathglob import like_refusal
 from .annotations import offline_read
 from .banners import (
     grounding_frame,
@@ -334,8 +335,8 @@ def tool_search(  # noqa: PLR0913, PLR0917
     group's own labels are often better than ranking.
 
     Filters:
-      - `file_pattern`: SQL LIKE over the relative path ("threads/%",
-        "issues/%", "drafts/%").
+      - `file_pattern`: glob over the relative path ("threads/*",
+        "issues/*", "drafts/*").
       - `since` / `until`: ISO dates, both inclusive. Only mail and GitHub chunks
         are dated, so draft and transcript chunks drop out.
       - `state`: "closed" for resolved issues (the settled position), "open" for
@@ -354,14 +355,14 @@ def tool_search(  # noqa: PLR0913, PLR0917
       - `snippet_chars`: longer snippets; lower `limit` to match.
       - `collapse_versions` (default True) hides older revisions of a draft that
         also matched. Set False, or pick one with `file_pattern`
-        ("drafts/%-04.txt").
+        ("drafts/*-04.txt").
       - `diversify` (default True) spreads hits across threads and issues; False
         gives the raw ranking. No effect with `sort="date"` or
         `group_by="file"`.
     """
-    date_error = date_refusal(since, until)
-    if date_error:
-        return date_error
+    refusal = date_refusal(since, until) or like_refusal(file_pattern)
+    if refusal:
+        return refusal
     # Clamp k to a sane range so a huge value can't return thousands of
     # chunks (context bomb) and a negative one can't behave oddly.
     try:
@@ -423,7 +424,7 @@ def tool_search(  # noqa: PLR0913, PLR0917
         note = (
             f"\n_{dropped} older draft revision(s) hidden — the latest "
             "matching revision is shown. Pass `collapse_versions=False`, or "
-            "a versioned `file_pattern` (e.g. `drafts/%-04.txt`), for older "
+            "a versioned `file_pattern` (e.g. `drafts/*-04.txt`), for older "
             "revisions._"
         )
     # When the consumer is asking a breadth question ("which threads
@@ -476,9 +477,9 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
     **Cross-surface bridging** is the highest-value use. A topic is
     usually discussed in BOTH the mailing list and a GitHub issue;
     they sit close together in the index but aren't linked. Seed on a
-    thread message and pass `file_pattern="issues/%"` to surface the
+    thread message and pass `file_pattern="issues/*"` to surface the
     issue(s) that capture it (add `group_by="file"` for one row per
-    issue) — or seed on an issue comment with `file_pattern="threads/%"`
+    issue) — or seed on an issue comment with `file_pattern="threads/*"`
     for the list discussion behind it.
 
     Facets (`file_pattern`, `since`/`until` (both inclusive), `label`,
@@ -496,7 +497,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
     """
     # A missing index is an answer here, not an unknown corpus: the guard only
     # refuses a corpus that does not exist or is still on its first gather.
-    refusal = date_refusal(since, until)
+    refusal = date_refusal(since, until) or like_refusal(file_pattern)
     if refusal:
         return refusal
     try:
@@ -565,7 +566,7 @@ def tool_find_related(  # noqa: PLR0913, PLR0917
         note = (
             f"\n_{dropped} older draft revision(s) hidden — the latest "
             "matching revision is shown. Pass `collapse_versions=False`, or "
-            "a versioned `file_pattern` (e.g. `drafts/%-04.txt`), for older "
+            "a versioned `file_pattern` (e.g. `drafts/*-04.txt`), for older "
             "revisions._"
         )
     return with_freshness(wg, _render_hits(wg, hits, k, group_by) + note)

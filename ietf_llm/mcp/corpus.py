@@ -3,7 +3,6 @@ overview, list_files."""
 
 from __future__ import annotations
 
-import fnmatch
 import os
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
@@ -16,6 +15,7 @@ from ..digest.overview import (
 )
 from ..embeddings import chunk_counts
 from ..freshness import seed_source
+from ..pathglob import like_refusal, path_matcher
 from ..paths import digest_kind_from_relpath
 from ..corpus.routing import DEFAULT_MIN_SCORE, route
 from .annotations import gated_read, offline_read
@@ -418,10 +418,10 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     """Inventory a corpus's ietf-llm cache: files with
     sizes and chunk counts.
 
-    `pattern` is an optional glob over the relative path (fnmatch
-    semantics), e.g. `"threads/*mlkem*"`, `"meetings/ietf125/*"`,
-    `"issues/*/155.md"`. Use it instead of dumping the whole
-    inventory when you already know roughly what you're after — a
+    `pattern` is an optional glob over the relative path, e.g.
+    `"threads/*mlkem*"`, `"meetings/ietf125/*"`, `"issues/*/155.md"`.
+    Use it instead of dumping the whole inventory when you already know
+    roughly what you're after — a
     long-running corpus can have 1000+ files. With no `pattern`, a
     corpus whose full listing passes 40,000 characters is summarised by
     top-level directory (file count, total bytes) under a `PARTIAL
@@ -435,6 +435,9 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     cache = corpus_files_dir(wg)
     if not os.path.isdir(cache):
         return f"No cache for {wg}."
+    refusal = like_refusal(pattern, "pattern")
+    if refusal:
+        return refusal
     # chunk_counts() is cheap (one GROUP BY) and lets the consumer bound
     # get_chunk_text calls instead of blind-probing chunk_idx=0,1,2,…
     counts = chunk_counts(wg)
@@ -443,10 +446,7 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
     # indexable content" so the consumer isn't misled into thinking
     # there's nothing to search.
     index_built = bool(counts)
-    # `pattern` is a glob over the relative path. Lets a consumer ask
-    # for `threads/*mlkem*` or `meetings/ietf125/*` instead of grepping
-    # a 600-line inventory dump. Glob is matched against the relpath
-    # (so `threads/*` works), with fnmatch semantics.
+    matches = None if pattern is None else path_matcher(pattern)
     entries = []
     for dirpath, _dirnames, filenames in os.walk(cache):
         for name in filenames:
@@ -456,7 +456,7 @@ def tool_list_files(wg: str, pattern: Optional[str] = None) -> str:
             if not os.path.isfile(path):
                 continue
             relpath = os.path.relpath(path, cache)
-            if pattern is not None and not fnmatch.fnmatch(relpath, pattern):
+            if matches is not None and not matches(relpath):
                 continue
             entries.append((relpath, path))
     entries.sort(key=lambda kv: kv[0])

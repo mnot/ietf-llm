@@ -117,7 +117,7 @@ def test_related_needs_no_embedding_backend(isolated_home: Path) -> None:
 
 def test_related_cross_surface_thread_to_issue(isolated_home: Path) -> None:
     # The headline use: a thread message and the GitHub issue that captures
-    # it sit close in the index. Seed on the thread, scope to issues/%, and
+    # it sit close in the index. Seed on the thread, scope to issues/*, and
     # the matching issue comes back.
     _seed_thread(isolated_home)
     write_cache_file(
@@ -134,7 +134,7 @@ def test_related_cross_surface_thread_to_issue(isolated_home: Path) -> None:
     _build_with_keyword_stub("wg")
     hits = related(
         "wg", "threads/2025-01-01-topic.md", 1, k=10,
-        file_pattern="issues/%", verbose=Verbosity.QUIET,
+        file_pattern="issues/*", verbose=Verbosity.QUIET,
     )
     assert hits
     assert all(h.file.startswith("issues/") for h in hits)

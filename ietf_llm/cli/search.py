@@ -14,6 +14,7 @@ from .completion import maybe_autocomplete, set_wg_completer
 from ..config import check as config_check
 from ..embeddings import embed_query, index_model, search, stale_files
 from ..log import Verbosity, graceful_keyboard_interrupt
+from ..pathglob import like_refusal
 from ..store.corpus import get_corpus_store
 
 
@@ -48,9 +49,9 @@ def add_search_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--file",
-        metavar="LIKE",
-        help="Only consider chunks whose filename matches this SQL LIKE "
-        "pattern (e.g. '%%mailing-list%%' or '%%github%%').",
+        metavar="GLOB",
+        help="Only consider chunks whose file path matches this glob "
+        "(e.g. 'threads/*' or 'issues/*').",
     )
     parser.add_argument(
         "--since",
@@ -70,6 +71,10 @@ def add_search_arguments(parser: argparse.ArgumentParser) -> None:
 def run(args: argparse.Namespace) -> int:
     """Run a search from parsed `args`; returns the exit status."""
     config_check.enforce(config_check.check())
+    refusal = like_refusal(args.file, "--file")
+    if refusal:
+        print(refusal.replace("**", ""), file=sys.stderr)
+        return 2
 
     verbosity = Verbosity.QUIET if args.quiet else Verbosity.STATUS
     model = index_model(args.wg)

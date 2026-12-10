@@ -117,7 +117,7 @@ ietf-llm search [OPTIONS] NAME "QUERY"
 |---|---|
 | `-k`, `--top N` | Hits to return (default 10) |
 | `--format text\|tsv` | Output format (default `text`) |
-| `--file LIKE` | Only files matching a SQL `LIKE` pattern, such as `'%threads/%'` |
+| `--file GLOB` | Only files whose path matches a glob, such as `'threads/*'` |
 | `--since DATE`, `--until DATE` | Only chunks dated on or after, or on or before, an ISO date. Undated chunks, such as drafts, are excluded |
 | `-q`, `--quiet` | Suppress status messages |
 

@@ -402,8 +402,9 @@ def cap_text(text: str, hint: str, keep_last: bool = False) -> str:
 
 
 def _glob_escape(prefix: str) -> str:
-    """`prefix` as literal text in an fnmatch pattern."""
-    return re.sub(r"([*?\[])", r"[\1]", prefix)
+    """`prefix` as literal text in a path glob. `%` becomes `?`, because a
+    pattern containing it is refused."""
+    return re.sub(r"([*?\[])", r"[\1]", prefix).replace("%", "?")
 
 
 def fitting_globs(
