@@ -22,7 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NoReturn, Optional, Tuple
 
 import pytest
 
@@ -43,14 +43,6 @@ _WAIT = 30.0
 #: (mode, the lease it holds); `rfcs` is the singleton lease the RFC full-text
 #: install takes through `singleton_sync.leased`.
 _MODES = [("gather", "tls"), ("rfcs", "rfcs")]
-
-
-def _wait_for(path: Path, proc: "subprocess.Popen[str]") -> None:
-    deadline = time.time() + _WAIT
-    while not path.exists():
-        if proc.poll() is not None or time.time() > deadline:
-            raise AssertionError(f"{path.name} never appeared; exit {proc.poll()}")
-        time.sleep(0.02)
 
 
 class _Run:
@@ -104,18 +96,31 @@ class _Run:
             os.close(target)
 
     def ready(self) -> None:
-        _wait_for(self.home / "ready", self.proc)
+        self._wait_for("ready")
 
     def releasing(self) -> None:
-        _wait_for(self.home / "releasing", self.proc)
+        self._wait_for("releasing")
+
+    def _wait_for(self, name: str) -> None:
+        deadline = time.time() + _WAIT
+        while not (self.home / name).exists():
+            if self.proc.poll() is not None or time.time() > deadline:
+                self._fail(f"{name} never appeared; exit {self.proc.poll()}")
+            time.sleep(0.02)
 
     def wait(self, timeout: float = _WAIT) -> int:
         try:
             return self.proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise AssertionError(
-                f"child still running after {timeout}s; stderr:\n{self.stderr}"
-            ) from None
+            self._fail(f"child still running after {timeout}s")
+
+    def _fail(self, what: str) -> NoReturn:
+        """Fail with the child's stderr, after asking a live child to add each
+        thread's stack to it (`faulthandler`)."""
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGUSR1)
+            time.sleep(1.0)
+        raise AssertionError(f"{what}; stderr:\n{self.stderr}") from None
 
     @property
     def stderr(self) -> str:

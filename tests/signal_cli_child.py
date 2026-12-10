@@ -17,8 +17,10 @@ running.
 With `IETF_LLM_STORE_BACKEND=local` the real local store is used (no leases).
 """
 
+import faulthandler
 import json
 import os
+import signal
 import sys
 import time
 from typing import Dict, List, Optional
@@ -131,6 +133,9 @@ def _install_rfcs(verbosity: object, **_kw: object) -> None:
 
 
 def main() -> None:
+    if sys.stderr is not None and hasattr(signal, "SIGUSR1"):
+        # A test whose child will not exit asks for every thread's stack.
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
     base = build_store(DIR)
     store = _Store(
         base._control, base._blobs, base._scratch, kv=base._kv  # noqa: SLF001
