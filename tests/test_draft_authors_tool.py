@@ -1,4 +1,4 @@
-"""Tests for the `draft_authors` MCP tool (`tool_draft_authors`).
+"""Tests for `get_draft(name, section="authors")`.
 
 The author *parser* is covered in `test_draft_authors.py`; here we test the
 tool that locates the newest cached revision across corpora and renders it.
@@ -14,6 +14,10 @@ from pathlib import Path
 import pytest
 
 from conftest import write_cache_file
+
+
+def _authors(name: str) -> str:
+    return mcp.drafts.tool_get_draft(name, section="authors")
 
 
 _DRAFT = """\
@@ -42,26 +46,46 @@ def _seeded(isolated_home: Path) -> Path:
 
 
 def test_draft_authors_picks_newest_revision_and_roles(_seeded):
-    out = mcp.drafts.tool_draft_authors("draft-ietf-xtest-foo")
+    out = _authors("draft-ietf-xtest-foo")
     assert "draft-ietf-xtest-foo-02.txt" in out  # newest, not -01
     assert "**Alice Example** (editor), Example Corp — alice@example.com" in out
     assert "**Bob Builder** (author) — bob@builder.example" in out
 
 
 def test_draft_authors_accepts_versioned_name(_seeded):
-    out = mcp.drafts.tool_draft_authors("draft-ietf-xtest-foo-01")
+    out = _authors("draft-ietf-xtest-foo-01")
     # The version suffix is stripped; still resolves to the newest (-02).
     assert "draft-ietf-xtest-foo-02.txt" in out
 
 
 def test_draft_authors_unknown_draft(monkeypatch):
     monkeypatch.setattr(mcp.drafts, "list_wgs", lambda: [])
-    out = mcp.drafts.tool_draft_authors("draft-ietf-xtest-missing")
-    assert "No cached copy" in out
+    out = _authors("draft-ietf-xtest-missing")
+    assert "No cached draft" in out
+
+
+@pytest.mark.parametrize(
+    "section",
+    ["authors", "Author", "Authors' Addresses", "Author's Address", "Authors’ Address"],
+)
+def test_author_section_spellings(_seeded, section):
+    out = mcp.drafts.tool_get_draft("draft-ietf-xtest-foo", section=section)
+    assert out.startswith("# Authors of")
+
+
+def test_a_missing_draft_names_the_group_to_gather(isolated_home, monkeypatch):
+    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
+    assert "`ietf-llm gather xtest`" in _authors("draft-ietf-xtest-missing")
+    individual = _authors("draft-someone-missing-thing")
+    assert "ietf-llm gather" not in individual and "`draft=`" in individual
+    monkeypatch.setattr(
+        mcp.drafts.group_mirror, "load_groups", lambda: [{"acronym": "x-wg"}]
+    )
+    assert "`ietf-llm gather x-wg`" in _authors("draft-ietf-x-wg-missing")
 
 
 def test_draft_authors_empty_name():
-    assert "Provide a draft name" in mcp.drafts.tool_draft_authors("")
+    assert "Provide a draft name" in _authors("")
 
 
 def test_draft_corpus_none_when_absent(isolated_home):
@@ -73,7 +97,7 @@ def test_revision_beats_a_lexically_larger_name(isolated_home):
     """-10 is newer than -9 (an int compare, not a string one)."""
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-9.txt")
     write_cache_file(isolated_home, "xtest", "drafts/draft-ietf-xtest-foo-10.txt")
-    assert "draft-ietf-xtest-foo-10.txt" in mcp.drafts.tool_draft_authors("draft-ietf-xtest-foo")
+    assert "draft-ietf-xtest-foo-10.txt" in _authors("draft-ietf-xtest-foo")
 
 
 def test_draft_held_by_a_non_owning_corpus_is_still_found(isolated_home):
@@ -100,7 +124,7 @@ def test_owner_candidates_handle_hyphenated_acronyms():
     assert owners("draft-ietf-tls", corpora) == []
 
 
-_DRAFT_TOOLS = [mcp.drafts.tool_draft_authors, mcp.drafts.tool_get_draft]
+_DRAFT_TOOLS = [_authors, mcp.drafts.tool_get_draft]
 
 
 @pytest.mark.parametrize("tool", _DRAFT_TOOLS)

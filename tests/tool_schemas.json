@@ -92,44 +92,6 @@
         "openWorldHint": true
       }
     },
-    "draft_authors": {
-      "name": "draft_authors",
-      "title": "Draft authors",
-      "description": "The authors/editors of a draft, with contact emails — for a\ncall-for-presenters or to reach a draft's owners.\n\nReads the Authors' Addresses section of the newest **cached** revision\nof the draft, preferring the owning WG's corpus over other gathered\ncorpora that cache it; offline, no network. Each\nentry gives the name, role (author/editor), organisation, and the\nemail the draft itself lists. The owning corpus (the draft's WG) must\nbe gathered. These are draft-stated addresses — a chair may have a\nbetter working address from mail and can override.\n\nArgs:\n    name: The draft name (`draft-ietf-httpbis-resumable-upload`); the\n        version suffix is optional (the newest cached revision is used).\n",
-      "inputSchema": {
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "title": "draft_authorsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "draft_authorsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Draft authors",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "draft_status": {
       "name": "draft_status",
       "title": "Draft status",
@@ -238,7 +200,7 @@
     "find_efforts": {
       "name": "find_efforts",
       "title": "Find efforts by topic",
-      "description": "Find IETF/IRTF efforts by **topic** — the entry point\nfor \"what is the IETF doing around X?\" when no working group is\nnamed. Returns a ranked markdown list of working/research groups,\neach tagged with whether it is **already gathered here** (`✓\ncached`); prefer those.\n\nEach row carries the effort's Datatracker **state**: a `bof` row,\nshown as **BoF — pre-WG, not chartered**, is *not* a Working Group —\ndon't read it (or a stray agenda / draft) as one.\n\nThis is the topic→effort discovery step the corpus-first tools\nlack. Reach here when the user gives a *subject* with no obvious\nhome — \"AI\", \"post-quantum\", \"congestion control\", \"email\nsecurity\" — instead of guessing a corpus or crawling Datatracker /\nthe web. It ranks over the official Datatracker group list\n(acronym, name and description) blended with a semantic search of\neach group's **charter**, mirrored locally. It covers active groups,\nBoFs and **concluded** groups; a concluded group is labelled and\nranks below an active one that matches equally well. Published work\nwon't surface here — use `search_rfc_index` for the RFC series, and\n`list_corpora` to see what is already cached. To search the charters\nthemselves, or filter by area or state, use `search_groups`.\n\nThe playbook: `find_efforts(topic)` → present the candidates\n(prefer the cached ones) → gather the **few** efforts that\ndominate the topic (how to add one is in **This session**), not\nall of them, and tell the user what you skipped → query each\ngathered corpus → synthesize. Over-gathering is the failure mode\nto avoid — it is slow and wasteful.\n\n`limit` caps results (default 15).\n",
+      "description": "Find IETF/IRTF efforts by **topic** — the entry point\nfor \"what is the IETF doing around X?\" when no working group is\nnamed. Returns a ranked markdown list of working/research groups,\neach tagged with whether it is **already gathered here** (`✓\ncached`); prefer those.\n\nEach row carries the effort's Datatracker **state**: a `bof` row,\nshown as **BoF — pre-WG, not chartered**, is *not* a Working Group —\ndon't read it (or a stray agenda / draft) as one.\n\nThis is the topic→effort discovery step the corpus-first tools\nlack. Reach here when the user gives a *subject* with no obvious\nhome — \"AI\", \"post-quantum\", \"congestion control\", \"email\nsecurity\" — instead of guessing a corpus or crawling Datatracker /\nthe web. It ranks over the official Datatracker group list\n(acronym, name and description) blended with a semantic search of\neach group's **charter**, mirrored locally. It covers active groups,\nBoFs and **concluded** groups; a concluded group is labelled and\nranked well down, below active ones that may match worse. So **for work\nthat may be over**, search again with `state=\"closed\"`: both searches\nanswer \"has the IETF ever chartered a group for X\", the filtered one alone\n\"what became of X\". Read a charter with `get_group_info`. Published work\nwon't surface here — use `search_rfc_index` for the RFC series, and\n`list_corpora` to see what is already cached.\n\nFilters, any of which also keeps weaker charter matches:\n  - `area`: an area acronym or name (`wit`, `sec`, \"Applications and\n    Real-Time\"). Research groups have area `irtf`.\n  - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or\n    `closed` (any group that is over).\n  - `kind`: `wg` or `rg`.\n\nThe playbook: `find_efforts(query)` → present the candidates\n(prefer the cached ones) → gather the **few** efforts that\ndominate the topic (how to add one is in **This session**), not\nall of them, and tell the user what you skipped → query each\ngathered corpus → synthesize. Over-gathering is the failure mode\nto avoid — it is slow and wasteful.\n\n`limit` caps results (default 15).\n",
       "inputSchema": {
         "properties": {
           "query": {
@@ -249,6 +211,42 @@
             "default": 15,
             "title": "Limit",
             "type": "integer"
+          },
+          "area": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Area"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
           }
         },
         "required": [
@@ -626,7 +624,7 @@
     "get_draft": {
       "name": "get_draft",
       "title": "Read draft",
-      "description": "Verbatim text of a cached Internet-Draft by name (its newest cached\nrevision). The owning WG's corpus is preferred even if another gathered\ncorpus caches a newer revision; other corpora are consulted only when\nthe owner has none.\n\nUse this to quote a draft's ACTUAL wording — to ground a review, a\ncitation, or a contribution in primary text rather than a search\nsnippet. The owning WG must be gathered.\n\nThree modes, and the first is the one to reach for:\n\n- **No arguments but `name`** — the draft's outline: every section\n  with its title, start line, and length. A draft is typically 2,000\n  to 4,000 lines, far past what one result can carry, so start here\n  and read what you need.\n- **`section=\"4.2\"`** — that section, in full. Pass it as a string:\n  `\"4.2\"`, `\"§4.2\"`, `\"Section 4.2\"` and `\"Appendix B\"` all work, and\n  a parent label takes everything beneath it (`section=\"4\"` gives §4,\n  §4.1, §4.2…). A JSON number is tolerated, but it drops trailing\n  zeros (`4.10` arrives as `4.1`), so the reply carries a note when a\n  non-integer number is received.\n- **`start_line=1`** — the document from the top, in pages, for when\n  you genuinely want to read it end to end.\n\n**A partial result says so, at both ends, in a banner that is not part\nof the document** (`PARTIAL READ — lines 1–412 of 3920`). Reads are\nbounded by characters as well as lines so the result stays inside a\nclient's limit and that banner is the only truncation in play — but\ncheck for it before treating what you got as the whole section.\n",
+      "description": "Verbatim text of a cached Internet-Draft by name (its newest cached\nrevision). The owning WG's corpus is preferred even if another gathered\ncorpus caches a newer revision; other corpora are consulted only when\nthe owner has none.\n\nUse this to quote a draft's ACTUAL wording — to ground a review, a\ncitation, or a contribution in primary text rather than a search\nsnippet. The owning WG must be gathered.\n\n**`section=\"authors\"`** gives the authors and editors, each with role,\norganisation and the email the draft itself lists, to reach a draft's\nowners. A chair may have a better working address from mail.\n\nFor the text there are three modes, and the first is the one to reach\nfor:\n\n- **No arguments but `name`** — the draft's outline: every section\n  with its title, start line, and length. A draft is typically 2,000\n  to 4,000 lines, far past what one result can carry, so start here\n  and read what you need.\n- **`section=\"4.2\"`** — that section, in full. Pass it as a string:\n  `\"4.2\"`, `\"§4.2\"`, `\"Section 4.2\"` and `\"Appendix B\"` all work, and\n  a parent label takes everything beneath it (`section=\"4\"` gives §4,\n  §4.1, §4.2…). A JSON number is tolerated, but it drops trailing\n  zeros (`4.10` arrives as `4.1`), so the reply carries a note when a\n  non-integer number is received.\n- **`start_line=1`** — the document from the top, in pages, for when\n  you genuinely want to read it end to end.\n\n**A partial result says so, at both ends, in a banner that is not part\nof the document** (`PARTIAL READ — lines 1–412 of 3920`). Reads are\nbounded by characters as well as lines so the result stays inside a\nclient's limit and that banner is the only truncation in play — but\ncheck for it before treating what you got as the whole section.\n",
       "inputSchema": {
         "properties": {
           "name": {
@@ -2348,85 +2346,6 @@
         "openWorldHint": false
       }
     },
-    "search_groups": {
-      "name": "search_groups",
-      "title": "Search groups",
-      "description": "**Semantic search over the charters of every chartered group** —\nactive and concluded Working Groups and Research Groups. Finds the\ngroups whose charter is about a subject, even when the wording\ndiffers from the group's name.\n\nReach for this for \"which groups work on X\", \"has the IETF ever\nchartered a group for X\", or \"what did the old X working group do\".\nFor \"what is the IETF doing about X *now*\", `find_efforts` is the\nbetter entry point: it ranks the same groups but favours active ones\nand tells you which are already gathered. This tool is for searching\nthe charters themselves, including concluded groups.\n\nFilters:\n  - `area`: an area acronym or name (`wit`, `sec`, \"Applications and\n    Real-Time\"). Research groups have area `irtf`.\n  - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or\n    `closed` (any group that is over).\n  - `kind`: `wg` or `rg`.\n  - `limit`: max results (default 15).\n\nFalls back to keyword matching over names and descriptions, and says\nso, when the charter index is not installed. Follow a hit with\n`get_group_info`.\n",
-      "inputSchema": {
-        "properties": {
-          "query": {
-            "title": "Query",
-            "type": "string"
-          },
-          "area": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Area"
-          },
-          "state": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "State"
-          },
-          "kind": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Kind"
-          },
-          "limit": {
-            "default": 15,
-            "title": "Limit",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "title": "search_groupsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "search_groupsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Search groups",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "search_rfc_index": {
       "name": "search_rfc_index",
       "title": "Search RFC index",
@@ -2896,44 +2815,6 @@
     }
   },
   "gather_disabled": {
-    "draft_authors": {
-      "name": "draft_authors",
-      "title": "Draft authors",
-      "description": "The authors/editors of a draft, with contact emails — for a\ncall-for-presenters or to reach a draft's owners.\n\nReads the Authors' Addresses section of the newest **cached** revision\nof the draft, preferring the owning WG's corpus over other gathered\ncorpora that cache it; offline, no network. Each\nentry gives the name, role (author/editor), organisation, and the\nemail the draft itself lists. The owning corpus (the draft's WG) must\nbe gathered. These are draft-stated addresses — a chair may have a\nbetter working address from mail and can override.\n\nArgs:\n    name: The draft name (`draft-ietf-httpbis-resumable-upload`); the\n        version suffix is optional (the newest cached revision is used).\n",
-      "inputSchema": {
-        "properties": {
-          "name": {
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "title": "draft_authorsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "draft_authorsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Draft authors",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
     "find_citations": {
       "name": "find_citations",
       "title": "Find citations",
@@ -3004,7 +2885,7 @@
     "find_efforts": {
       "name": "find_efforts",
       "title": "Find efforts by topic",
-      "description": "Find IETF/IRTF efforts by **topic** — the entry point\nfor \"what is the IETF doing around X?\" when no working group is\nnamed. Returns a ranked markdown list of working/research groups,\neach tagged with whether it is **already gathered here** (`✓\ncached`); prefer those.\n\nEach row carries the effort's Datatracker **state**: a `bof` row,\nshown as **BoF — pre-WG, not chartered**, is *not* a Working Group —\ndon't read it (or a stray agenda / draft) as one.\n\nThis is the topic→effort discovery step the corpus-first tools\nlack. Reach here when the user gives a *subject* with no obvious\nhome — \"AI\", \"post-quantum\", \"congestion control\", \"email\nsecurity\" — instead of guessing a corpus or crawling Datatracker /\nthe web. It ranks over the official Datatracker group list\n(acronym, name and description) blended with a semantic search of\neach group's **charter**, mirrored locally. It covers active groups,\nBoFs and **concluded** groups; a concluded group is labelled and\nranks below an active one that matches equally well. Published work\nwon't surface here — use `search_rfc_index` for the RFC series, and\n`list_corpora` to see what is already cached. To search the charters\nthemselves, or filter by area or state, use `search_groups`.\n\nThe playbook: `find_efforts(topic)` → present the candidates\n(prefer the cached ones) → gather the **few** efforts that\ndominate the topic (how to add one is in **This session**), not\nall of them, and tell the user what you skipped → query each\ngathered corpus → synthesize. Over-gathering is the failure mode\nto avoid — it is slow and wasteful.\n\n`limit` caps results (default 15).\n",
+      "description": "Find IETF/IRTF efforts by **topic** — the entry point\nfor \"what is the IETF doing around X?\" when no working group is\nnamed. Returns a ranked markdown list of working/research groups,\neach tagged with whether it is **already gathered here** (`✓\ncached`); prefer those.\n\nEach row carries the effort's Datatracker **state**: a `bof` row,\nshown as **BoF — pre-WG, not chartered**, is *not* a Working Group —\ndon't read it (or a stray agenda / draft) as one.\n\nThis is the topic→effort discovery step the corpus-first tools\nlack. Reach here when the user gives a *subject* with no obvious\nhome — \"AI\", \"post-quantum\", \"congestion control\", \"email\nsecurity\" — instead of guessing a corpus or crawling Datatracker /\nthe web. It ranks over the official Datatracker group list\n(acronym, name and description) blended with a semantic search of\neach group's **charter**, mirrored locally. It covers active groups,\nBoFs and **concluded** groups; a concluded group is labelled and\nranked well down, below active ones that may match worse. So **for work\nthat may be over**, search again with `state=\"closed\"`: both searches\nanswer \"has the IETF ever chartered a group for X\", the filtered one alone\n\"what became of X\". Read a charter with `get_group_info`. Published work\nwon't surface here — use `search_rfc_index` for the RFC series, and\n`list_corpora` to see what is already cached.\n\nFilters, any of which also keeps weaker charter matches:\n  - `area`: an area acronym or name (`wit`, `sec`, \"Applications and\n    Real-Time\"). Research groups have area `irtf`.\n  - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or\n    `closed` (any group that is over).\n  - `kind`: `wg` or `rg`.\n\nThe playbook: `find_efforts(query)` → present the candidates\n(prefer the cached ones) → gather the **few** efforts that\ndominate the topic (how to add one is in **This session**), not\nall of them, and tell the user what you skipped → query each\ngathered corpus → synthesize. Over-gathering is the failure mode\nto avoid — it is slow and wasteful.\n\n`limit` caps results (default 15).\n",
       "inputSchema": {
         "properties": {
           "query": {
@@ -3015,6 +2896,42 @@
             "default": 15,
             "title": "Limit",
             "type": "integer"
+          },
+          "area": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Area"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
           }
         },
         "required": [
@@ -3337,7 +3254,7 @@
     "get_draft": {
       "name": "get_draft",
       "title": "Read draft",
-      "description": "Verbatim text of a cached Internet-Draft by name (its newest cached\nrevision). The owning WG's corpus is preferred even if another gathered\ncorpus caches a newer revision; other corpora are consulted only when\nthe owner has none.\n\nUse this to quote a draft's ACTUAL wording — to ground a review, a\ncitation, or a contribution in primary text rather than a search\nsnippet. The owning WG must be gathered.\n\nThree modes, and the first is the one to reach for:\n\n- **No arguments but `name`** — the draft's outline: every section\n  with its title, start line, and length. A draft is typically 2,000\n  to 4,000 lines, far past what one result can carry, so start here\n  and read what you need.\n- **`section=\"4.2\"`** — that section, in full. Pass it as a string:\n  `\"4.2\"`, `\"§4.2\"`, `\"Section 4.2\"` and `\"Appendix B\"` all work, and\n  a parent label takes everything beneath it (`section=\"4\"` gives §4,\n  §4.1, §4.2…). A JSON number is tolerated, but it drops trailing\n  zeros (`4.10` arrives as `4.1`), so the reply carries a note when a\n  non-integer number is received.\n- **`start_line=1`** — the document from the top, in pages, for when\n  you genuinely want to read it end to end.\n\n**A partial result says so, at both ends, in a banner that is not part\nof the document** (`PARTIAL READ — lines 1–412 of 3920`). Reads are\nbounded by characters as well as lines so the result stays inside a\nclient's limit and that banner is the only truncation in play — but\ncheck for it before treating what you got as the whole section.\n",
+      "description": "Verbatim text of a cached Internet-Draft by name (its newest cached\nrevision). The owning WG's corpus is preferred even if another gathered\ncorpus caches a newer revision; other corpora are consulted only when\nthe owner has none.\n\nUse this to quote a draft's ACTUAL wording — to ground a review, a\ncitation, or a contribution in primary text rather than a search\nsnippet. The owning WG must be gathered.\n\n**`section=\"authors\"`** gives the authors and editors, each with role,\norganisation and the email the draft itself lists, to reach a draft's\nowners. A chair may have a better working address from mail.\n\nFor the text there are three modes, and the first is the one to reach\nfor:\n\n- **No arguments but `name`** — the draft's outline: every section\n  with its title, start line, and length. A draft is typically 2,000\n  to 4,000 lines, far past what one result can carry, so start here\n  and read what you need.\n- **`section=\"4.2\"`** — that section, in full. Pass it as a string:\n  `\"4.2\"`, `\"§4.2\"`, `\"Section 4.2\"` and `\"Appendix B\"` all work, and\n  a parent label takes everything beneath it (`section=\"4\"` gives §4,\n  §4.1, §4.2…). A JSON number is tolerated, but it drops trailing\n  zeros (`4.10` arrives as `4.1`), so the reply carries a note when a\n  non-integer number is received.\n- **`start_line=1`** — the document from the top, in pages, for when\n  you genuinely want to read it end to end.\n\n**A partial result says so, at both ends, in a banner that is not part\nof the document** (`PARTIAL READ — lines 1–412 of 3920`). Reads are\nbounded by characters as well as lines so the result stays inside a\nclient's limit and that banner is the only truncation in play — but\ncheck for it before treating what you got as the whole section.\n",
       "inputSchema": {
         "properties": {
           "name": {
@@ -4848,85 +4765,6 @@
       },
       "annotations": {
         "title": "Search corpus",
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    "search_groups": {
-      "name": "search_groups",
-      "title": "Search groups",
-      "description": "**Semantic search over the charters of every chartered group** —\nactive and concluded Working Groups and Research Groups. Finds the\ngroups whose charter is about a subject, even when the wording\ndiffers from the group's name.\n\nReach for this for \"which groups work on X\", \"has the IETF ever\nchartered a group for X\", or \"what did the old X working group do\".\nFor \"what is the IETF doing about X *now*\", `find_efforts` is the\nbetter entry point: it ranks the same groups but favours active ones\nand tells you which are already gathered. This tool is for searching\nthe charters themselves, including concluded groups.\n\nFilters:\n  - `area`: an area acronym or name (`wit`, `sec`, \"Applications and\n    Real-Time\"). Research groups have area `irtf`.\n  - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or\n    `closed` (any group that is over).\n  - `kind`: `wg` or `rg`.\n  - `limit`: max results (default 15).\n\nFalls back to keyword matching over names and descriptions, and says\nso, when the charter index is not installed. Follow a hit with\n`get_group_info`.\n",
-      "inputSchema": {
-        "properties": {
-          "query": {
-            "title": "Query",
-            "type": "string"
-          },
-          "area": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Area"
-          },
-          "state": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "State"
-          },
-          "kind": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Kind"
-          },
-          "limit": {
-            "default": 15,
-            "title": "Limit",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "title": "search_groupsArguments",
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "title": "Result",
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "title": "search_groupsOutput",
-        "type": "object"
-      },
-      "annotations": {
-        "title": "Search groups",
         "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,

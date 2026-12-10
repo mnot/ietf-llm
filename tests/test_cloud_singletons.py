@@ -432,8 +432,8 @@ def test_a_replica_serves_the_group_tools_from_the_store(cloud: Cloud) -> None:
     embeddings._MODEL_CACHE["stub"] = _Model()
 
     assert "# httpbis — HTTP" in mcp_groups.tool_get_group_info("httpbis")
-    assert "httpbis" in mcp_groups.tool_search_groups("HTTP caching")
-    assert mcp_groups.index_installed()
+    assert "httpbis" in mcp_groups.tool_find_efforts("HTTP caching")
+    assert mcp_groups.index_model(group_reader.GROUPS_CORPUS) is not None
     assert "httpbis" in mcp_groups.tool_find_efforts("http")
 
 
@@ -492,7 +492,6 @@ def test_unpublished_singletons_say_they_are_not_available(cloud: Cloud) -> None
     assert "not available" in tool_grep_corpus("rfcs", "caching")
     assert "published" in group_reader.not_gathered()
     assert mcp_groups.tool_get_group_info("httpbis") == group_reader.not_gathered()
-    assert mcp_groups.tool_search_groups("http") == group_reader.not_gathered()
     assert mcp_groups.tool_find_efforts("http") == catalog.not_gathered()
     assert "published" in catalog.not_gathered()
     cloud.monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
@@ -1293,8 +1292,6 @@ def test_group_search_says_when_it_fell_back_because_the_model_would_not_load(
     _publish_everything(cloud)
     cloud.replica()
     _model_cannot_load(cloud.monkeypatch)
-    groups_out = mcp_groups.tool_search_groups("HTTP caching")
-    assert "httpbis" in groups_out and "cannot load" in groups_out
     efforts_out = mcp_groups.tool_find_efforts("http")
     assert "httpbis" in efforts_out and "cannot load" in efforts_out
 

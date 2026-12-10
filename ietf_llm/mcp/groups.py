@@ -1,4 +1,4 @@
-"""Chartered-group tools: get_group_info, search_groups, list_milestones,
+"""Chartered-group tools: get_group_info, list_milestones,
 and the charter-aware find_efforts.
 
 Thin wrappers over `singletons.groups` (the mirror) plus the one thing that
@@ -8,6 +8,7 @@ offline.
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 from ..config.registry import env_get
@@ -16,6 +17,7 @@ from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..log import LogLevel, Verbosity, log
 from ..singletons import groups as mirror
+from ..singletons.catalog import not_gathered as no_catalog
 from ..singletons.catalog import render_efforts
 from ..store.singleton import CATALOG, GROUPS, pins_singletons
 from .annotations import offline_read
@@ -63,10 +65,6 @@ _STATE_SLUGS = {
 }
 
 
-def index_installed() -> bool:
-    return index_model(mirror.GROUPS_CORPUS) is not None
-
-
 def _fallback_note() -> str:
     """Why the keyword ranking is standing in for the charter search, when the
     index is there but the query could not be embedded for it."""
@@ -94,11 +92,11 @@ def _area_label(area: Optional[str]) -> Optional[str]:
     """`area:<acronym>` for an area given as acronym or full name."""
     if not area:
         return None
-    wanted = area.strip().lower()
+    wanted = mirror.area_key(area)
     for group in mirror.load_groups() or []:
         if wanted in {
-            str(group.get("area", "")).lower(),
-            str(group.get("area_name", "")).lower(),
+            mirror.area_key(str(group.get("area", ""))),
+            mirror.area_key(str(group.get("area_name", ""))),
         }:
             return f"area:{str(group['area']).lower()}"
     return f"area:{wanted}"
@@ -161,81 +159,14 @@ def semantic_ranking(
     return scores
 
 
-@pins_singletons(GROUPS)
-def tool_search_groups(
+@pins_singletons(GROUPS, CATALOG)
+def tool_find_efforts(
     query: str,
+    limit: int = 15,
     area: Optional[str] = None,
     state: Optional[str] = None,
     kind: Optional[str] = None,
-    limit: int = 15,
 ) -> str:
-    """**Semantic search over the charters of every chartered group** —
-    active and concluded Working Groups and Research Groups. Finds the
-    groups whose charter is about a subject, even when the wording
-    differs from the group's name.
-
-    Reach for this for "which groups work on X", "has the IETF ever
-    chartered a group for X", or "what did the old X working group do".
-    For "what is the IETF doing about X *now*", `find_efforts` is the
-    better entry point: it ranks the same groups but favours active ones
-    and tells you which are already gathered. This tool is for searching
-    the charters themselves, including concluded groups.
-
-    Filters:
-      - `area`: an area acronym or name (`wit`, `sec`, "Applications and
-        Real-Time"). Research groups have area `irtf`.
-      - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or
-        `closed` (any group that is over).
-      - `kind`: `wg` or `rg`.
-      - `limit`: max results (default 15).
-
-    Falls back to keyword matching over names and descriptions, and says
-    so, when the charter index is not installed. Follow a hit with
-    `get_group_info`.
-    """
-    groups = mirror.load_groups()
-    if groups is None:
-        return mirror.not_gathered()
-    by_acronym = {g["acronym"]: g for g in groups}
-    ranking = semantic_ranking(query, state=state, area=area, kind=kind)
-    scores = ranking or {}
-    note = ""
-    if scores:
-        ranked = [
-            by_acronym[a]
-            for a in scores
-            if a in by_acronym
-            and mirror.passes_filters(by_acronym[a], state=state, area=area, kind=kind)
-        ]
-    else:
-        ranked = mirror.keyword_search(query, state=state, area=area, kind=kind)
-        note = (_fallback_note() if ranking is None else "") or (
-            "_Keyword match over names and descriptions: the charter index is "
-            "not installed here, or nothing in it was close._"
-            if not index_installed()
-            else "_Nothing in the charters was a close semantic match; showing "
-            "keyword matches over names and descriptions._"
-        )
-    if not ranked:
-        return f"No chartered groups match `{query}` with those filters."
-    shown = ranked[: max(0, limit)]
-    lines = [f"**{len(ranked)} group{'s' if len(ranked) != 1 else ''}** for `{query}`"]
-    if len(shown) < len(ranked):
-        lines[0] += f" (showing {len(shown)})"
-    lines.append("")
-    lines += mirror.render_group_rows(shown, scores)
-    lines.append("")
-    if note:
-        lines += [note, ""]
-    lines.append(
-        "_Concluded groups are included and labelled; their charters describe "
-        "work that is over. Read one with `get_group_info`._"
-    )
-    return "\n".join(lines)
-
-
-@pins_singletons(GROUPS, CATALOG)
-def tool_find_efforts(query: str, limit: int = 15) -> str:
     """Find IETF/IRTF efforts by **topic** — the entry point
     for "what is the IETF doing around X?" when no working group is
     named. Returns a ranked markdown list of working/research groups,
@@ -254,12 +185,21 @@ def tool_find_efforts(query: str, limit: int = 15) -> str:
     (acronym, name and description) blended with a semantic search of
     each group's **charter**, mirrored locally. It covers active groups,
     BoFs and **concluded** groups; a concluded group is labelled and
-    ranks below an active one that matches equally well. Published work
+    ranked well down, below active ones that may match worse. So **for work
+    that may be over**, search again with `state="closed"`: both searches
+    answer "has the IETF ever chartered a group for X", the filtered one alone
+    "what became of X". Read a charter with `get_group_info`. Published work
     won't surface here — use `search_rfc_index` for the RFC series, and
-    `list_corpora` to see what is already cached. To search the charters
-    themselves, or filter by area or state, use `search_groups`.
+    `list_corpora` to see what is already cached.
 
-    The playbook: `find_efforts(topic)` → present the candidates
+    Filters, any of which also keeps weaker charter matches:
+      - `area`: an area acronym or name (`wit`, `sec`, "Applications and
+        Real-Time"). Research groups have area `irtf`.
+      - `state`: `active`, `concluded`, `bof`, `dormant`, `proposed`, or
+        `closed` (any group that is over).
+      - `kind`: `wg` or `rg`.
+
+    The playbook: `find_efforts(query)` → present the candidates
     (prefer the cached ones) → gather the **few** efforts that
     dominate the topic (how to add one is in **This session**), not
     all of them, and tell the user what you skipped → query each
@@ -268,9 +208,38 @@ def tool_find_efforts(query: str, limit: int = 15) -> str:
 
     `limit` caps results (default 15).
     """
-    ranking = semantic_ranking(query, window=_FIND_WINDOW)
-    out = render_efforts(query, limit, semantic=list(ranking or {}))
+    filtered = bool(area or state or kind)
+    have_mirror = mirror.load_groups() is not None
+    if filtered and not have_mirror:
+        return (
+            "`area`, `state` and `kind` need the chartered-group mirror, which "
+            "isn't here. Retry without them to search active groups and BoFs."
+        )
+    ranking = semantic_ranking(
+        query,
+        state=state,
+        area=area,
+        kind=kind,
+        window=None if filtered else _FIND_WINDOW,
+    )
+    keep = (
+        functools.partial(mirror.passes_filters, state=state, area=area, kind=kind)
+        if filtered
+        else None
+    )
+    out = render_efforts(query, limit, semantic=list(ranking or {}), keep=keep)
     note = _fallback_note() if ranking is None else ""
+    if not have_mirror:
+        if out != no_catalog():
+            note = (
+                "_Only active groups and BoFs were matched, by keyword: the "
+                "chartered-group mirror isn't here._"
+            )
+    elif not note and index_model(mirror.GROUPS_CORPUS) is None:
+        note = (
+            "_Keyword match over names and descriptions only: the charter index "
+            "is not installed here._"
+        )
     return f"{out}\n\n{note}" if note else out
 
 
@@ -355,9 +324,6 @@ def tool_list_milestones(
 def register(server: "MCPServer") -> None:
     register_tool(
         server, "get_group_info", tool_get_group_info, offline_read("Group info")
-    )
-    register_tool(
-        server, "search_groups", tool_search_groups, offline_read("Search groups")
     )
     register_tool(
         server, "list_milestones", tool_list_milestones, offline_read("List milestones")

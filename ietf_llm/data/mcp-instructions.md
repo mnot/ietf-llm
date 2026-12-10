@@ -9,7 +9,7 @@ what a group is doing, discussing, or has decided: they read the group's actual
 primary record, not second-hand coverage. `<corpus>` is usually a WG/RG
 shortname (`httpbis`, `tls`, `cfrg`), but can also be a standalone list, a
 draft/repo set, or a synthetic `x-` topic — if unsure which corpus the user
-means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
+means, call `find_efforts(query)`; ask only if that doesn't resolve it.
 
 > **MANDATORY before drafting any contribution.** The instant the task shifts
 > from *querying* the corpus to *producing* text that will go into the record
@@ -29,11 +29,11 @@ means, call `find_efforts(topic)`; ask only if that doesn't resolve it.
 > consensus** — any sentence asserting a collective outcome (settled, agreed,
 > rejected, "the WG wants") — call `read_ietf_interpretation_norms` first.
 
-**Not obvious from tool names:** minutes → `meetings`; issue labels and
-subject prefixes → `read_digest(kind="labels")`; a message's replies, or several
-chunks at once → `get_chunk_text`; links to a message → `find_citations`; charter
-history → `get_group_info(timeline="all")`, but a corpus's drafts, issues and
-meetings by date → `read_digest(kind="timeline")`.
+**Not obvious from tool names:** minutes → `meetings`; labels and subject
+prefixes → `read_digest(kind="labels")`; replies, or several chunks at once →
+`get_chunk_text`; links to a message → `find_citations`; charter history →
+`get_group_info(timeline="all")`, but corpus activity by date →
+`read_digest(kind="timeline")`; draft authors → `get_draft(section="authors")`.
 
 ## This session
 
@@ -43,7 +43,7 @@ meetings by date → `read_digest(kind="timeline")`.
 
 - **Start with `overview(corpus)`** for structural questions ("what is X doing",
   "who's on X", "open issues"), and **`list_corpora`** to see what's gathered.
-- **No named corpus, just a topic?** `find_efforts(topic)` (chartered groups),
+- **No named corpus, just a topic?** `find_efforts(query)` (chartered groups),
   `which_corpus(query)` (cached corpora) or, where the gate allows,
   `posted_drafts(query=…)` (what's new). `find_efforts` ranks groups by name,
   description and charter (concluded ones included, labelled and ranked below
@@ -51,9 +51,10 @@ meetings by date → `read_digest(kind="timeline")`.
   posted across all groups in the last week, before any corpus is gathered.
 - **About a group's charter, milestones or history** (any chartered group, active
   or concluded, gathered or not): `get_group_info(acronym)`, with
-  `timeline="all"` (or a year) for its dated history; `search_groups(query)`
-  searches the charters themselves; `list_milestones` is the cross-group view
-  of what is due. These read a mirror of the Datatracker, not a corpus: they say what a group is *chartered* to do and what
+  `timeline="all"` (or a year) for its dated history; `find_efforts(query)`
+  searches the charters, filtered by `area`, `state` or `kind` (use
+  `state="closed"` for work that is over);
+  `list_milestones` is the cross-group view of what is due. These read a mirror of the Datatracker, not a corpus: they say what a group is *chartered* to do and what
   it *recorded*, not what it discussed or decided. The charter is the current one
   only, and a concluded group's is its last. Milestone dates are targets, often
   stale.
@@ -98,7 +99,7 @@ meetings by date → `read_digest(kind="timeline")`.
 
 - **Orient:** `overview`, `list_corpora`, `find_efforts`, `which_corpus`.
 - **Chartered groups:** `get_group_info` (charter, milestones, and with
-  `timeline=` the history), `search_groups`, `list_milestones`.
+  `timeline=` the history), `list_milestones`.
 - **Search:** `search_corpus` (one corpus), `search_corpora` (several),
   `read_topic` (chronological narrative), `find_related` (by example),
   `grep_corpus` (exact string / regex; a regex has a time budget, and an
@@ -140,7 +141,8 @@ meetings by date → `read_digest(kind="timeline")`.
   gather), `diff_draft` (live — what changed between two revisions, by
   default the previous one to the current one, as word diffs grouped by
   section; a gather keeps only the current revision, so don't compare two
-  `get_draft` reads by eye), `draft_authors`, `get_draft` (verbatim text).
+  `get_draft` reads by eye), `get_draft` (verbatim text; `section="authors"` for
+  contacts).
   A live tool that says it **could not reach Datatracker** (or the IETF
   archive) has given no
   answer: that is an outage, not evidence the draft, review or meeting does

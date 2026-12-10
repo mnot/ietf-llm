@@ -619,7 +619,7 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
         return (
             "No gathered corpus has a topic map yet — routing centroids populate "
             "at gather time. Re-gather a corpus (`ietf-llm gather <name>`), then retry. "
-            "Meanwhile `find_efforts(topic)` discovers efforts to gather and "
+            "Meanwhile `find_efforts(query)` discovers efforts to gather and "
             "`list_corpora` shows what is cached."
         )
 
