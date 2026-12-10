@@ -1956,6 +1956,20 @@ def test_meetings_without_minutes_shows_what_there_is(
     assert "No minutes gathered for this meeting" in out
 
 
+@pytest.mark.parametrize(
+    "name", ["agenda.md", "transcripts/202603141200.md", "slides/deck.pdf.txt"]
+)
+def test_meetings_with_only_a_file_points_at_it(
+    isolated_home: Path, name: str
+) -> None:
+    write_cache_file(isolated_home, "wg", f"meetings/ietf125/{name}", "text")
+    out = mcp.meetings.tool_meetings("wg", "ietf125")
+    assert "No minutes gathered for this meeting" in out
+    assert f'read_file_section(file="meetings/ietf125/{name}")' in out
+    assert "which meetings were gathered" not in out
+    assert "which meetings were gathered" in mcp.meetings.tool_meetings("wg", "ietf126")
+
+
 # --- the store's own check --------------------------------------------------
 
 

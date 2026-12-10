@@ -11,9 +11,11 @@ from ..paths import (
     agenda_path,
     attendance_data_path,
     attendance_path,
+    meeting_dir,
     meetings_dir,
     minutes_path,
     polls_dir,
+    slides_dir,
     transcripts_dir,
     valid_corpus_name,
 )
@@ -161,6 +163,25 @@ def _read_polls(cache: str, code: str) -> str:
     return "\n\n".join(chunks)
 
 
+def _other_files(cache: str, code: str) -> str:
+    """Pointers to a meeting's agenda, transcripts and slide text, or '' if it
+    has none."""
+    paths = [agenda_path(cache, code)]
+    for directory in (transcripts_dir(cache, code), slides_dir(cache, code)):
+        if os.path.isdir(directory):
+            paths += [
+                os.path.join(directory, name)
+                for name in sorted(os.listdir(directory))
+                if name.endswith((".md", ".txt"))
+            ]
+    lines = [
+        f'- `read_file_section(file="{os.path.relpath(path, cache)}")`'
+        for path in paths
+        if os.path.isfile(path)
+    ]
+    return "\n\nRead what was gathered:\n\n" + "\n".join(lines) if lines else ""
+
+
 @requires_corpus
 def tool_meetings(wg: str, meeting: Optional[LooseParam] = "") -> str:
     """A corpus's gathered meetings. Offline, from the cache.
@@ -172,8 +193,9 @@ def tool_meetings(wg: str, meeting: Optional[LooseParam] = "") -> str:
 
     Pass a `meeting` code from that list (e.g. `ietf125`, `interim20260401`)
     to read its minutes plus any recorded poll tallies: the authoritative
-    record of what the meeting discussed and decided; polls and attendance are
-    shown even when no minutes were gathered. The polls are
+    record of what the meeting discussed and decided. Without minutes you get
+    any polls and attendance, and where to read the agenda, transcripts and
+    slides. The polls are
     raw sense-of-the-room tallies, NOT decisions — the chair declares consensus
     (see `read_ietf_interpretation_norms`). When an attendance record exists, a
     count and a pointer to the full roster are appended; attendance is
@@ -193,8 +215,9 @@ def tool_meetings(wg: str, meeting: Optional[LooseParam] = "") -> str:
             path, _MINUTES_MAX_LINES, relpath=os.path.relpath(path, cache)
         )
         body = f"# Minutes — {wg} {meeting}\n\n{minutes_text}"
-    elif polls or n_att:
+    elif valid and os.path.isdir(meeting_dir(cache, meeting)):
         body = f"# Meeting — {wg} {meeting}\n\n_No minutes gathered for this meeting._"
+        body += _other_files(cache, meeting)
     else:
         return with_freshness(
             wg,

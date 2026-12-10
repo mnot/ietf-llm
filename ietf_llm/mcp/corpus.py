@@ -547,6 +547,8 @@ def tool_which_corpus(query: str, limit: int = 8) -> str:
             "which_corpus needs a question or topic to route, e.g. "
             '`which_corpus("0-RTT replay protection")`.'
         )
+    if limit < 1:
+        return "`limit` must be at least 1."
     result = route(clean, limit=limit)
     if result.error == "embed-failed":
         return (

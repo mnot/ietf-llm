@@ -759,6 +759,41 @@ def test_search_role_filter_uses_parenthesized_tag(
     assert not any("Bob" in t for t in titles)
 
 
+def test_search_role_filter_matches_any_listed_role(
+    isolated_home: Path,
+) -> None:
+    write_cache_file(
+        isolated_home, "wg", "threads/2025-01-01-topic.md",
+        (
+            "# Topic\n\n## Messages\n\n"
+            "### [1] 2025-01-01 10:00 — Alice (Chair/Editor of 3 drafts/Author of rfc1)\n\n"
+            "one\n\n"
+            "### [2] 2025-01-02 10:00 — Bob (AD)\n\ntwo\n\n"
+            "### [3] 2025-01-03 10:00 — Carol (Chair/AD)\n\nthree\n\n"
+            "### [4] 2025-01-04 10:00 — Adjacency SID (Adj-SID)\n\nfour\n\n"
+            "### [5] 2025-01-05 10:00 — HCOLON (name-addr/addr-spec)\n\nfive\n"
+        ),
+    )
+    _build_with_stub("wg", isolated_home)
+
+    def senders(role: str) -> set[str]:
+        hits = search("wg", "x", k=10, role=role, verbose=Verbosity.QUIET)
+        return {h.title.split("— ")[1].split(" ")[0] for h in hits}
+
+    assert senders("Chair") == {"Alice", "Carol"}
+    assert senders("Editor") == {"Alice"}
+    assert senders("Author") == {"Alice"}
+    assert senders("AD") == {"Bob", "Carol"}
+    # A named document that is not last in the sender's list.
+    write_cache_file(
+        isolated_home, "wg", "threads/2025-02-01-two.md",
+        "# Two\n\n## Messages\n\n"
+        "### [1] 2025-02-01 10:00 — Dan (Author of rfc1, rfc2)\n\nsix\n",
+    )
+    _build_with_stub("wg", isolated_home)
+    assert senders("Author of rfc1") == {"Alice", "Dan"}
+
+
 def test_search_snippet_chars_overrides_default(isolated_home: Path) -> None:
     # Force a long body; the default snippet truncates it. snippet_chars
     # large enough to fit the whole body suppresses the [truncated] marker.

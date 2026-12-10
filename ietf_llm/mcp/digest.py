@@ -104,6 +104,8 @@ def tool_read_digest(  # noqa: PLR0913, PLR0917
     date_error = date_refusal(since, until)
     if date_error:
         return date_error
+    if limit is not None and limit < 0:
+        return "`limit` must be 0 or more."
     unsupported = unsupported_filter_message(
         kind,
         {

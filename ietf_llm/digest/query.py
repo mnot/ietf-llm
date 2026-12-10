@@ -371,7 +371,7 @@ def _row_matches(  # noqa: PLR0911
             elif cell != wanted:
                 return False
         label = filters.get("label")
-        if label and label not in _row_field(row, columns, "labels").lower():
+        if label and label.lower() not in _row_field(row, columns, "labels").lower():
             return False
         author = filters.get("author")
         if author and author.lower() not in _row_field(row, columns, "author").lower():
@@ -505,7 +505,7 @@ def _filter_timeline(
     """
     since = filters.get("since")
     until = filters.get("until")
-    event_kind = filters.get("event_kind")
+    event_kind = str(filters.get("event_kind") or "").lower()
     exclude_mechanical = filters.get("exclude_mechanical")
     limit = filters.get("limit")
 
