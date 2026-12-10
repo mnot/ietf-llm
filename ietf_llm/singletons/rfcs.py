@@ -431,11 +431,9 @@ def render_search(
         return not_gathered()
     names = _apply_filters(data, data.search(query), status, stream, level, group)
     total = len(names)
-    shown = names[: max(0, limit)]
+    shown = names[:limit]
     if not shown:
-        return f"No RFCs match `{query}`" + (
-            " with those filters." if total == 0 else "."
-        )
+        return f"No RFCs match `{query}` with those filters."
     header = f"**{total} RFC{'s' if total != 1 else ''}**"
     if len(shown) < total:
         header += f" (showing {len(shown)})"
