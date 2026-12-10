@@ -201,6 +201,18 @@ def test_search_limit_truncates_and_notes_total(isolated_home: Path) -> None:
     assert "2 RFCs" in out and "showing 1" in out
 
 
+@pytest.mark.parametrize("limit", [-1, 0])
+def test_search_refuses_a_limit_below_one(isolated_home: Path, limit: int) -> None:
+    _seed(isolated_home)
+    out = mcp_rfcs._search_rfc_index("telephone", limit=limit)
+    assert out == "`limit` must be at least 1."
+
+
+def test_search_tool_accepts_a_limit_of_one(isolated_home: Path) -> None:
+    _seed(isolated_home)
+    assert "(showing 1)" in mcp_rfcs._search_rfc_index("telephone", limit=1)
+
+
 def test_search_not_gathered_message(isolated_home: Path) -> None:
     # No _seed: the index doesn't exist.
     assert "has not been gathered" in rfcs.render_search("anything")

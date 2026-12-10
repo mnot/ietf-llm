@@ -208,6 +208,8 @@ def tool_find_efforts(
 
     `limit` caps results (default 15).
     """
+    if limit < 1:
+        return "`limit` must be at least 1."
     filtered = bool(area or state or kind)
     have_mirror = mirror.load_groups() is not None
     if filtered and not have_mirror:
@@ -310,6 +312,8 @@ def tool_list_milestones(
     targets, frequently missed and slow to be updated, so `overdue` is
     not evidence a group is stalled. Dropped milestones are never shown.
     """
+    if limit < 1:
+        return "`limit` must be at least 1."
     return mirror.render_milestones(
         group=group,
         area=area,

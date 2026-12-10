@@ -303,7 +303,7 @@ def render_efforts(
         catalog = [effort for effort in catalog if keep(effort)]
     ranked = _fuse(catalog, terms, semantic or [])
     total = len(ranked)
-    shown = ranked[: max(0, limit)]
+    shown = ranked[:limit]
     if not shown:
         return (
             f"No efforts match `{query}`"

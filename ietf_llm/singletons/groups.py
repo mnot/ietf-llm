@@ -321,7 +321,7 @@ def render_milestones(
     rows.sort(key=lambda r: (r[0], r[1]))
     if not rows:
         return "No milestones match."
-    shown = rows[: max(0, limit)]
+    shown = rows[:limit]
     lines = [f"**{len(rows)} milestone{'s' if len(rows) != 1 else ''}**"]
     if len(shown) < len(rows):
         lines[0] += f" (showing {len(shown)})"

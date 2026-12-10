@@ -298,6 +298,16 @@ def test_milestones_reject_bad_input(mirror: _Datatracker) -> None:  # noqa: ARG
     assert "ISO date" in reader.render_milestones(due_before="next week")
 
 
+@pytest.mark.parametrize("limit", [-1, 0])
+def test_list_milestones_refuses_a_limit_below_one(mirror: _Datatracker, limit: int) -> None:  # noqa: ARG001
+    out = tools.tool_list_milestones(group="httpbis", limit=limit)
+    assert out == "`limit` must be at least 1."
+
+
+def test_list_milestones_accepts_a_limit_of_one(mirror: _Datatracker) -> None:  # noqa: ARG001
+    assert tools.tool_list_milestones(group="httpbis", limit=1).count("- **httpbis**") == 1
+
+
 # --- incremental refresh -----------------------------------------------------
 
 
@@ -668,6 +678,16 @@ def test_find_efforts_says_when_the_charters_were_not_searched(mirror: _Datatrac
 
 def test_find_efforts_will_not_filter_without_the_group_mirror(isolated_home: Path) -> None:  # noqa: ARG001
     assert "Retry without them" in tools.tool_find_efforts("http", state="closed")
+
+
+@pytest.mark.parametrize("limit", [-1, 0])
+def test_find_efforts_refuses_a_limit_below_one(mirror: _Datatracker, limit: int) -> None:  # noqa: ARG001
+    out = tools.tool_find_efforts("congestion control", limit=limit)
+    assert out == "`limit` must be at least 1."
+
+
+def test_find_efforts_accepts_a_limit_of_one(mirror: _Datatracker) -> None:  # noqa: ARG001
+    assert tools.tool_find_efforts("congestion control", limit=1).count("\n- **") == 1
 
 
 def test_area_filter_takes_the_name_without_its_suffix() -> None:
