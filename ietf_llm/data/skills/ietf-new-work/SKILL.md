@@ -47,7 +47,7 @@ Then:
 
 Find the groups, then search each one's record; a charter match says where the work lives, not what exists.
 
-1. Run `find_efforts` on the topic and `search_groups` on the problem, with more than one phrasing.
+1. Run `find_efforts` on the topic and on the problem, with more than one phrasing of each. Run it again with `state="closed"` for work that has ended.
 2. Add the long-running groups that own the protocols the idea touches or would extend, whether or not a charter search ranks them. A header field means `httpbis` and `httpapi`; a TLS extension means `tls`; transport means `quic`. Their charters rarely mention the topic, but their lists and drafts decide how it fits.
 3. Add the DISPATCH group for the area (`dispatch`, or the area's equivalent).
 4. Add BoFs and proposed groups, which `find_efforts` flags as pre-WG, and the non-WG mailing lists that turn up in results or in `list_corpora`. New work often has no chartered home yet, and its drafts surface there first.
