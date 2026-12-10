@@ -240,6 +240,8 @@ def _search_rfc_index(
     Follow a hit with `get_rfc_info(rfc)` for full metadata and its
     reference graph.
     """
+    if limit < 1:
+        return "`limit` must be at least 1."
     return render_search(query, status, stream, level, group, limit)
 
 
