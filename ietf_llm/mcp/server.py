@@ -263,7 +263,7 @@ def _load_server_instructions() -> str:
 # model never sees `serverInfo`). Add a flag here when you land a feature a
 # skill might depend on; never remove one without a real capability change.
 SERVER_FEATURES: tuple[str, ...] = (
-    "live-lookup",  # overview(live=), draft_status, draft_authors, meeting_schedule
+    "live-lookup",  # overview(live=), draft_status, get_draft authors, meeting_schedule
     "review-record",  # review_record — reviews + ballot positions, per revision
     "posted-drafts",  # posted_drafts — revisions posted in a date range, all groups
     "draft-diff",  # diff_draft — what changed between two revisions of a draft

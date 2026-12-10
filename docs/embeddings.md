@@ -51,16 +51,16 @@ rate-limits you; the other tuning settings are in the [reference](reference.md#e
 server with a remote model refuses to start without `IETF_LLM_EMBED_BASE_URL`.
 
 When the endpoint is down, `search_corpus`, `search_corpora`, `read_topic`, `search_rfc_text` and
-`which_corpus` return nothing or say the query couldn't be embedded, and `search_groups` and
-`find_efforts` fall back to keyword ranking. The tools that read files or stored data, and
+`which_corpus` return nothing or say the query couldn't be embedded, and `find_efforts` falls
+back to keyword ranking. The tools that read files or stored data, and
 `grep_corpus`, keep working.
 
 ### Search an index built on-device from a torch-free server
 
-The RFC full text (`search_rfc_text`) and the charter index behind `search_groups` and
-`find_efforts` come from the seed store, embedded on-device with `bge-small-en-v1.5`. A torch-free
-server can't load that model, so by default `search_rfc_text` says it's unavailable and the other two
-fall back to keyword ranking. If your endpoint serves the same model, point queries for those indexes
+The RFC full text (`search_rfc_text`) and the charter index behind `find_efforts` come from the
+seed store, embedded on-device with `bge-small-en-v1.5`. A torch-free server can't load that model,
+so by default `search_rfc_text` says it's unavailable and `find_efforts` falls back to keyword
+ranking. If your endpoint serves the same model, point queries for those indexes
 at it:
 
 ```bash
@@ -76,7 +76,7 @@ first). A search that arrives before it finishes waits up to 20 seconds for its 
 index built with another model is checked on the first search that needs it. An index with fewer
 than six suitable chunks decides nothing on its own. An accepted model is logged; a mismatch is
 logged as a warning with the measured similarity, and leaves the default behaviour in place:
-`search_rfc_text` stays unavailable, and `search_groups` and `find_efforts` keep ranking by keyword.
+`search_rfc_text` stays unavailable, and `find_efforts` keeps ranking by keyword.
 Their replies say that the stand-in model was refused. A check that couldn't finish (the endpoint
 down, or 30 seconds gone) is tried again a minute later. The HTTP server's `/health` reports the
 result under `query_model` ([Operating](operating.md#watch-it)).

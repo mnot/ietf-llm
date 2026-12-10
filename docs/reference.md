@@ -165,7 +165,7 @@ The environment wins.
 | `IETF_LLM_SCAN_CONCURRENCY` | `4` | Concurrent `grep_corpus` scans |
 | `IETF_LLM_LIVE_TTL` | `300` | Seconds a live Datatracker lookup is cached |
 | `IETF_LLM_ROUTING_MIN_SCORE` | `0.30` | Confidence floor for `which_corpus`; recalibrate after changing the embedding model with `scripts/calibrate_routing.py` (from a repository checkout; `scripts/` isn't in the package) |
-| `IETF_LLM_GROUPS_MIN_SCORE` | `0.62` | Similarity floor for charter matches in `search_groups` and `find_efforts` |
+| `IETF_LLM_GROUPS_MIN_SCORE` | `0.62` | Similarity floor for charter matches in `find_efforts` |
 | `IETF_LLM_RECORD_ACCESS` | on | `off` stops recording which corpora are read (what `--used-within` uses) |
 | `IETF_LLM_LOG_FORMAT` | `text` | `json` for one structured record per line |
 | `IETF_LLM_LOG_LEVEL` | `status` on HTTP, `quiet` on stdio | `quiet` (or `0`), `status` (or `1`), or `verbose` (or `2` or `progress`) |

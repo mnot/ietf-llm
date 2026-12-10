@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -72,8 +71,6 @@ NOT_GATHERED = (
     "`ietf-llm init` (about a 285 MB download) in a terminal to fetch it, "
     "then retry."
 )
-
-_CLEAN_RE = re.compile(r"""[\]().,?:;"'/]""")
 
 
 NOT_PUBLISHED = (
@@ -211,10 +208,6 @@ def _charter_body(path: Optional[str]) -> Optional[str]:
     text = body.split(CHARTER_HEADING, 1)[1]
     text = text.split(MILESTONES_HEADING, 1)[0]
     return text.strip() or None
-
-
-def _clean(value: str) -> str:
-    return _CLEAN_RE.sub("", str(value).lower())
 
 
 def _is_cached(acronym: str) -> bool:
@@ -403,7 +396,7 @@ def render_group(acronym: str, include_charter: bool = True) -> str:
         return (
             f"No chartered group `{acronym}` in the mirror. It covers every "
             "Working Group and Research Group, active or concluded; try "
-            "`search_groups` for a topic."
+            "`find_efforts` for a topic."
         )
     heading = f"# {acronym} — {group.get('name') or '(unnamed)'}"
     lines = [heading, ""]
@@ -472,33 +465,6 @@ def _milestone_key(milestone: Dict[str, Any]) -> Tuple[int, str]:
 # --- Keyword search (fallback when the charter index is not installed) ------
 
 
-def keyword_search(
-    query: str,
-    *,
-    state: Optional[str] = None,
-    area: Optional[str] = None,
-    kind: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    """Groups ranked by keyword overlap with name and description."""
-    terms = [t for t in _clean(query).split() if len(t) >= 3]
-    scored: List[Tuple[int, str, Dict[str, Any]]] = []
-    for group in load_groups() or []:
-        if not passes_filters(group, state=state, area=area, kind=kind):
-            continue
-        name = _clean(group.get("name", ""))
-        desc = _clean(group.get("description", ""))
-        acronym = _clean(group.get("acronym", ""))
-        score = 0
-        for term in terms:
-            if term == acronym:
-                score += 100
-            score += 10 * name.count(term) + desc.count(term)
-        if score:
-            scored.append((score, group.get("acronym", ""), group))
-    scored.sort(key=lambda row: (-row[0], row[1]))
-    return [group for _, _, group in scored]
-
-
 def passes_filters(
     group: Dict[str, Any],
     *,
@@ -508,6 +474,8 @@ def passes_filters(
 ) -> bool:
     if state:
         wanted = state.lower()
+        if wanted == "concluded":
+            wanted = "conclude"  # the Datatracker's slug
         have = str(group.get("state") or "").lower()
         if wanted == "closed":
             if not is_closed(group):
@@ -536,23 +504,3 @@ def summary(group: Dict[str, Any], limit: int = 200) -> str:
                 desc = para
                 break
     return _truncate(desc, limit)
-
-
-def render_group_rows(
-    groups: List[Dict[str, Any]], scores: Dict[str, float]
-) -> List[str]:
-    """Result rows shared by `search_groups`'s semantic and keyword paths."""
-    lines: List[str] = []
-    for group in groups:
-        acronym = group.get("acronym", "")
-        bits = [type_label(group), state_label(group), group.get("area")]
-        score = f" · score {scores[acronym]:.3f}" if acronym in scores else ""
-        cached = " · ✓ gathered" if _is_cached(acronym) else ""
-        lines.append(
-            f"- **{acronym}** — {group.get('name', '(unnamed)')} · "
-            f"{' · '.join(str(b) for b in bits if b)}{score}{cached}"
-        )
-        desc = summary(group)
-        if desc:
-            lines.append(f"  {desc}")
-    return lines

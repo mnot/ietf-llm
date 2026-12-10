@@ -1,10 +1,9 @@
-"""Draft / issue tools: draft_authors, list_drafts, get_draft,
+"""Draft / issue tools: list_drafts, get_draft,
 get_issue, draft_status, review_record, posted_drafts."""
 
 from __future__ import annotations
 
 import datetime
-import functools
 import itertools
 import os
 import re
@@ -206,38 +205,6 @@ def _render_newest(
     if hit is None:
         return _PINNED_MISS
     return render(os.path.join(drafts_dir(corpus_files_dir(wg)), hit[1]))
-
-
-def tool_draft_authors(name: str) -> str:
-    """The authors/editors of a draft, with contact emails — for a
-    call-for-presenters or to reach a draft's owners.
-
-    Reads the Authors' Addresses section of the newest **cached** revision
-    of the draft, preferring the owning WG's corpus over other gathered
-    corpora that cache it; offline, no network. Each
-    entry gives the name, role (author/editor), organisation, and the
-    email the draft itself lists. The owning corpus (the draft's WG) must
-    be gathered. These are draft-stated addresses — a chair may have a
-    better working address from mail and can override.
-
-    Args:
-        name: The draft name (`draft-ietf-httpbis-resumable-upload`); the
-            version suffix is optional (the newest cached revision is used).
-    """
-    name = (name or "").strip()
-    if not name:
-        return (
-            "Provide a draft name, e.g. `draft-ietf-httpbis-resumable-upload` "
-            "(the version suffix is optional)."
-        )
-    base = normalize_draft_name(name)
-    return _read_newest_draft(
-        name,
-        functools.partial(_render_authors, base),
-        f"No cached copy of `{base}` in any gathered corpus. Gather the "
-        "owning corpus (its WG) first, then retry — author contacts are "
-        "read from the cached draft text.",
-    )
 
 
 def _render_authors(base: str, path: str) -> str:
@@ -684,6 +651,12 @@ def _draft_by_section(path: str, section: Optional[str], max_lines: int) -> str:
     )
 
 
+#: `section` values that ask for the authors, not for a numbered section.
+_AUTHOR_SECTIONS = frozenset(
+    {"authors", "authors' addresses", "author's address", "authors addresses"}
+)
+
+
 def tool_get_draft(
     name: str,
     section: Optional[str] = None,
@@ -692,10 +665,20 @@ def tool_get_draft(
 ) -> str:
     """The cached copy of draft `name` (its newest revision there): its outline,
     one section of it, or a verbatim line window. The owning WG's corpus is
-    preferred; another corpus's copy is used only when the owner has none."""
+    preferred; another corpus's copy is used only when the owner has none.
+    `section="authors"` gives the parsed Authors' Addresses instead."""
+    name = (name or "").strip()
+    if not name:
+        return (
+            "Provide a draft name, e.g. `draft-ietf-httpbis-resumable-upload` "
+            "(the version suffix is optional)."
+        )
     capped = min(max_lines, _DRAFT_MAX_LINES)
+    authors = (section or "").strip().lower().replace("’", "'") in _AUTHOR_SECTIONS
 
     def _render(path: str) -> str:
+        if authors:
+            return _render_authors(normalize_draft_name(name), path)
         if start_line is not None:
             return _read_file_window(path, start_line, capped)
         return _draft_by_section(path, section, capped)
@@ -944,9 +927,6 @@ def tool_draft_status(name: str) -> str:
 
 
 def register(server: "MCPServer") -> None:
-    register_tool(
-        server, "draft_authors", tool_draft_authors, offline_read("Draft authors")
-    )
     register_tool(server, "list_drafts", tool_list_drafts, offline_read("List drafts"))
 
     @server.tool(**offline_read("Read draft"))
@@ -965,7 +945,12 @@ def register(server: "MCPServer") -> None:
         citation, or a contribution in primary text rather than a search
         snippet. The owning WG must be gathered.
 
-        Three modes, and the first is the one to reach for:
+        **`section="authors"`** gives the authors and editors, each with role,
+        organisation and the email the draft itself lists, to reach a draft's
+        owners. A chair may have a better working address from mail.
+
+        For the text there are three modes, and the first is the one to reach
+        for:
 
         - **No arguments but `name`** — the draft's outline: every section
           with its title, start line, and length. A draft is typically 2,000

@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..corpus import kind_status
 from ..paths import get_cache_dir
@@ -280,14 +280,18 @@ def _truncate(text: str, limit: int = 200) -> str:
 
 
 def render_efforts(
-    query: str, limit: int = 15, semantic: Optional[List[str]] = None
+    query: str,
+    limit: int = 15,
+    semantic: Optional[List[str]] = None,
+    keep: Optional[Callable[[Dict[str, Any]], bool]] = None,
 ) -> str:
     """Rank IETF/IRTF efforts by a free-text topic; return a compact
     markdown list, each tagged with whether it is cached here.
 
     `semantic` is the acronyms of groups whose charters matched the query
     in the embedding index, best first; the caller supplies it because
-    this module stays free of the embedding stack.
+    this module stays free of the embedding stack. `keep`, when given,
+    limits the efforts ranked to those it accepts.
     """
     catalog = _candidates()
     if catalog is None:
@@ -295,12 +299,15 @@ def render_efforts(
     terms = _terms(query)
     if not terms:
         return 'Give a topic to search for, e.g. `find_efforts("congestion control")`.'
+    if keep is not None:
+        catalog = [effort for effort in catalog if keep(effort)]
     ranked = _fuse(catalog, terms, semantic or [])
     total = len(ranked)
     shown = ranked[: max(0, limit)]
     if not shown:
         return (
-            f"No efforts match `{query}`. This covers chartered working and "
+            f"No efforts match `{query}`"
+            f"{' with those filters' if keep else ''}. This covers chartered working and "
             "research groups (active and concluded) and BoFs; work done "
             "outside a group, or framed differently, may not surface. Try "
             "`search_rfc_index` for published work, or broaden the topic."

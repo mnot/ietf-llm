@@ -550,7 +550,7 @@ async def test_a_corpus_tool_only_registered_with_gather_is_exempt_on_purpose(
 async def test_a_draft_tool_answers_an_unknown_draft_without_a_cache_dir(
     monkeypatch: pytest.MonkeyPatch, isolated_home: Path
 ) -> None:
-    """`draft_authors` and `get_draft` take a draft name, not a corpus."""
+    """`get_draft` takes a draft name, not a corpus."""
     server = _server(monkeypatch, gather_on=False)
     checked = []
     for name, tool in (await _tools(server)).items():
@@ -559,7 +559,7 @@ async def test_a_draft_tool_answers_an_unknown_draft_without_a_cache_dir(
             out = _text(await server.call_tool(name, wire))
             assert "draft-ietf-nope-zzz" in out and "No cached" in out, f"{name}: {out[:120]!r}"
             checked.append(name)
-    assert sorted(checked) == ["draft_authors", "get_draft"]
+    assert checked == ["get_draft"]
     assert not any((isolated_home / ".cache" / "ietf-llm").glob("*"))
 
 
@@ -576,7 +576,6 @@ UNGUARDED: Dict[str, str] = {
     "search_rfc_text": "reads the RFC text mirror, not a gathered corpus",
     "get_rfc_section": "reads the RFC text mirror, not a gathered corpus",
     "get_group_info": "reads the chartered-group mirror",
-    "search_groups": "reads the chartered-group mirror",
     "list_milestones": "reads the chartered-group mirror",
     "read_ietf_interpretation_norms": "a packaged document",
     "read_ietf_participation_norms": "a packaged document",

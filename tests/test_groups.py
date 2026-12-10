@@ -596,10 +596,14 @@ def _indexed(mirror: _Datatracker) -> _Datatracker:
     return mirror
 
 
+def _index_installed() -> bool:
+    return tools.index_model(reader.GROUPS_CORPUS) is not None
+
+
 def test_index_is_built_and_hidden_from_corpus_listing(indexed: _Datatracker) -> None:  # noqa: ARG001
     from ietf_llm.paths import cached_wg_names
 
-    assert tools.index_installed()
+    assert _index_installed()
     assert "_groups" not in cached_wg_names()
 
 
@@ -618,28 +622,27 @@ class _FailingModel(_AreaModel):
 
 def test_a_failed_query_embed_says_the_keyword_match_stood_in(indexed: _Datatracker) -> None:  # noqa: ARG001
     embeddings._MODEL_CACHE["stub"] = _FailingModel()
-    out = tools.tool_search_groups("congestion control")
+    out = tools.tool_find_efforts("congestion control")
     assert "iccrg" in out
     assert "Keyword match only" in out and "`stub`" in out
-    assert "close semantic match" not in out
-    assert "Keyword match only" in tools.tool_find_efforts("congestion control")
 
 
-def test_search_groups_filters_and_labels(indexed: _Datatracker) -> None:  # noqa: ARG001
-    out = tools.tool_search_groups("anything", state="closed")
-    assert "l3vpn" in out and "httpbis" not in out
-    assert "concluded" in out
-    assert "No chartered groups match" in tools.tool_search_groups("anything", area="sec")
+def test_find_efforts_filters(indexed: _Datatracker) -> None:  # noqa: ARG001
+    out = tools.tool_find_efforts("anything", state="closed")
+    assert "**l3vpn**" in out and "**httpbis**" not in out
+    assert "concluded" in out.lower()
+    out = tools.tool_find_efforts("anything", state="concluded")
+    assert "**l3vpn**" in out and "**httpbis**" not in out
+    out = tools.tool_find_efforts("anything", kind="rg")
+    assert "**iccrg**" in out and "**httpbis**" not in out
+    out = tools.tool_find_efforts("anything", area="Web and Internet Transport")
+    assert "**httpbis**" in out and "**iccrg**" not in out
+    assert "with those filters" in tools.tool_find_efforts("anything", area="sec")
 
 
-def test_search_groups_falls_back_to_keywords_without_an_index(mirror: _Datatracker) -> None:  # noqa: ARG001
-    out = tools.tool_search_groups("congestion control")
-    assert "iccrg" in out
-    assert "charter index is not installed" in out
-
-
-def test_search_groups_before_gather(isolated_home: Path) -> None:  # noqa: ARG001
-    assert tools.tool_search_groups("x") == reader.NOT_GATHERED
+def test_find_efforts_filters_keyword_matches_without_an_index(mirror: _Datatracker) -> None:  # noqa: ARG001
+    assert "**iccrg**" in tools.tool_find_efforts("congestion control", kind="rg")
+    assert "**iccrg**" not in tools.tool_find_efforts("congestion control", kind="wg")
 
 
 def test_search_below_the_floor_is_not_a_match(indexed: _Datatracker, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
@@ -808,7 +811,7 @@ def test_the_tools_are_registered() -> None:
     server = MCPServer("t")
     tools.register(server)
     names = {t.name for t in asyncio.run(server.list_tools())}
-    assert {"get_group_info", "search_groups", "list_milestones"} <= names
+    assert {"get_group_info", "list_milestones"} <= names
 
 
 def test_embedded_milestone_text_does_not_depend_on_todays_date(mirror: _Datatracker) -> None:
@@ -958,11 +961,11 @@ def test_failed_index_build_is_retried_though_nothing_changed(
 ) -> None:
     available = _model_availability(monkeypatch)
     _refresh(mirror, embed=True, embed_model="stub", force=False)
-    assert not tools.index_installed()
+    assert not _index_installed()
     assert (Path(reader.state_dir()) / "index-pending").exists()
     available["model"] = _AreaModel()
     _refresh(mirror, embed=True, embed_model="stub", force=False)  # no feed or file change
-    assert tools.index_installed()
+    assert _index_installed()
     assert not (Path(reader.state_dir()) / "index-pending").exists()
 
 

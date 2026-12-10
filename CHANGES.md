@@ -6,7 +6,7 @@ to do. It isn't a list of every change; each release's
 
 ## Unreleased
 
-- **Eight MCP tool names are gone, and `meetings` is new.** If you name tools in a permission
+- **Ten MCP tool names are gone, and `meetings` is new.** If you name tools in a permission
   allowlist, a script or a prompt, update it:
 
   | Was | Now |
@@ -18,6 +18,8 @@ to do. It isn't a list of every change; each release's
   | `group_timeline(year=...)` | `get_group_info(timeline=...)`, a year or `"all"` |
   | `find_message_citations(file=...)` | `find_citations(target=...)` |
   | `suggest_github_repos` | `ietf-llm --discover-github NAME` on the command line |
+  | `draft_authors` | `get_draft(name, section="authors")` |
+  | `search_groups` | `find_efforts`, which now takes `area`, `state` and `kind` |
 
 - **`find_citations`'s `draft_name` argument is now `target`.**
 

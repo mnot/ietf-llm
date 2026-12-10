@@ -8,6 +8,7 @@ test that needs two stores sharing one bucket injects its own."""
 from __future__ import annotations
 from ietf_llm import freshness, mcp
 
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -316,7 +317,7 @@ def test_get_draft_stages_only_the_owning_corpus(cloud_drafts: Path) -> None:
 
 
 def test_draft_authors_stages_only_the_owning_corpus(cloud_drafts: Path) -> None:
-    out = mcp.drafts.tool_draft_authors("draft-ietf-httpbis-foo")
+    out = mcp.drafts.tool_get_draft("draft-ietf-httpbis-foo", section="authors")
     assert "alice@example.com" in out and "foo-02.txt" in out  # newest revision
     assert _staged(cloud_drafts) == {"httpbis"}
 
@@ -336,7 +337,10 @@ def test_get_draft_miss_stages_nothing(cloud_drafts: Path) -> None:
     assert _staged(cloud_drafts) == set()
 
 
-@pytest.mark.parametrize("tool", [mcp.drafts.tool_get_draft, mcp.drafts.tool_draft_authors])
+@pytest.mark.parametrize(
+    "tool",
+    [mcp.drafts.tool_get_draft, partial(mcp.drafts.tool_get_draft, section="authors")],
+)
 def test_a_draft_read_stays_on_the_listed_version_across_a_publish(
     isolated_home: Path,
     inject_cloud_store: Callable[[CloudCorpusStore], None],
