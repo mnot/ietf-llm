@@ -3,7 +3,6 @@ messages in one file."""
 
 from __future__ import annotations
 
-import fnmatch
 import itertools
 import os
 import re
@@ -26,6 +25,7 @@ from ..formats.thread_provenance import (
     opens_with_reply,
 )
 from ..paths import digest_path
+from ..pathglob import like_refusal, path_matcher
 from .annotations import offline_read
 from .banners import with_freshness
 from .drafts import MAX_WINDOW_CHARS, fitting_globs, partial_notice
@@ -77,6 +77,9 @@ def tool_find_citations(  # noqa: PLR0911
     characters, shared between issues, pulls and threads, newest kept; a capped
     one says `PARTIAL RESULT` and names globs that reach the rest.
     """
+    refusal = like_refusal(file_pattern)
+    if refusal:
+        return refusal
     path = target.strip().strip("`").lstrip("./")
     if path.startswith("drafts/") and parse_item_ref(path) is None:
         target = path = os.path.basename(path)
@@ -142,7 +145,7 @@ def tool_find_citations(  # noqa: PLR0911
         )
     bullets = match.group("body").strip().split("\n")
     if file_pattern is not None:
-        bullets = [b for b in bullets if _bullet_matches(b, file_pattern)]
+        bullets = _matching(bullets, file_pattern)
         if not bullets:
             return with_freshness(
                 wg,
@@ -224,7 +227,7 @@ def _find_item_citations(
         )
     bullets = section.bullets
     if file_pattern is not None:
-        bullets = [b for b in bullets if _bullet_matches(b, file_pattern)]
+        bullets = _matching(bullets, file_pattern)
         if not bullets:
             return with_freshness(
                 wg,
@@ -275,7 +278,7 @@ def _cap_citations(title: str, bullets: List[str]) -> str:
             examples += [
                 f'`file_pattern="{glob}"`'
                 for glob, _count, _size in globs[name]
-                if any(fnmatch.fnmatchcase(f, glob) for f in omitted)
+                if any(map(path_matcher(glob), omitted))
             ][:2]
         return partial_notice(
             f"citations shown per source, newest kept ({', '.join(parts)})",
@@ -309,8 +312,9 @@ def _cap_citations(title: str, bullets: List[str]) -> str:
     return f"{title}\n{banner}\n\n" + "\n".join(shown) + f"\n\n{banner}"
 
 
-def _bullet_matches(bullet: str, pattern: str) -> bool:
-    return fnmatch.fnmatch(_bullet_file(bullet), pattern)
+def _matching(bullets: List[str], pattern: str) -> List[str]:
+    matches = path_matcher(pattern)
+    return [bullet for bullet in bullets if matches(_bullet_file(bullet))]
 
 
 # digests/message_citations.md structure (gather.sources.message_citations):

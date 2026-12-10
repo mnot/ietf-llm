@@ -210,8 +210,7 @@ def _render_labels(wg: str) -> str:
         lines.append(
             f'_Use with `read_digest("{wg}", kind="threads", '
             f'subject="{example_prefix}")` to read every thread carrying '
-            "the prefix, or with subject in `search_corpus` `file_pattern`."
-            "_"
+            "the prefix._"
         )
         lines.append("")
     return with_freshness(wg, "\n".join(lines))

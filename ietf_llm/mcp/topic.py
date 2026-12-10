@@ -16,6 +16,7 @@ from ..formats.thread_provenance import (
     read_provenance,
 )
 from ..log import Verbosity
+from ..pathglob import like_refusal
 from ..people.positions import (
     SECTIONS,
     ChairStatement,
@@ -241,8 +242,8 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     `read_file_section`.
 
       - `since` / `until`: ISO dates, both inclusive.
-      - `file_pattern`: SQL LIKE over the path (`issues/org-repo/155.md`,
-        `threads/2026-04-%mlkem%`).
+      - `file_pattern`: glob over the path (`issues/org-repo/155.md`,
+        `threads/2026-04-*mlkem*`).
       - `limit`: how many matching messages to anchor on (default 20, max 50).
         Output is capped at 60 messages, and says so.
       - `include_replies`: also include every reply under a match, matching or
@@ -253,9 +254,9 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     Drafts and transcripts are excluded. Needs the embedding index, which gather
     builds by default.
     """
-    date_error = date_refusal(since, until)
-    if date_error:
-        return date_error
+    refusal = date_refusal(since, until) or like_refusal(file_pattern)
+    if refusal:
+        return refusal
     # Per-message body cap: default 4000, but a synthesis task can dial it
     # down to spend less context. Clamp to [200, default] — lowering only.
     body_cap = _READ_TOPIC_MAX_BODY_CHARS

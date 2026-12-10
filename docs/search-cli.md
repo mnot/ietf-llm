@@ -15,9 +15,9 @@
 Each hit shows its score, source file, line range, title and a snippet. With no match it prints
 `(no results)` to stderr and exits non-zero.
 
-`--format tsv` gives one tab-separated row per hit. `--file '%threads/%'` limits the search to
-files matching a SQL `LIKE` pattern (mailing-list threads here; `%issues/%` is GitHub issues and
-`%drafts/%` is drafts), and `--since` and `--until` take ISO dates. [Reference](reference.md#ietf-llm-search)
+`--format tsv` gives one tab-separated row per hit. `--file 'threads/*'` limits the search to
+files whose path matches a glob (mailing-list threads here; `issues/*` is GitHub issues and
+`drafts/*` is drafts), and `--since` and `--until` take ISO dates. [Reference](reference.md#ietf-llm-search)
 lists every option.
 
 ## Next steps

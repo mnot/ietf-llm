@@ -6,12 +6,12 @@ the gathered-corpus scan are set out above `grep_rfc_corpus`.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import time
 from typing import Dict, List, NamedTuple, Optional, Tuple, cast
 
 from ..embeddings.storage import _db_path_ro, indexed_files, iter_sections
+from ..pathglob import path_matcher
 from ..regexscan import (
     ScanFailed,
     ScanTimedOut,
@@ -216,7 +216,7 @@ def _rfc_scan_scope(
         return [], not_available("`grep_corpus` over RFC text")
     if not file_pattern:
         return files, None
-    narrowed = [f for f in files if fnmatch.fnmatch(f, file_pattern)]
+    narrowed = list(filter(path_matcher(file_pattern), files))
     if not narrowed:
         return [], (
             f"(no RFC matches `{file_pattern}`, so nothing was scanned — "

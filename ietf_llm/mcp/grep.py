@@ -25,7 +25,6 @@ where the differences a caller sees are set out above `grep_rfc_corpus`.
 
 from __future__ import annotations
 
-import fnmatch
 import os
 import re
 from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Tuple, cast
@@ -33,6 +32,7 @@ from typing import TYPE_CHECKING, Dict, List, NamedTuple, Optional, Tuple, cast
 from .. import coverage
 from ..atomicio import TMP_SUFFIX
 from ..embeddings import chunk_spans, stale_files
+from ..pathglob import like_refusal, path_matcher
 from ..regexscan import (
     FileScan,
     ScanFailed,
@@ -190,6 +190,7 @@ def _eligible(
     dependent on directory-walk order.
     """
     keep_derived = _wants_derived(file_pattern)
+    matches = None if file_pattern is None else path_matcher(file_pattern)
     eligible: List[Tuple[str, str]] = []
     skipped = 0
     derived = 0
@@ -201,7 +202,7 @@ def _eligible(
             if not os.path.isfile(path):
                 continue
             relpath = os.path.relpath(path, cache)
-            if file_pattern is not None and not fnmatch.fnmatch(relpath, file_pattern):
+            if matches is not None and not matches(relpath):
                 continue
             if name.lower().endswith(_SKIP_SUFFIXES):
                 skipped += 1
@@ -544,6 +545,9 @@ def tool_grep_corpus(
             "grep_corpus needs a non-empty `pattern` — the literal string to "
             'look for, e.g. `grep_corpus("httpbis", "8890")`.'
         )
+    refusal = like_refusal(file_pattern)
+    if refusal:
+        return refusal
     if max_per_file is not None:
         # `True` would pass `int()` as 1, and `inf` raises OverflowError; neither
         # is a line count the caller meant.

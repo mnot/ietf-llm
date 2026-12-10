@@ -182,7 +182,7 @@ def test_file_pattern_filter_restricts_to_thread_files(
     _seed_two_files(isolated_home)
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="threads/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="threads/*", verbose=Verbosity.QUIET,
     )
     assert all(h.file.startswith("threads/") for h in hits)
     assert len(hits) >= 1
@@ -192,7 +192,7 @@ def test_file_pattern_filter_restricts_to_github(isolated_home: Path) -> None:
     _seed_two_files(isolated_home)
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="issues/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="issues/*", verbose=Verbosity.QUIET,
     )
     assert all(h.file.startswith("issues/") for h in hits)
     assert hits
@@ -303,7 +303,7 @@ def test_issue_chunks_carry_lowercased_labels(isolated_home: Path) -> None:
     _seed_two_files(isolated_home)
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="issues/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="issues/*", verbose=Verbosity.QUIET,
     )
     # Every chunk in the issue file inherits the same file-level labels.
     assert hits
@@ -315,7 +315,7 @@ def test_thread_chunks_have_no_labels(isolated_home: Path) -> None:
     _seed_two_files(isolated_home)
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="threads/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="threads/*", verbose=Verbosity.QUIET,
     )
     assert hits
     assert all(h.labels is None for h in hits)
@@ -354,7 +354,7 @@ def test_issue_chunks_carry_normalised_state(isolated_home: Path) -> None:
     _seed_two_files(isolated_home)
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="issues/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="issues/*", verbose=Verbosity.QUIET,
     )
     assert hits
     for hit in hits:
@@ -365,7 +365,7 @@ def test_thread_chunks_have_no_state(isolated_home: Path) -> None:
     _seed_two_files(isolated_home)
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="threads/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="threads/*", verbose=Verbosity.QUIET,
     )
     assert hits
     assert all(h.state is None for h in hits)
@@ -459,7 +459,7 @@ def test_issue_file_without_labels_line_gets_null_labels(
     )
     _build_with_stub("wg", isolated_home)
     hits = search(
-        "wg", "x", k=10, file_pattern="issues/%", verbose=Verbosity.QUIET,
+        "wg", "x", k=10, file_pattern="issues/*", verbose=Verbosity.QUIET,
     )
     assert hits
     assert all(h.labels is None for h in hits)

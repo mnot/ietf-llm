@@ -45,6 +45,7 @@ import numpy as np
 from ..atomicio import file_lock
 from ..log import LogLevel, Verbosity, log
 from ..formats.transcripts import page_key
+from ..pathglob import path_matcher
 from .chunking import CHUNKER_VERSION, _chunk_file, _eligible_files
 from .models import (
     DEFAULT_EMBED_MODEL,
@@ -1140,6 +1141,7 @@ def _until_clause(until: str) -> Tuple[str, str]:
 
 
 def _build_where(
+    conn: sqlite3.Connection,
     file_pattern: Optional[str],
     since: Optional[str],
     until: Optional[str],
@@ -1155,8 +1157,9 @@ def _build_where(
     where_clauses: List[str] = []
     where_args: List[str] = []
     if file_pattern:
-        where_clauses.append("file LIKE ?")
-        where_args.append(file_pattern)
+        matches = path_matcher(file_pattern)
+        conn.create_function("path_matches", 1, matches, deterministic=True)
+        where_clauses.append("path_matches(file)")
     if since:
         where_clauses.append("chunk_date IS NOT NULL AND chunk_date >= ?")
         where_args.append(since)
@@ -1669,8 +1672,8 @@ def search(  # noqa: PLR0913, PLR0917
     """Return top-k chunks for a query. Returns [] if no index exists.
 
     Optional facets:
-      - file_pattern: SQL LIKE pattern matched against the file column
-        (e.g. "%-thread-%" or "%-issue-%"). % is wildcard.
+      - file_pattern: glob matched against the file column (e.g.
+        "threads/*"), as `pathglob.path_matcher` reads it.
       - since / until: ISO 8601 date strings, both inclusive (a bare
         `until` date includes that whole day); only chunks whose
         chunk_date falls in the range are considered. Chunks with
@@ -1742,7 +1745,7 @@ def search(  # noqa: PLR0913, PLR0917
                 return []
 
         where_clauses, where_args = _build_where(
-            file_pattern, since, until, label, state, sort, author, role
+            conn, file_pattern, since, until, label, state, sort, author, role
         )
         return _rank(
             conn,
@@ -1787,7 +1790,7 @@ def related(  # noqa: PLR0913, PLR0917
     The faceted arguments (`file_pattern`, `since`/`until`, `label`,
     `state`, `snippet_chars`, `diversify`) behave exactly as in `search`.
     `file_pattern` is the lever for cross-surface bridging: seed on a
-    mailing-list thread with `file_pattern="issues/%"` to find the GitHub
+    mailing-list thread with `file_pattern="issues/*"` to find the GitHub
     issue(s) that capture the same topic, or the reverse.
     """
     conn = _open_query_db(wg, verbose)
@@ -1816,7 +1819,7 @@ def related(  # noqa: PLR0913, PLR0917
             seed = seed / seed_norm
 
         where_clauses, where_args = _build_where(
-            file_pattern, since, until, label, state, None, None, None
+            conn, file_pattern, since, until, label, state, None, None, None
         )
         return _rank(
             conn,
