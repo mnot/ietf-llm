@@ -1940,6 +1940,22 @@ def test_meetings_meeting_cannot_traverse(isolated_home: Path) -> None:
     assert "legit minutes" in mcp.meetings.tool_meetings("wg", "ietf125")
 
 
+@pytest.mark.parametrize(
+    ("name", "content", "shown"),
+    [
+        ("polls/202603141200.md", "hum for option A", "hum for option A"),
+        ("attendance.json", '[{"name": "A"}, {"name": "B"}]', "2 recorded attendees"),
+    ],
+)
+def test_meetings_without_minutes_shows_what_there_is(
+    isolated_home: Path, name: str, content: str, shown: str
+) -> None:
+    write_cache_file(isolated_home, "wg", f"meetings/ietf125/{name}", content)
+    out = mcp.meetings.tool_meetings("wg", "ietf125")
+    assert shown in out
+    assert "No minutes gathered for this meeting" in out
+
+
 # --- the store's own check --------------------------------------------------
 
 

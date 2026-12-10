@@ -599,7 +599,7 @@ def render_replies(wg: str, file: str, chunk_idx: int, max_messages: int) -> str
         title, body, chunk_date, url = info
         rows.append((chunk_date or "", idx, title, body, url))
     rows.sort(key=lambda r: (r[0], r[1]))
-    if 0 < max_messages < len(rows):
+    if max_messages < len(rows):
         kept = rows[:max_messages]
         truncated_note = (
             f"_(showing {max_messages} of {len(rows)} total descendants; "

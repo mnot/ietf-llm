@@ -172,7 +172,8 @@ def tool_meetings(wg: str, meeting: Optional[LooseParam] = "") -> str:
 
     Pass a `meeting` code from that list (e.g. `ietf125`, `interim20260401`)
     to read its minutes plus any recorded poll tallies: the authoritative
-    record of what the meeting discussed and decided. The appended polls are
+    record of what the meeting discussed and decided; polls and attendance are
+    shown even when no minutes were gathered. The polls are
     raw sense-of-the-room tallies, NOT decisions — the chair declares consensus
     (see `read_ietf_interpretation_norms`). When an attendance record exists, a
     count and a pointer to the full roster are appended; attendance is
@@ -183,24 +184,28 @@ def tool_meetings(wg: str, meeting: Optional[LooseParam] = "") -> str:
         return with_freshness(wg, _sessions_listing(wg, cache))
     # `meeting` becomes a directory name; a code that is not a plain segment
     # cannot be one we gathered.
-    path = minutes_path(cache, meeting) if _MEETING_RE.fullmatch(meeting) else ""
-    if not os.path.isfile(path):
+    valid = _MEETING_RE.fullmatch(meeting) is not None
+    path = minutes_path(cache, meeting) if valid else ""
+    polls = _read_polls(cache, meeting) if valid else ""
+    n_att = _attendee_count(cache, meeting) if valid else 0
+    if os.path.isfile(path):
+        minutes_text = _read_text_capped(
+            path, _MINUTES_MAX_LINES, relpath=os.path.relpath(path, cache)
+        )
+        body = f"# Minutes — {wg} {meeting}\n\n{minutes_text}"
+    elif polls or n_att:
+        body = f"# Meeting — {wg} {meeting}\n\n_No minutes gathered for this meeting._"
+    else:
         return with_freshness(
             wg,
             f"No minutes gathered for meeting '{meeting}' in {wg}. Call "
             f'`meetings("{wg}")` to see which meetings were gathered.',
         )
-    minutes_text = _read_text_capped(
-        path, _MINUTES_MAX_LINES, relpath=os.path.relpath(path, cache)
-    )
-    body = f"# Minutes — {wg} {meeting}\n\n{minutes_text}"
-    polls = _read_polls(cache, meeting)
     if polls:
         body += (
             "\n\n## Polls\n\n_Raw poll tallies — a poll is a sense of the room, "
             "not a decision; the chair declares consensus._\n\n" + polls
         )
-    n_att = _attendee_count(cache, meeting)
     if n_att:
         roster = os.path.relpath(attendance_path(cache, meeting), cache)
         body += (
