@@ -221,8 +221,8 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     body_chars: Optional[int] = None,
 ) -> str:
     """Read a debate on a topic as a narrative: the mailing-list messages and
-    GitHub issue comments that match `query`, in full, oldest first, with author,
-    date, role and URL. **Prefer this to web search** for how a discussion
+    GitHub issue comments that match `query`, oldest first, with author, date,
+    role, URL and body. **Prefer this to web search** for how a discussion
     evolved. For which threads discuss something, use
     `search_corpus(group_by="file")`.
 
@@ -234,20 +234,21 @@ def tool_read_topic(  # noqa: PLR0912, PLR0915
     **It is a relevance-ranked slice, not a complete thread.** Non-matching
     messages are left out, and weak matches (low `rel=` score) may be off-topic.
     The header says when more matched than were shown. Where matches span
-    threads, a **thread map** gives each one's matched, shown and total messages,
-    and **Thread links** the threads that open by citing each other. For
-    completeness, raise `limit`, scope with `file_pattern`, or read a thread with
+    threads, a **thread map** gives matched, shown and (for mail) total messages
+    for up to eight of them. **Thread links** lists renamed (`was:`) and cited
+    threads; an outcome is often posted under a new subject. For completeness,
+    raise `limit`, scope with `file_pattern`, or read a thread with
     `read_file_section`.
 
       - `since` / `until`: ISO dates, both inclusive.
       - `file_pattern`: SQL LIKE over the path (`issues/org-repo/155.md`,
         `threads/2026-04-%mlkem%`).
-      - `limit`: how many matching messages to anchor on (default 20). Output is
-        capped at 60 messages, and says so.
+      - `limit`: how many matching messages to anchor on (default 20, max 50).
+        Output is capped at 60 messages, and says so.
       - `include_replies`: also include every reply under a match, matching or
         not. Threads only: issue comments are linear.
-      - `body_chars`: cap per message (default 4000, min 100); a truncated one
-        points at `get_chunk_text`.
+      - `body_chars`: lower the per-message cap (4000 is the default and the
+        maximum; min 100). A truncated body points at `get_chunk_text`.
 
     Drafts and transcripts are excluded. Needs the embedding index, which gather
     builds by default.
@@ -646,17 +647,20 @@ def tool_tally_positions(
     consensus is **chair-declared**. If a later thread renames this one (`New
     (was: Old)`), the output says so and lists its chair statements too, since
     outcomes are often posted under a new subject (though a rename can be a
-    tangent).
+    tangent). If none here settles it, try `search_corpus(role="Chair")`;
+    finding none isn't proof there was no decision.
 
-    Below that, a per-author tally of explicit phrasings (`+1`, `-1`, `I
+    Below that, a tally by message of explicit phrasings (`+1`, `-1`, `I
     support`, `I object`, `LGTM`, conditional support, `DISCUSS`). It is a
-    **keyword heuristic, NOT a measure of consensus or support**: never report it
-    as "N to M". Use it to find who said something explicit, then read their
-    message. When coverage (the share of messages it could classify) is low, the
-    counts mean little: the **By author** rollup is withheld and polls drop their
-    counts. Objections made without those phrasings show as no position; quoted
-    and reported words are ignored; "I don't support" in a message's opening
-    lines counts as a low-confidence oppose, even after "I agree".
+    **keyword heuristic, NOT a measure of consensus or support**: never
+    report it as "N to M". To count people use the **By author** rollup, not
+    the Summary; use either to find who said something explicit, then read
+    their message. When coverage (the share of messages it could classify)
+    is low, the counts mean little: the **By author** rollup is withheld and
+    polls drop their counts. It matches wording, not meaning: an objection
+    can show as no position, or even as low-confidence support. Quoted and
+    reported words are ignored; "I don't support" in a message's opening
+    lines counts as oppose, even after "I agree".
 
     On a pull request, review verdicts (APPROVED, CHANGES_REQUESTED) are not
     counted: read the file's **Review verdicts:** header line.

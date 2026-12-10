@@ -184,7 +184,7 @@ def test_overview_footer_keys_calls_to_question_shape(tmp_path: Path) -> None:
     # Consumer feedback: the old footer ("for depth, call …") didn't
     # tell the agent WHICH tool to use for WHICH question. The new
     # footer keys each suggested call to a question shape — label=
-    # for topical, state="closed" for decisions, etc.
+    # for topical, role="Chair" for decisions, etc.
     _seed_digests(tmp_path)
     out = build_overview("wg", str(tmp_path))
     # Question-shape headings are present.
@@ -193,7 +193,9 @@ def test_overview_footer_keys_calls_to_question_shape(tmp_path: Path) -> None:
     # And the call signatures for the high-value moves are concrete
     # (with the WG name baked in, so the agent can copy-paste).
     assert 'search_corpus("wg", "X", label=' in out
-    assert 'search_corpus("wg", "X", state="closed")' in out
+    assert 'search_corpus("wg", "X", role="Chair")' in out
+    # A state filter would drop the mail where consensus is declared.
+    assert 'state="closed"' not in out
     assert 'read_digest("wg"' in out
 
 
