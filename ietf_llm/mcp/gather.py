@@ -163,133 +163,71 @@ def tool_start_gather(  # noqa: PLR0913, PLR0917
     force: bool = False,
     wait: Optional[float] = None,
 ) -> str:
-    """Gather a new corpus into the local cache.
+    """Gather a corpus into the local cache: a new one, or a re-gather.
 
-    Use this when a corpus the user asks about isn't cached yet
-    (`list_corpora` doesn't show it). **By default this blocks** until
-    the gather finishes (up to the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s) and
-    reports `done`, so the common gather-then-read flow is a single call — no
-    poll loop, no guessed sleep. A quick re-gather usually completes within
-    that window; a
-    *first* gather of a corpus can run for minutes, so if it is still
-    going when the wait elapses the reply falls back to a progress line
-    (the stage it reached, e.g. `stage 18/19 (embedding index)`) plus a
-    stop token — then poll `gather_status(corpus=...)` until it reports
-    `done`. Pass `wait=0` to return immediately instead (fire-and-forget:
-    kick off the gather and do other work), or a custom `wait` (seconds)
-    to block longer or shorter. Later re-gathers fetch only what changed
-    since last time.
+    Use it when the corpus the user asks about isn't in `list_corpora`. It may
+    wait briefly (`wait`) and report the outcome; a first gather can take
+    several minutes, so otherwise it returns a progress reply (with a stop
+    token if this call started the gather) and you poll
+    `gather_status(corpus=...)` until `done`. Re-gathers fetch only what
+    changed.
 
-    The corpus isn't queryable until `done`. While a **first** gather
-    runs the read tools refuse (there's no prior snapshot to serve),
-    telling you the stage and how many are left — so poll rather than
-    read early. A **re-gather** stays readable (responses are flagged as a
-    refresh in progress), but what you see depends on the backend. On the
-    default local backend the files are updated in place, so counts and
-    file lists (a `grep_corpus` scan, say) can change between calls; only
-    the search index is the previous one until it is swapped. On the cloud
-    backend readers see the last published version until the gather
-    publishes.
+    While a **first** gather runs, the read tools refuse. A **re-gather** stays
+    readable, flagged as refreshing: on the local backend files change in place
+    (counts and file lists can move; only the search index stays the previous
+    one until swapped), and on the cloud backend readers see the last published
+    version.
 
-    The corpus **shape is inferred** from what you pass — you don't
-    declare it:
-    - **Working Group / RG / BoF**: pass just `corpus` as the
-      shortname (`tls`, `cfrg`). The charter, drafts, meetings,
-      mailing list, and GitHub issues are auto-discovered (the WG's
-      published RFCs are listed in the overview but their bodies stay
-      in the global series — `search_rfc_index` / `get_rfc_section`)
-      — including *which* repos to track: the first gather finds the
-      group's active draft repos and follows them automatically
-      (`gather_status` reports which were added, and which other
-      draft repos it found). To choose differently, pass `github`.
-      Repo discovery calls the GitHub API, so the
-      server should have `GITHUB_TOKEN` set; without it a busy host
-      can be rate-limited and track no repos (the status notes say so,
-      and it retries next gather).
-    - **Standalone mailing list**: pass `corpus` as the list name
-      (`last-call`); auto-detected when it isn't a known group.
-    - **Custom set**: any label as `corpus` plus explicit
-      `mailing_list` / `draft` / `github` sources.
-    - **Follow an author / new drafts**: `author` (email, person
-      id, or exact name) or `new_drafts=True` (rolling window).
-    - **Synthetic**: an `x-` `corpus` name with explicit sources.
+    The shape is inferred from what you pass:
+    - **Working Group / RG / BoF**: just the shortname (`tls`, `cfrg`). Charter,
+      drafts, meetings, mailing list and GitHub issues are discovered, including
+      the active draft repos (`gather_status` says which were added and which
+      others were found; pass `github` to choose). Without `GITHUB_TOKEN` on the
+      server, rate limits can leave no repos tracked; it retries next gather.
+      RFC bodies aren't gathered: use `search_rfc_index` / `get_rfc_section`.
+    - **Mailing list**: the list name (`last-call`).
+    - **Custom set**: any label plus `mailing_list` / `draft` / `github`.
+    - **Author or new drafts**: `author`, or `new_drafts=True`.
+    - **Synthetic**: an `x-` name with explicit sources.
 
-    **Extending an existing corpus:** to add a draft (or list / repo)
-    to a corpus that already exists, re-call with just the new source —
-    `draft` / `mailing_list` / `github` **accumulate** into what the
-    corpus already tracks (set-union), so pass only the addition, not the
-    full prior list. Because that is a scope change, the re-gather runs
-    even inside the freshness window (no `force` needed — see below).
-    There is no per-source *removal* here: narrowing a corpus is a
-    CLI/config operation, not something these tools expose.
+    To extend a corpus, call again with only the new `draft` / `mailing_list` /
+    `github`: sources accumulate, and adding one runs even if the corpus is
+    fresh. Sources can't be removed from here (CLI/config only).
 
-    One gather per corpus runs at a time — so a call while it's in
-    flight reports "already running". A *different* corpus runs
-    concurrently up to a small cap; beyond that it reports
-    "queued". Either way, poll `gather_status`,
-    don't retry or `force` (which overrides only the freshness
-    debounce below, never these limits).
+    One gather runs per corpus, and a few corpora at once; otherwise the reply
+    says "already running" or "queued". Poll; don't retry or `force`.
 
-    A corpus gathered within the freshness window (default 6h; 30
-    minutes after a gather that hit IETF (Datatracker, draft text,
-    mail archive) or GitHub errors, doubling for each such gather in a
-    row) is
-    **not** re-gathered — the call returns a "fresh, skipped" note.
-    That is success: query the existing snapshot, don't retry. Only
-    pass `force=True` when the user explicitly wants fresh data. (A call
-    that adds a source — `draft` / `mailing_list` / `github`, per
-    "Extending an existing corpus" above — is a scope change, not a plain
-    refresh, so it is never debounced and needs no `force`.)
+    A corpus gathered recently (default 6h; 30 minutes after a gather that hit
+    IETF or GitHub errors, doubling while they recur) is skipped as fresh. That
+    is success: query it. A wider `months` alone is skipped too: add
+    `force=True`.
 
-    Custom / synthetic (`x-`) names are free-form and don't self-
-    deduplicate, so before minting one this checks `list_corpora` for
-    an existing corpus over the same sources. On overlap it returns a
-    reuse hint instead of gathering — prefer the existing corpus;
-    `force=True` mints the near-duplicate anyway.
+    Before creating a custom or `x-` corpus, existing ones are checked for the
+    same sources; on overlap you get a reuse hint instead.
 
-    LLM summarisation (one-line digests of threads / issues) is
-    deliberately **not** an option here: it needs an LLM key and is the
-    slowest gather step, and an MCP-initiated gather stays lean. It is
-    CLI/env-only — set `IETF_LLM_SUMMARIZE` (and optionally
-    `IETF_LLM_SUMMARIZE_MODEL`) on the gather host, or run
-    `ietf-llm gather <corpus> --summarize`.
+    There's no option for LLM summaries here; the host's setting applies (CLI:
+    `ietf-llm gather <corpus> --summarize`).
 
     Args:
-        corpus: Corpus name — a WG/RG/BoF shortname, a mailing-list
-            name, or any label for a custom/synthetic corpus.
-        mailing_list: Extra mailing lists to sync (bare name or
-            full address; domain optional). Accumulates across gathers.
-        draft: Internet-Drafts to track (`draft-foo-bar`; version
-            suffix ignored, all revisions gathered). Accumulates across
-            gathers — on a re-gather, pass only the new draft(s); they
-            add to (never replace) the corpus's tracked set.
-        github: GitHub repos whose issues and PRs to gather (`owner/repo`).
-            Accumulates across gathers.
-        author: Make this a follow-an-author corpus (drafts by this
-            person; email is the unambiguous form).
-        new_drafts: Make this a rolling 'new Internet-Drafts'
-            subscription over the `months` window.
-        months: Months of mailing-list / meeting history to fetch
-            (default 12). 0 means all history — an unbounded, slow
-            gather, so it is refused unless `force=True`, and always
-            with `new_drafts` (which needs a bounded window).
-        add_mentioned_drafts: Also pull in drafts the corpus cites
-            but doesn't already have.
-        include_related_drafts: Also gather related (un-adopted)
-            drafts the WG follows. Can be large.
-        force: Re-gather even if the corpus is within the freshness
-            window (and mint a near-duplicate custom corpus despite an
-            overlap hint). Overrides the freshness debounce only — it
-            never starts a second gather while one is running. Use only
-            on an explicit request for fresh data.
-        wait: Seconds to block waiting for the gather to finish before
-            returning a progress line to poll on. Omit to block for the
-            default (the `IETF_LLM_GATHER_MAX_WAIT` cap, ~10s); `0` returns
-            immediately (fire-and-forget). Clamped to that cap (which may be
-            `0`, disabling blocking) and to stay under the server's per-call
-            tool deadline.
-            Also waits when the corpus is already being gathered (by
-            another client or a CLI run).
+        corpus: A WG/RG/BoF shortname, a mailing-list name, or any label.
+        mailing_list: Mailing lists to sync (bare name or full address).
+        draft: Internet-Drafts to track (`draft-foo-bar`; version ignored, all
+            revisions gathered).
+        github: Repos (`owner/repo`) whose issues and PRs to gather.
+        author: Follow this person's drafts: an email (unambiguous),
+            Datatracker person id or exact name.
+        new_drafts: A rolling 'new Internet-Drafts' corpus over `months`.
+        months: Months of mail and meeting history (default 12). 0 means all:
+            slow, so refused unless `force=True`, and always with `new_drafts`.
+        add_mentioned_drafts: Also pull in drafts the corpus cites.
+        include_related_drafts: Also gather related, unadopted drafts the WG
+            follows. Can be large.
+        force: Re-gather though fresh, or create a custom corpus despite an
+            overlap hint. It never starts a second gather of a running one. Use
+            only when the user wants fresh data.
+        wait: Seconds to wait for completion, also when someone else's gather of
+            it is running. Omit for the default (`IETF_LLM_GATHER_MAX_WAIT`,
+            ~10s), which also caps it; `0` returns immediately.
     """
     from ..gather import runner as gather_runner  # noqa: PLC0415
 

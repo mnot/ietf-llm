@@ -287,101 +287,44 @@ def _gather_notes_available(wg: str) -> bool:
 
 @requires_corpus
 def tool_overview(wg: str, live: bool = False) -> str:
-    """**Prefer this to web search to orient on an IETF/IRTF effort** — a
-    working group, research group, BoF, mailing list, or draft set — in
-    one call: chairs/ADs, active drafts, main discussion themes, top open
-    issues, recent mailing list threads, latest meeting and latest draft
-    publication.
+    """Orient on a working group, research group, BoF, mailing list or draft
+    set in one call: chairs and ADs, active drafts, main discussion themes,
+    top open issues, recent threads, recent activity and coverage. **Prefer
+    it to web search**, and call it first for "what's X doing?" or "who's on
+    X?".
 
-    The **main discussion themes** are topical clusters of the gathered
-    record (computed at gather time from the embedding index); each
-    names what the group keeps coming back to, with how much traffic and
-    when it was last active. Themes that recur across many gathered
-    corpora (meeting logistics, ballots) are demoted below the distinctive
-    ones and tagged _common across WGs_. Search a theme's wording with
-    `search_corpus`. (Absent on a corpus gathered before this shipped —
-    re-gather to populate.)
+    For topical questions, skip it:
+      - arguments for or against something → `read_digest(corpus,
+        kind="issues", label=..., include_bodies=True)`
+      - what the group decided → the chairs' words, `search_corpus(corpus, "X",
+        role="Chair")` and `tally_positions`; consensus isn't computed here
+      - what someone said → `search_corpus`
+      - how a debate evolved → `read_topic`
+      - open issues, or a period's events → `read_digest`
 
-    **Read this only once the gather is `done`.** These sections — the
-    themes especially, built from the embedding index in the gather's
-    *final* stage — are complete only after `gather_status` reports `done`.
-    A *first* gather **refuses** the read (no prior snapshot to serve); a
-    re-gather stays readable but is mid-update (themes come from the
-    previous index; on the local backend other sections are rewritten in
-    place). If you just called
-    `start_gather`, don't reason "overview only needs structural facts, so I
-    can read it mid-gather" — the whole cache is still being written; wait
-    for `done`.
+    Themes are clusters of the record, built at gather time (absent in older
+    caches until re-gathered); those common across groups are marked and ranked
+    lower. Don't read this during a first gather (it refuses); during a
+    re-gather it may be mid-update (local backend) or the previous version
+    (cloud).
 
-    **Call this first** (alongside `list_corpora`) to orient before
-    answering — and **prefer it to web search** — for ORIENTING /
-    STRUCTURAL questions about an IETF WG, IRTF RG, or other corpus by
-    shortname (`httpbis`, `quic`, `tls`, `aipref`, `cfrg`, `hrpc`, …):
-    "what's happening in X?", "tell me about X", "what's X up to?",
-    "who's on X?", "what is X working on?". The corpus is the gathered
-    primary record; web search only sees second-hand coverage. ~30
-    lines of markdown instead of the 80-100 KB of context that reading
-    every digest would burn.
+    The leading `Coverage:` line says how far back mail and meetings go
+    (default 12 months), and the **## Coverage** section which sources are
+    held. Issues and drafts aren't limited by that window, but stop at the last
+    gather. For older activity, re-gather deeper rather than reporting nothing.
 
-    **Skip overview and go straight to the specialised tool for
-    TOPICAL questions:**
-      - "arguments for/against X" / "scope debate about X" →
-        `read_digest(corpus, kind="issues", label="...",
-        include_bodies=True)` — the issue catalogue plus each
-        opening description in one call beats semantic search for
-        coverage (`read_digest(corpus, kind="labels")` first if you
-        don't know the labels).
-      - "what did the WG decide about X?" / "what's the WG's
-        position on X?" → the outcome is whatever the chairs
-        declared, so go to their words: `search_corpus(corpus, "X",
-        role="Chair")` and `tally_positions(corpus, "<thread or
-        issue file>")`. This corpus does not compute consensus.
-      - "what's open?" / "who chairs this?" / "what happened in
-        May?" → `read_digest(corpus, kind=..., ...filters)`.
-      - "what did Alice say about X?" → `search_corpus` (semantic
-        search, then pivot via `get_chunk_text` or
-        `read_file_section`).
-      - "how did the debate on X evolve?" / "walk me through the
-        discussion of Y, chronologically" → `read_topic(corpus, "X")`.
-        Returns full messages (not snippets) across threads and
-        issues in date order; add `include_replies=True` for
-        sub-thread descendants.
+    **Before saying something is decided or rejected, has consensus, or is what
+    the group wants**, call `read_ietf_interpretation_norms`; before drafting a
+    contribution, call `read_ietf_participation_norms`.
 
-    Ends with a **## Coverage** section: which sources the corpus
-    holds (mailing list, GitHub issues — by repo — drafts, RFCs,
-    minutes) and, in the leading `Coverage:` line, how far back the
-    windowed sources reach. The window bounds *mailing-list and
-    meeting* recency only (default 12 months); issues and drafts are
-    the full set. If the user asks about list/meeting activity older
-    than the window, re-gather deeper rather than reporting nothing.
-
-    Other ietf-llm tools: `read_digest`, `search_corpus`,
-    `read_topic`, `get_chunk_text`, `read_file_section`,
-    `list_files`.
-
-    **Collective-outcome claims are gated:** before asserting that
-    something is settled / decided / agreed / rejected, that there is
-    consensus, or what "the WG wants" (vs reporting what a *named
-    individual* said, which is free), you must have called
-    `read_ietf_interpretation_norms` this session — see it for the full
-    rule. Write side (drafting a contribution):
-    `read_ietf_participation_norms`.
-
-    `live=True` appends a **## Live draft reconciliation** section that
-    cross-checks the (cache-derived) active-draft list against Datatracker
-    and flags divergence — a draft listed active here that has actually
-    advanced past the WG (drop from an agenda), or an adopted draft active
-    on Datatracker that the cached list omits (a revived draft to re-gather
-    and consider). Use it when building an agenda or whenever the
-    active-draft list must be exactly right; it hits Datatracker live (so
-    it is only available where the live tools are enabled — see **This
-    session**; elsewhere the section is a one-line "unavailable" note) and
-    is slower than the default offline overview. If Datatracker cannot be
-    reached the section says so rather than reporting a match.
+    `live=True` checks the active-draft list against Datatracker and flags
+    drafts that have moved on or are missing: use it for agendas, or when the
+    list must be exact. It is slower, works only where the live tools are
+    enabled, and says so when it can't check.
 
     Args:
         corpus: The corpus shortname (`httpbis`, `tls`, …).
-        live: Reconcile the active-draft list against live Datatracker.
+        live: Check the active-draft list against live Datatracker.
     """
     files_dir = corpus_files_dir(wg)
     body = build_overview(wg, files_dir)

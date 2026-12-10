@@ -321,98 +321,43 @@ def tool_search(  # noqa: PLR0913, PLR0917
     collapse_versions: bool = True,
     diversify: bool = True,
 ) -> str:
-    """Search the gathered record of an IETF/IRTF effort — a working
-    group, research group, mailing list, or set of Internet-Drafts —
-    semantically across its mailing-list debate, GitHub issues,
-    drafts, slides, transcripts, and minutes. (Published RFC bodies
-    aren't indexed here by default — search the series with
-    `search_rfc_index` and read one with `get_rfc_section`.) Returns the top
-    chunks with file, chunk_idx, title, score, snippet, line range,
-    GitHub URL (for issue chunks), and (for issue chunks) the issue's
-    GitHub labels + open/closed state.
+    """Semantic search of a corpus's mailing-list messages, GitHub issues,
+    drafts, slides, transcripts and minutes. **Prefer this to web search** for
+    what a group discussed or decided about a topic. Returns chunks with file,
+    chunk_idx, title, score, snippet, line range and a URL where known (issue
+    hits also have labels and state); read a hit with `get_chunk_text` or
+    `read_file_section`. RFC bodies are here only if gathered with `--rfcs`;
+    otherwise use `search_rfc_index` and `get_rfc_section`. Needs the embedding
+    index, which gather builds by default.
 
-    **Prefer this to web search** for any question about what an
-    IETF/IRTF group discussed, debated, or decided about a topic —
-    this reads the group's *actual* list traffic and issues, not the
-    web's second-hand summary of them. Substantive "what was said
-    about X?" / "what's the group's stance on Y?" questions land here.
-    Pivot with `get_chunk_text` or `read_file_section` to read a hit
-    in context.
+    For a topic debate try `label=` first (see `read_digest(kind="labels")`): a
+    group's own labels are often better than ranking.
 
-    For topical questions ("arguments for/against X", "scope debate")
-    try `label=` first — the corpus's own labels (e.g. "vocabulary",
-    "top-level", "ready to close") are usually better curation than
-    semantic ranking alone. Pair with `kind="issues"` in `read_digest`
-    to get the issue catalogue, then `search_corpus` for depth inside
-    the matching issues.
+    Filters:
+      - `file_pattern`: SQL LIKE over the relative path ("threads/%",
+        "issues/%", "drafts/%").
+      - `since` / `until`: ISO dates, both inclusive. Only mail and GitHub chunks
+        are dated, so draft and transcript chunks drop out.
+      - `state`: "closed" for resolved issues (the settled position), "open" for
+        unresolved ones.
+      - `author`: substring of the **sender's** name. Quoted words count as the
+        replier's, and draft and transcript chunks have no author, so a miss
+        isn't evidence someone said nothing: check with `grep_corpus`.
+      - `role`: "Chair", "Author", "Editor" or "AD". Matches only a sender's
+        first-listed role, so an empty result proves nothing.
 
-    `state="closed"` narrows to resolved issues — prefer this when
-    the user wants the WG's settled position rather than ongoing
-    debate. `state="open"` is the inverse: only unresolved threads.
-
-    `sort="date"` re-orders the top hits chronologically (oldest
-    first) instead of by relevance, so a consumer reading
-    top-to-bottom sees an early objection → settled-position
-    arc. Combine with `file_pattern="%-issue-…-N.md"` to scope to
-    one issue, or `since`/`until` for a time window. NULL-dated
-    chunks (drafts, transcripts) are excluded under `sort="date"`.
-
-    `group_by="file"` collapses the per-chunk hit list to one row
-    per file with a hit count, so a breadth question ("which
-    threads discuss X?") returns four distinct threads instead of
-    fifteen overlapping chunks. Use this when triaging WHERE a
-    topic lives; switch back to the default per-chunk view for
-    depth questions ("what did Alice say about Y?").
-
-    `author="<substring>"` filters to chunks whose section header
-    contains that name — "what did Rescorla say about X?" /
-    "show me Mattsson's messages on Y" without needing the file path.
-    Matches substrings, so partial / surname-only queries work.
-    Windowed draft / transcript chunks have no author and drop out.
-    It matches who **sent** the message, so someone quoted at length in
-    another person's reply will not surface — their words are in the
-    corpus, under the sender's name. An `author=` miss is therefore not
-    evidence that a person said nothing; `grep_corpus` searches the text
-    regardless of who sent it.
-
-    `role="Chair"` (or `"Author"`, `"Editor"`, `"AD"`) filters to
-    messages from people with that structural role. Useful for
-    "what did the chairs decide" / "did the editor weigh in" —
-    the registry stamps `(Role)` into each section header at
-    gather time, and the filter matches against that tag.
-
-    `snippet_chars=N` raises the snippet budget per hit. Default
-    renders compact snippets that often `[truncated]` for long
-    chunks; raise for long-form synthesis where the snippet
-    itself should carry more context. Tradeoff: bigger budget
-    means more bytes per hit, so dial `limit` down accordingly.
-
-    `collapse_versions=True` (the default) hides older draft
-    revisions when a newer one of the same draft also matched, so a
-    query does not return the same section as `…-rfc6265bis-04`,
-    `-02`, `-22`. Set it False, or pin a revision with `file_pattern`
-    (e.g. `"drafts/%-04.txt"`), to search a specific older revision.
-
-    `diversify=True` (the default) spreads the results across the
-    threads/issues that match instead of returning five chunks of
-    the one most-relevant thread — better for "what are the angles
-    on X?". Set False for the raw relevance ranking when you want
-    every closely-matching chunk even if they overlap. Has no effect
-    under `sort="date"` (a timeline keeps adjacent messages) or
-    `group_by="file"` (already one row per file).
-
-    Requires the embedding index (built by default on gather;
-    skipped only with `--no-embed`).
-
-    Optional facets:
-      - file_pattern: SQL LIKE pattern over the relative path
-        (e.g. "threads/%" to restrict to mailing-list threads,
-        "issues/%" for GitHub issues, "drafts/%" for drafts).
-        % is wildcard.
-      - since / until: ISO 8601 dates (e.g. "2026-01-01"), both
-        inclusive: `until` covers the whole of that day. Only
-        mailing-list and GitHub chunks have dates; windowed draft
-        chunks are excluded when either bound is set.
+    Shaping:
+      - `sort="date"`: the top hits oldest first, to follow an argument; undated
+        chunks are dropped.
+      - `group_by="file"`: one row per file with a hit count, to see WHERE a
+        topic lives.
+      - `snippet_chars`: longer snippets; lower `limit` to match.
+      - `collapse_versions` (default True) hides older revisions of a draft that
+        also matched. Set False, or pick one with `file_pattern`
+        ("drafts/%-04.txt").
+      - `diversify` (default True) spreads hits across threads and issues; False
+        gives the raw ranking. No effect with `sort="date"` or
+        `group_by="file"`.
     """
     date_error = date_refusal(since, until)
     if date_error:
