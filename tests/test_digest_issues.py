@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from ietf_llm.gather.digest import generate_digests
+from ietf_llm.mcp.digest import tool_read_digest
 from ietf_llm.paths import get_wg_file_cache_dir
 
 from conftest import make_issue, write_github_archive
@@ -203,6 +206,31 @@ def test_label_glossary_survives_unfiltered_read_and_drops_when_filtered(
     filtered = query_digest(path, "issues", state="open")
     assert "Label vocabulary" not in filtered
     assert "| 1 | OPEN | One |" in filtered
+
+
+@pytest.mark.parametrize("label", ["Editorial", "editorial", "EDITOR"])
+def test_read_digest_label_ignores_case(isolated_home: Path, label: str) -> None:
+    write_github_archive(
+        isolated_home,
+        "wg",
+        "org/repo",
+        [make_issue(1, "One", labels=["Editorial"]), make_issue(2, "Two")],
+    )
+    generate_digests("wg", get_wg_file_cache_dir("wg"), summarize_model=None)
+    out = tool_read_digest("wg", "issues", label=label)
+    assert "| One |" in out
+    assert "| Two |" not in out
+
+
+@pytest.mark.parametrize("limit", [-1, -2])
+def test_read_digest_refuses_a_negative_limit(
+    isolated_home: Path, limit: int
+) -> None:
+    write_github_archive(isolated_home, "wg", "org/repo", [make_issue(1, "One")])
+    generate_digests("wg", get_wg_file_cache_dir("wg"), summarize_model=None)
+    out = tool_read_digest("wg", "issues", limit=limit)
+    assert "`limit` must be 0 or more" in out
+    assert "| One |" not in out
 
 
 def test_dup_of_column_present_and_populated(isolated_home: Path) -> None:

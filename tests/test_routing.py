@@ -136,6 +136,14 @@ def test_which_corpus_tool_renders(isolated_home: Path) -> None:
     assert "find_efforts" in tool_which_corpus("dnssec zone validation")
 
 
+def test_which_corpus_refuses_a_negative_limit(isolated_home: Path) -> None:
+    _seed_corpus(isolated_home, "quicwg", "quic")
+    _seed_corpus(isolated_home, "tlswg", "tls")
+    out = tool_which_corpus("quic loss recovery", limit=-1)
+    assert "`limit` must be 0 or more" in out
+    assert "quicwg" not in out
+
+
 def test_which_corpus_empty_query() -> None:
     assert "needs a question" in tool_which_corpus("   ")
 

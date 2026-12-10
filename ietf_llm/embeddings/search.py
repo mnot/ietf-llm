@@ -1186,13 +1186,16 @@ def _build_where(
         where_clauses.append("title LIKE ?")
         where_args.append(f"%{author}%")
     if role:
-        # Substring match against chunk title's role tag. Role tags
-        # render as "(Chair)" / "(Chair/Author)" / "(Editor)" etc.
-        # in the section header, so wrap the needle in literal
-        # parens to avoid accidentally matching the role text inside
-        # the body of an unrelated chunk.
-        where_clauses.append("title LIKE ?")
-        where_args.append(f"%({role}%")
+        # The title's role tag is "(Chair/Editor of x, y/Author of 3 drafts)".
+        # A role starts at "(" or "/" and must end as a whole word, or "AD"
+        # would match "(Adj-SID)" and "(name-addr/addr-spec)".
+        patterns = [
+            f"%{start}{role}{end}%"
+            for start in ("(", "(%/")
+            for end in (")", "/", " of ")
+        ]
+        where_clauses.append("(" + " OR ".join(["title LIKE ?"] * len(patterns)) + ")")
+        where_args.extend(patterns)
     return where_clauses, where_args
 
 
@@ -1694,10 +1697,10 @@ def search(  # noqa: PLR0913, PLR0917
         ("Alice Chen"). Lets a consumer ask "what did Alice say
         about X" without knowing the file. Windowed draft / transcript
         chunks have no author in the title so the filter drops them.
-      - role: substring match against the chunk title's role tag —
+      - role: one of the roles in the chunk title's role tag, whole —
         the registry renders role-bearing messages as
-        "... — Alice Chen (Chair)" / "(Chair/Author)" / "(Editor)" /
-        etc. `role="Chair"` shortlists messages by people the WG
+        "... — Alice Chen (Chair)" / "(Chair/Author of rfc1)" /
+        "(Editor of 3 drafts)" / etc. `role="Chair"` shortlists messages by people the WG
         considers procedurally responsible — high-value for "what
         did the chairs say about X" / "did anyone with formal
         responsibility weigh in" questions.

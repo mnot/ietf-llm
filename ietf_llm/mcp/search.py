@@ -343,8 +343,7 @@ def tool_search(  # noqa: PLR0913, PLR0917
       - `author`: substring of the **sender's** name. Quoted words count as the
         replier's, and draft and transcript chunks have no author, so a miss
         isn't evidence someone said nothing: check with `grep_corpus`.
-      - `role`: "Chair", "Author", "Editor" or "AD". Matches only a sender's
-        first-listed role, so an empty result proves nothing.
+      - `role`: "Chair", "Author", "Editor" or "AD".
 
     Shaping:
       - `sort="date"`: the top hits oldest first, to follow an argument; undated
