@@ -59,6 +59,8 @@ from .wire import register_tool
 if TYPE_CHECKING:
     from mcp.server.mcpserver import MCPServer  # pragma: no cover
 
+    from ..live_lookup.drafts import DraftStatus  # pragma: no cover
+    from ..live_lookup.history import StateHistory  # pragma: no cover
     from ..live_lookup.reviews import ReviewRecord  # pragma: no cover
     from ..live_lookup.submissions import Submission  # pragma: no cover
 
@@ -857,14 +859,67 @@ def _cited_in(wg: str, cache: str, path: str) -> str:
 #: What to call the per-stream state line, keyed by the doc's stream.
 _STREAM_STATE_LABELS = {"ietf": "WG state", "irtf": "RG state"}
 
+#: RFC Editor queue states (by slug) that mean publication is held up, with
+#: what Datatracker says about each.
+_QUEUE_HOLDS = {
+    "ref": "holding for a normative reference",
+    "missref": "awaiting a missing normative reference",
+    "tooling-issue": "waiting on a publication tooling issue",
+    "blocked": "Datatracker gives no reason",
+}
+
 #: Human label per agenda-eligibility signal (`live_lookup.DraftStatus`).
 _ELIGIBILITY_LABELS = {
     "in-wg": "in the WG — agenda-eligible",
     "in-iesg": "past the WG (IESG processing)",
+    "in-rfc-queue": "past the group (with the RFC Editor)",
     "published": "published as an RFC",
     "dead": "expired or replaced",
     "unknown": "unknown",
 }
+
+
+def _rfc_editor_line(status: "DraftStatus", history: "StateHistory") -> Optional[str]:
+    """The queue line, for a draft that is (or should be) with the RFC Editor."""
+    state = status.rfc_editor_state
+    if not state:
+        queued = status.iesg_state == "RFC Ed Queue"
+        if queued or status.stream_state_slug == "rfc-edit":
+            return "- **RFC Editor state:** not reported by Datatracker"
+        return None
+    line = f"- **RFC Editor state:** {state}"
+    hold = _QUEUE_HOLDS.get(status.rfc_editor_state_slug or "")
+    if hold:
+        line += f" (on hold: {hold})"
+    dated = [c for c in history.changes if c.track == "RFC Editor"]
+    if dated and dated[-1].state == state:
+        line += f", since {dated[-1].date}"
+    # The oldest row is only the entry date if no older row went unread.
+    if dated and history.complete:
+        line += f"; first entered the queue {dated[0].date}"
+    return line
+
+
+def _history_lines(history: "StateHistory") -> List[str]:
+    """The history section: one line per date, oldest first."""
+    lines = ["", "## History (state changes, oldest first)", ""]
+    for date, day in itertools.groupby(history.changes, key=lambda c: c.date):
+        tracks: Dict[str, List[str]] = {}
+        for change in day:
+            tracks.setdefault(change.track or "", []).append(change.state)
+        parts = [
+            (f"{track}: " if track else "") + " → ".join(states)
+            for track, states in tracks.items()
+        ]
+        lines.append(f"- {date} — {'; '.join(parts)}")
+    if not history.complete:
+        lines.append(
+            "_Datatracker could not return the full history, so entries may be "
+            "missing and a missing date says nothing. Try again shortly._"
+        )
+    elif not history.changes:
+        lines.append("_Datatracker records no state changes._")
+    return lines
 
 
 def tool_draft_status(name: str) -> str:
@@ -880,12 +935,19 @@ def tool_draft_status(name: str) -> str:
     — the IESG state (`I-D Exists`, `AD Evaluation`, `IESG Evaluation`,
     `RFC Ed Queue`, …), the expiry date, the intended status, and the RFC
     number if published — plus a derived signal: **in-wg** (still in WG
-    hands), **in-iesg** (past the WG, in IESG processing), **published**,
-    or **dead** (expired or replaced). A draft in WGLC is still `I-D
+    hands), **in-iesg** (past the WG, in IESG processing),
+    **in-rfc-queue** (another stream's draft, with the RFC Editor),
+    **published**, or **dead** (expired or replaced). A draft in WGLC is still `I-D
     Exists` on the IESG side, so read the WG state line for where it sits
     in the WG's own process. The gather cache's curated active-draft list
     can lag the real state by days, so reach here when the *current*
     standing matters (deciding an agenda is the obvious case).
+
+    **Also answers "how long has it been waiting" and "why is it stuck
+    in the RFC Editor queue".** A queued draft gets its RFC Editor state,
+    with any hold and when it began, and every draft gets a dated history
+    of its WG/stream, IESG and RFC Editor states, including holds applied
+    and released.
 
     Live (short TTL + freshness stamp; it reaches the network).
 
@@ -917,6 +979,10 @@ def tool_draft_status(name: str) -> str:
         )
 
     label = _ELIGIBILITY_LABELS.get(status.eligibility, status.eligibility)
+    history = live_lookup.fetch_state_history(
+        status.name, published=status.eligibility == "published"
+    )
+    rfc_number = status.rfc_number or history.rfc_number
     lines = [f"# {status.name}\n"]
     if status.rev:
         lines.append(f"- **Revision:** -{status.rev}")
@@ -927,8 +993,11 @@ def tool_draft_status(name: str) -> str:
         lines.append(f"- **{stream_label}:** {status.stream_state}")
     if status.iesg_state:
         lines.append(f"- **IESG state:** {status.iesg_state}")
-    if status.rfc_number:
-        lines.append(f"- **RFC:** {status.rfc_number}")
+    editor_line = _rfc_editor_line(status, history)
+    if editor_line:
+        lines.append(editor_line)
+    if rfc_number:
+        lines.append(f"- **RFC:** {rfc_number}")
     if status.intended_status:
         lines.append(f"- **Intended status:** {status.intended_status}")
     if status.expires:
@@ -936,8 +1005,9 @@ def tool_draft_status(name: str) -> str:
     lines.append(f"- **Agenda eligibility:** {label}")
     if status.note:
         lines.append(f"\n> {status.note}")
+    lines.extend(_history_lines(history))
     lines.append("")
-    lines.append(live_lookup.age_stamp(fetched))
+    lines.append(live_lookup.age_stamp(min(fetched, history.fetched)))
     return "\n".join(lines)
 
 

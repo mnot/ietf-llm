@@ -35,6 +35,7 @@ Implementation is split across cohesive submodules:
                  outage (`LiveUnavailable`) apart from a 404
   meetings.py  — a group's sessions at a meeting + its upcoming meetings
   drafts.py    — per-draft live status + overview reconciliation
+  history.py   — one draft's dated state changes, from its event log
   reviews.py   — per-draft review assignments joined to ballot positions,
                  each keyed by the revision it was cast against
   submissions.py — every draft revision posted in a date range, all groups
@@ -66,6 +67,11 @@ from .drafts import (
     _derive_eligibility,
     fetch_draft_status,
     reconcile_active_drafts,
+)
+from .history import (
+    StateChange,
+    StateHistory,
+    fetch_state_history,
 )
 from .reviews import (
     PositionRow,
@@ -102,6 +108,10 @@ __all__ = [
     "DraftReconciliation",
     "fetch_draft_status",
     "reconcile_active_drafts",
+    # State history
+    "StateChange",
+    "StateHistory",
+    "fetch_state_history",
     # Reviews + ballot
     "ReviewRecord",
     "ReviewRow",
