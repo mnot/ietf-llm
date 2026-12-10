@@ -505,7 +505,7 @@ def _filter_timeline(
     """
     since = filters.get("since")
     until = filters.get("until")
-    event_kind = filters.get("event_kind")
+    event_kind = str(filters.get("event_kind") or "").lower()
     exclude_mechanical = filters.get("exclude_mechanical")
     limit = filters.get("limit")
 

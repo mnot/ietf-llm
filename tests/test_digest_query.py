@@ -387,6 +387,13 @@ def test_timeline_filter_by_kind(tmp_path: Path) -> None:
     assert "Issue #172" not in out
 
 
+def test_timeline_event_kind_ignores_case(tmp_path: Path) -> None:
+    path = _timeline_file(tmp_path)
+    out = query_digest(str(path), "timeline", event_kind="WGLC")
+    assert "WG Last Call thread" in out
+    assert "Issue #172" not in out
+
+
 def test_timeline_filter_by_chair_appointed_kind(tmp_path: Path) -> None:
     # The writer renders the event as "Chair appointed: <name>"; the
     # advertised kind slug is hyphenated and must still select it.
