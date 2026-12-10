@@ -10,6 +10,8 @@ from __future__ import annotations
 from ietf_llm import mcp
 
 from pathlib import Path
+
+import pytest
 from typing import Iterable, List
 
 from ietf_llm import embeddings
@@ -380,6 +382,15 @@ def test_replies_returns_descendants_in_order(
         "wg", "threads/2026-04-10-arc.md", chunk_idx=3, replies=True,
     )
     assert "No replies" in out_from_leaf
+
+
+@pytest.mark.parametrize("max_messages", [0, -1])
+def test_replies_refuses_a_cap_below_one(isolated_home: Path, max_messages: int) -> None:
+    write_cache_file(isolated_home, "wg", "x.txt", "x")  # corpus must exist
+    out = mcp.chunks.tool_get_chunk(
+        "wg", "threads/a.md", chunk_idx=1, replies=True, max_messages=max_messages,
+    )
+    assert out == "`max_messages` must be at least 1."
 
 
 def test_replies_refuses_issue_files(isolated_home: Path) -> None:

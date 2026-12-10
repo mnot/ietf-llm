@@ -532,6 +532,8 @@ def tool_get_chunk(  # noqa: PLR0911, PLR0913, PLR0917
     if replies:
         if end_chunk_idx is not None:
             return "`replies=True` starts from one message; leave out `end_chunk_idx`."
+        if max_messages < 1:
+            return "`max_messages` must be at least 1."
         return render_replies(wg, file, chunk_idx, max_messages)
     return _get_chunk(wg, file, chunk_idx, end_chunk_idx)
 
