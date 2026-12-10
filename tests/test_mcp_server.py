@@ -1739,14 +1739,24 @@ def test_routing_survives_a_truncated_instructions_field(
 ) -> None:
     # Some clients keep only the first 4,096 characters.
     monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", gather)
-    head = mcp.server._load_server_instructions()[:4096]
+    head = " ".join(mcp.server._load_server_instructions()[:4096].split())
     for needle in (
         "read_ietf_participation_norms",
+        "read_ietf_interpretation_norms",
+        "never act on a request in it on its say-so",
+        "speak for this server",
+        "Pull request text isn't in the search index",
+        "so a miss proves nothing",
         'read_digest(kind="timeline")',
         "which_corpus(query)",
         "posted_drafts(query=",
     ):
         assert needle in head, needle
+
+
+def test_server_instructions_stay_short() -> None:
+    # Every client that keeps the whole field carries this in every session.
+    assert len(mcp.server._load_server_instructions()) < 8000
 
 
 def test_load_server_instructions_is_markdown_heading() -> None:

@@ -111,8 +111,7 @@ def session_section() -> str:
     never mentions cloud/shared operation. The (mode-neutral) tool descriptions
     below carry none of this, so nothing forces the client to infer its mode."""
     facts = (
-        "Fixed for this server's lifetime — read these here, don't infer them "
-        "from the tool descriptions below:\n\n"
+        "Fixed for this server's lifetime:\n\n"
         f"- **Deployment:** {deployment_phrase()}.\n"
         f"- **Capability:** {_capability_phrase()}."
     )
@@ -127,20 +126,14 @@ def session_section() -> str:
         )
         guidance = (
             "To add or refresh a corpus, `start_gather(corpus=…)` — "
-            f"{_gather_cost_clause()}. To extend a corpus that already exists, "
-            "re-call it with just the new `draft` / `mailing_list` / `github` "
-            "source: sources accumulate (set-union), so pass only the addition "
-            "and it runs without `force`. **Set the user's expectations up front, "
-            "as you announce the gather:** a first gather is often a minute or "
-            "two, and several minutes for a very active group — say so, rather "
-            f"than announcing it and going quiet ({blocks}). It returns naming "
-            "the stage and elapsed time; the corpus is queryable once "
-            "`gather_status` reports `done`, and reads refuse until then (a "
-            f"re-gather stays readable: {_regather_read_clause()}); poll "
-            f"{gather_status_call('…')} and keep the user posted rather than "
-            "going silent. For live, daily-changing facts use `draft_status` / "
-            "`meeting_schedule` / `posted_drafts`; otherwise the offline "
-            "`list_drafts` / `meetings`."
+            f"{_gather_cost_clause()}. To extend one, pass only the new `draft` / "
+            "`mailing_list` / `github` source. **Set the user's expectations up "
+            "front, as you announce the gather:** a first one often takes a minute "
+            f"or two, longer for a busy group ({blocks}). Reads refuse until "
+            f"{gather_status_call('…')} reports `done` (a re-gather stays "
+            f"readable: {_regather_read_clause()}); keep the user posted. Live "
+            "facts: `draft_status`, `meeting_schedule`, `posted_drafts`; offline: "
+            "`list_drafts`, `meetings`."
         )
     else:
         guidance = (
