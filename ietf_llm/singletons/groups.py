@@ -17,7 +17,7 @@ workspace:
 `gather.sources.groups.ensure_groups_index` is the only writer. This module is
 read-only and never touches the network, same boundary as the rest of the MCP
 server; semantic search over the charters lives in `mcp.groups`, beside the
-embedding code, and everything here degrades to keyword matching without it.
+embedding code.
 """
 
 from __future__ import annotations
@@ -462,7 +462,12 @@ def _milestone_key(milestone: Dict[str, Any]) -> Tuple[int, str]:
     return (0 if is_open(milestone) else 1, str(milestone.get("due") or "9999"))
 
 
-# --- Keyword search (fallback when the charter index is not installed) ------
+# --- Filters ----------------------------------------------------------------
+
+
+def area_key(area: str) -> str:
+    """An area acronym or name, for comparison: stored names end in "Area"."""
+    return area.strip().lower().removesuffix(" area")
 
 
 def passes_filters(
@@ -482,9 +487,9 @@ def passes_filters(
                 return False
         elif wanted != have:
             return False
-    if area and area.lower() not in {
-        str(group.get("area", "")).lower(),
-        str(group.get("area_name", "")).lower(),
+    if area and area_key(area) not in {
+        area_key(str(group.get("area", ""))),
+        area_key(str(group.get("area_name", ""))),
     }:
         return False
     if kind and kind.lower() != str(group.get("type") or "").lower():

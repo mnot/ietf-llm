@@ -645,6 +645,38 @@ def test_find_efforts_filters_keyword_matches_without_an_index(mirror: _Datatrac
     assert "**iccrg**" not in tools.tool_find_efforts("congestion control", kind="wg")
 
 
+@pytest.mark.parametrize("filters", [{}, {"state": "closed", "area": "wit", "kind": "wg"}])
+def test_find_efforts_passes_filters_to_the_charter_search(
+    mirror: _Datatracker, monkeypatch: pytest.MonkeyPatch, filters: Dict[str, str]  # noqa: ARG001
+) -> None:
+    seen: Dict[str, object] = {}
+
+    def _ranking(_query: str, **kwargs: object) -> Dict[str, float]:
+        seen.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(tools, "semantic_ranking", _ranking)
+    tools.tool_find_efforts("http", **filters)
+    # Only an unfiltered search drops the weaker charter matches.
+    assert (seen["window"] is None) == bool(filters)
+    assert {k: seen[k] for k in filters} == filters
+
+
+def test_find_efforts_says_when_the_charters_were_not_searched(mirror: _Datatracker) -> None:  # noqa: ARG001
+    assert "charter index is not installed" in tools.tool_find_efforts("congestion control")
+
+
+def test_find_efforts_will_not_filter_without_the_group_mirror(isolated_home: Path) -> None:  # noqa: ARG001
+    assert tools.tool_find_efforts("http", state="closed") == reader.not_gathered()
+
+
+def test_area_filter_takes_the_name_without_its_suffix() -> None:
+    group = {"area": "art", "area_name": "Applications and Real-Time Area"}
+    assert reader.passes_filters(group, area="Applications and Real-Time")
+    assert reader.passes_filters(group, area=" art ")
+    assert not reader.passes_filters(group, area="sec")
+
+
 def test_search_below_the_floor_is_not_a_match(indexed: _Datatracker, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001
     monkeypatch.setattr(tools, "SEMANTIC_FLOOR", 1.5)
     assert tools.semantic_ranking("anything") == {}

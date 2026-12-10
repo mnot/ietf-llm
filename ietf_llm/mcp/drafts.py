@@ -223,7 +223,7 @@ def _render_authors(base: str, path: str) -> str:
     if not authors:
         return (
             f"No parseable Authors' Addresses section in the cached `{fname}` — "
-            "read the draft's tail directly with `read_file_section`."
+            "read the end of the draft with `get_draft(name, start_line=...)`."
         )
     lines = [
         f"# Authors of {base}\n",
@@ -607,7 +607,8 @@ def _render_draft_outline(
             "",
             '_Read one with `get_draft(name, section="4.2")` — a parent label '
             "takes everything beneath it. `start_line=1` reads the document "
-            "from the top instead, in pages._",
+            'from the top instead, in pages; `section="authors"` lists the '
+            "authors._",
         ]
     )
 
@@ -652,9 +653,7 @@ def _draft_by_section(path: str, section: Optional[str], max_lines: int) -> str:
 
 
 #: `section` values that ask for the authors, not for a numbered section.
-_AUTHOR_SECTIONS = frozenset(
-    {"authors", "authors' addresses", "author's address", "authors addresses"}
-)
+_AUTHOR_SECTION_RE = re.compile(r"author(?:s'|'s|s)?(?: address(?:es)?)?")
 
 
 def tool_get_draft(
@@ -674,7 +673,8 @@ def tool_get_draft(
             "(the version suffix is optional)."
         )
     capped = min(max_lines, _DRAFT_MAX_LINES)
-    authors = (section or "").strip().lower().replace("’", "'") in _AUTHOR_SECTIONS
+    wanted = (section or "").strip().lower().replace("’", "'")
+    authors = _AUTHOR_SECTION_RE.fullmatch(wanted) is not None
 
     def _render(path: str) -> str:
         if authors:
@@ -683,11 +683,16 @@ def tool_get_draft(
             return _read_file_window(path, start_line, capped)
         return _draft_by_section(path, section, capped)
 
+    parts = normalize_draft_name(name).split("-")
+    how = (
+        f" — {gather_suggestion(parts[2], purpose='to fetch it')}"
+        if len(parts) > 3 and parts[1] in ("ietf", "irtf")
+        else ""
+    )
     return _read_newest_draft(
         name,
         _render,
-        f"No cached draft matching '{name}'. The owning WG must be gathered "
-        f"— {gather_suggestion(normalize_draft_name(name), purpose='to fetch it')}, "
+        f"No cached draft matching '{name}'. The owning WG must be gathered{how}, "
         "or call `list_corpora` to see what is available.",
     )
 

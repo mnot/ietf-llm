@@ -702,7 +702,7 @@ def tool_search_corpora(  # noqa: PLR0912, PLR0913, PLR0917
         return (
             "search_corpora needs an explicit `corpora` list — the few "
             "efforts that dominate the topic, not a blind scan. Use "
-            "`find_efforts(topic)` to discover candidates and `list_corpora` "
+            "`find_efforts(query)` to discover candidates and `list_corpora` "
             "to see what is already cached, then pass the chosen names."
         )
     # Bound the fan-out. Excess corpora are reported, not silently dropped.

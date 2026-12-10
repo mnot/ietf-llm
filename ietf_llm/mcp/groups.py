@@ -91,11 +91,11 @@ def _area_label(area: Optional[str]) -> Optional[str]:
     """`area:<acronym>` for an area given as acronym or full name."""
     if not area:
         return None
-    wanted = area.strip().lower()
+    wanted = mirror.area_key(area)
     for group in mirror.load_groups() or []:
         if wanted in {
-            str(group.get("area", "")).lower(),
-            str(group.get("area_name", "")).lower(),
+            mirror.area_key(str(group.get("area", ""))),
+            mirror.area_key(str(group.get("area_name", ""))),
         }:
             return f"area:{str(group['area']).lower()}"
     return f"area:{wanted}"
@@ -184,11 +184,11 @@ def tool_find_efforts(
     (acronym, name and description) blended with a semantic search of
     each group's **charter**, mirrored locally. It covers active groups,
     BoFs and **concluded** groups; a concluded group is labelled and
-    ranks below an active one that matches equally well. That makes it the
-    tool for "has the IETF ever chartered a group for X" too; read a charter
-    with `get_group_info`. Published work won't surface here — use
-    `search_rfc_index` for the RFC series, and `list_corpora` to see what is
-    already cached.
+    ranked well down, below active ones that may match worse. **For work that
+    may be over** ("has the IETF ever chartered a group for X", "what became
+    of X") pass `state="closed"`. Read a charter with `get_group_info`.
+    Published work won't surface here — use `search_rfc_index` for the RFC
+    series, and `list_corpora` to see what is already cached.
 
     Filters, any of which also keeps weaker charter matches:
       - `area`: an area acronym or name (`wit`, `sec`, "Applications and
@@ -197,7 +197,7 @@ def tool_find_efforts(
         `closed` (any group that is over).
       - `kind`: `wg` or `rg`.
 
-    The playbook: `find_efforts(topic)` → present the candidates
+    The playbook: `find_efforts(query)` → present the candidates
     (prefer the cached ones) → gather the **few** efforts that
     dominate the topic (how to add one is in **This session**), not
     all of them, and tell the user what you skipped → query each
@@ -207,6 +207,10 @@ def tool_find_efforts(
     `limit` caps results (default 15).
     """
     filtered = bool(area or state or kind)
+    have_mirror = mirror.load_groups() is not None
+    if filtered and not have_mirror:
+        # The fallback catalogue holds only active groups and BoFs.
+        return mirror.not_gathered()
     ranking = semantic_ranking(
         query,
         state=state,
@@ -221,6 +225,11 @@ def tool_find_efforts(
     )
     out = render_efforts(query, limit, semantic=list(ranking or {}), keep=keep)
     note = _fallback_note() if ranking is None else ""
+    if not note and have_mirror and index_model(mirror.GROUPS_CORPUS) is None:
+        note = (
+            "_Keyword match over names and descriptions only: the charter index "
+            "is not installed here._"
+        )
     return f"{out}\n\n{note}" if note else out
 
 

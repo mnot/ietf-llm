@@ -167,7 +167,7 @@ SETTINGS: Tuple[Setting, ...] = (
         kind="float",
         scope="serve",
         default="`0.62`",
-        description=("Similarity floor for charter matches in " "`find_efforts`"),
+        description="Similarity floor for charter matches in `find_efforts`",
         section="MCP server",
     ),
     Setting(

@@ -64,6 +64,20 @@ def test_draft_authors_unknown_draft(monkeypatch):
     assert "No cached draft" in out
 
 
+@pytest.mark.parametrize(
+    "section",
+    ["authors", "Author", "Authors' Addresses", "Author's Address", "Authors’ Address"],
+)
+def test_author_section_spellings(_seeded, section):
+    out = mcp.drafts.tool_get_draft("draft-ietf-xtest-foo", section=section)
+    assert out.startswith("# Authors of")
+
+
+def test_a_missing_draft_names_the_group_to_gather(isolated_home):
+    assert "xtest" in _authors("draft-ietf-xtest-missing")
+    assert "gather draft-someone" not in _authors("draft-someone-missing-thing")
+
+
 def test_draft_authors_empty_name():
     assert "Provide a draft name" in _authors("")
 
