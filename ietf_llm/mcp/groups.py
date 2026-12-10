@@ -17,6 +17,7 @@ from ..embeddings.search import embed_query, index_model
 from ..embeddings.search import search as _search
 from ..log import LogLevel, Verbosity, log
 from ..singletons import groups as mirror
+from ..singletons.catalog import not_gathered as no_catalog
 from ..singletons.catalog import render_efforts
 from ..store.singleton import CATALOG, GROUPS, pins_singletons
 from .annotations import offline_read
@@ -184,11 +185,12 @@ def tool_find_efforts(
     (acronym, name and description) blended with a semantic search of
     each group's **charter**, mirrored locally. It covers active groups,
     BoFs and **concluded** groups; a concluded group is labelled and
-    ranked well down, below active ones that may match worse. **For work that
-    may be over** ("has the IETF ever chartered a group for X", "what became
-    of X") pass `state="closed"`. Read a charter with `get_group_info`.
-    Published work won't surface here — use `search_rfc_index` for the RFC
-    series, and `list_corpora` to see what is already cached.
+    ranked well down, below active ones that may match worse. So **for work
+    that may be over**, search again with `state="closed"`: both searches
+    answer "has the IETF ever chartered a group for X", the filtered one alone
+    "what became of X". Read a charter with `get_group_info`. Published work
+    won't surface here — use `search_rfc_index` for the RFC series, and
+    `list_corpora` to see what is already cached.
 
     Filters, any of which also keeps weaker charter matches:
       - `area`: an area acronym or name (`wit`, `sec`, "Applications and
@@ -209,8 +211,10 @@ def tool_find_efforts(
     filtered = bool(area or state or kind)
     have_mirror = mirror.load_groups() is not None
     if filtered and not have_mirror:
-        # The fallback catalogue holds only active groups and BoFs.
-        return mirror.not_gathered()
+        return (
+            "`area`, `state` and `kind` need the chartered-group mirror, which "
+            "isn't here. Retry without them to search active groups and BoFs."
+        )
     ranking = semantic_ranking(
         query,
         state=state,
@@ -225,7 +229,13 @@ def tool_find_efforts(
     )
     out = render_efforts(query, limit, semantic=list(ranking or {}), keep=keep)
     note = _fallback_note() if ranking is None else ""
-    if not note and have_mirror and index_model(mirror.GROUPS_CORPUS) is None:
+    if not have_mirror:
+        if out != no_catalog():
+            note = (
+                "_Only active groups and BoFs were matched, by keyword: the "
+                "chartered-group mirror isn't here._"
+            )
+    elif not note and index_model(mirror.GROUPS_CORPUS) is None:
         note = (
             "_Keyword match over names and descriptions only: the charter index "
             "is not installed here._"

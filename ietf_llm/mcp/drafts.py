@@ -30,6 +30,7 @@ from ..formats.item_refs import (
     parse_item_header,
     read_item_section,
 )
+from ..singletons import groups as group_mirror
 from ..paths import (
     DIR_DRAFTS,
     digest_path,
@@ -656,6 +657,21 @@ def _draft_by_section(path: str, section: Optional[str], max_lines: int) -> str:
 _AUTHOR_SECTION_RE = re.compile(r"author(?:s'|'s|s)?(?: address(?:es)?)?")
 
 
+def _fetch_hint(name: str) -> str:
+    """How to get an uncached draft: gather the group its name gives it to."""
+    parts = normalize_draft_name(name).split("-")
+    if len(parts) < 4 or parts[1] not in ("ietf", "irtf"):
+        return "Gather a corpus that tracks it (`draft=` names it)"
+    # An acronym can itself be hyphenated, so prefer the longest known one.
+    known = {g["acronym"] for g in group_mirror.load_groups() or []}
+    prefixes = ("-".join(parts[2:end]) for end in range(len(parts) - 1, 2, -1))
+    group = next((p for p in prefixes if p in known), parts[2])
+    return (
+        "The owning WG must be gathered — "
+        f"{gather_suggestion(group, purpose='to fetch it')}"
+    )
+
+
 def tool_get_draft(
     name: str,
     section: Optional[str] = None,
@@ -683,17 +699,11 @@ def tool_get_draft(
             return _read_file_window(path, start_line, capped)
         return _draft_by_section(path, section, capped)
 
-    parts = normalize_draft_name(name).split("-")
-    how = (
-        f" — {gather_suggestion(parts[2], purpose='to fetch it')}"
-        if len(parts) > 3 and parts[1] in ("ietf", "irtf")
-        else ""
-    )
     return _read_newest_draft(
         name,
         _render,
-        f"No cached draft matching '{name}'. The owning WG must be gathered{how}, "
-        "or call `list_corpora` to see what is available.",
+        f"No cached draft matching '{name}'. {_fetch_hint(name)}, or call "
+        "`list_corpora` to see what is available.",
     )
 
 

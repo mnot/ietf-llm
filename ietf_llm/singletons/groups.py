@@ -295,9 +295,9 @@ def render_milestones(
         info = by_acronym.get(acronym)
         if info is None or (group and acronym != group):
             continue
-        if area and area.lower() not in {
-            str(info.get("area", "")).lower(),
-            str(info.get("area_name", "")).lower(),
+        if area and area_key(area) not in {
+            area_key(str(info.get("area", ""))),
+            area_key(str(info.get("area_name", ""))),
         }:
             continue
         if is_closed(info) and not (include_closed_groups or group):

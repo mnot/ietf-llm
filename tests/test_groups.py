@@ -667,7 +667,7 @@ def test_find_efforts_says_when_the_charters_were_not_searched(mirror: _Datatrac
 
 
 def test_find_efforts_will_not_filter_without_the_group_mirror(isolated_home: Path) -> None:  # noqa: ARG001
-    assert tools.tool_find_efforts("http", state="closed") == reader.not_gathered()
+    assert "Retry without them" in tools.tool_find_efforts("http", state="closed")
 
 
 def test_area_filter_takes_the_name_without_its_suffix() -> None:
@@ -675,6 +675,12 @@ def test_area_filter_takes_the_name_without_its_suffix() -> None:
     assert reader.passes_filters(group, area="Applications and Real-Time")
     assert reader.passes_filters(group, area=" art ")
     assert not reader.passes_filters(group, area="sec")
+
+
+def test_area_label_ignores_the_suffix(monkeypatch: pytest.MonkeyPatch) -> None:
+    groups = [{"area": "art", "area_name": "Applications and Real-Time Area"}]
+    monkeypatch.setattr(reader, "load_groups", lambda: groups)
+    assert tools._area_label("Applications and Real-Time") == "area:art"
 
 
 def test_search_below_the_floor_is_not_a_match(indexed: _Datatracker, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ARG001

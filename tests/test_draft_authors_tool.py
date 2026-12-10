@@ -73,9 +73,15 @@ def test_author_section_spellings(_seeded, section):
     assert out.startswith("# Authors of")
 
 
-def test_a_missing_draft_names_the_group_to_gather(isolated_home):
-    assert "xtest" in _authors("draft-ietf-xtest-missing")
-    assert "gather draft-someone" not in _authors("draft-someone-missing-thing")
+def test_a_missing_draft_names_the_group_to_gather(isolated_home, monkeypatch):
+    monkeypatch.setenv("IETF_LLM_ENABLE_GATHER", "0")
+    assert "`ietf-llm gather xtest`" in _authors("draft-ietf-xtest-missing")
+    individual = _authors("draft-someone-missing-thing")
+    assert "ietf-llm gather" not in individual and "`draft=`" in individual
+    monkeypatch.setattr(
+        mcp.drafts.group_mirror, "load_groups", lambda: [{"acronym": "x-wg"}]
+    )
+    assert "`ietf-llm gather x-wg`" in _authors("draft-ietf-x-wg-missing")
 
 
 def test_draft_authors_empty_name():
