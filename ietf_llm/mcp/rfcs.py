@@ -182,9 +182,9 @@ def _render_rfc_live(rfc: LooseParam) -> str:
 
     Reads a local mirror of the RFC series (on a cloud deployment, the
     copy the gather host published). If the number is missing and that
-    mirror is stale, a local server refreshes it live before answering,
-    so a just-published RFC still resolves; a cloud deployment instead
-    says how old the mirror is.
+    mirror is stale, a local server with live lookups on refreshes it
+    before answering, so a just-published RFC still resolves; otherwise
+    the reply says how old the mirror is.
     """
     # `render_rfc`, except that a miss the mirror is merely too old to know
     # about (published after the last gather) is revalidated first, and the
@@ -234,7 +234,8 @@ def _search_rfc_index(
       - `limit`: max results (default 50).
 
     Follow a hit with `get_rfc_info(rfc)` for full metadata and its
-    reference graph.
+    reference graph. A miss here doesn't show an RFC is unpublished: ask
+    `get_rfc_info`.
     """
     if limit < 1:
         return "`limit` must be at least 1."

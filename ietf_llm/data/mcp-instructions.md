@@ -35,7 +35,7 @@ include_bodies=True)`, `get_issue` or `grep_corpus`.
 ## Where to start
 
 - A named corpus: `overview(corpus)`. `list_corpora` shows what is gathered.
-- Only a topic: `find_efforts(query)` (chartered groups; add `state="closed"`
+- Only a topic: `find_efforts(query)` (groups and BoFs; add `state="closed"`
   for work that is over), `which_corpus(query)` (gathered corpora) or, where
   live lookups are on, `posted_drafts(query=…)` (new drafts, no corpus needed).
 - A group's charter, milestones or history, gathered or not:
@@ -64,8 +64,9 @@ include_bodies=True)`, `get_issue` or `grep_corpus`.
   subject.
 - Why does a document say this? The issue has the complaint; the pull request
   has the change, its review and the issue it closed.
-  `read_digest(kind="pulls")` lists each merge commit, so a `git blame` line
-  leads to the PR.
+  `read_digest(kind="pulls")` lists each PR's merge commit: match a `git
+  blame` line by the blamed commit if the repo squashes, otherwise by the merge
+  that brought it in.
 - A bare `#N` in mail is credited only when it can mean one gathered item, so
   `find_citations` can miss an old issue cited by number alone.
 
@@ -86,9 +87,9 @@ include_bodies=True)`, `get_issue` or `grep_corpus`.
 
 ## What was gathered
 
-- Wait for `gather_status` to report `done` before reading a new corpus, and
-  read its notes: a source, especially a mailing list, can contribute nothing.
-  Say "no list traffic was gathered", not "the group doesn't use its list".
+- A source, especially a mailing list, can contribute nothing to a gather
+  (where you can gather, the `gather_status` notes say why). Say "no list
+  traffic was gathered", not "the group doesn't use its list".
 - Mail and meetings cover a window (12 months by default), so "never" means
   "not in what was gathered".
 - A corpus existing says nothing about IETF standing: `list`, `custom` and
