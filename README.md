@@ -41,6 +41,11 @@ them all.
    claude mcp add ietf-llm -- ietf-llm-mcp
    ```
 
+   Claude Code and Codex users can instead install the
+   [plugin](https://github.com/mnot/ietf-llm/blob/main/docs/clients.md#plugin-claude-code-codex),
+   which bundles the server and the IETF skills, replaces steps 1 to 3, and gathers through the
+   client.
+
 4. Ask your client about the group.
 
 The [documentation](https://github.com/mnot/ietf-llm/blob/main/docs/README.md) covers other
