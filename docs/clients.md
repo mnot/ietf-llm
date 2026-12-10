@@ -4,6 +4,49 @@ Where a snippet here disagrees with the client's own MCP documentation, follow t
 client can't find the command, it inherited a different `PATH` from your shell; use the absolute
 path from `which ietf-llm-mcp`.
 
+## Plugin (Claude Code, Codex)
+
+This repository is also a plugin marketplace. The plugin bundles the MCP server and the IETF skills,
+so it replaces installing the package, registering the server and `ietf-llm skills install`. It runs
+the server with `uvx … @latest`, which picks up each new release when the server starts, so it needs
+[uv](https://docs.astral.sh/uv/).
+
+```bash
+# Claude Code
+claude plugin marketplace add mnot/ietf-llm
+claude plugin install ietf-llm@ietf-llm
+
+# Codex
+codex plugin marketplace add mnot/ietf-llm
+codex plugin add ietf-llm@ietf-llm
+```
+
+There is no `ietf-llm` command on your `PATH` this way: ask your client to gather a group, and it
+uses the server's `start_gather` tool.
+
+The first start downloads Python 3.12 if uv doesn't have it, and the embedding backend (torch); that
+can take several minutes. The plugin gives Codex ten minutes to start the server. Claude Code
+gives up sooner, so either start it with a longer timeout once (`MCP_TIMEOUT=600000 claude`) or
+finish the download outside the client and then restart it:
+
+```bash
+uvx --python 3.12 --from 'ietf-llm[local-embeddings]@latest' ietf-llm-mcp --help
+```
+
+### Switching to the plugin from a manual install
+
+Do this before installing the plugin, or you'll end up with two servers and two copies of each
+skill.
+
+1. Remove the registered server: `claude mcp remove ietf-llm` (from the project where you added it;
+   pass `--scope local`, `user` or `project` for each scope it's registered in), or
+   `codex mcp remove ietf-llm`.
+2. If you ran `ietf-llm skills install`, delete the `ietf-*` skill directories it installed under
+   `~/.claude/skills/` (Claude Code) or `~/.agents/skills/` (Codex). Copy out any local edits first.
+3. If no other client needs the package, uninstall it the way you installed it
+   (`pipx uninstall ietf-llm`, `uv tool uninstall ietf-llm`, or `pip uninstall ietf-llm`). Your
+   gathered corpora in `~/.cache/ietf-llm/` stay, and the plugin's server uses them.
+
 ## stdio
 
 ### Claude Code
