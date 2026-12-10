@@ -17,8 +17,10 @@ running.
 With `IETF_LLM_STORE_BACKEND=local` the real local store is used (no leases).
 """
 
+import faulthandler
 import json
 import os
+import signal
 import sys
 import time
 from typing import Dict, List, Optional
@@ -98,19 +100,27 @@ def build_store(root: str) -> CloudCorpusStore:
     )
 
 
+def _block(seconds: float) -> None:
+    """Sleep in short slices. A signal that arrives just before a sleep starts
+    does not wake it, so one long sleep can leave the handler unrun."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
 class _Store(CloudCorpusStore):
     def release_lease(self, corpus: str, owner: str) -> None:
         if os.environ.get("SIG_STUCK_RELEASE"):
             with open(os.path.join(DIR, "releasing"), "w", encoding="utf-8"):
                 pass
-            time.sleep(float(os.environ["SIG_STUCK_RELEASE"]))
+            _block(float(os.environ["SIG_STUCK_RELEASE"]))
         super().release_lease(corpus, owner)
 
 
 def _gather_one(args: object, _v: object, **_kw: object) -> GatherOutcome:
     with open(os.path.join(DIR, "ready"), "w", encoding="utf-8"):
         pass
-    time.sleep(120)
+    _block(120)
     return GatherOutcome.GATHERED
 
 
@@ -119,10 +129,13 @@ def _install_rfcs(verbosity: object, **_kw: object) -> None:
         assert held is not None
         with open(os.path.join(DIR, "ready"), "w", encoding="utf-8"):
             pass
-        time.sleep(120)
+        _block(120)
 
 
 def main() -> None:
+    if sys.stderr is not None and hasattr(signal, "SIGUSR1"):
+        # A test whose child will not exit asks for every thread's stack.
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
     base = build_store(DIR)
     store = _Store(
         base._control, base._blobs, base._scratch, kv=base._kv  # noqa: SLF001
