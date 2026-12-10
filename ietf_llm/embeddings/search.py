@@ -1188,12 +1188,10 @@ def _build_where(
     if role:
         # The title's role tag is "(Chair/Editor of x, y/Author of 3 drafts)".
         # A role starts at "(" or "/" and must end as a whole word, or "AD"
-        # would match "(Adj-SID)" and "(name-addr/addr-spec)".
-        patterns = [
-            f"%{start}{role}{end}%"
-            for start in ("(", "(%/")
-            for end in (")", "/", " of ")
-        ]
+        # would match "(Adj-SID)" and "(name-addr/addr-spec)". A caller who
+        # names documents ("Author of x") can be followed by more of them.
+        ends = ("",) if " of" in role else (")", "/", " of ")
+        patterns = [f"%{start}{role}{end}%" for start in ("(", "(%/") for end in ends]
         where_clauses.append("(" + " OR ".join(["title LIKE ?"] * len(patterns)) + ")")
         where_args.extend(patterns)
     return where_clauses, where_args

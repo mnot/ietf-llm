@@ -1957,7 +1957,7 @@ def test_meetings_without_minutes_shows_what_there_is(
 
 
 @pytest.mark.parametrize(
-    "name", ["agenda.md", "transcripts/202603141200.md"]
+    "name", ["agenda.md", "transcripts/202603141200.md", "slides/deck.pdf.txt"]
 )
 def test_meetings_with_only_a_file_points_at_it(
     isolated_home: Path, name: str

@@ -13,6 +13,8 @@ from ietf_llm import mcp
 from pathlib import Path
 from typing import Iterable, List
 
+import pytest
+
 from ietf_llm import embeddings
 from ietf_llm.corpus import routing
 from ietf_llm.embeddings.search import build_index
@@ -136,11 +138,14 @@ def test_which_corpus_tool_renders(isolated_home: Path) -> None:
     assert "find_efforts" in tool_which_corpus("dnssec zone validation")
 
 
-def test_which_corpus_refuses_a_negative_limit(isolated_home: Path) -> None:
+@pytest.mark.parametrize("limit", [-1, 0])
+def test_which_corpus_refuses_a_limit_below_one(
+    isolated_home: Path, limit: int
+) -> None:
     _seed_corpus(isolated_home, "quicwg", "quic")
     _seed_corpus(isolated_home, "tlswg", "tls")
-    out = tool_which_corpus("quic loss recovery", limit=-1)
-    assert "`limit` must be 0 or more" in out
+    out = tool_which_corpus("quic loss recovery", limit=limit)
+    assert "`limit` must be at least 1" in out
     assert "quicwg" not in out
 
 

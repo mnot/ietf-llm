@@ -784,6 +784,14 @@ def test_search_role_filter_matches_any_listed_role(
     assert senders("Editor") == {"Alice"}
     assert senders("Author") == {"Alice"}
     assert senders("AD") == {"Bob", "Carol"}
+    # A named document that is not last in the sender's list.
+    write_cache_file(
+        isolated_home, "wg", "threads/2025-02-01-two.md",
+        "# Two\n\n## Messages\n\n"
+        "### [1] 2025-02-01 10:00 — Dan (Author of rfc1, rfc2)\n\nsix\n",
+    )
+    _build_with_stub("wg", isolated_home)
+    assert senders("Author of rfc1") == {"Alice", "Dan"}
 
 
 def test_search_snippet_chars_overrides_default(isolated_home: Path) -> None:
