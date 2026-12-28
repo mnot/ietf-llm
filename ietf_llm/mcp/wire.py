@@ -85,6 +85,18 @@ def register_tool(
     signature = inspect.Signature(params, return_annotation=str)
     offload = offload_scan_tool if scan else offload_tool
 
+    def _sync_call(**kwargs: Any) -> str:
+        bound = signature.bind(**kwargs)
+        bound.apply_defaults()
+        args = [
+            loose_str(value) if wire in loose else value
+            for wire, value in bound.arguments.items()
+        ]
+        note = (
+            float_section_note(bound.arguments["section"]) if "section" in loose else ""
+        )
+        return note + fn(*args)
+
     async def wrapper(**kwargs: Any) -> str:
         bound = signature.bind(**kwargs)
         bound.apply_defaults()
@@ -104,4 +116,8 @@ def register_tool(
     wrapper.__signature__ = signature  # pyrefly: ignore[missing-attribute]
     wrapper.__annotations__ = {p.name: p.annotation for p in params}
     wrapper.__annotations__["return"] = str
+    # Used by code-mode `ietf.call()` to run a tool directly on its worker
+    # thread without hopping back through the event loop or re-acquiring a
+    # scan-pool slot.
+    wrapper._ietf_sync = _sync_call  # pyrefly: ignore[missing-attribute]
     server.tool(**hints)(wrapper)

@@ -62,6 +62,9 @@ local-embeddings = ["llm-sentence-transformers", "torch"]
 # Only the `cloud` backend (an `s3://` IETF_LLM_STORE_URL) needs it; the
 # default local backend and base install do not.
 s3 = ["boto3"]
+# Code mode: the experimental `execute` tool's sandbox (a Rust Python
+# interpreter + worker pool). Only needed with IETF_LLM_CODE_MODE set.
+codemode = ["pydantic-monty>=1.4,<2"]
 dev = [
     "pyrefly",
     "black",
@@ -79,6 +82,7 @@ dev = [
     # without it and CI stays torch-free.
     "boto3",
     "moto[server]",
+    "pydantic-monty>=1.4,<2",
 ]
 
 [project.urls]

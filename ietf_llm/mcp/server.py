@@ -8,7 +8,8 @@ import sqlite3
 import sys
 import threading
 from importlib import import_module, metadata, resources
-from typing import Any, Optional
+from types import ModuleType
+from typing import Any, Optional, Tuple
 
 import anyio
 
@@ -362,6 +363,30 @@ def _distribution_present(metadata: Any, dist: str) -> bool:
         return False
 
 
+def _load_codemode() -> Optional[Tuple[ModuleType, str]]:
+    """`(codemode_module, mode)` when `IETF_LLM_CODE_MODE` opts in, else None.
+
+    Imported only then: its sandbox (`pydantic-monty`) is the optional
+    `codemode` extra, so a base install never loads it. Opted in without the
+    extra is a startup error, not a silently missing tool."""
+    from ..config.registry import env_get  # noqa: PLC0415
+
+    raw = env_get("IETF_LLM_CODE_MODE", "").strip().lower()
+    if raw in {"", "0", "false", "no", "off"}:
+        return None
+    mode = "pure" if raw == "pure" else "hybrid"
+    try:
+        from . import codemode  # noqa: PLC0415 -- optional extra
+    except ImportError as exc:
+        print(
+            f"IETF_LLM_CODE_MODE is set but code mode cannot load ({exc}). "
+            "Install it with: pip install 'ietf-llm[codemode]'",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return codemode, mode
+
+
 def _mcpserver_import_error(exc: ImportError) -> str:
     """Explain a failed `mcp.server.mcpserver` import.
 
@@ -439,6 +464,11 @@ def _register_tools(server: Any) -> None:
         drafts.register_live(server)
         draft_diff.register_live(server)
 
+    loaded = _load_codemode()
+    if loaded is not None:
+        codemode_mod, mode = loaded
+        codemode_mod.apply(server, mode)
+
 
 _USAGE = """usage: ietf-llm-mcp [-h | --help] [--version]
 
@@ -504,7 +534,15 @@ def main() -> None:
     # every client — Claude / Codex / Gemini / Cursor / Zed / opencode — so
     # routing needs no separately-installed skill. The version/feature footer
     # is appended so a client can feature-gate from the prompt.
-    server_instructions = _load_server_instructions() + _capability_footer()
+    loaded_codemode = _load_codemode()
+    code_instructions = (
+        loaded_codemode[0].instructions_for(loaded_codemode[1])
+        if loaded_codemode is not None
+        else ""
+    )
+    server_instructions = (
+        _load_server_instructions() + code_instructions + _capability_footer()
+    )
     # `version` is what the `initialize` handshake and 2026-07-28 `server/discover`
     # report as `serverInfo.version` (what `claude mcp`, Cursor, etc. display);
     # left unset it would be the `mcp` SDK's. The HTTP settings (stateless

@@ -37,6 +37,7 @@ import numpy as np
 from .. import serve_metrics
 from ..atomicio import LockHeld, file_lock
 from ..config.values import switch
+from ..pathglob import like_refusal, path_matcher
 from ..paths import checked_corpus, get_index_dir
 
 #: Bumped when the chunks-table schema changes. _open_db migrates older
@@ -1454,6 +1455,119 @@ def write_topics(wg: str, payload: Dict[str, Any]) -> None:
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, sort_keys=True)
     os.replace(tmp, path)
+
+
+def _chunk_filter(  # noqa: PLR0913
+    file: Optional[str],
+    kind: Optional[str],
+    since: Optional[str],
+    until: Optional[str],
+    author: Optional[str],
+    contains: Optional[str],
+    conn: Optional[sqlite3.Connection] = None,
+) -> Tuple[str, List[object]]:
+    """The WHERE clause and its args shared by `select_chunks` / `count_chunks`.
+
+    `file` accepts either an exact corpus-relative path or a glob (`*`, `?`,
+    `[...]`), matching the rest of the read surface (`pathglob.path_matcher`).
+    SQL `LIKE` `%` wildcards are refused with a `ValueError`.
+    """
+    where = ["sub_idx=0"]
+    args: List[object] = []
+    if file:
+        refusal = like_refusal(file, "file")
+        if refusal is not None:
+            raise ValueError(refusal)
+        if any(ch in file for ch in "*?[") and conn is not None:
+            matcher = path_matcher(file)
+            matched = [
+                row[0]
+                for row in conn.execute("SELECT DISTINCT file FROM chunks")
+                if matcher(row[0])
+            ]
+            if not matched:
+                return "0", []
+            placeholders = ",".join("?" * len(matched))
+            where.append(f"file IN ({placeholders})")
+            args.extend(matched)
+        else:
+            where.append("file=?")
+            args.append(file)
+    for clause, value in (
+        ("file LIKE ? || '/%'", kind),
+        ("chunk_date>=?", since),
+        ("chunk_date<?", until and until + "~"),  # inclusive of the `until` day
+        ("instr(lower(title), lower(?))>0", author),
+        ("instr(lower(text), lower(?))>0", contains),
+    ):
+        if value:
+            where.append(clause)
+            args.append(value)
+    return " AND ".join(where), args
+
+
+def count_chunks(  # noqa: PLR0913
+    wg: str,
+    *,
+    file: Optional[str] = None,
+    kind: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    author: Optional[str] = None,
+    contains: Optional[str] = None,
+) -> int:
+    """How many chunks `select_chunks` would match with no limit. 0 when the
+    corpus has no index."""
+    conn = _try_connect_ro(wg)
+    if conn is None:
+        return 0
+    try:
+        where, args = _chunk_filter(file, kind, since, until, author, contains, conn)
+        return int(
+            conn.execute(f"SELECT count(*) FROM chunks WHERE {where}", args).fetchone()[
+                0
+            ]
+        )
+    finally:
+        conn.close()
+
+
+def select_chunks(  # noqa: PLR0913
+    wg: str,
+    *,
+    file: Optional[str] = None,
+    kind: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    author: Optional[str] = None,
+    contains: Optional[str] = None,
+    chars: Optional[int] = None,
+    limit: int = 200,
+) -> List[Dict[str, Any]]:
+    """Whole indexed chunks (one per message / issue comment / draft window)
+    as dicts, filtered in SQL and ordered by (date, file, chunk_idx).
+
+    `kind` is the top-level directory (`threads`, `issues`, `pulls`, `drafts`,
+    `meetings`, ...); `file` is an exact path or a glob (`threads/*`); `author`
+    and `contains` are case-insensitive substring matches on the header line
+    and the body; `chars` truncates the body in SQL (0 drops it). Empty list
+    when the corpus has no index."""
+    conn = _try_connect_ro(wg)
+    if conn is None:
+        return []
+    try:
+        where, args = _chunk_filter(file, kind, since, until, author, contains, conn)
+        body = "text" if chars is None else f"substr(text, 1, {max(int(chars), 0)})"
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            f"SELECT file, chunk_idx AS idx, chunk_date AS date, title, url, state, "
+            f"labels, {body} AS text FROM chunks WHERE {where} "
+            "ORDER BY chunk_date, file, chunk_idx LIMIT ?",
+            [*args, max(int(limit), 0)],
+        ).fetchall()
+    finally:
+        conn.close()
+    return [{**row, "title": _clean_title(row["title"])} for row in map(dict, rows)]
 
 
 def read_topics(wg: str) -> Optional[Dict[str, Any]]:

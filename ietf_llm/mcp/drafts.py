@@ -1092,6 +1092,18 @@ def register(server: "MCPServer") -> None:
             tool_get_draft, name, loose_str(section), start_line, max_lines
         )
 
+    def _get_draft_sync(
+        name: str,
+        section: Optional[LooseStr] = None,
+        start_line: Optional[int] = None,
+        max_lines: int = 2000,
+    ) -> str:
+        return float_section_note(section) + tool_get_draft(
+            name, loose_str(section), start_line, max_lines
+        )
+
+    get_draft._ietf_sync = _get_draft_sync  # pyrefly: ignore[missing-attribute]
+
     register_tool(
         server, "get_issue", tool_get_issue, offline_read("Read issue or pull request")
     )

@@ -162,7 +162,8 @@ The environment wins.
 | `IETF_LLM_ENABLE_GATHER` | on for stdio, off for HTTP and whenever `IETF_LLM_INDEX_IMMUTABLE` is set | Register the gather tools and the live Datatracker lookups (`meeting_schedule`, `draft_status`, `review_record`, `posted_drafts`, and `person_attendance`'s live answer), and `diff_draft`, which fetches draft revisions from the IETF archive |
 | `IETF_LLM_TOOL_TIMEOUT` | `120` | Per-call deadline in seconds; `0` disables |
 | `IETF_LLM_GATHER_MAX_WAIT` | `10` | Seconds `start_gather` and `gather_status` block; `0` never blocks |
-| `IETF_LLM_SCAN_CONCURRENCY` | `4` | Concurrent `grep_corpus` scans |
+| `IETF_LLM_SCAN_CONCURRENCY` | `4` | Concurrent `grep_corpus` and code-mode `execute` runs |
+| `IETF_LLM_CODE_MODE` | off | Experimental code mode (needs the `codemode` extra): `on` or `hybrid` registers `search` and `execute` alongside core direct tools and moves secondary tools behind `execute`; `pure` exposes only `search`, `execute`, the norms tools and (when gather is on) the gather tools |
 | `IETF_LLM_LIVE_TTL` | `300` | Seconds a live Datatracker lookup is cached |
 | `IETF_LLM_ROUTING_MIN_SCORE` | `0.30` | Confidence floor for `which_corpus`; recalibrate after changing the embedding model with `scripts/calibrate_routing.py` (from a repository checkout; `scripts/` isn't in the package) |
 | `IETF_LLM_GROUPS_MIN_SCORE` | `0.62` | Similarity floor for charter matches in `find_efforts` |

@@ -139,7 +139,21 @@ SETTINGS: Tuple[Setting, ...] = (
         kind="int",
         scope="serve",
         default="`4`",
-        description="Concurrent `grep_corpus` scans",
+        description="Concurrent `grep_corpus` and code-mode `execute` runs",
+        section="MCP server",
+    ),
+    Setting(
+        env="IETF_LLM_CODE_MODE",
+        kind="str",
+        scope="serve",
+        default="off",
+        description=(
+            "Experimental code mode (needs the `codemode` extra): `on` or "
+            "`hybrid` registers `search` and `execute` alongside core direct "
+            "tools and moves secondary tools behind `execute`; `pure` exposes "
+            "only `search`, `execute`, the norms tools and (when gather is on) "
+            "the gather tools"
+        ),
         section="MCP server",
     ),
     Setting(

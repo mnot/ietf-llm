@@ -571,3 +571,12 @@ def register(server: "MCPServer") -> None:
         return float_section_note(section) + await offload_tool(
             tool_get_rfc_section, loose_str(rfc), loose_str(section)
         )
+
+    def _get_rfc_section_sync(rfc: LooseStr, section: Optional[LooseStr] = None) -> str:
+        return float_section_note(section) + tool_get_rfc_section(
+            loose_str(rfc), loose_str(section)
+        )
+
+    get_rfc_section._ietf_sync = (  # pyrefly: ignore[missing-attribute]
+        _get_rfc_section_sync
+    )
