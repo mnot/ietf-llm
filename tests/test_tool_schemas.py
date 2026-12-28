@@ -8,6 +8,9 @@ rewrites the snapshot, and the diff shows what a client will see.
 The tool set depends on the gather gate, and the hints of the gated reads
 change with it, so the snapshot holds both modes. `get_session_log` is
 registered only with telemetry on, so the gather-enabled mode turns it on.
+
+mcp 2.4 stopped emitting the schema titles derived from field and model names,
+so they are dropped here: the snapshot holds on both sides of that change.
 """
 
 from __future__ import annotations
@@ -37,8 +40,22 @@ async def _listed(monkeypatch: pytest.MonkeyPatch, *, gather_on: bool) -> Dict[s
         dumped = tool.model_dump(mode="json", by_alias=True, exclude_none=True)
         if "description" in dumped:
             dumped["description"] = _as_compiled_by_313(dumped["description"])
+        for key, suffix in (("inputSchema", "Arguments"), ("outputSchema", "Output")):
+            if key in dumped:
+                _drop_derived_titles(dumped[key], f"{tool.name}{suffix}")
         listed[tool.name] = dumped
     return listed
+
+
+def _drop_derived_titles(schema: Dict[str, Any], generated: str) -> None:
+    """Remove the titles only mcp < 2.4 emits: the generated root model's name
+    and the ones derived from property names. Any other title stays."""
+    if schema.get("title") == generated:
+        del schema["title"]
+    for model in (schema, *schema.get("$defs", {}).values()):
+        for name, prop in model.get("properties", {}).items():
+            if prop.get("title") == name.title().replace("_", " "):
+                del prop["title"]
 
 
 def _as_compiled_by_313(doc: str) -> str:

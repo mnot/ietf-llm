@@ -7,7 +7,6 @@
       "inputSchema": {
         "properties": {
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "from_rev": {
@@ -25,8 +24,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "From Rev"
+            "default": null
           },
           "to_rev": {
             "anyOf": [
@@ -43,8 +41,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "To Rev"
+            "default": null
           },
           "section": {
             "anyOf": [
@@ -61,27 +58,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Section"
+            "default": null
           }
         },
         "required": [
           "name"
         ],
-        "title": "diff_draftArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "diff_draftOutput",
         "type": "object"
       },
       "annotations": {
@@ -99,27 +92,23 @@
       "inputSchema": {
         "properties": {
           "name": {
-            "title": "Name",
             "type": "string"
           }
         },
         "required": [
           "name"
         ],
-        "title": "draft_statusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "draft_statusOutput",
         "type": "object"
       },
       "annotations": {
@@ -137,11 +126,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "target": {
-            "title": "Target",
             "type": "string"
           },
           "file_pattern": {
@@ -153,8 +140,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "chunk_idx": {
             "anyOf": [
@@ -165,28 +151,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Chunk Idx"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "target"
         ],
-        "title": "find_citationsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "find_citationsOutput",
         "type": "object"
       },
       "annotations": {
@@ -204,12 +186,10 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 15,
-            "title": "Limit",
             "type": "integer"
           },
           "area": {
@@ -221,8 +201,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Area"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -233,8 +212,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "kind": {
             "anyOf": [
@@ -245,27 +223,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Kind"
+            "default": null
           }
         },
         "required": [
           "query"
         ],
-        "title": "find_effortsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "find_effortsOutput",
         "type": "object"
       },
       "annotations": {
@@ -283,20 +257,16 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
-            "title": "File",
             "type": "string"
           },
           "chunk_idx": {
-            "title": "Chunk Idx",
             "type": "integer"
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "file_pattern": {
@@ -308,8 +278,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "since": {
             "anyOf": [
@@ -320,8 +289,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -332,8 +300,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -344,8 +311,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -356,8 +322,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "group_by": {
             "anyOf": [
@@ -368,8 +333,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group By"
+            "default": null
           },
           "snippet_chars": {
             "anyOf": [
@@ -380,17 +344,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Snippet Chars"
+            "default": null
           },
           "diversify": {
             "default": true,
-            "title": "Diversify",
             "type": "boolean"
           },
           "collapse_versions": {
             "default": true,
-            "title": "Collapse Versions",
             "type": "boolean"
           }
         },
@@ -399,20 +360,17 @@
           "file",
           "chunk_idx"
         ],
-        "title": "find_relatedArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "find_relatedOutput",
         "type": "object"
       },
       "annotations": {
@@ -438,8 +396,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Corpus"
+            "default": null
           },
           "wait": {
             "anyOf": [
@@ -450,24 +407,20 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Wait"
+            "default": null
           }
         },
-        "title": "gather_statusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "gather_statusOutput",
         "type": "object"
       },
       "annotations": {
@@ -485,11 +438,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "url": {
-            "title": "Url",
             "type": "string"
           }
         },
@@ -497,20 +448,17 @@
           "corpus",
           "url"
         ],
-        "title": "get_by_urlArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_by_urlOutput",
         "type": "object"
       },
       "annotations": {
@@ -528,7 +476,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
@@ -540,8 +487,7 @@
                 "type": "null"
               }
             ],
-            "default": "",
-            "title": "File"
+            "default": ""
           },
           "chunk_idx": {
             "anyOf": [
@@ -552,8 +498,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Chunk Idx"
+            "default": null
           },
           "end_chunk_idx": {
             "anyOf": [
@@ -564,8 +509,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "End Chunk Idx"
+            "default": null
           },
           "requests": {
             "anyOf": [
@@ -580,37 +524,31 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Requests"
+            "default": null
           },
           "replies": {
             "default": false,
-            "title": "Replies",
             "type": "boolean"
           },
           "max_messages": {
             "default": 20,
-            "title": "Max Messages",
             "type": "integer"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "get_chunk_textArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_chunk_textOutput",
         "type": "object"
       },
       "annotations": {
@@ -628,7 +566,6 @@
       "inputSchema": {
         "properties": {
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "section": {
@@ -646,8 +583,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Section"
+            "default": null
           },
           "start_line": {
             "anyOf": [
@@ -658,32 +594,27 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Start Line"
+            "default": null
           },
           "max_lines": {
             "default": 2000,
-            "title": "Max Lines",
             "type": "integer"
           }
         },
         "required": [
           "name"
         ],
-        "title": "get_draftArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_draftOutput",
         "type": "object"
       },
       "annotations": {
@@ -701,12 +632,10 @@
       "inputSchema": {
         "properties": {
           "acronym": {
-            "title": "Acronym",
             "type": "string"
           },
           "include_charter": {
             "default": true,
-            "title": "Include Charter",
             "type": "boolean"
           },
           "timeline": {
@@ -724,27 +653,23 @@
                 "type": "null"
               }
             ],
-            "default": "",
-            "title": "Timeline"
+            "default": ""
           }
         },
         "required": [
           "acronym"
         ],
-        "title": "get_group_infoArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_group_infoOutput",
         "type": "object"
       },
       "annotations": {
@@ -762,7 +687,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "number": {
@@ -776,22 +700,18 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Number"
+            ]
           },
           "repo": {
             "default": "",
-            "title": "Repo",
             "type": "string"
           },
           "start_line": {
             "default": 1,
-            "title": "Start Line",
             "type": "integer"
           },
           "max_lines": {
             "default": 3000,
-            "title": "Max Lines",
             "type": "integer"
           }
         },
@@ -799,20 +719,17 @@
           "corpus",
           "number"
         ],
-        "title": "get_issueArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_issueOutput",
         "type": "object"
       },
       "annotations": {
@@ -840,27 +757,23 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Rfc"
+            ]
           }
         },
         "required": [
           "rfc"
         ],
-        "title": "get_rfc_infoArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_rfc_infoOutput",
         "type": "object"
       },
       "annotations": {
@@ -888,8 +801,7 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Rfc"
+            ]
           },
           "section": {
             "anyOf": [
@@ -906,27 +818,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Section"
+            "default": null
           }
         },
         "required": [
           "rfc"
         ],
-        "title": "get_rfc_sectionArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_rfc_sectionOutput",
         "type": "object"
       },
       "annotations": {
@@ -945,7 +853,6 @@
         "properties": {
           "limit": {
             "default": 200,
-            "title": "Limit",
             "type": "integer"
           },
           "since_seconds": {
@@ -957,24 +864,20 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since Seconds"
+            "default": null
           }
         },
-        "title": "get_session_logArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_session_logOutput",
         "type": "object"
       },
       "annotations": {
@@ -992,11 +895,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "pattern": {
-            "title": "Pattern",
             "type": "string"
           },
           "file_pattern": {
@@ -1008,32 +909,26 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "regex": {
             "default": false,
-            "title": "Regex",
             "type": "boolean"
           },
           "case_sensitive": {
             "default": false,
-            "title": "Case Sensitive",
             "type": "boolean"
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           },
           "context": {
             "default": 0,
-            "title": "Context",
             "type": "integer"
           },
           "files_only": {
             "default": false,
-            "title": "Files Only",
             "type": "boolean"
           },
           "max_per_file": {
@@ -1045,28 +940,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Max Per File"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "pattern"
         ],
-        "title": "grep_corpusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "grep_corpusOutput",
         "type": "object"
       },
       "annotations": {
@@ -1083,20 +974,17 @@
       "description": "List the IETF/IRTF efforts gathered locally by ietf-llm —\nworking groups, research groups, mailing lists, and draft sets —\neach tagged with its **kind** and **status**. **Call this first**\n(a cheap orientation step) before answering any question about\nIETF/IRTF work, and whenever you don't know which `corpus` the\nuser means — it is how you discover that the purpose-built corpus\ntools apply instead of falling back to web search.\n\nA corpus is whatever someone gathered. Most are IETF Working\nGroups / IRTF Research Groups by shortname (`httpbis`, `cfrg`,\n…), but a corpus can also be a standalone mailing list (`list`,\ne.g. `last-call`), an explicit draft/repo set (`custom`), or a\nsynthetic `x-` corpus. **Every tool here takes any kind** — the\n`corpus` argument is the corpus name, not specifically a WG.\n`status` flags group state (`active` / `concluded` / `bof`), so\nyou can tell a wound-down WG or finished BoF at a glance. A corpus\ntagged `unknown` has not been loaded by this server yet (a cloud\ndeployment can classify a corpus only after something has read it);\nit is not a claim that the corpus is ad hoc. Each row\nalso carries the corpus's **subject** — the group's name, the\nmailing list it follows, or the author it tracks — and a trailing\n`(…)` **source inventory** (which of mailing `list`, GitHub\n`issues`, `drafts`, `RFCs`, `minutes` are present) — so you can see\nwhat a corpus covers, and whether GitHub issues were gathered at\nall, without opening it. Call `overview` for the gather window and\nthe exact repos.\n",
       "inputSchema": {
         "properties": {},
-        "title": "list_corporaArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_corporaOutput",
         "type": "object"
       },
       "annotations": {
@@ -1114,32 +1002,27 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "state": {
             "default": "",
-            "title": "State",
             "type": "string"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "list_draftsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_draftsOutput",
         "type": "object"
       },
       "annotations": {
@@ -1157,7 +1040,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "pattern": {
@@ -1169,27 +1051,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pattern"
+            "default": null
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "list_filesArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_filesOutput",
         "type": "object"
       },
       "annotations": {
@@ -1215,8 +1093,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group"
+            "default": null
           },
           "area": {
             "anyOf": [
@@ -1227,12 +1104,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Area"
+            "default": null
           },
           "status": {
             "default": "open",
-            "title": "Status",
             "type": "string"
           },
           "due_before": {
@@ -1244,8 +1119,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Due Before"
+            "default": null
           },
           "due_after": {
             "anyOf": [
@@ -1256,34 +1130,28 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Due After"
+            "default": null
           },
           "include_closed_groups": {
             "default": false,
-            "title": "Include Closed Groups",
             "type": "boolean"
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           }
         },
-        "title": "list_milestonesArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_milestonesOutput",
         "type": "object"
       },
       "annotations": {
@@ -1301,7 +1169,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "meeting": {
@@ -1316,27 +1183,23 @@
                 "type": "number"
               }
             ],
-            "default": "",
-            "title": "Meeting"
+            "default": ""
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "meeting_scheduleArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "meeting_scheduleOutput",
         "type": "object"
       },
       "annotations": {
@@ -1354,7 +1217,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "meeting": {
@@ -1372,27 +1234,23 @@
                 "type": "null"
               }
             ],
-            "default": "",
-            "title": "Meeting"
+            "default": ""
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "meetingsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "meetingsOutput",
         "type": "object"
       },
       "annotations": {
@@ -1410,32 +1268,27 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "live": {
             "default": false,
-            "title": "Live",
             "type": "boolean"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "overviewArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "overviewOutput",
         "type": "object"
       },
       "annotations": {
@@ -1453,27 +1306,23 @@
       "inputSchema": {
         "properties": {
           "person": {
-            "title": "Person",
             "type": "string"
           }
         },
         "required": [
           "person"
         ],
-        "title": "person_attendanceArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "person_attendanceOutput",
         "type": "object"
       },
       "annotations": {
@@ -1492,54 +1341,44 @@
         "properties": {
           "since": {
             "default": "",
-            "title": "Since",
             "type": "string"
           },
           "until": {
             "default": "",
-            "title": "Until",
             "type": "string"
           },
           "group": {
             "default": "",
-            "title": "Group",
             "type": "string"
           },
           "query": {
             "default": "",
-            "title": "Query",
             "type": "string"
           },
           "abstracts": {
             "default": false,
-            "title": "Abstracts",
             "type": "boolean"
           },
           "limit": {
             "default": 100,
-            "title": "Limit",
             "type": "integer"
           },
           "offset": {
             "default": 0,
-            "title": "Offset",
             "type": "integer"
           }
         },
-        "title": "posted_draftsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "posted_draftsOutput",
         "type": "object"
       },
       "annotations": {
@@ -1557,12 +1396,10 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "kind": {
             "default": "index",
-            "title": "Kind",
             "type": "string"
           },
           "state": {
@@ -1574,8 +1411,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -1586,8 +1422,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -1598,8 +1433,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -1610,8 +1444,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "since": {
             "anyOf": [
@@ -1622,8 +1455,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -1634,8 +1466,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "event_kind": {
             "anyOf": [
@@ -1646,8 +1477,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Event Kind"
+            "default": null
           },
           "min_messages": {
             "anyOf": [
@@ -1658,8 +1488,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Min Messages"
+            "default": null
           },
           "limit": {
             "anyOf": [
@@ -1670,12 +1499,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Limit"
+            "default": null
           },
           "include_bodies": {
             "default": false,
-            "title": "Include Bodies",
             "type": "boolean"
           },
           "subject": {
@@ -1687,8 +1514,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Subject"
+            "default": null
           },
           "sort": {
             "anyOf": [
@@ -1699,12 +1525,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Sort"
+            "default": null
           },
           "exclude_mechanical": {
             "default": false,
-            "title": "Exclude Mechanical",
             "type": "boolean"
           },
           "org": {
@@ -1716,8 +1540,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Org"
+            "default": null
           },
           "email_domain": {
             "anyOf": [
@@ -1728,32 +1551,27 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Email Domain"
+            "default": null
           },
           "full": {
             "default": false,
-            "title": "Full",
             "type": "boolean"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "read_digestArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_digestOutput",
         "type": "object"
       },
       "annotations": {
@@ -1771,21 +1589,17 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
-            "title": "File",
             "type": "string"
           },
           "start_line": {
             "default": 1,
-            "title": "Start Line",
             "type": "integer"
           },
           "max_lines": {
             "default": 400,
-            "title": "Max Lines",
             "type": "integer"
           },
           "author": {
@@ -1797,28 +1611,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "file"
         ],
-        "title": "read_file_sectionArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_file_sectionOutput",
         "type": "object"
       },
       "annotations": {
@@ -1835,20 +1645,17 @@
       "description": "Return the interpretive norms for reading an IETF corpus:\nhow consensus works (chair-declared, not vote-counted), how\nto attribute positions (individuals, not employers), and\nwhy mailing-list confirmation — not meeting agreement —\nis the binding decision.\n\n**Call this before writing any sentence that asserts a collective\noutcome** — that something is settled, decided, resolved, agreed,\nor rejected, that there is consensus, or what \"the WG thinks/wants\".\nThe trigger is grammatical, not a self-assessment: reporting what a\nnamed individual said is free; any claim about where the *group*\nlanded is gated, however confident you are. Not needed for catalogue\nlookups (`read_digest`), text fetches (`read_file_section`), or\nstructural questions (`overview`). The content is stable across\ncorpora — one call per session is enough. For the write side\n(drafting a contribution), see `read_ietf_participation_norms`.\n",
       "inputSchema": {
         "properties": {},
-        "title": "read_ietf_interpretation_normsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_ietf_interpretation_normsOutput",
         "type": "object"
       },
       "annotations": {
@@ -1865,20 +1672,17 @@
       "description": "**Mandatory before drafting any contribution** — before you\nwrite a single line of a mailing-list message, a reply in a thread, a GitHub\nissue or comment, a review, or a consensus/position statement:\nany text that will go into the record under a person's name. Read\nthis FIRST, not as an afterthought; reading the *interpretation*\nnorms does not substitute. The moment a task turns from reading the\ncorpus to producing a contribution — \"write/draft an email to the\nworking group\", \"reply to this thread\", \"respond on the list\",\n\"file/comment on an issue\", \"compose a mailing-list message\" — call this.\n\nCovers: the human is accountable and sends (you only draft),\ndisclosing AI involvement and how closely supervised, the register\nto match (terse, technical, no AI tells), staying on-charter,\nengaging existing work rather than dropping new ideas cold, not\nre-litigating settled questions or manufacturing consensus signal,\nand where AI help is uncontroversial (summarise/translate, explain\nABNF/YANG). Authoring Internet-Drafts is out of scope. Stable\nacross corpora — one call per session is enough. For\nreading/characterising a corpus, see\n`read_ietf_interpretation_norms`.\n",
       "inputSchema": {
         "properties": {},
-        "title": "read_ietf_participation_normsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_ietf_participation_normsOutput",
         "type": "object"
       },
       "annotations": {
@@ -1896,11 +1700,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "since": {
@@ -1912,8 +1714,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -1924,8 +1725,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "file_pattern": {
             "anyOf": [
@@ -1936,17 +1736,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "limit": {
             "default": 20,
-            "title": "Limit",
             "type": "integer"
           },
           "include_replies": {
             "default": false,
-            "title": "Include Replies",
             "type": "boolean"
           },
           "body_chars": {
@@ -1958,28 +1755,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Body Chars"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "query"
         ],
-        "title": "read_topicArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_topicOutput",
         "type": "object"
       },
       "annotations": {
@@ -1997,27 +1790,23 @@
       "inputSchema": {
         "properties": {
           "name": {
-            "title": "Name",
             "type": "string"
           }
         },
         "required": [
           "name"
         ],
-        "title": "review_recordArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "review_recordOutput",
         "type": "object"
       },
       "annotations": {
@@ -2038,16 +1827,13 @@
             "items": {
               "type": "string"
             },
-            "title": "Corpora",
             "type": "array"
           },
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "since": {
@@ -2059,8 +1845,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -2071,8 +1856,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -2083,8 +1867,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -2095,8 +1878,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -2107,8 +1889,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -2119,8 +1900,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "snippet_chars": {
             "anyOf": [
@@ -2131,12 +1911,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Snippet Chars"
+            "default": null
           },
           "collapse_versions": {
             "default": true,
-            "title": "Collapse Versions",
             "type": "boolean"
           }
         },
@@ -2144,20 +1922,17 @@
           "corpora",
           "query"
         ],
-        "title": "search_corporaArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_corporaOutput",
         "type": "object"
       },
       "annotations": {
@@ -2175,16 +1950,13 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "file_pattern": {
@@ -2196,8 +1968,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "since": {
             "anyOf": [
@@ -2208,8 +1979,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -2220,8 +1990,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -2232,8 +2001,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -2244,8 +2012,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "sort": {
             "anyOf": [
@@ -2256,8 +2023,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Sort"
+            "default": null
           },
           "group_by": {
             "anyOf": [
@@ -2268,8 +2034,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group By"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -2280,8 +2045,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -2292,8 +2056,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "snippet_chars": {
             "anyOf": [
@@ -2304,17 +2067,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Snippet Chars"
+            "default": null
           },
           "collapse_versions": {
             "default": true,
-            "title": "Collapse Versions",
             "type": "boolean"
           },
           "diversify": {
             "default": true,
-            "title": "Diversify",
             "type": "boolean"
           }
         },
@@ -2322,20 +2082,17 @@
           "corpus",
           "query"
         ],
-        "title": "search_corpusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_corpusOutput",
         "type": "object"
       },
       "annotations": {
@@ -2363,8 +2120,7 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Query"
+            ]
           },
           "status": {
             "anyOf": [
@@ -2375,8 +2131,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Status"
+            "default": null
           },
           "stream": {
             "anyOf": [
@@ -2387,8 +2142,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Stream"
+            "default": null
           },
           "level": {
             "anyOf": [
@@ -2399,8 +2153,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Level"
+            "default": null
           },
           "group": {
             "anyOf": [
@@ -2411,32 +2164,27 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group"
+            "default": null
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           }
         },
         "required": [
           "query"
         ],
-        "title": "search_rfc_indexArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_rfc_indexOutput",
         "type": "object"
       },
       "annotations": {
@@ -2454,7 +2202,6 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "rfc": {
@@ -2472,42 +2219,35 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rfc"
+            "default": null
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "sections_per_rfc": {
             "default": 3,
-            "title": "Sections Per Rfc",
             "type": "integer"
           },
           "snippet_chars": {
             "default": 320,
-            "title": "Snippet Chars",
             "type": "integer"
           }
         },
         "required": [
           "query"
         ],
-        "title": "search_rfc_textArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_rfc_textOutput",
         "type": "object"
       },
       "annotations": {
@@ -2525,7 +2265,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "mailing_list": {
@@ -2540,8 +2279,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Mailing List"
+            "default": null
           },
           "draft": {
             "anyOf": [
@@ -2555,8 +2293,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Draft"
+            "default": null
           },
           "github": {
             "anyOf": [
@@ -2570,8 +2307,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Github"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -2582,12 +2318,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "new_drafts": {
             "default": false,
-            "title": "New Drafts",
             "type": "boolean"
           },
           "months": {
@@ -2599,22 +2333,18 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Months"
+            "default": null
           },
           "add_mentioned_drafts": {
             "default": false,
-            "title": "Add Mentioned Drafts",
             "type": "boolean"
           },
           "include_related_drafts": {
             "default": false,
-            "title": "Include Related Drafts",
             "type": "boolean"
           },
           "force": {
             "default": false,
-            "title": "Force",
             "type": "boolean"
           },
           "wait": {
@@ -2626,27 +2356,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Wait"
+            "default": null
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "start_gatherArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "start_gatherOutput",
         "type": "object"
       },
       "annotations": {
@@ -2664,11 +2390,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "token": {
-            "title": "Token",
             "type": "string"
           }
         },
@@ -2676,20 +2400,17 @@
           "corpus",
           "token"
         ],
-        "title": "stop_gatherArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "stop_gatherOutput",
         "type": "object"
       },
       "annotations": {
@@ -2707,11 +2428,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
-            "title": "File",
             "type": "string"
           },
           "sections": {
@@ -2726,8 +2445,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Sections"
+            "default": null
           },
           "max_authors": {
             "anyOf": [
@@ -2738,28 +2456,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Max Authors"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "file"
         ],
-        "title": "tally_positionsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "tally_positionsOutput",
         "type": "object"
       },
       "annotations": {
@@ -2777,32 +2491,27 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 8,
-            "title": "Limit",
             "type": "integer"
           }
         },
         "required": [
           "query"
         ],
-        "title": "which_corpusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "which_corpusOutput",
         "type": "object"
       },
       "annotations": {
@@ -2822,11 +2531,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "target": {
-            "title": "Target",
             "type": "string"
           },
           "file_pattern": {
@@ -2838,8 +2545,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "chunk_idx": {
             "anyOf": [
@@ -2850,28 +2556,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Chunk Idx"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "target"
         ],
-        "title": "find_citationsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "find_citationsOutput",
         "type": "object"
       },
       "annotations": {
@@ -2889,12 +2591,10 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 15,
-            "title": "Limit",
             "type": "integer"
           },
           "area": {
@@ -2906,8 +2606,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Area"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -2918,8 +2617,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "kind": {
             "anyOf": [
@@ -2930,27 +2628,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Kind"
+            "default": null
           }
         },
         "required": [
           "query"
         ],
-        "title": "find_effortsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "find_effortsOutput",
         "type": "object"
       },
       "annotations": {
@@ -2968,20 +2662,16 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
-            "title": "File",
             "type": "string"
           },
           "chunk_idx": {
-            "title": "Chunk Idx",
             "type": "integer"
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "file_pattern": {
@@ -2993,8 +2683,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "since": {
             "anyOf": [
@@ -3005,8 +2694,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -3017,8 +2705,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -3029,8 +2716,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -3041,8 +2727,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "group_by": {
             "anyOf": [
@@ -3053,8 +2738,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group By"
+            "default": null
           },
           "snippet_chars": {
             "anyOf": [
@@ -3065,17 +2749,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Snippet Chars"
+            "default": null
           },
           "diversify": {
             "default": true,
-            "title": "Diversify",
             "type": "boolean"
           },
           "collapse_versions": {
             "default": true,
-            "title": "Collapse Versions",
             "type": "boolean"
           }
         },
@@ -3084,20 +2765,17 @@
           "file",
           "chunk_idx"
         ],
-        "title": "find_relatedArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "find_relatedOutput",
         "type": "object"
       },
       "annotations": {
@@ -3115,11 +2793,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "url": {
-            "title": "Url",
             "type": "string"
           }
         },
@@ -3127,20 +2803,17 @@
           "corpus",
           "url"
         ],
-        "title": "get_by_urlArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_by_urlOutput",
         "type": "object"
       },
       "annotations": {
@@ -3158,7 +2831,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
@@ -3170,8 +2842,7 @@
                 "type": "null"
               }
             ],
-            "default": "",
-            "title": "File"
+            "default": ""
           },
           "chunk_idx": {
             "anyOf": [
@@ -3182,8 +2853,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Chunk Idx"
+            "default": null
           },
           "end_chunk_idx": {
             "anyOf": [
@@ -3194,8 +2864,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "End Chunk Idx"
+            "default": null
           },
           "requests": {
             "anyOf": [
@@ -3210,37 +2879,31 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Requests"
+            "default": null
           },
           "replies": {
             "default": false,
-            "title": "Replies",
             "type": "boolean"
           },
           "max_messages": {
             "default": 20,
-            "title": "Max Messages",
             "type": "integer"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "get_chunk_textArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_chunk_textOutput",
         "type": "object"
       },
       "annotations": {
@@ -3258,7 +2921,6 @@
       "inputSchema": {
         "properties": {
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "section": {
@@ -3276,8 +2938,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Section"
+            "default": null
           },
           "start_line": {
             "anyOf": [
@@ -3288,32 +2949,27 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Start Line"
+            "default": null
           },
           "max_lines": {
             "default": 2000,
-            "title": "Max Lines",
             "type": "integer"
           }
         },
         "required": [
           "name"
         ],
-        "title": "get_draftArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_draftOutput",
         "type": "object"
       },
       "annotations": {
@@ -3331,12 +2987,10 @@
       "inputSchema": {
         "properties": {
           "acronym": {
-            "title": "Acronym",
             "type": "string"
           },
           "include_charter": {
             "default": true,
-            "title": "Include Charter",
             "type": "boolean"
           },
           "timeline": {
@@ -3354,27 +3008,23 @@
                 "type": "null"
               }
             ],
-            "default": "",
-            "title": "Timeline"
+            "default": ""
           }
         },
         "required": [
           "acronym"
         ],
-        "title": "get_group_infoArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_group_infoOutput",
         "type": "object"
       },
       "annotations": {
@@ -3392,7 +3042,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "number": {
@@ -3406,22 +3055,18 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Number"
+            ]
           },
           "repo": {
             "default": "",
-            "title": "Repo",
             "type": "string"
           },
           "start_line": {
             "default": 1,
-            "title": "Start Line",
             "type": "integer"
           },
           "max_lines": {
             "default": 3000,
-            "title": "Max Lines",
             "type": "integer"
           }
         },
@@ -3429,20 +3074,17 @@
           "corpus",
           "number"
         ],
-        "title": "get_issueArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_issueOutput",
         "type": "object"
       },
       "annotations": {
@@ -3470,27 +3112,23 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Rfc"
+            ]
           }
         },
         "required": [
           "rfc"
         ],
-        "title": "get_rfc_infoArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_rfc_infoOutput",
         "type": "object"
       },
       "annotations": {
@@ -3518,8 +3156,7 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Rfc"
+            ]
           },
           "section": {
             "anyOf": [
@@ -3536,27 +3173,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Section"
+            "default": null
           }
         },
         "required": [
           "rfc"
         ],
-        "title": "get_rfc_sectionArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "get_rfc_sectionOutput",
         "type": "object"
       },
       "annotations": {
@@ -3574,11 +3207,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "pattern": {
-            "title": "Pattern",
             "type": "string"
           },
           "file_pattern": {
@@ -3590,32 +3221,26 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "regex": {
             "default": false,
-            "title": "Regex",
             "type": "boolean"
           },
           "case_sensitive": {
             "default": false,
-            "title": "Case Sensitive",
             "type": "boolean"
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           },
           "context": {
             "default": 0,
-            "title": "Context",
             "type": "integer"
           },
           "files_only": {
             "default": false,
-            "title": "Files Only",
             "type": "boolean"
           },
           "max_per_file": {
@@ -3627,28 +3252,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Max Per File"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "pattern"
         ],
-        "title": "grep_corpusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "grep_corpusOutput",
         "type": "object"
       },
       "annotations": {
@@ -3665,20 +3286,17 @@
       "description": "List the IETF/IRTF efforts gathered locally by ietf-llm —\nworking groups, research groups, mailing lists, and draft sets —\neach tagged with its **kind** and **status**. **Call this first**\n(a cheap orientation step) before answering any question about\nIETF/IRTF work, and whenever you don't know which `corpus` the\nuser means — it is how you discover that the purpose-built corpus\ntools apply instead of falling back to web search.\n\nA corpus is whatever someone gathered. Most are IETF Working\nGroups / IRTF Research Groups by shortname (`httpbis`, `cfrg`,\n…), but a corpus can also be a standalone mailing list (`list`,\ne.g. `last-call`), an explicit draft/repo set (`custom`), or a\nsynthetic `x-` corpus. **Every tool here takes any kind** — the\n`corpus` argument is the corpus name, not specifically a WG.\n`status` flags group state (`active` / `concluded` / `bof`), so\nyou can tell a wound-down WG or finished BoF at a glance. A corpus\ntagged `unknown` has not been loaded by this server yet (a cloud\ndeployment can classify a corpus only after something has read it);\nit is not a claim that the corpus is ad hoc. Each row\nalso carries the corpus's **subject** — the group's name, the\nmailing list it follows, or the author it tracks — and a trailing\n`(…)` **source inventory** (which of mailing `list`, GitHub\n`issues`, `drafts`, `RFCs`, `minutes` are present) — so you can see\nwhat a corpus covers, and whether GitHub issues were gathered at\nall, without opening it. Call `overview` for the gather window and\nthe exact repos.\n",
       "inputSchema": {
         "properties": {},
-        "title": "list_corporaArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_corporaOutput",
         "type": "object"
       },
       "annotations": {
@@ -3696,32 +3314,27 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "state": {
             "default": "",
-            "title": "State",
             "type": "string"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "list_draftsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_draftsOutput",
         "type": "object"
       },
       "annotations": {
@@ -3739,7 +3352,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "pattern": {
@@ -3751,27 +3363,23 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Pattern"
+            "default": null
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "list_filesArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_filesOutput",
         "type": "object"
       },
       "annotations": {
@@ -3797,8 +3405,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group"
+            "default": null
           },
           "area": {
             "anyOf": [
@@ -3809,12 +3416,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Area"
+            "default": null
           },
           "status": {
             "default": "open",
-            "title": "Status",
             "type": "string"
           },
           "due_before": {
@@ -3826,8 +3431,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Due Before"
+            "default": null
           },
           "due_after": {
             "anyOf": [
@@ -3838,34 +3442,28 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Due After"
+            "default": null
           },
           "include_closed_groups": {
             "default": false,
-            "title": "Include Closed Groups",
             "type": "boolean"
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           }
         },
-        "title": "list_milestonesArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "list_milestonesOutput",
         "type": "object"
       },
       "annotations": {
@@ -3883,7 +3481,6 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "meeting": {
@@ -3901,27 +3498,23 @@
                 "type": "null"
               }
             ],
-            "default": "",
-            "title": "Meeting"
+            "default": ""
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "meetingsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "meetingsOutput",
         "type": "object"
       },
       "annotations": {
@@ -3939,32 +3532,27 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "live": {
             "default": false,
-            "title": "Live",
             "type": "boolean"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "overviewArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "overviewOutput",
         "type": "object"
       },
       "annotations": {
@@ -3982,27 +3570,23 @@
       "inputSchema": {
         "properties": {
           "person": {
-            "title": "Person",
             "type": "string"
           }
         },
         "required": [
           "person"
         ],
-        "title": "person_attendanceArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "person_attendanceOutput",
         "type": "object"
       },
       "annotations": {
@@ -4020,12 +3604,10 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "kind": {
             "default": "index",
-            "title": "Kind",
             "type": "string"
           },
           "state": {
@@ -4037,8 +3619,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -4049,8 +3630,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -4061,8 +3641,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -4073,8 +3652,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "since": {
             "anyOf": [
@@ -4085,8 +3663,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -4097,8 +3674,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "event_kind": {
             "anyOf": [
@@ -4109,8 +3685,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Event Kind"
+            "default": null
           },
           "min_messages": {
             "anyOf": [
@@ -4121,8 +3696,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Min Messages"
+            "default": null
           },
           "limit": {
             "anyOf": [
@@ -4133,12 +3707,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Limit"
+            "default": null
           },
           "include_bodies": {
             "default": false,
-            "title": "Include Bodies",
             "type": "boolean"
           },
           "subject": {
@@ -4150,8 +3722,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Subject"
+            "default": null
           },
           "sort": {
             "anyOf": [
@@ -4162,12 +3733,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Sort"
+            "default": null
           },
           "exclude_mechanical": {
             "default": false,
-            "title": "Exclude Mechanical",
             "type": "boolean"
           },
           "org": {
@@ -4179,8 +3748,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Org"
+            "default": null
           },
           "email_domain": {
             "anyOf": [
@@ -4191,32 +3759,27 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Email Domain"
+            "default": null
           },
           "full": {
             "default": false,
-            "title": "Full",
             "type": "boolean"
           }
         },
         "required": [
           "corpus"
         ],
-        "title": "read_digestArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_digestOutput",
         "type": "object"
       },
       "annotations": {
@@ -4234,21 +3797,17 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
-            "title": "File",
             "type": "string"
           },
           "start_line": {
             "default": 1,
-            "title": "Start Line",
             "type": "integer"
           },
           "max_lines": {
             "default": 400,
-            "title": "Max Lines",
             "type": "integer"
           },
           "author": {
@@ -4260,28 +3819,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "file"
         ],
-        "title": "read_file_sectionArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_file_sectionOutput",
         "type": "object"
       },
       "annotations": {
@@ -4298,20 +3853,17 @@
       "description": "Return the interpretive norms for reading an IETF corpus:\nhow consensus works (chair-declared, not vote-counted), how\nto attribute positions (individuals, not employers), and\nwhy mailing-list confirmation — not meeting agreement —\nis the binding decision.\n\n**Call this before writing any sentence that asserts a collective\noutcome** — that something is settled, decided, resolved, agreed,\nor rejected, that there is consensus, or what \"the WG thinks/wants\".\nThe trigger is grammatical, not a self-assessment: reporting what a\nnamed individual said is free; any claim about where the *group*\nlanded is gated, however confident you are. Not needed for catalogue\nlookups (`read_digest`), text fetches (`read_file_section`), or\nstructural questions (`overview`). The content is stable across\ncorpora — one call per session is enough. For the write side\n(drafting a contribution), see `read_ietf_participation_norms`.\n",
       "inputSchema": {
         "properties": {},
-        "title": "read_ietf_interpretation_normsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_ietf_interpretation_normsOutput",
         "type": "object"
       },
       "annotations": {
@@ -4328,20 +3880,17 @@
       "description": "**Mandatory before drafting any contribution** — before you\nwrite a single line of a mailing-list message, a reply in a thread, a GitHub\nissue or comment, a review, or a consensus/position statement:\nany text that will go into the record under a person's name. Read\nthis FIRST, not as an afterthought; reading the *interpretation*\nnorms does not substitute. The moment a task turns from reading the\ncorpus to producing a contribution — \"write/draft an email to the\nworking group\", \"reply to this thread\", \"respond on the list\",\n\"file/comment on an issue\", \"compose a mailing-list message\" — call this.\n\nCovers: the human is accountable and sends (you only draft),\ndisclosing AI involvement and how closely supervised, the register\nto match (terse, technical, no AI tells), staying on-charter,\nengaging existing work rather than dropping new ideas cold, not\nre-litigating settled questions or manufacturing consensus signal,\nand where AI help is uncontroversial (summarise/translate, explain\nABNF/YANG). Authoring Internet-Drafts is out of scope. Stable\nacross corpora — one call per session is enough. For\nreading/characterising a corpus, see\n`read_ietf_interpretation_norms`.\n",
       "inputSchema": {
         "properties": {},
-        "title": "read_ietf_participation_normsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_ietf_participation_normsOutput",
         "type": "object"
       },
       "annotations": {
@@ -4359,11 +3908,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "since": {
@@ -4375,8 +3922,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -4387,8 +3933,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "file_pattern": {
             "anyOf": [
@@ -4399,17 +3944,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "limit": {
             "default": 20,
-            "title": "Limit",
             "type": "integer"
           },
           "include_replies": {
             "default": false,
-            "title": "Include Replies",
             "type": "boolean"
           },
           "body_chars": {
@@ -4421,28 +3963,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Body Chars"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "query"
         ],
-        "title": "read_topicArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "read_topicOutput",
         "type": "object"
       },
       "annotations": {
@@ -4463,16 +4001,13 @@
             "items": {
               "type": "string"
             },
-            "title": "Corpora",
             "type": "array"
           },
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "since": {
@@ -4484,8 +4019,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -4496,8 +4030,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -4508,8 +4041,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -4520,8 +4052,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -4532,8 +4063,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -4544,8 +4074,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "snippet_chars": {
             "anyOf": [
@@ -4556,12 +4085,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Snippet Chars"
+            "default": null
           },
           "collapse_versions": {
             "default": true,
-            "title": "Collapse Versions",
             "type": "boolean"
           }
         },
@@ -4569,20 +4096,17 @@
           "corpora",
           "query"
         ],
-        "title": "search_corporaArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_corporaOutput",
         "type": "object"
       },
       "annotations": {
@@ -4600,16 +4124,13 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "file_pattern": {
@@ -4621,8 +4142,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "File Pattern"
+            "default": null
           },
           "since": {
             "anyOf": [
@@ -4633,8 +4153,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Since"
+            "default": null
           },
           "until": {
             "anyOf": [
@@ -4645,8 +4164,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Until"
+            "default": null
           },
           "label": {
             "anyOf": [
@@ -4657,8 +4175,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Label"
+            "default": null
           },
           "state": {
             "anyOf": [
@@ -4669,8 +4186,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "State"
+            "default": null
           },
           "sort": {
             "anyOf": [
@@ -4681,8 +4197,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Sort"
+            "default": null
           },
           "group_by": {
             "anyOf": [
@@ -4693,8 +4208,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group By"
+            "default": null
           },
           "author": {
             "anyOf": [
@@ -4705,8 +4219,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Author"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -4717,8 +4230,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "snippet_chars": {
             "anyOf": [
@@ -4729,17 +4241,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Snippet Chars"
+            "default": null
           },
           "collapse_versions": {
             "default": true,
-            "title": "Collapse Versions",
             "type": "boolean"
           },
           "diversify": {
             "default": true,
-            "title": "Diversify",
             "type": "boolean"
           }
         },
@@ -4747,20 +4256,17 @@
           "corpus",
           "query"
         ],
-        "title": "search_corpusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_corpusOutput",
         "type": "object"
       },
       "annotations": {
@@ -4788,8 +4294,7 @@
               {
                 "type": "number"
               }
-            ],
-            "title": "Query"
+            ]
           },
           "status": {
             "anyOf": [
@@ -4800,8 +4305,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Status"
+            "default": null
           },
           "stream": {
             "anyOf": [
@@ -4812,8 +4316,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Stream"
+            "default": null
           },
           "level": {
             "anyOf": [
@@ -4824,8 +4327,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Level"
+            "default": null
           },
           "group": {
             "anyOf": [
@@ -4836,32 +4338,27 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Group"
+            "default": null
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           }
         },
         "required": [
           "query"
         ],
-        "title": "search_rfc_indexArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_rfc_indexOutput",
         "type": "object"
       },
       "annotations": {
@@ -4879,7 +4376,6 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "rfc": {
@@ -4897,42 +4393,35 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Rfc"
+            "default": null
           },
           "limit": {
             "default": 10,
-            "title": "Limit",
             "type": "integer"
           },
           "sections_per_rfc": {
             "default": 3,
-            "title": "Sections Per Rfc",
             "type": "integer"
           },
           "snippet_chars": {
             "default": 320,
-            "title": "Snippet Chars",
             "type": "integer"
           }
         },
         "required": [
           "query"
         ],
-        "title": "search_rfc_textArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "search_rfc_textOutput",
         "type": "object"
       },
       "annotations": {
@@ -4950,11 +4439,9 @@
       "inputSchema": {
         "properties": {
           "corpus": {
-            "title": "Corpus",
             "type": "string"
           },
           "file": {
-            "title": "File",
             "type": "string"
           },
           "sections": {
@@ -4969,8 +4456,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Sections"
+            "default": null
           },
           "max_authors": {
             "anyOf": [
@@ -4981,28 +4467,24 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Max Authors"
+            "default": null
           }
         },
         "required": [
           "corpus",
           "file"
         ],
-        "title": "tally_positionsArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "tally_positionsOutput",
         "type": "object"
       },
       "annotations": {
@@ -5020,32 +4502,27 @@
       "inputSchema": {
         "properties": {
           "query": {
-            "title": "Query",
             "type": "string"
           },
           "limit": {
             "default": 8,
-            "title": "Limit",
             "type": "integer"
           }
         },
         "required": [
           "query"
         ],
-        "title": "which_corpusArguments",
         "type": "object"
       },
       "outputSchema": {
         "properties": {
           "result": {
-            "title": "Result",
             "type": "string"
           }
         },
         "required": [
           "result"
         ],
-        "title": "which_corpusOutput",
         "type": "object"
       },
       "annotations": {
